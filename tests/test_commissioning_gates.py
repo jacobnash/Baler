@@ -633,3 +633,22 @@ def test_ui_paths_for_inconclusive_issues_341(base, repo):
     assert requests.delete(f"{base}/risks/{risks[0]['id']}", headers=ti.ADMIN).status_code == 204
     assert unwaived() == 1  # revoked: unmet again
     assert requests.get(f"{base}/issues/{risks[0]['issue_id']}", headers=A).json()["status"] == "open"
+
+
+def test_a11y_tables_is_linear_on_any_page():
+    """The header-row pass has one way to match each piece: a page of
+    unclosed tables or of header cells with no closing row costs a single
+    scan, not a backtracking search."""
+    import time
+
+    table = ('<table class="sign"><caption>Signatures</caption><tr><th>Role</th><th>Name</th></tr><tr><td>x</td></tr></table>'
+             "<table><tr><th>A\nB</th></tr></table><table><tr><td>no header</td></tr></table>")
+    assert report._a11y_tables(table) == (
+        '<table class="sign"><caption>Signatures</caption><thead><tr><th scope="col">Role</th><th scope="col">Name</th></tr></thead>'
+        '<tr><td>x</td></tr></table><table><thead><tr><th scope="col">A\nB</th></tr></thead></table>'
+        "<table><tr><td>no header</td></tr></table>")
+    for page in ("<table><tr>" + "<th></th>" * 40 + "x", "<table><tr><th>" + "</th><th>" * 40 + "x",
+                 "<table" * 30_000, "<table><caption>" * 30_000, "<table><tr><th>" * 30_000):
+        t0 = time.monotonic()
+        assert "<thead>" not in report._a11y_tables(page)
+        assert time.monotonic() - t0 < 5.0, page[:40]

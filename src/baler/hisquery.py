@@ -548,17 +548,50 @@ def _unescape_string(body: str) -> str:
 
 SUPPORTED_CALLS = ("hisRead(span)", "hisRollup(fold, interval)", "hisClip([span])", "hisInterpolate()",
                    "sort([tag])", "sortr([tag])", "first()")
-_LAMBDA = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\s*=>|\([^()]*\)\s*=>")
+# A query is a line someone typed; far past this it is not one, and nothing
+# below should be handed it.
+MAX_QUERY_CHARS = 1_000_000
+_IDENT_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+def _lambda_at(source: str) -> int | None:
+    """Where a lambda starts - `x =>` or `(a, b) =>` - or None. Walks back
+    from each `=>` rather than searching with a pattern: a pattern search
+    retries from every character of a long name, which is quadratic in the
+    query, and the query is the caller's."""
+    arrow = source.find("=>")
+    while arrow != -1:
+        end = arrow
+        while end and source[end - 1].isspace():
+            end -= 1
+        start = end
+        if end and source[end - 1] == ")":
+            start -= 1
+            while start and source[start - 1] not in "()":
+                start -= 1
+            if start and source[start - 1] == "(":
+                return start - 1
+        else:
+            while start and source[start - 1] in _IDENT_CHARS:
+                start -= 1
+            while start < end and source[start] in "0123456789":  # a name doesn't start with a digit
+                start += 1
+            if start < end:
+                return start
+        arrow = source.find("=>", arrow + 2)
+    return None
 
 
 def parse_query(source: str) -> Query:
     if not source or not source.strip():
         raise HisQueryError("empty query - try readAll(ahu).hisRead(today)")
-    m = _LAMBDA.search(source)
-    if m:
+    if len(source) > MAX_QUERY_CHARS:
+        raise HisQueryError(f"query is {len(source)} characters; the limit is {MAX_QUERY_CHARS}")
+    lambda_at = _lambda_at(source)
+    if lambda_at is not None:
         # the tokenizer would only say "unexpected character '='" (Baler#18)
         raise HisQueryError(
-            f"lambdas (x => ...) aren't supported (position {m.start()}): this is a "
+            f"lambdas (x => ...) aren't supported (position {lambda_at}): this is a "
             f"readAll(filter).hisRead(span) pipeline, not general Axon. Supported calls: {', '.join(SUPPORTED_CALLS)}; "
             "a filter path like equipRef->dis == \"AHU-1\" covers most map/findAll uses"
         )
