@@ -3,10 +3,13 @@
 // deploy side by side for trend comparison. Neither holds a token, a
 // password or a query value.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 const ICON = { pass: "pass", fail: "**FAIL**", error: "**ERROR**", skip: "skipped" };
-const cell = (v) => String(v ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
+// One Markdown table cell. The backslash is escaped along with the pipe:
+// otherwise text ending in one turns the pipe's own escape into a literal
+// backslash and the pipe ends the cell after all.
+const cell = (v) => String(v ?? "").replace(/[\\|]/g, "\\$&").replace(/\r?\n/g, " ");
 
 export function counts(checks) {
   const c = { pass: 0, fail: 0, error: 0, skip: 0 };
@@ -57,10 +60,14 @@ export function summaryMarkdown({ run, checks, findings, actions, requests, bloc
 // Adds this phase to the deploy's artifact (cold first, then warm).
 export function writeArtifact(file, phaseKey, data) {
   let doc = { sha: data.run.sha, base: data.run.base, phases: {} };
-  if (existsSync(file)) {
-    try { doc = JSON.parse(readFileSync(file, "utf8")); } catch { /* start over */ }
-  }
+  // Read without asking first whether it's there, and replace by rename:
+  // nothing here depends on what the path was a moment ago, a reader never
+  // sees half a document, and a link left at the path is replaced, not
+  // written through.
+  try { doc = JSON.parse(readFileSync(file, "utf8")); } catch { /* none yet, or unreadable: start over */ }
   doc.phases[phaseKey] = data;
-  writeFileSync(file, JSON.stringify(doc, null, 2));
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(doc, null, 2), { flag: "wx" });
+  renameSync(tmp, file);
   return doc;
 }
