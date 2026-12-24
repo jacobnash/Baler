@@ -92,11 +92,22 @@
       h("div", { class: "small muted" }, `${o.equip_dis || ""} · by ${o.who} · for ${o.for}${o.until_local ? ` · until ${o.until_local}` : " · no end"} · ${o.source}`)))));
   }
 
+  // What the cap held back, by group (top_of.left_out), in one line; "" when nothing is: a finding the list
+  // does not show is never silently missing (#387).
+  function notShown(t) {
+    const left = t.left_out || {};
+    const words = { now: "happening now", by_hand: "raised by hand", not_judged: "not judged", not_now: "not happening now" };
+    const parts = Object.keys(words).filter((k) => left[k] > 0).map((k) => `${left[k]} ${words[k]}`);
+    return parts.length ? `Not shown: ${parts.join(", ")}. ` : "";
+  }
+
   function topBlock(m) {
     const t = m.top_of;
     const head = `Top findings (${t.shown} of ${t.of})`;
     if (!m.top.length) return card(head, h("p", { class: "muted small" }, "No open findings to show."));
+    const left = notShown(t);
     return card(head, h("ol", { class: "mv-list", id: "mv-top" }, m.top.map((x) => findingRow(x))),
+      left ? h("p", { class: "small", id: "mv-left-out" }, left, h("a", { href: "#findings" }, "See them in Findings")) : null,
       h("p", { class: "small muted" }, `Ranked: ${t.rule}. `, h("a", { href: "#findings" }, "All findings")));
   }
 

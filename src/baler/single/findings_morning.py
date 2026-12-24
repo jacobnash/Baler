@@ -9,10 +9,10 @@ with no chart. In order:
     3 zones         zones more than findings.comfort_off_by_f (2 °F) from setpoint for comfort_minutes (30) while
                     occupied, with the unit serving each (thresholds are ours, not from a standard)
     4 overrides     levels Baler holds and manual levels the controllers report, new ones first
-    5 top findings  safety (never capped), then at most five of the rest, in the order RANKED says: needs
-                    attention now (happening now, or raised by hand and still open), not judged, not happening
-                    now; within each: comfort likely, cost per day (costed before not costed), oldest first. Each
-                    row says why it ranks where it does; top_of.left_out counts what the cap left out, by group
+    5 top findings  safety (never capped), then at most five of the rest, in the order RANKED says: happening
+                    now, raised by hand and still open, not judged, not happening now; within each: comfort
+                    likely, cost per day (costed before not costed), oldest first. Each row says why it ranks
+                    where it does; top_of.left_out counts what the cap left out, by group, and the page says it
     6 came back     recurred, fixed and waiting for data, ready to confirm, overdue
     7 can't vouch   units not reporting or not judged, with the reason in words; the data items
     8 totals        fault, healthy, not judged, not reporting, out of service: they add up to the unit count
@@ -41,12 +41,13 @@ log = logging.getLogger(__name__)
 
 CAP = 5
 # the order rank() sorts by, in the words the page prints under the list (top_of.rule): change them together
-RANKED = ("safety first, never capped; then at most five of the rest. The order, for safety and for the rest alike: "
-          "needs attention now (a fault happening now, or a finding raised by hand that is still open), then not "
-          "judged (its rule cannot judge it now), then not happening now; within each: comfort likely, then cost per "
-          "day (costed before not costed), then oldest first")
-# attention()'s answers and the place each takes in the order: raised by hand ranks with happening now
-GROUP = {"now": 0, "by_hand": 0, "not_judged": 1, "not_now": 2}
+RANKED = (
+    "safety first, never capped (a safety row here is not judged or not happening now, in that order, then "
+    "oldest first: the others are in Action now); then at most five of the rest: a fault happening now, then a "
+    "finding raised by hand that is still open, then not judged (its rule cannot judge it now), then not "
+    "happening now; within each: comfort likely, then cost per day (costed before not costed), then oldest first")
+# attention()'s answers, in the order they rank: a fault happening now is above every finding raised by hand
+GROUP = {"now": 0, "by_hand": 1, "not_judged": 2, "not_now": 3}
 STOPPED_RULES = ("ahu_fan_mismatch", "chiller_mismatch")
 NOT_JUDGED: list = []  # callables (app, site uri, now) -> [{"equip": uri, "reason": "..."}]
 _COVER: dict = {}
@@ -315,15 +316,18 @@ def _overrides(app, site: str, rep: dict, cutoff: float, now: float, tz: str) ->
 
 
 def attention(f: dict) -> str:
-    """Exactly one of GROUP for an open finding, from judgeable()'s two verdicts: the ONE answer the order (rank)
-    and the left-out counts (top_of.left_out) both take, so they cannot disagree. "by_hand": no rule judges it, so
-    it is never "happening now" or "not now": a person said it is a problem, and it needs attention until a person
-    acts on it. "now": the positive verdict (a fault on a live point, even with another point stopped).
-    "not_judged": its rule cannot judge it now (data stopped, not checked): not known, which is not "not_now"."""
-    if f["kind"] == "manual":
+    """Exactly one of GROUP for a finding, from judgeable()'s two verdicts: the ONE answer the order (rank) and the
+    left-out counts (top_of.left_out) both take, so they cannot disagree. "now": the positive verdict (a fault on
+    a live point, even with another point stopped). "by_hand": no rule judges it, so it is never "happening now"
+    or "not now": a person said it is a problem, and it stays until a person acts on it. "not_judged": its rule
+    cannot judge it now (data stopped, not checked): not known, which is not "not_now". Total: a finding with no
+    kind or no verdict is "not_judged", never an error."""
+    if f.get("kind") == "manual":
         return "by_hand"
-    j = f["judgeable"]
-    return "now" if j.get("on") else "not_now" if j["ok"] else "not_judged"
+    j = f.get("judgeable") or {}
+    if not f.get("kind"):
+        return "not_judged"
+    return "now" if j.get("on") else "not_now" if j.get("ok") else "not_judged"
 
 
 def rank(f: dict, comfort_equips: set[str]) -> tuple[tuple, str]:

@@ -115,20 +115,23 @@ The **Today** tab shows one site on one screen, readable on a phone. From the to
    thresholds are ours (`findings.comfort_off_by_f`, `findings.comfort_minutes`).
 5. **Overrides.** Levels Baler holds on the site's points and manual levels the controllers report,
    new ones first.
-6. **Top findings.** Every safety finding first (never capped), then at most five of the rest. The
-   order, for safety and for the rest alike, is by what needs you first:
-   - **Needs attention now**: a fault that is happening now, or a finding raised by hand that is still
-     open. Nothing judges a finding raised by hand, so it stays here until someone fixes, closes or
-     snoozes it; acknowledging or assigning it doesn't move it.
+6. **Top findings.** Every safety finding first (never capped), then at most five of the rest, in
+   this order:
+   - **Happening now**: a fault that is on now. It always ranks above a finding raised by hand.
+   - **Raised by hand**: a finding a person raised that is still open. Nothing judges it, so it stays
+     here until someone fixes, closes or snoozes it; acknowledging or assigning it doesn't move it.
    - **Not judged**: a finding whose rule can't judge it right now, for example because its data
      stopped. Not known is not the same as not happening.
    - **Not happening now**: a fault that has cleared.
 
    Within each group: comfort likely (a comfort finding, or one on a unit serving a zone off
-   setpoint), then cost per day (costed before not costed), then oldest first. Each row has a chip
-   that says why it ranks there. The list says how many of how many it shows, and `top_of.left_out`
-   in `GET /morning` counts the findings the cap left out, by group (`now`, `by_hand`, `not_judged`,
-   `not_now`).
+   setpoint), then cost per day (costed before not costed), then oldest first. A safety row in this
+   list is not judged or not happening now, in that order, then oldest first: a safety finding that
+   is happening now, or was raised by hand, is in Action now. Each row has a chip that says why it
+   ranks there. The list says how many of how many it shows. When the cap leaves findings out, a line
+   under the list says how many of each group, for example "Not shown: 1 happening now, 2 raised by
+   hand, 3 not happening now", with a link to Findings; `top_of.left_out` in `GET /morning` holds
+   the same counts (`now`, `by_hand`, `not_judged`, `not_now`).
 7. **Came back, waiting, overdue.** Recurred, ready to confirm, overdue, and fixed findings waiting for
    data.
 8. **Can't vouch for.** Units not reporting or not judged, with the reason, and the data items.
