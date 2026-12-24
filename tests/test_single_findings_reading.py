@@ -329,6 +329,48 @@ def test_the_top_list_is_five_safety_never_capped_ranked_with_the_reason(app):  
     assert m["top"][0]["chip"] == "SAFETY" and len(m["top"]) == 1 + 5 and m["top_of"]["safety"] == 1
 
 
+def test_what_is_happening_now_ranks_above_what_is_not_whatever_its_class(app):  # noqa: F811 - fixtures
+    """#387: one equipment fault on now, two comfort findings not on now: the one on now is first."""
+    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H)  # open: happening now
+    fx.sync(app, NOW)
+    on = only(app, subject=EQ["alpha.ahu1"])
+    assert on["class"] != "safety" and on["class"] != "comfort"
+    c1 = _manual(app, "alpha.ahu2", "too warm by the window", "comfort")
+    c2 = _manual(app, "alpha.ahu2", "draught at the door", "comfort")
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    assert [x["id"] for x in m["top"]] == [on["id"], c1["id"], c2["id"]], [(x["ref"], x["chip"]) for x in m["top"]]
+    assert m["top"][0]["state_word"] == "Fault now" and [x["chip"] for x in m["top"]][1:] == ["COMFORT"] * 2
+    # the sentence the page prints is the order it sorts by, word for word (fm.RANKED)
+    assert m["top_of"]["rule"] == fm.RANKED == (
+        "safety first (never capped), then what is happening now, then what is not; within each: comfort likely, "
+        "then cost per day (costed before not costed), then age")
+
+
+def test_a_safety_finding_not_happening_now_still_outranks_a_comfort_one_that_is(app):  # noqa: F811 - fixtures
+    from baler.single import site_settings
+
+    with app.pool.connection() as conn:
+        conn.execute("INSERT INTO rules (id, name, filter, code, created_at) VALUES "
+                     "('r-two', 'Discharge air too warm', 'discharge and air and temp', 'his.gt(70)', 0)")
+    site_settings.put(app, {"finding_rules": {"r-hc": {"class": "safety"}, "r-two": {"class": "comfort"}}}, "admin")
+    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H, NOW - 4 * H)  # safety, cleared: not happening now
+    alarm(app, "r-two", "alpha.ahu2.dat", NOW - 3 * H)  # comfort, open: happening now
+    fx.sync(app, NOW)
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    assert [(x["chip"], x["state_word"]) for x in m["top"]] == [("SAFETY", "Fault, not now"), ("COMFORT", "Fault now")]
+    assert m["action_now"] == [] and m["top_of"]["safety"] == 1
+    # and the key itself: safety before all, then on now, then the class tiers, in each half as before
+    def key(cls, on, per_day=None, first=0.0):
+        f = {"class": cls, "subject": "s", "first_seen": first, "judgeable": {"on": on},
+             "cost": {"costed": True, "per_day": per_day, "currency": "CAD"} if per_day else {}}
+        return fm.rank(f, set())[0]
+
+    want = [key("safety", False), key("safety", True, first=1.0), key("equipment", True), key("comfort", False),
+            key("energy", False, per_day=9.0), key("energy", False, per_day=2.0), key("equipment", False),
+            key("equipment", False, first=5.0)]
+    assert sorted(want) == [want[1], want[0]] + want[2:]  # in safety too, the one on now first
+
+
 def test_every_unit_has_one_state_in_words_and_the_totals_add_up(app):  # noqa: F811 - fixtures
     alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H)
     fx.sync(app, NOW)

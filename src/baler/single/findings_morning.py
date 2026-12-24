@@ -9,8 +9,9 @@ with no chart. In order:
     3 zones         zones more than findings.comfort_off_by_f (2 °F) from setpoint for comfort_minutes (30) while
                     occupied, with the unit serving each (thresholds are ours, not from a standard)
     4 overrides     levels Baler holds and manual levels the controllers report, new ones first
-    5 top findings  at most five, ranked: safety (never capped), comfort likely, cost per day (costed before not
-                    costed), age; happening now first within each tier. Each row says why it ranks where it does
+    5 top findings  at most five, ranked: safety (never capped), then what is happening now, then what is not;
+                    within each: comfort likely, cost per day (costed before not costed), age (RANKED). Each row
+                    says why it ranks where it does
     6 came back     recurred, fixed and waiting for data, ready to confirm, overdue
     7 can't vouch   units not reporting or not judged, with the reason in words; the data items
     8 totals        fault, healthy, not judged, not reporting, out of service: they add up to the unit count
@@ -38,6 +39,9 @@ from baler.single import findings as fx
 log = logging.getLogger(__name__)
 
 CAP = 5
+# the order rank() sorts by, in the words the page prints under the list (top_of.rule): change them together
+RANKED = ("safety first (never capped), then what is happening now, then what is not; within each: comfort likely, "
+          "then cost per day (costed before not costed), then age")
 STOPPED_RULES = ("ahu_fan_mismatch", "chiller_mismatch")
 NOT_JUDGED: list = []  # callables (app, site uri, now) -> [{"equip": uri, "reason": "..."}]
 _COVER: dict = {}
@@ -316,7 +320,9 @@ def rank(f: dict, comfort_equips: set[str]) -> tuple[tuple, str]:
         tier, chip = 2, f"{cost['per_day']:,.0f} {cost.get('currency') or ''}/day{' est' if cost.get('estimated') else ''}"
     else:
         tier, chip = 3, "no tariff" if cost.get("tariff") == "no tariff" else "not costed"
-    return (tier, 0 if f["judgeable"].get("on") else 1, -(cost.get("per_day") or 0) if tier == 2 else 0, f["first_seen"]), chip
+    # RANKED: safety before all, on now or not; then what is on now before what is not, whatever its class (#387)
+    return (min(tier, 1), 0 if f["judgeable"].get("on") else 1, tier, -(cost.get("per_day") or 0) if tier == 2 else 0,
+            f["first_seen"]), chip
 
 
 def _item(f: dict, chip: str | None, now: float, cutoff: float) -> dict:
@@ -424,8 +430,7 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
         "notes": notes, "action_now": action_now, "zones": zones,
         "overrides": _overrides(app, uri, rep, cutoff, now, tz), "top": top,
         "top_of": {"shown": len(top), "of": pool_n, "safety": len(safety), "cap": CAP,
-                   "rule": "safety first (never capped), then comfort likely, then cost per day (costed before not "
-                           "costed), then age; happening now first in each"},
+                   "rule": RANKED},
         "came_back": came_back, "cant_vouch": cant, "data_items": data_items, "totals": totals, "units": units,
         # Today is the BUILDING: the data and connection items are one System line at the top, never building
         # faults or units (they are the findings of kind data: the list's "system" filter)
