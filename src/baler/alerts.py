@@ -194,7 +194,8 @@ def disk_conditions(cfg: Config, usage: Callable[[str], Any] = shutil.disk_usage
 def cert_not_after(host: str, port: int, timeout: float = 5.0) -> datetime:
     """The expiry of the certificate `host:port` presents. Verified like
     any client would, so an already expired or untrusted one raises."""
-    ctx = ssl.create_default_context()
+    ctx = ssl.create_default_context()  # verifies the chain and the host name
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2  # whatever the build's default is
     with socket.create_connection((host, port), timeout=timeout) as sock, \
             ctx.wrap_socket(sock, server_hostname=host) as tls:
         cert = tls.getpeercert() or {}
