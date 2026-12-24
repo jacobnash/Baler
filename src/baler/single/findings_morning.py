@@ -9,9 +9,10 @@ with no chart. In order:
     3 zones         zones more than findings.comfort_off_by_f (2 °F) from setpoint for comfort_minutes (30) while
                     occupied, with the unit serving each (thresholds are ours, not from a standard)
     4 overrides     levels Baler holds and manual levels the controllers report, new ones first
-    5 top findings  at most five, ranked: safety (never capped), then what is happening now, then what is not;
-                    within each: comfort likely, cost per day (costed before not costed), age (RANKED). Each row
-                    says why it ranks where it does
+    5 top findings  safety (never capped), then at most five of the rest, in the order RANKED says: needs
+                    attention now (happening now, or raised by hand and still open), not judged, not happening
+                    now; within each: comfort likely, cost per day (costed before not costed), oldest first. Each
+                    row says why it ranks where it does; top_of.left_out counts what the cap left out, by group
     6 came back     recurred, fixed and waiting for data, ready to confirm, overdue
     7 can't vouch   units not reporting or not judged, with the reason in words; the data items
     8 totals        fault, healthy, not judged, not reporting, out of service: they add up to the unit count
@@ -40,8 +41,12 @@ log = logging.getLogger(__name__)
 
 CAP = 5
 # the order rank() sorts by, in the words the page prints under the list (top_of.rule): change them together
-RANKED = ("safety first (never capped), then what is happening now, then what is not; within each: comfort likely, "
-          "then cost per day (costed before not costed), then age")
+RANKED = ("safety first, never capped; then at most five of the rest. The order, for safety and for the rest alike: "
+          "needs attention now (a fault happening now, or a finding raised by hand that is still open), then not "
+          "judged (its rule cannot judge it now), then not happening now; within each: comfort likely, then cost per "
+          "day (costed before not costed), then oldest first")
+# attention()'s answers and the place each takes in the order: raised by hand ranks with happening now
+GROUP = {"now": 0, "by_hand": 0, "not_judged": 1, "not_now": 2}
 STOPPED_RULES = ("ahu_fan_mismatch", "chiller_mismatch")
 NOT_JUDGED: list = []  # callables (app, site uri, now) -> [{"equip": uri, "reason": "..."}]
 _COVER: dict = {}
@@ -309,6 +314,18 @@ def _overrides(app, site: str, rep: dict, cutoff: float, now: float, tz: str) ->
     return sorted(out, key=lambda o: (not o["new"], -o["since"]))
 
 
+def attention(f: dict) -> str:
+    """Exactly one of GROUP for an open finding, from judgeable()'s two verdicts: the ONE answer the order (rank)
+    and the left-out counts (top_of.left_out) both take, so they cannot disagree. "by_hand": no rule judges it, so
+    it is never "happening now" or "not now": a person said it is a problem, and it needs attention until a person
+    acts on it. "now": the positive verdict (a fault on a live point, even with another point stopped).
+    "not_judged": its rule cannot judge it now (data stopped, not checked): not known, which is not "not_now"."""
+    if f["kind"] == "manual":
+        return "by_hand"
+    j = f["judgeable"]
+    return "now" if j.get("on") else "not_now" if j["ok"] else "not_judged"
+
+
 def rank(f: dict, comfort_equips: set[str]) -> tuple[tuple, str]:
     """§5.2: the sort key and the chip saying why."""
     cost = f.get("cost") or {}
@@ -320,9 +337,10 @@ def rank(f: dict, comfort_equips: set[str]) -> tuple[tuple, str]:
         tier, chip = 2, f"{cost['per_day']:,.0f} {cost.get('currency') or ''}/day{' est' if cost.get('estimated') else ''}"
     else:
         tier, chip = 3, "no tariff" if cost.get("tariff") == "no tariff" else "not costed"
-    # RANKED: safety before all, on now or not; then what is on now before what is not, whatever its class (#387)
-    return (min(tier, 1), 0 if f["judgeable"].get("on") else 1, tier, -(cost.get("per_day") or 0) if tier == 2 else 0,
-            f["first_seen"]), chip
+    # RANKED (#387): safety before all, whatever its group; then the group, whatever the class; then the class
+    # tiers as before, and the finding's number so that the order is the same on every read
+    return (min(tier, 1), GROUP[attention(f)], tier, -(cost.get("per_day") or 0) if tier == 2 else 0, f["first_seen"],
+            f["number"]), chip
 
 
 def _item(f: dict, chip: str | None, now: float, cutoff: float) -> dict:
@@ -384,6 +402,9 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
     safety = [x for x in ranked if x[1]["class"] == "safety"]
     rest = [x for x in ranked if x[1]["class"] != "safety"]
     top = [_item(f, chip, now, cutoff) for (_k, chip), f in safety + rest[:CAP]]
+    left_out = dict.fromkeys(GROUP, 0)  # what the cap holds back, by attention(): never silently missing
+    for _kc, f in rest[CAP:]:
+        left_out[attention(f)] += 1
     came_back = []
     for f in live:
         cs = f.get("check_state") or {}
@@ -429,7 +450,7 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
         "health": health(units),
         "notes": notes, "action_now": action_now, "zones": zones,
         "overrides": _overrides(app, uri, rep, cutoff, now, tz), "top": top,
-        "top_of": {"shown": len(top), "of": pool_n, "safety": len(safety), "cap": CAP,
+        "top_of": {"shown": len(top), "of": pool_n, "safety": len(safety), "cap": CAP, "left_out": left_out,
                    "rule": RANKED},
         "came_back": came_back, "cant_vouch": cant, "data_items": data_items, "totals": totals, "units": units,
         # Today is the BUILDING: the data and connection items are one System line at the top, never building

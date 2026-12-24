@@ -316,8 +316,10 @@ def test_the_top_list_is_five_safety_never_capped_ranked_with_the_reason(app):  
     assert {x["id"] for x in m["action_now"]} == {s1["id"], s2["id"]} and {x["chip"] for x in m["action_now"]} == {"SAFETY"}
     top = m["top"]
     assert len(top) == 5 and m["top_of"]["of"] == 7
-    assert top[0]["equip_dis"] == "AHU-1" and top[0]["chip"].endswith(("/day", "/day est"))  # costed before not costed
-    assert {x["chip"] for x in top[1:]} == {"no tariff"}
+    # raised by hand and still open needs attention now: above the costed fault that is not happening now (#387),
+    # and what the cap leaves out is counted, by group
+    assert {x["chip"] for x in top} == {"no tariff"} and {x["equip_dis"] for x in top} == {"AHU-2"}
+    assert m["top_of"]["left_out"] == {"now": 0, "by_hand": 1, "not_judged": 0, "not_now": 1}
     assert "safety first" in m["top_of"]["rule"]
     # a safety finding not happening now ranks first in the list, above the cap
     from baler.single import site_settings
@@ -329,46 +331,172 @@ def test_the_top_list_is_five_safety_never_capped_ranked_with_the_reason(app):  
     assert m["top"][0]["chip"] == "SAFETY" and len(m["top"]) == 1 + 5 and m["top_of"]["safety"] == 1
 
 
-def test_what_is_happening_now_ranks_above_what_is_not_whatever_its_class(app):  # noqa: F811 - fixtures
-    """#387: one equipment fault on now, two comfort findings not on now: the one on now is first."""
-    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H)  # open: happening now
-    fx.sync(app, NOW)
-    on = only(app, subject=EQ["alpha.ahu1"])
-    assert on["class"] != "safety" and on["class"] != "comfort"
-    c1 = _manual(app, "alpha.ahu2", "too warm by the window", "comfort")
-    c2 = _manual(app, "alpha.ahu2", "draught at the door", "comfort")
-    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
-    assert [x["id"] for x in m["top"]] == [on["id"], c1["id"], c2["id"]], [(x["ref"], x["chip"]) for x in m["top"]]
-    assert m["top"][0]["state_word"] == "Fault now" and [x["chip"] for x in m["top"]][1:] == ["COMFORT"] * 2
-    # the sentence the page prints is the order it sorts by, word for word (fm.RANKED)
-    assert m["top_of"]["rule"] == fm.RANKED == (
-        "safety first (never capped), then what is happening now, then what is not; within each: comfort likely, "
-        "then cost per day (costed before not costed), then age")
-
-
-def test_a_safety_finding_not_happening_now_still_outranks_a_comfort_one_that_is(app):  # noqa: F811 - fixtures
+def _faults(app, rows, at, classes=None):  # noqa: F811 - fixtures
+    """rows: (rule id, point, opened, cleared or None). Each rule is its own, so each (rule, unit) is one finding;
+    classes: {rule id: class}. Synced at `at`. Returns {(rule id, unit): the finding}."""
+    from baler.scope import EVERYTHING
     from baler.single import site_settings
 
     with app.pool.connection() as conn:
-        conn.execute("INSERT INTO rules (id, name, filter, code, created_at) VALUES "
-                     "('r-two', 'Discharge air too warm', 'discharge and air and temp', 'his.gt(70)', 0)")
-    site_settings.put(app, {"finding_rules": {"r-hc": {"class": "safety"}, "r-two": {"class": "comfort"}}}, "admin")
-    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H, NOW - 4 * H)  # safety, cleared: not happening now
-    alarm(app, "r-two", "alpha.ahu2.dat", NOW - 3 * H)  # comfort, open: happening now
-    fx.sync(app, NOW)
+        for rid in {r[0] for r in rows}:
+            conn.execute("INSERT OR IGNORE INTO rules (id, name, filter, code, created_at) VALUES (?,?,?,?,0)",
+                         (rid, f"Rule {rid}", "point", "his.gt(70)"))
+    if classes:
+        site_settings.put(app, {"finding_rules": {k: {"class": v} for k, v in classes.items()}}, "admin")
+    for rid, point, opened, cleared in rows:
+        alarm(app, rid, point, opened, cleared)
+    fx.sync(app, at)
+    return {(f["rule_id"], f["subject"]): f for f in fx.listing(app, EVERYTHING, state="all", now=at)
+            if f["kind"] == "rule"}
+
+
+AHU1_DAT, AHU2_DAT = "alpha.ahu1.dat", "alpha.ahu2.dat"
+ON5 = [("e-1", AHU1_DAT), ("e-1", AHU2_DAT), ("e-2", AHU1_DAT), ("e-2", AHU2_DAT), ("e-3", AHU1_DAT)]
+NONE_LEFT = {"now": 0, "by_hand": 0, "not_judged": 0, "not_now": 0}
+
+
+def _not_shown(app, m, at):  # noqa: F811 - fixtures
+    """What Today's list holds back, counted from the findings themselves by fm.attention."""
+    from baler.scope import EVERYTHING
+
+    seen = {x["id"] for x in m["top"]} | {x["id"] for x in m["action_now"]}
+    out = dict(NONE_LEFT)
+    for f in fx.listing(app, EVERYTHING, SITE["alpha"], "open", at):
+        if f["kind"] != "data" and not f["snoozed"] and f["state"] != "fixed" and f["id"] not in seen:
+            out[fm.attention(f)] += 1
+    return out
+
+
+def test_what_is_happening_now_ranks_above_what_is_not_whatever_its_class(app):  # noqa: F811 - fixtures
+    """#387: one equipment fault on now, two comfort faults that cleared (not on now): the one on now is first."""
+    fs = _faults(app, [("r-hc", "alpha.ahu1.hv", NOW - 5 * H, None),  # open: happening now
+                       ("c-1", AHU2_DAT, NOW - 9 * H, NOW - 8 * H), ("c-2", AHU1_DAT, NOW - 7 * H, NOW - 6 * H)],
+                 NOW, {"c-1": "comfort", "c-2": "comfort"})
+    on, c1, c2 = fs[("r-hc", EQ["alpha.ahu1"])], fs[("c-1", EQ["alpha.ahu2"])], fs[("c-2", EQ["alpha.ahu1"])]
+    assert on["class"] not in ("safety", "comfort") and (c1["kind"], c1["occurring"], c2["occurring"]) == ("rule", False, False)
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    assert [x["id"] for x in m["top"]] == [on["id"], c1["id"], c2["id"]], [(x["ref"], x["chip"]) for x in m["top"]]
+    assert [x["state_word"] for x in m["top"]] == ["Fault now", "Fault, not now", "Fault, not now"]
+    assert [x["chip"] for x in m["top"]][1:] == ["COMFORT"] * 2
+    assert m["top_of"]["left_out"] == NONE_LEFT
+    # the sentence the page prints is the order it sorts by, word for word (fm.RANKED); CAP is its "five"
+    assert fm.CAP == 5 and m["top_of"]["cap"] == 5
+    assert m["top_of"]["rule"] == fm.RANKED == (
+        "safety first, never capped; then at most five of the rest. The order, for safety and for the rest alike: "
+        "needs attention now (a fault happening now, or a finding raised by hand that is still open), then not "
+        "judged (its rule cannot judge it now), then not happening now; within each: comfort likely, then cost per "
+        "day (costed before not costed), then oldest first")
+
+
+def test_a_finding_raised_by_hand_and_still_open_needs_attention_now_and_stays_in_the_top(app):  # noqa: F811
+    """#387 (review): nothing judges a finding raised by hand, so it is never "happening now": it ranks with what
+    is, until a person acts on it. Five faults on now and one complaint: the complaint is in the list."""
+    fs = _faults(app, [(r, p, NOW - (9 - k) * H, None) for k, (r, p) in enumerate(ON5)], NOW)
+    assert len(fs) == 5 and all(f["occurring"] for f in fs.values())
+    complaint = _manual(app, "alpha.ahu2", "OR 3 too warm, staff complaint", "comfort")
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    assert complaint["id"] in [x["id"] for x in m["top"]], [(x["ref"], x["chip"], x["state_word"]) for x in m["top"]]
+    assert m["top"][0]["id"] == complaint["id"]  # comfort likely leads its group, as before
+    assert (m["top_of"]["shown"], m["top_of"]["of"]) == (5, 6)
+    assert m["top_of"]["left_out"] == {**NONE_LEFT, "now": 1} == _not_shown(app, m, NOW)
+    # acknowledged, it stays; fixed, won't fix or snoozed, it leaves, as before
+    fx.act(app, complaint["id"], "ack", {}, OPERATOR, now=NOW + 60)
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW + 120, record=False)
+    assert m["top"][0]["id"] == complaint["id"]
+    fx.act(app, complaint["id"], "snooze", {"until": NOW + 3 * D, "reason": "parts on order"}, OPERATOR, now=NOW + 180)
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW + 240, record=False)
+    assert complaint["id"] not in [x["id"] for x in m["top"]] and m["top_of"]["left_out"] == NONE_LEFT
+
+
+def _one_not_judged(app, n_on):  # noqa: F811 - fixtures
+    """n_on equipment faults on now; a comfort fault (c-nj) whose only point stopped reporting at NOW; an older
+    comfort fault (c-nn) and an equipment one (e-nn) that cleared. Read six hours on."""
+    later = NOW + 6 * H
+    for p in ("alpha.ahu1.dat", "alpha.ahu1.datsp", "alpha.ahu1.cv", "alpha.ahu2.dat", "zulu.ahu1.dat"):
+        write(app, p, NOW, later)  # every point but AHU-1's heating valve goes on reporting
+    fs = _faults(app, [(r, p, NOW - (9 - k) * H, None) for k, (r, p) in enumerate(ON5[:n_on])] + [
+        ("c-nj", "alpha.ahu1.hv", NOW - 3 * H, None), ("c-nn", AHU2_DAT, NOW - 20 * H, NOW - 19 * H),
+        ("e-nn", AHU2_DAT, NOW - 22 * H, NOW - 21 * H)], later, {"c-nj": "comfort", "c-nn": "comfort"})
+    nj, nn = fs[("c-nj", EQ["alpha.ahu1"])], fs[("c-nn", EQ["alpha.ahu2"])]
+    assert not nj["judgeable"]["ok"] and not nj["judgeable"].get("on") and nj["state_word"].startswith("Not judged")
+    return later, nj, nn
+
+
+def test_a_finding_whose_data_stopped_is_not_judged_never_ranked_as_not_happening(app):  # noqa: F811 - fixtures
+    """#387 (review): not known is not "not happening": it ranks under what needs attention now and above what
+    is not happening now, whatever the ages."""
+    later, nj, nn = _one_not_judged(app, 4)
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=later, record=False)
+    ids = [x["id"] for x in m["top"]]
+    assert [x["state_word"] for x in m["top"]][:4] == ["Fault now"] * 4 and ids[4] == nj["id"], [
+        (x["ref"], x["chip"], x["state_word"]) for x in m["top"]]
+    assert nn["id"] not in ids and nn["first_seen"] < nj["first_seen"]  # older and comfort too, and still below
+    assert m["top_of"]["left_out"] == {**NONE_LEFT, "not_now": 2}
+
+
+def test_a_not_judged_finding_the_cap_leaves_out_is_counted_as_not_judged(app):  # noqa: F811 - fixtures
+    later, nj, _nn = _one_not_judged(app, 5)
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=later, record=False)
+    assert [x["state_word"] for x in m["top"]] == ["Fault now"] * 5 and nj["id"] not in [x["id"] for x in m["top"]]
+    assert m["top_of"]["left_out"] == {**NONE_LEFT, "not_judged": 1, "not_now": 2}
+
+
+def test_every_finding_the_list_does_not_show_is_counted_in_left_out(app):  # noqa: F811 - fixtures
+    later, _nj, _nn = _one_not_judged(app, 5)
+    for k in range(3):
+        _manual(app, "alpha.ahu2", f"loose panel {k}")
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=later, record=False)
+    t = m["top_of"]
+    assert t["left_out"] == _not_shown(app, m, later) == {"now": 0, "by_hand": 3, "not_judged": 1, "not_now": 2}
+    assert t["shown"] == len(m["top"]) == 5 and t["shown"] + sum(t["left_out"].values()) == t["of"] == 11
+    assert set(t["left_out"]) == set(fm.GROUP)  # one helper names the groups, for the order and for the counts
+
+
+@pytest.mark.parametrize("n", [0, 1, 6, 20])
+def test_no_safety_finding_is_ever_capped_out_and_the_counts_are_exact(app, n):  # noqa: F811 - fixtures
+    rows = [(f"s-{k // 2}", (AHU1_DAT, AHU2_DAT)[k % 2], NOW - (30 - k) * H, NOW - (29.5 - k) * H) for k in range(n)]
+    fs = _faults(app, rows, NOW, {r[0]: "safety" for r in rows})
+    assert len(fs) == n and all(f["class"] == "safety" and not f["occurring"] for f in fs.values())
+    for k in range(7):
+        _manual(app, "alpha.ahu2", f"loose panel {k}")
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    t = m["top_of"]
+    assert [x["chip"] for x in m["top"]] == ["SAFETY"] * n + ["no tariff"] * 5
+    assert {x["id"] for x in m["top"][:n]} == {f["id"] for f in fs.values()}
+    assert [x["id"] for x in m["top"][:n]] == [f["id"] for f in sorted(fs.values(), key=lambda f: f["first_seen"])]
+    assert (t["shown"], t["of"], t["safety"], t["cap"]) == (n + 5, n + 7, n, 5)
+    assert t["left_out"] == {**NONE_LEFT, "by_hand": 2} == _not_shown(app, m, NOW)
+
+
+def test_a_safety_finding_not_happening_now_still_outranks_a_comfort_one_that_is(app):  # noqa: F811 - fixtures
+    fs = _faults(app, [("r-hc", "alpha.ahu1.hv", NOW - 5 * H, NOW - 4 * H),  # safety, cleared: not happening now
+                       ("r-two", AHU2_DAT, NOW - 3 * H, None)],  # comfort, open: happening now
+                 NOW, {"r-hc": "safety", "r-two": "comfort"})
+    assert len(fs) == 2
     m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
     assert [(x["chip"], x["state_word"]) for x in m["top"]] == [("SAFETY", "Fault, not now"), ("COMFORT", "Fault now")]
     assert m["action_now"] == [] and m["top_of"]["safety"] == 1
-    # and the key itself: safety before all, then on now, then the class tiers, in each half as before
-    def key(cls, on, per_day=None, first=0.0):
-        f = {"class": cls, "subject": "s", "first_seen": first, "judgeable": {"on": on},
+
+
+def test_the_sort_key_is_safety_then_the_group_then_the_order_inside_it():
+    """rank()'s key, with no app: safety before all; then fm.attention's group (now and by hand together, not
+    judged, not now); inside a group comfort, cost per day, oldest first, and the finding's number last."""
+    def key(cls, group, per_day=None, first=0.0, number=1):
+        f = {"class": cls, "subject": "s", "first_seen": first, "number": number,
+             "kind": "manual" if group == "by_hand" else "rule",
+             "judgeable": {"on": group == "now", "ok": group != "not_judged"},
              "cost": {"costed": True, "per_day": per_day, "currency": "CAD"} if per_day else {}}
+        assert fm.attention(f) == group
         return fm.rank(f, set())[0]
 
-    want = [key("safety", False), key("safety", True, first=1.0), key("equipment", True), key("comfort", False),
-            key("energy", False, per_day=9.0), key("energy", False, per_day=2.0), key("equipment", False),
-            key("equipment", False, first=5.0)]
-    assert sorted(want) == [want[1], want[0]] + want[2:]  # in safety too, the one on now first
+    want = [key("safety", "now", first=9.0), key("safety", "not_judged", first=5.0), key("safety", "not_now"),
+            key("comfort", "by_hand"), key("comfort", "now", first=1.0), key("energy", "now", per_day=9.0),
+            key("energy", "now", per_day=2.0), key("equipment", "by_hand"), key("equipment", "now", number=2),
+            key("equipment", "now", first=5.0), key("comfort", "not_judged", first=9.0), key("equipment", "not_judged"),
+            key("comfort", "not_now"), key("energy", "not_now", per_day=99.0), key("equipment", "not_now")]
+    assert sorted(want) == want and len(set(want)) == len(want)  # a strict order: no two keys tie
+    # a fault on now with one of its points stopped is still "now" (judgeable's positive verdict wins)
+    assert fm.attention({"kind": "rule", "judgeable": {"on": True, "ok": False}}) == "now"
 
 
 def test_every_unit_has_one_state_in_words_and_the_totals_add_up(app):  # noqa: F811 - fixtures
