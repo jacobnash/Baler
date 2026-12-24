@@ -23,6 +23,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
@@ -83,24 +84,34 @@ class EdgeError(RuntimeError):
         self.status = status
 
 
+def _id_segment(body: dict) -> str:
+    """The caller's object id as exactly one URL path segment. It comes from
+    the request body, so it is percent-encoded whole: an id holding `/`,
+    `?`, `#` or `..` can't address a Windrow route other than its action's."""
+    oid = body.get("id")
+    oid = "" if oid is None else str(oid)
+    if oid in ("", ".", ".."):
+        raise EdgeError("id is required", 400)
+    return urllib.parse.quote(oid, safe="")
+
+
 def _local_route(action: str, body: dict) -> tuple[str, str, dict | None]:
     """(method, path, json body) for an action on the local windrow_api."""
     b = {k: v for k, v in body.items() if k not in ("id", "target")}
-    oid = str(body.get("id", ""))
     if action == "list_devices":
         return "GET", "/devices", None
     if action == "add_device":
         return "POST", "/devices", b
     if action == "set_device_status":
-        return "PATCH", f"/devices/{oid}", {"status": body.get("status")}
+        return "PATCH", f"/devices/{_id_segment(body)}", {"status": body.get("status")}
     if action == "recheck_credentials":
-        return "POST", f"/devices/{oid}/recheck-credentials", {}
+        return "POST", f"/devices/{_id_segment(body)}/recheck-credentials", {}
     if action == "set_credential":
         prefix = {"device": "/devices", "connection": "/connections", "modbus_connection": "/modbus/connections"}.get(
             str(body.get("target")))
         if prefix is None:
             raise EdgeError("set_credential target is device, connection or modbus_connection", 400)
-        return "PATCH", f"{prefix}/{oid}/credential", body.get("credential") or {}
+        return "PATCH", f"{prefix}/{_id_segment(body)}/credential", body.get("credential") or {}
     if action == "list_announced":
         return "GET", "/announced", None
     if action in ("list_connections", "modbus_list_connections"):
@@ -109,10 +120,10 @@ def _local_route(action: str, body: dict) -> tuple[str, str, dict | None]:
         return "POST", "/modbus/connections" if action.startswith("modbus") else "/connections", b
     if action in ("update_connection", "modbus_update_connection"):
         base = "/modbus/connections" if action.startswith("modbus") else "/connections"
-        return "PATCH", f"{base}/{oid}", b
+        return "PATCH", f"{base}/{_id_segment(body)}", b
     if action in ("delete_connection", "modbus_delete_connection"):
         base = "/modbus/connections" if action.startswith("modbus") else "/connections"
-        return "DELETE", f"{base}/{oid}", None
+        return "DELETE", f"{base}/{_id_segment(body)}", None
     if action == "discover":
         return "POST", "/discover", b
     if action == "learn":
@@ -124,7 +135,7 @@ def _local_route(action: str, body: dict) -> tuple[str, str, dict | None]:
     if action == "start_job":
         return "POST", "/jobs", b
     if action == "get_job":
-        return "GET", f"/jobs/{oid}", None
+        return "GET", f"/jobs/{_id_segment(body)}", None
     if action == "list_jobs":
         return "GET", "/jobs", None
     raise EdgeError(f"unknown action {action!r}", 400)
@@ -144,6 +155,18 @@ def _iso(ts: float | None) -> str | None:
         return None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A request to the local Windrow carries the gateway secret, so a
+    redirect is never followed: the only host it goes to is the one
+    WINDROW_API_URL names. The 3xx comes back as an HTTPError instead."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPEN = urllib.request.build_opener(_NoRedirect).open
+
+
 class Edges:
     def __init__(self, commander: point_write.Commander | None = None, local_url: str | None = None,
                  secret: str | None = None, opener=None, now=time.time, sleep=time.sleep):
@@ -151,7 +174,7 @@ class Edges:
         self.local_url = (local_url if local_url is not None else os.environ.get("WINDROW_API_URL", "")).rstrip("/")
         self.secret = secret if secret is not None else os.environ.get(
             "BALER_GATEWAY_SECRET", os.environ.get("TIMBERDOODLE_GATEWAY_SECRET", ""))
-        self._open = opener or urllib.request.urlopen
+        self._open = opener or _OPEN
         self._now = now
         self._sleep = sleep
 
@@ -250,7 +273,15 @@ class Edges:
 
     def _request(self, method: str, path: str, payload: dict | None, timeout: float):
         data = None if payload is None else json.dumps(payload).encode()
-        req = urllib.request.Request(self.local_url + path, data=data, method=method,
+        # The host is configuration (WINDROW_API_URL names the container
+        # beside Baler, usually a private address), never request data; the
+        # path's only caller-supplied part is _id_segment's one segment.
+        base, url = urllib.parse.urlsplit(self.local_url), urllib.parse.urlsplit(self.local_url + path)
+        if base.scheme not in ("http", "https") or not base.hostname:
+            raise EdgeError("WINDROW_API_URL must be an http:// or https:// URL")
+        if (url.scheme, url.netloc) != (base.scheme, base.netloc) or not path.startswith("/"):
+            raise EdgeError(f"refusing a Windrow request outside {self.local_url}", 400)
+        req = urllib.request.Request(url.geturl(), data=data, method=method,
                                      headers={"Content-Type": "application/json", "X-Gateway-Secret": self.secret})
         try:
             with self._open(req, timeout=timeout) as resp:
