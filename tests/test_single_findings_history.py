@@ -135,7 +135,9 @@ def test_findings_arriving_take_the_recent_cleared_valid_faults_with_their_real_
     new = {r["id"]: r for r in m["marks"]["new"]}
     for f in (a1, a2):
         assert new[f["id"]]["from_history"] == fx.HISTORY and "Fault now" not in new[f["id"]]["state_word"]
-    assert {r["id"] for r in m["marks"]["cleared"]} >= {a1["id"], a2["id"]}
+    # one statement for the period (#386): found in history is new, said as not now; nobody saw it clear
+    assert not {r["id"] for r in m["marks"]["cleared"]} & {a1["id"], a2["id"]}, m["marks"]["cleared"]
+    assert [new[f["id"]]["cleared_local"] for f in (a1, a2)] == [None, None]  # it had cleared before the record
 
     # a second run, and a third, create nothing and add nothing
     for at in (NOW + 60, NOW + 3600):

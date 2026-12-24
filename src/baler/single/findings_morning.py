@@ -476,12 +476,26 @@ def _since(app, every: list[dict], units: list[dict], cutoff: float, me: str, tz
         # the state in the same words the Today list says it ("Not judged since ...", "Fault now")
         return {"id": fid, "ref": f["ref"], "title": f["title"], "at_local": fx.local(at, tz), "who": who,
                 "action": action, "note": note, "state_word": f["state_word"], "from_history": f.get("from_history")}
+    # One statement a finding for the period (#386). "New" went by when the record was made and "cleared" by when
+    # the fault ended: two clocks, so one first recorded in the period and not on now was in both. First recorded
+    # in the period is New (its state word says whether it is on now); Cleared is for one the last shift had.
+    new, cleared = [], []
+    for f in every:
+        if f["kind"] == "data":
+            continue
+        gone = (not f["occurring"] and f["judgeable"]["ok"] and f["last_seen"] > cutoff and f["kind"] == "rule"
+                and f["state"] not in fx.CLOSED)  # data that stopped is not a fault that cleared
+        if f["created_at"] > cutoff:
+            # a clear seen after it was recorded is said on its row; one found in history (fx.HISTORY) had cleared
+            # before the record was made: nobody saw that clear in the period
+            seen = gone and f["last_seen"] >= f["created_at"]
+            new.append({**row(f["id"], f["created_at"], None, "new", None),
+                        "cleared_local": fx.local(f["last_seen"], tz) if seen else None})
+        elif gone:
+            cleared.append(row(f["id"], f["last_seen"], None, "cleared", None))
     return {
-        "new": [row(f["id"], f["created_at"], None, "new", None) for f in every
-                if f["created_at"] > cutoff and f["kind"] != "data"],
-        "cleared": [row(f["id"], f["last_seen"], None, "cleared", None) for f in every
-                    if not f["occurring"] and f["judgeable"]["ok"] and f["last_seen"] > cutoff and f["kind"] == "rule"
-                    and f["state"] not in fx.CLOSED],  # data that stopped is not a fault that cleared
+        "new": new,
+        "cleared": cleared,
         "came_back": [row(i, at, w, a, n) for i, at, w, k, a, n in events if a == "recurred"],
         "reported_fixed": [row(i, at, w, a, n) for i, at, w, k, a, n in events if a == "reported fixed"],
         "went_quiet": [{"dis": u["dis"], "last_local": fx.local(u["last"], tz)} for u in units
