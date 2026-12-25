@@ -22,6 +22,7 @@ import psycopg
 
 from baler import auth, json_store, schema
 from baler import scope as scope_mod
+from baler import sparql_terms as sq
 from baler.commissioning.history import InMemoryHistory, PostgresHistory
 from baler.scope import Scope
 
@@ -1097,8 +1098,8 @@ class PgRepo:
         from baler.store import BRICK, HAYSTACK
 
         rows = list(self.store.query(
-            f"SELECT ?site ?inst WHERE {{ ?e <{BRICK}hasPoint> <{point_uri}> . ?e <{HAYSTACK}windrowSite> ?site ."
-            f" ?e <{HAYSTACK}windrowInstance> ?inst }} LIMIT 1"))
+            f"SELECT ?site ?inst WHERE {{ ?e {sq.iri(BRICK.hasPoint)} {sq.iri(point_uri)} . ?e {sq.iri(HAYSTACK.windrowSite)} ?site ."
+            f" ?e {sq.iri(HAYSTACK.windrowInstance)} ?inst }} LIMIT 1"))
         if not rows:
             raise RuntimeError(f"no command route for {point_uri}: its Windrow instance runs without --site-id")
         return str(rows[0][0]), str(rows[0][1])

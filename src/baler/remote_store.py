@@ -18,20 +18,9 @@ import os
 import re
 
 import requests
-from rdflib.term import Literal, URIRef
+from rdflib.term import URIRef
 
-
-def _to_sparql_term(value) -> str:
-    """Correct escaping for arbitrary literals (quotes, newlines, language
-    tags, datatypes) matters here - Brick's ontology has plenty of them in
-    rdfs:label/skos:definition. Reuse rdflib's own N3 serializer instead of
-    hand-rolling escaping logic."""
-    if isinstance(value, (URIRef, Literal)):
-        return value.n3()
-    if isinstance(value, str):
-        return Literal(value).n3()
-    return f"<{value}>"
-
+from baler import sparql_terms as sq
 
 _XSD = "http://www.w3.org/2001/XMLSchema#"
 _ESCAPES = {"t": "\t", "b": "\b", "n": "\n", "r": "\r", "f": "\f", '"': '"', "'": "'", "\\": "\\"}
@@ -157,16 +146,16 @@ class RemoteStore:
         resp.raise_for_status()
 
     def add_entity(self, uri: URIRef, rdf_type: URIRef) -> None:
-        self._update(f"INSERT DATA {{ {_to_sparql_term(uri)} a {_to_sparql_term(rdf_type)} . }}")
+        self._update(f"INSERT DATA {{ {sq.term(uri)} a {sq.term(rdf_type)} . }}")
 
     def add_relationship(self, subj: URIRef, predicate: URIRef, obj: URIRef) -> None:
         self._update(
-            f"INSERT DATA {{ {_to_sparql_term(subj)} {_to_sparql_term(predicate)} {_to_sparql_term(obj)} . }}"
+            f"INSERT DATA {{ {sq.term(subj)} {sq.term(predicate)} {sq.term(obj)} . }}"
         )
 
     def remove_relationship(self, subj: URIRef, predicate: URIRef, obj: URIRef) -> None:
         self._update(
-            f"DELETE DATA {{ {_to_sparql_term(subj)} {_to_sparql_term(predicate)} {_to_sparql_term(obj)} . }}"
+            f"DELETE DATA {{ {sq.term(subj)} {sq.term(predicate)} {sq.term(obj)} . }}"
         )
 
     def add_many(self, triples) -> None:
@@ -178,11 +167,7 @@ class RemoteStore:
         triples = list(triples)
         if not triples:
             return
-        body = " ".join(
-            f"{_to_sparql_term(subj)} {_to_sparql_term(predicate)} {_to_sparql_term(obj)} ."
-            for subj, predicate, obj in triples
-        )
-        self._update(f"INSERT DATA {{ {body} }}")
+        self._update(f"INSERT DATA {{ {sq.triples(triples)} }}")
 
     def add_derived_from(self, computed_point: URIRef, source_point: URIRef) -> None:
         from baler.store import PROV

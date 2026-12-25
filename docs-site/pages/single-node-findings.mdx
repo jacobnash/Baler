@@ -1,0 +1,243 @@
+---
+title: Findings (single-node)
+---
+
+A **finding** is a detected fault that owns its follow-up: who has it, when it is due, whether it was
+fixed, and whether the data shows the fix held. There is no separate ticket. On commissioning exports
+the same record is called an issue.
+
+## One finding per unit and rule
+
+Baler keeps one finding for each piece of equipment and each rule, for as long as the install exists.
+
+- When the rule fires again while the finding is open, Baler adds an occurrence. It never opens a second
+  finding.
+- Findings are numbered per site (`F-1`, `F-2`, ...). A number is never reused.
+- A finding is never deleted. The database itself refuses to delete one.
+
+Findings come from the alarm list once a minute. A rule replayed over stored history doesn't open
+findings, but a person can raise one from any fault in fault history (`POST /findings {rule_id, equip}`).
+A person can also raise one by hand against a unit (`{equip, title, class, action}`). Only faults from
+the last 30 days open findings on their own (setting `findings.new_since_days`).
+
+## States
+
+| State | Means |
+|---|---|
+| New | Detected or raised; nobody has looked |
+| Acknowledged | A named person has seen it |
+| Assigned | It has an owner (a name, and an email or phone) and a due date |
+| Fixed, awaiting verification | Someone says it is fixed; the data hasn't confirmed it yet |
+| Verified | The data shows the fault stayed clear, and a person confirmed it |
+| Won't fix | Closed on purpose, for one of four reasons: required operation or by design; accepted by owner; false finding (sensor or data); duplicate |
+| Recurred | It was fixed or verified, and the rule fired again |
+
+**Snooze** hides a finding until a date. It is not a state, so the finding keeps its state.
+
+Operators and admins make every change. Viewers read only, and a refused change says who can make it.
+Health and safety findings are never snoozed. Only an admin can close one as won't fix or move it out
+of that class.
+
+## What Baler does on its own
+
+- **Recurred.** A fixed or verified finding whose rule fires again becomes *Recurred*. It keeps its
+  number and history, and Baler records the date it fired again. Only a fault that began after the
+  fix was reported counts. A period a calc writes for the past is added as an occurrence instead.
+- **Won't fix.** Closed findings stay closed. If the rule fires again, Baler only counts it (`silent`).
+- **Verified is proposed, not done.** A fixed finding is never closed by Baler. Once the fault has
+  stayed clear for the rule's clear period, Baler proposes *Verified* and saves the after-fix chart. An
+  operator or admin then confirms it in one step, and the history records who confirmed it.
+  - The clear period is 7 days with at least 80% of the data present, and the days must include the
+    day types the fault happened on (weekday or weekend).
+  - These numbers are ours, not from a standard. Change them with the `findings` setting, or per rule
+    with `finding_rules`.
+  - A day the fault was on, even one judged later over a gap, is not a clear day. While the fault is
+    still on, nothing is proposed ("the fault is still on since the fix was reported").
+  - The `findings.confirmer_must_differ` setting makes the person who reported the fix different from
+    the person who confirms it. It goes by account, not by name. It is off by default.
+  - A finding raised by hand has no rule to check it, so an operator or admin confirms it after
+    looking at the equipment.
+  - Baler looks at each fixed finding's clear period once an hour.
+- **Missing data stops the clock.** When a fixed finding's points stop reporting, it reads "not judged
+  since (time)". Its state doesn't change, and nothing is proposed.
+- **Dead data is one item.** A connection that stops reporting is one *data* finding for that
+  connection on that site, for example "Not reporting: Haystack source site". It doesn't open a fault
+  for every rule. A fault on a point that has stopped reporting opens, adds to and reopens nothing.
+  The "Sensor not reporting" rule is folded into this item. A point that has never reported is not
+  "stopped"; the morning view lists it as not judged.
+
+## Frozen evidence
+
+When a finding opens, Baler copies what it was judged with into a snapshot:
+
+- the rule, its version (a periods calc's version, definition and parameter overrides; for a rule, a
+  hash of its code), its thresholds and its delays;
+- the evidence window, with the site's time zone;
+- the samples behind the chart: the flagged points and up to five related points on the same unit
+  (setpoint, output, sensor), with units, interval and gaps (left blank, never filled in);
+- the assumptions, each with its source: time zone, clear period, cost per hour, tariff;
+- the data sufficiency: each point's coverage and interval, any required points that are missing, and
+  "judged" or "not judged: reason";
+- the cost per day and per year, the formula, the hours counted, and the tariff or the words "no
+  tariff". Safety, comfort and data findings carry no cost.
+
+Baler takes another snapshot when a finding recurs and when *Verified* is proposed (the after-fix
+chart).
+
+Snapshots are never recalculated. Late data, a rule change, a new tariff or a rejudged period don't
+change them. **Recompute** (`POST /findings/<id>/recompute`) adds a new dated snapshot beside the
+original.
+
+A finding and its first snapshot are written together: a finding never exists without its evidence.
+A snapshot keeps only the parameter overrides that apply to its own equipment, its site, its
+equipment type or the whole portfolio. Recompute runs at most once an hour, and a finding keeps up
+to 20 recomputed snapshots.
+
+The database refuses to update or delete a snapshot or a history entry, to delete a finding, and to
+change what a finding is (its number, site, rule, subject, first seen and creation). Each snapshot
+also carries a SHA-256 checksum of its contents. Each time a snapshot is read, Baler checks it against
+its checksum (`intact` in the API), and the PDF prints the result beside each one.
+
+## Today: the morning view
+
+The **Today** tab shows one site on one screen, readable on a phone. From the top:
+
+1. **The site, the time and "since".** "Since" is when the last operator or admin before you opened
+   this site's Today, or 24 hours ago, whichever is later. The line also counts the units reporting
+   and judged.
+2. **From the last shift.** The note the last shift left, with the findings they acted on. Anyone
+   can read it; an operator or admin leaves one or dismisses it. A dismissed note stays in the site's
+   notes (`GET /morning/notes`).
+3. **Action now.** Health and safety findings, critical faults, and equipment stopped that should be
+   running, while they are happening. A safety finding raised by hand stays here until it is closed.
+4. **Zones off setpoint.** Zones more than 2 °F from setpoint for 30 minutes while occupied, with the
+   unit serving each. With no occupancy sensor, the zone is taken as occupied and says so. These
+   thresholds are ours (`findings.comfort_off_by_f`, `findings.comfort_minutes`).
+5. **Overrides.** Levels Baler holds on the site's points and manual levels the controllers report,
+   new ones first.
+6. **Top findings.** At most five, plus every safety finding (never capped). Safety first, then
+   comfort likely (a finding on a unit serving a zone off setpoint), then cost per day (costed before
+   not costed), then age. Happening now comes first within each. Each row has a chip that says why it
+   ranks there. The list says how many of how many it shows.
+7. **Came back, waiting, overdue.** Recurred, ready to confirm, overdue, and fixed findings waiting for
+   data.
+8. **Can't vouch for.** Units not reporting or not judged, with the reason, and the data items.
+9. **All units.** Fault, healthy, not judged, not reporting and out of service. They add up to the
+   number of units. Not judged and not reporting are never counted as healthy. A unit no enabled
+   fault rule checks is "Not judged: no rule checks it". Data-health rules (stale, flat, out of range)
+   don't count as checking a unit.
+10. **Since last shift.** New, cleared, came back, reported fixed, went quiet, and what the last shift
+    did.
+
+Today is where every role lands after signing in, or on opening Baler's address with nothing after
+it. A viewer sees it read-only. A link with a tab in it, such as `#alarms`, still opens that tab.
+
+Other modules can add reasons a unit is not judged (`findings_morning.NOT_JUDGED`). The trend audit
+will add its own; until then the list may be empty.
+
+## Sending a finding
+
+**Send to…** on a finding names a person: a name and an email address. No account is made. The
+finding becomes *Assigned* to them, with the due date if one is given. They get an email that is
+complete on its own: the unit and location, the problem in plain words, since when and whether it is
+happening now, what to check first, who sent it, the due date, a small chart, and a link. Forwarded
+into a work-order system, nothing is lost. The same text comes back to the sender to copy. Without
+email set up on the server, the sender passes the text and the link on themselves.
+
+The **link** opens one finding:
+
+- It works only from the building network: 10/8, 172.16/12, 192.168/16, loopback, link-local and IPv6
+  unique-local addresses. There is no off-network option. Behind a proxy, set `BALER_TRUSTED_PROXIES`
+  so the client's own address is used; a forwarded request with no trusted proxy set is refused.
+- It is a random 256-bit token. Baler keeps only its SHA-256, and never writes the token to its logs.
+- It runs out after `findings.link_days` (14 days by default). An operator can withdraw it at any time
+  under *Links sent*. Sending the finding to someone else withdraws the earlier link, and so does
+  closing the finding (verified or won't fix). A withdrawn or expired link shows "This link doesn't
+  work".
+- The page shows the unit, the problem, since when, what to check first and the frozen chart. It shows
+  no cost, no rule, no other equipment and no controls.
+- Its one form is **Fixed** (what was found, what was done). It moves the finding to *Fixed, awaiting
+  verification* under the link holder's name. Nothing else of the record can be changed from it.
+- Opening the link marks a new finding as seen (*Acknowledged*), by the link holder.
+
+When a sent finding is confirmed verified or comes back, the person who sent it gets one email.
+
+## The findings log (spreadsheet)
+
+**Export findings log** on the Findings tab (`GET /findings/export.xlsx?site=&state=`) writes a
+workbook from the finding records, so its figures are the screen's:
+
+- **Cover:** site, period, time zone, currency, tariff, rule library version, who exported, as of.
+- **Findings log:** one row per finding with the core columns: number and date raised, name and
+  description, equipment and location, class, evidence window, points, rule and version, thresholds,
+  assumptions with their sources, data sufficiency, recommended correction, benefits, savings, tariff,
+  implementation cost and payback, responsible party, status, due date, age, the correction, the
+  verification result and method, recurrences, cost per day with its formula, work order and the
+  evidence checksum. Every figure comes from the creation snapshot.
+- **Charts:** each finding's frozen chart, and the after-fix chart once verification was proposed,
+  with their legends.
+- **Not judged:** each unit and rule that could not be judged, with the reason.
+- **Evidence data:** the samples behind each chart.
+- **History:** every change, who, when, from and to.
+
+A site-limited user exports their own sites only. Every text cell is an inline string, kept as typed
+and never evaluated as a formula. One export holds at most 2,000 findings and 300 charts; past that,
+export one site or one state at a time.
+
+## The findings log (PDF)
+
+**PDF** beside **Export findings log** (`GET /findings/export.pdf?site=&state=`) writes the same
+records as the spreadsheet, from the same data, so its figures match the spreadsheet and the screen:
+
+- **Cover:** the firm's logo, if one is set, then the same cover as the spreadsheet.
+- **One page per finding:** its frozen evidence chart (vector lines, shaded where in fault, gaps left
+  blank) with its legend, the after-fix chart once verification was proposed, every core column, each
+  snapshot's SHA-256 checksum marked as checked against its stored contents, and its history.
+- **Not judged:** each unit and rule that could not be judged, with the reason.
+
+When its figures may still change, the PDF is stamped **PROVISIONAL** on every page, and the cover
+says why. The spreadsheet's cover gives the same status. The reasons are:
+
+- the period runs to now and findings are still happening, so their duration and cost are still
+  growing;
+- fixes are not yet verified;
+- a finding's evidence data was doubtful (not judged when it was raised);
+- units or rules are not judged or not reporting;
+- a snapshot no longer matches its checksum;
+- the log was cut at 2,000 findings.
+
+The PDF uses the standard PDF fonts. Characters outside Windows-1252 print as "?", and the PDF says
+so. The spreadsheet keeps the exact text.
+
+**The logo:** an admin sets it from the Findings tab (**PDF logo**), or with
+`POST /findings/logo {png: <base64>}`. It must be a PNG of at most 300 KB and 2,000 pixels a side,
+with 8 bits per channel. Transparent parts print on white.
+
+## API
+
+```
+GET   /findings?site=&state=open|closed|all&limit=&offset=   any role; a limited user sees their
+                                                 sites only; 500 a page by default, 2,000 at most
+POST  /findings {rule_id, equip} | {equip, title, class?, action?, points?, since?}   operator
+GET   /findings/<id>                               any role: record, snapshots, history, duration
+PATCH /findings/<id> {class, owner_name, owner_email, owner_phone, due, action, measure, work_order}
+POST  /findings/<id>/ack | assign | fixed | verify | wontfix | reopen | snooze | unsnooze | recompute
+POST  /findings/<id>/send {name, email, due?, note?}  operator: assign, make a link, email it
+GET   /findings/<id>/links                            operator: the links (never their tokens)
+POST  /findings/<id>/links/<n>/revoke                 operator
+GET   /findings/export.xlsx?site=&state=              any role: the findings log
+GET   /findings/export.pdf?site=&state=               any role: the findings log as a PDF
+GET   /findings/logo                                  any role: the logo printed on the PDF
+POST  /findings/logo {png}  ·  DELETE /findings/logo  admin
+GET   /f/<token>                                      no sign-in: the link holder's page
+POST  /f/<token>/fixed  (a form: found, done)         no sign-in: the link holder reports it fixed
+GET   /morning?site=                                  any role: the morning view
+GET   /morning/notes?site=                            any role: the site's notes, dismissed ones too
+POST  /morning/notes {site, text}                     operator
+POST  /morning/notes/<n>/dismiss                      operator
+```
+
+`measure` is the recommended measure: `{description, benefits, annual_energy, energy_unit,
+annual_cost, implementation_cost}`, typed in. Baler works out the simple payback from it. `due` and
+`until` take a date (in the site's zone) or an ISO time between 1970 and 2200. `actual_cost` is a
+number.

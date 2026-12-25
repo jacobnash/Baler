@@ -1,0 +1,287 @@
+// Trend chart for single-node Baler: <canvas>, no libraries. Used by the
+// point browser and the Python console.
+//
+//   BalerChart.draw(el, series, {start, end})
+//     series: [{name, unit, bool, t: Float64Array (epoch ms, ascending),
+//               v: Float64Array (NaN = gap), color?, faint? (thin and dashed: a band's edge),
+//               dots? (a ring at each value, for a few marked points)}]
+//
+// Every series is downsampled to the pixel width (min/max/first/last per
+// pixel column), so a year of 15-minute data (35,040 samples) draws as
+// ~1000 columns. One y axis per unit, alternating left/right; Bool series
+// share a 0/1 axis and draw as step lines. Hover (mouse or touch) shows
+// the nearest value of every series at that time.
+(function () {
+  "use strict";
+  const COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf", "#7f7f7f", "#bcbd22"];
+  const AXIS_W = 50, PAD_T = 10, PAD_B = 24;
+  const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
+  const T_STEPS = [MIN, 5 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR,
+    DAY, 2 * DAY, 7 * DAY, 14 * DAY, 30 * DAY, 91 * DAY, 182 * DAY, 365 * DAY];
+  const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const p2 = (n) => String(n).padStart(2, "0");
+
+  function niceStep(span, n) {
+    const raw = span / Math.max(1, n);
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const f = raw / mag;
+    return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag;
+  }
+
+  // Plain digits a person can read: grouped above 10,000 ("5,354,123 kWh", never "5.35e+6"); only tiny values
+  // (below 0.001) fall back to exponent form.
+  function fmtNum(v) {
+    if (!Number.isFinite(v)) return "–";
+    const a = Math.abs(v);
+    if (a !== 0 && a < 1e-3) return v.toExponential(2);
+    if (a >= 1e4) return v.toLocaleString("en-US", { maximumFractionDigits: a >= 1e6 ? 0 : 1 });
+    return String(+v.toFixed(a >= 100 ? 1 : a >= 1 ? 2 : 3));
+  }
+
+  function fmtTime(ms, full) {
+    const d = new Date(ms);
+    const day = `${MON[d.getMonth()]} ${d.getDate()}`;
+    const hm = `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+    return full ? `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${hm}` : hm === "00:00" ? day : hm;
+  }
+
+  // Index of the sample nearest t (binary search).
+  function nearest(t, x) {
+    let lo = 0, hi = t.length - 1;
+    if (hi < 0) return -1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (t[mid] < x) lo = mid + 1; else hi = mid;
+    }
+    if (lo > 0 && Math.abs(t[lo - 1] - x) <= Math.abs(t[lo] - x)) lo--;
+    return lo;
+  }
+
+  // Per pixel column: {first, last, min, max} of the finite values, or a
+  // gap marker. Exposed for tests/reuse.
+  function downsample(t, v, t0, t1, cols) {
+    const first = new Float64Array(cols).fill(NaN), last = new Float64Array(cols).fill(NaN);
+    const min = new Float64Array(cols).fill(Infinity), max = new Float64Array(cols).fill(-Infinity);
+    const gap = new Uint8Array(cols);
+    const span = t1 - t0 || 1;
+    for (let i = 0; i < t.length; i++) {
+      const c = Math.floor(((t[i] - t0) / span) * cols);
+      if (c < 0 || c >= cols) continue;
+      const y = v[i];
+      if (!Number.isFinite(y)) { gap[c] = 1; continue; }
+      if (Number.isNaN(first[c])) first[c] = y;
+      last[c] = y;
+      if (y < min[c]) min[c] = y;
+      if (y > max[c]) max[c] = y;
+    }
+    return { first, last, min, max, gap };
+  }
+
+  function draw(el, series, opts = {}) {
+    let base = el.querySelector("canvas.base");
+    if (!base) {
+      base = document.createElement("canvas"); base.className = "base";
+      const over = document.createElement("canvas"); over.className = "over";
+      el.append(base, over);
+      bindHover(el, over);
+      if (window.ResizeObserver) {
+        let w = 0;
+        new ResizeObserver(() => { if (el.clientWidth !== w && el._chart) { w = el.clientWidth; render(el); } }).observe(el);
+      }
+    }
+    series.forEach((s, i) => { if (!s.color) s.color = COLORS[i % COLORS.length]; });
+    el._chart = { series, opts };
+    render(el);
+  }
+
+  function render(el) {
+    const { series, opts } = el._chart;
+    const base = el.querySelector("canvas.base"), over = el.querySelector("canvas.over");
+    const dpr = window.devicePixelRatio || 1;
+    const W = el.clientWidth, H = el.clientHeight;
+    for (const c of [base, over]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+    const ctx = base.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const fg = getComputedStyle(el).color || "#333";
+    ctx.font = "11px system-ui, sans-serif";
+
+    // time span
+    let t0 = opts.start, t1 = opts.end;
+    if (t0 === undefined || t1 === undefined) {
+      let lo = Infinity, hi = -Infinity;
+      for (const s of series) if (s.t.length) { lo = Math.min(lo, s.t[0]); hi = Math.max(hi, s.t[s.t.length - 1]); }
+      if (t0 === undefined) t0 = lo;
+      if (t1 === undefined) t1 = hi;
+    }
+    if (!series.length || !Number.isFinite(t0) || !Number.isFinite(t1)) {
+      ctx.fillStyle = fg; ctx.fillText(series.length ? "no data in this range" : "nothing to chart", 12, 24);
+      el._geom = null;
+      return;
+    }
+    if (t1 <= t0) { t0 -= HOUR; t1 += HOUR; }
+
+    // axes: one per unit, Bool series share one
+    const axes = new Map();
+    for (const s of series) {
+      const key = s.bool ? "\u0000bool" : s.unit || "";
+      if (!axes.has(key)) axes.set(key, { key, unit: s.bool ? "" : s.unit || "", bool: !!s.bool, lo: Infinity, hi: -Infinity, color: s.color });
+      const ax = axes.get(key);
+      s.axis = ax;
+      if (s.bool) { ax.lo = 0; ax.hi = 1; continue; }
+      for (let i = 0; i < s.v.length; i++) {
+        const y = s.v[i];
+        if (s.t[i] < t0 || s.t[i] > t1 || !Number.isFinite(y)) continue;
+        if (y < ax.lo) ax.lo = y;
+        if (y > ax.hi) ax.hi = y;
+      }
+    }
+    const axList = [...axes.values()];
+    let nl = 0, nr = 0;
+    axList.forEach((ax, i) => { ax.side = i % 2 ? "right" : "left"; ax.slot = i % 2 ? nr++ : nl++; });
+    const padL = Math.max(1, nl) * AXIS_W, padR = nr ? nr * AXIS_W : 12;
+    const pw = Math.max(10, W - padL - padR), ph = Math.max(10, H - PAD_T - PAD_B);
+    const X = (t) => padL + ((t - t0) / (t1 - t0)) * pw;
+
+    // y scales
+    for (const ax of axList) {
+      if (ax.bool) { ax.lo = -0.1; ax.hi = 1.1; }
+      else {
+        if (!Number.isFinite(ax.lo)) { ax.lo = 0; ax.hi = 1; }
+        if (ax.hi === ax.lo) { ax.lo -= 1; ax.hi += 1; }
+        const step = niceStep(ax.hi - ax.lo, Math.max(2, Math.floor(ph / 50)));
+        ax.step = step;
+        ax.lo = Math.floor(ax.lo / step) * step; ax.hi = Math.ceil(ax.hi / step) * step;
+      }
+      ax.Y = (y) => PAD_T + ph - ((y - ax.lo) / (ax.hi - ax.lo)) * ph;
+    }
+
+    // frame + gridlines of the first axis
+    ctx.strokeStyle = fg; ctx.fillStyle = fg;
+    ctx.globalAlpha = 0.25; ctx.strokeRect(padL + 0.5, PAD_T + 0.5, pw, ph);
+    ctx.globalAlpha = 1;
+    for (const ax of axList) {
+      const x = ax.side === "left" ? padL - ax.slot * AXIS_W : padL + pw + ax.slot * AXIS_W;
+      ctx.textAlign = ax.side === "left" ? "right" : "left";
+      const tx = ax.side === "left" ? x - 4 : x + 4;
+      ctx.fillStyle = axList.length > 1 ? ax.color : fg;
+      const ticks = ax.bool ? [0, 1] : [];
+      if (!ax.bool) for (let y = ax.lo; y <= ax.hi + ax.step / 2; y += ax.step) ticks.push(y);
+      for (const y of ticks) {
+        const py = Math.round(ax.Y(y)) + 0.5;
+        ctx.fillText(ax.bool ? (y ? "on" : "off") : fmtNum(y), tx, py + 4);
+        if (ax === axList[0]) { ctx.globalAlpha = 0.1; ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(padL + pw, py); ctx.strokeStyle = fg; ctx.stroke(); ctx.globalAlpha = 1; }
+      }
+      if (ax.unit) { ctx.fillText(ax.unit, tx, PAD_T + ph + 16); }
+    }
+    ctx.fillStyle = fg;
+
+    // time ticks (aligned in local time)
+    const want = Math.max(2, Math.floor(pw / 90));
+    const step = T_STEPS.find((s) => (t1 - t0) / s <= want) || T_STEPS[T_STEPS.length - 1];
+    const off = new Date(t0).getTimezoneOffset() * MIN;
+    ctx.textAlign = "center";
+    for (let t = Math.ceil((t0 - off) / step) * step + off; t <= t1; t += step) {
+      const x = Math.round(X(t)) + 0.5;
+      ctx.globalAlpha = 0.1; ctx.beginPath(); ctx.moveTo(x, PAD_T); ctx.lineTo(x, PAD_T + ph); ctx.stroke(); ctx.globalAlpha = 1;
+      const dt = new Date(t);
+      ctx.fillText(step >= DAY ? `${MON[dt.getMonth()]} ${dt.getDate()}` : fmtTime(t), x, PAD_T + ph + 15);
+    }
+
+    // series
+    ctx.save();
+    ctx.beginPath(); ctx.rect(padL, PAD_T, pw, ph); ctx.clip();
+    // shaded spans (opts.bands: [{start, end} in ms, strong?]): an episode, a fault
+    for (const b of opts.bands || []) {
+      const xa = Math.max(padL, X(b.start)), xb = Math.min(padL + pw, X(b.end));
+      if (xb <= xa) continue;
+      ctx.fillStyle = b.color || "#e8590c"; ctx.globalAlpha = b.strong ? 0.22 : 0.1;
+      ctx.fillRect(xa, PAD_T, Math.max(2, xb - xa), ph);
+      ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = fg;
+    const cols = Math.max(1, Math.round(pw));
+    for (const s of series) {
+      const d = downsample(s.t, s.v, t0, t1, cols);
+      const Y = s.axis.Y;
+      ctx.strokeStyle = s.color; ctx.lineWidth = s.faint ? 1 : 1.5; ctx.lineJoin = "round"; ctx.setLineDash(s.faint ? [4, 3] : []);
+      ctx.beginPath();
+      let pen = false, prevY = 0;
+      for (let c = 0; c < cols; c++) {
+        if (Number.isNaN(d.first[c])) { if (d.gap[c]) pen = false; continue; }
+        const x = padL + c + 0.5;
+        if (s.bool) {
+          if (pen) { ctx.lineTo(x, prevY); } else { ctx.moveTo(x, Y(d.first[c])); }
+          ctx.lineTo(x, Y(d.first[c]));
+          if (d.min[c] !== d.max[c]) { ctx.lineTo(x, Y(d.min[c])); ctx.lineTo(x, Y(d.max[c])); }
+          prevY = Y(d.last[c]);
+          ctx.lineTo(x, prevY);
+        } else {
+          if (pen) ctx.lineTo(x, Y(d.first[c])); else ctx.moveTo(x, Y(d.first[c]));
+          if (d.min[c] !== d.max[c]) { ctx.lineTo(x, Y(d.min[c])); ctx.lineTo(x, Y(d.max[c])); }
+          ctx.lineTo(x, Y(d.last[c]));
+        }
+        pen = true;
+      }
+      if (s.bool && pen) ctx.lineTo(Math.min(padL + pw, X(t1)), prevY);
+      ctx.stroke();
+      if (s.dots) { // a few marked values (doubtful days): a ring at each, drawn whether or not its neighbours are
+        ctx.setLineDash([]); ctx.lineWidth = 2;
+        for (let i = 0; i < s.t.length; i++) {
+          if (!Number.isFinite(s.v[i]) || s.t[i] < t0 || s.t[i] > t1) continue;
+          ctx.beginPath(); ctx.arc(X(s.t[i]), Y(s.v[i]), 5, 0, 7); ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+    el._geom = { t0, t1, padL, pw, ph, X };
+  }
+
+  function bindHover(el, over) {
+    const tip = document.getElementById("tip");
+    const clear = () => { over.getContext("2d").clearRect(0, 0, over.width, over.height); if (tip) tip.hidden = true; };
+    const move = (ev) => {
+      const g = el._geom;
+      if (!g || !el._chart) return;
+      const r = over.getBoundingClientRect();
+      const px = ev.clientX - r.left;
+      if (px < g.padL || px > g.padL + g.pw) { clear(); return; }
+      const t = g.t0 + ((px - g.padL) / g.pw) * (g.t1 - g.t0);
+      const dpr = window.devicePixelRatio || 1;
+      const ctx = over.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, over.width, over.height);
+      ctx.strokeStyle = getComputedStyle(el).color; ctx.globalAlpha = 0.5;
+      ctx.beginPath(); ctx.moveTo(Math.round(px) + 0.5, PAD_T); ctx.lineTo(Math.round(px) + 0.5, PAD_T + g.ph); ctx.stroke();
+      ctx.globalAlpha = 1;
+      const lines = [];
+      let tShown = t;
+      for (const s of el._chart.series) {
+        let i = nearest(s.t, t);
+        if (s.bool && i > 0 && s.t[i] > t) i--; // a status holds until it changes
+        if (i < 0) continue;
+        if (lines.length === 0) tShown = s.t[i];
+        const v = s.v[i];
+        const x = g.X(s.t[i]), y = s.axis.Y(v);
+        if (Number.isFinite(v)) { ctx.fillStyle = s.color; ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill(); }
+        const txt = s.bool ? (v ? "on" : v === 0 ? "off" : "–") : `${fmtNum(v)}${s.unit ? " " + s.unit : ""}`;
+        lines.push(`<div><span style="color:${s.color}">■</span> ${esc(s.name)}: <b>${esc(txt)}</b></div>`);
+      }
+      if (!tip) return;
+      tip.innerHTML = `<div>${esc(fmtTime(tShown, true))}</div>` + lines.join("");
+      tip.hidden = false;
+      const tw = tip.offsetWidth;
+      tip.style.left = `${Math.max(4, Math.min(window.innerWidth - tw - 4, ev.clientX + (ev.clientX + tw + 20 > window.innerWidth ? -tw - 12 : 12)))}px`;
+      tip.style.top = `${ev.clientY + 12}px`;
+    };
+    over.addEventListener("pointermove", move);
+    over.addEventListener("pointerdown", move);
+    over.addEventListener("pointerleave", clear);
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  }
+
+  window.BalerChart = { draw, downsample, nearest, fmtTime, fmtNum, COLORS };
+})();

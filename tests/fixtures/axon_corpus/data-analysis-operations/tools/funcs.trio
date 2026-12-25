@@ -1,0 +1,316 @@
+name:foldMaxDatetime
+func
+src:
+  /*------------------------------------------------------------------------------
+    Fold function with arity of two (val, acc) for Datetime streams, which returns
+    the latest (most recent) datetime in the stream.
+    
+    Arguments: 
+    *** Typical arguments for fold functions with arity of two
+  ------------------------------------------------------------------------------*/
+  (val, acc) => do
+    if (val == foldStart()) {ts: null}
+    else if (val == foldEnd()) acc["ts"]
+    else if (val == na() or acc["ts"]==na()) {ts: na()}
+    else if (val == null) acc
+    else if (val > acc["ts"]) {ts: val}
+    else acc
+  end
+  /*------------------------------------------------------------------------------
+    Updates
+    2024-10-28  Raphael Vitti
+      Created.
+  ------------------------------------------------------------------------------*/
+---
+name:maxDatetime
+func
+src:
+  /*--------------------------------------------------------------------------------------------------
+    Simple max function that can be applied to two DateTime values, returns the most recent DateTime.
+  --------------------------------------------------------------------------------------------------*/
+  
+  (a,b) => do
+    if (a > b) a
+    else b
+  end
+  
+---
+name:minDatetime
+func
+src:
+  /*--------------------------------------------------------------------------------------------------
+    Simple min function that can be applied to two DateTime values, returns the oldest DateTime.
+  --------------------------------------------------------------------------------------------------*/
+  
+  (a,b) => do
+    if (a < b) a
+    else b
+  end
+---
+name:toolFormatGrid
+doc:
+  Reorders grid columns based on the order of provided column names, and hides all other columns.
+    
+  Arguments:
+    grid            Grid to format
+    disColNames     Str[], specifies names and order of columns to display
+func
+src:
+  /*--------------------------------------------------------------------------------------------------
+    Reorders grid columns based on the order of provided column names, and hides all other columns.
+    
+    Arguments:
+    grid            Grid to format
+    disColNames     Str[], specifies names and order of columns to display
+  --------------------------------------------------------------------------------------------------*/
+  
+  (grid, disColNames:null) => do
+    // Check inputs
+    if (grid==null or isEmpty(grid)) return grid
+    if (disColNames==null) disColNames= grid.colNames
+    
+    // Retrieve column names from grid and remove any display column name not found in the results
+    colNames: grid.colNames
+    disColNames.each v => do
+      if (not(colNames.contains(v)))
+        disColNames= disColNames.remove(disColNames.index(v))
+    end
+    
+    // Cycle through disColNames to:
+    // 1- Reorder grid columns according to disColNames order
+    // 2- Prepare list of columns to hide
+    hidColNames: colNames
+    disColNames.each((v,i) => do
+      colNames= colNames.moveTo(v,i)
+      hidColNames= hidColNames.remove(hidColNames.index(v))
+    end)
+    grid= grid.reorderCols(colNames)
+    
+    // Hide columns which name is not in disColNames
+    hidColNames.each v =>
+      grid= grid.addColMeta(v,{hidden})
+      
+    grid
+  end
+  
+  /*--------------------------------------------------------------------------------------------------
+    Updates
+    2022-09-01  Raphael Vitti
+      Updated header and footer.
+  --------------------------------------------------------------------------------------------------*/
+---
+name:toolHisGridShowGaps
+func
+src:
+  /*------------------------------------------------------------------------------
+    For a given history grid, detect data gaps longer than the given threshold
+    and insert NA() value to show gap. Only process points that match provided
+    filter, which by default excludes cov trends.
+    
+    Arguments:
+    hisGrid         History grid to analyze
+    maxGap          Number (time), longest allowed gap between readings
+    tagsFilter      Only highlight gaps in points that match filter
+  ------------------------------------------------------------------------------*/
+  
+  (hisGrid, maxGap:1min,
+   tagsFilter:"(not hisMode or hisMode!=\"cov\") and kind==\"Number\"") => do
+    
+    // Default to 15 min
+    if (not(isNumber(maxGap))) maxGap= 15min
+    
+    // For longer intervals, use intervals allowed by hisRollup func
+    if (maxGap >= 1yr) maxGap= 1yr
+    else if (maxGap >= 3mo) maxGap= 3mo
+    else if (maxGap >= 1mo) maxGap= 1mo
+    else if (maxGap >= 1wk) maxGap= 1wk
+    else if (maxGap >= 1day) maxGap= 1day
+    
+    // Create filter from tagsFilter string
+    filterFunc: filterToFunc(tagsFilter.parseFilter)
+  
+    // Determine selected grid and remaining grid
+    selColNames: hisGrid.removeCol("ts").colNames
+                 // Only highlight gaps in points that match filter
+                 .findAll(colName =>
+                   filterFunc(hisGrid.col(colName).meta))
+                 // Unselect columns with only null or na() values
+                 .findAll(colName =>
+                   hisGrid.colToList(colName)
+                          .any v => (v != null and v != na()))
+    // Selected grid is the grid in which data gaps will be analyzed
+    selGrid: hisGrid.keepCols(["ts"].addAll(selColNames))
+                    .findAll(row => row.remove("ts").any(v => v!= null))
+    // Remaining grid columns will be passed through "as is"
+    remGrid: hisGrid.removeCols(selColNames)
+                    .findAll(row => row.remove("ts").any(v => v!= null))
+  
+    // Modify columns in selected grid to default to avg rollup if id missing
+    selColNames.each(colName =>
+      if (hisGrid.col(colName).meta.missing("id"))
+        selGrid= selGrid.addColMeta(colName, {id:@a, hisRollupFunc:"avg"}))
+  
+    // Add NAN for detected gaps in selected grid
+    nanGrid: selGrid
+             .hisRollupAuto(maxGap)
+             .addMeta({hisKeepEmptyCols: marker()})
+             .hisMap(v => if (v==null) return na()
+                          else return v)
+             .findAll(row => row.any(v => v==na()))
+  
+    selGrid= selGrid
+             .addRows(nanGrid)
+             // After adding NaN rows, resort by chronological order
+             .sort((a,b) => a["ts"] <=> b["ts"])
+    selGrid= selGrid.reorderCols(selGrid.colNames.moveTo("ts",0))
+    
+    // Merge selected and remaining grids back and return
+    try return hisJoin([selGrid,remGrid])
+    catch return hisGrid
+  end
+  
+  /*------------------------------------------------------------------------------
+    Updates
+    2020-03-30  Raphael Vitti
+      Added header and footer.
+    2020-05-12  Raphael Vitti
+      Commented one section in order to attempt and increase speed. Replaced
+      folding function with built-in "avg", faster than custom "foldSample",
+      and replaced map with hisMap.
+    2020-08-10  Raphael Vitti
+      Added hisClip as very partial fix for the following issue: this function
+      currently replaces values in valid trends with their x-minute average on
+      the x-minute mark, with x being maxGap, creating artifical spikes.
+      In 3.0.25, it will be allowed to use the hisKeepEmptyCols tag to keep
+      empty cols during a hisMap or a hisFindAll, which should allow for
+      improving this algorithm by doing a hisMap to null instead of v during
+      gap detection. This might remove valid values on the x-minute mark, but
+      will be better than spikes.
+    2020-08-11  Raphael Vitti
+      Modified to use hisKeepEmptyCols and map valid average values to null in
+      order to avoid spikes from, say, 15-minute averages to show in final
+      non-rolled-up trends. This removes valid values in some cases.
+    2020-08-12  Raphael Vitti
+      Using foldSample instead of avg in rollup, with new foldSample, returns
+      the first valid sample, which is the same as replaced value if timestamps
+      align. Removed hisClip, which could remove useful data for COV trends.
+  ------------------------------------------------------------------------------*/
+---
+name:toolSkySparkLink
+doc:
+  Generate a uri to a SkySpark view, from a string that represents either:
+  - an axon query, in which case a link to Shell is generated, pre-filled with the query
+  - a view uri, in which case the uri is simply parsed and otherwise returned as is
+    
+  If html input is true, format as html <a> hyperlink
+    
+  Inspired by toolConvertAxonQueryToUrl function by Daniel Imperiale 4/23/2021
+func
+src:
+  /*--------------------------------------------------------------------------------------------------
+    Generate a uri to a SkySpark view, from a string that represents either:
+    - an axon query, in which case a link to Shell is generated, pre-filled with the query
+    - a view uri, in which case the uri is simply parsed and otherwise returned as is
+    
+    If html input is true, format as html <a> hyperlink
+    
+    Inspired by toolConvertAxonQueryToUrl function by Daniel Imperiale 4/23/2021
+  --------------------------------------------------------------------------------------------------*/
+  
+  (axonQuery, html:false) => do
+    // Check query with eval
+    // If it succeeds, continue and provide link to shell pre-filled with query
+    try eval(axonQuery)
+    // If it fails, consider input is a uri, return it formatted as uri or html
+    catch do
+      if (html) do
+        // Try to identify view name for display, if it is a SkySpark link
+        dis: try reGroups(".*\\?view=(\\w+)&.*", axonQuery)[1]
+             catch try reGroups(".*\\/\\/(\\w+)\\..*", axonQuery)[1]
+                   catch "Link"
+        return "<a href=" + axonQuery + ">" + dis + "</a>"
+      else return axonQuery.parseUri()
+    end
+    
+    // If a his function is used and view meta isn't specified in query, display as chart
+    // Else let Shell decide on the default
+    tab: if (axonQuery.contains("his") and not axonQuery.contains("view")) "chart"
+         else null
+         
+    // Build request dict
+    req: {view: "shell",
+          state: {expr: axonQuery, tab: tab}}
+          
+    // Generate and return relative uri
+    if (html) "<a href=" + uiLinkAbs(req) + ">Shell</a>"
+    else uiLink(req)
+  end
+---
+name:foldSample
+doc:
+  Fold function with arity of two (val, acc) for Number streams, which returns the first valid Number value encountered in the stream. It returns null if the entire stream is null, and na() if any value in the stream is na().
+    
+  Arguments: 
+  *** Typical arguments for fold functions with arity of two
+func
+src:
+  /*------------------------------------------------------------------------------
+    Fold function with arity of two (val, acc) for Number streams, which returns
+    the first valid Number value encountered in the stream. It returns null if
+    entire stream is null, and na() if any value in the stream is na().
+    
+    Arguments: 
+    *** Typical arguments for fold functions with arity of two
+  ------------------------------------------------------------------------------*/
+  (val, acc) => do
+    if (val == foldStart()) {v0: null}
+    else if (val == foldEnd()) acc["v0"]
+    else if (val == na() or acc["v0"]==na()) {v0: na()}
+    else if (val == null or acc["v0"]!=null) acc
+    else {v0: val}
+  end
+  /*------------------------------------------------------------------------------
+    Updates
+    2020-08-12  Raphael Vitti
+      Transmit acc if it already contains a non-null and 
+      non-na value.
+    2020-08-19  Raphael Vitti
+      Optimized by removing "return" instructions and using elseif
+  ------------------------------------------------------------------------------*/
+---
+name:toolConvertAxonQueryToUrl
+func
+src:
+  /*
+    
+    Converts an axon query string into a URL. Primarily used when I email out alerts
+    
+    Daniel Imperiale 4/23/2021
+    
+  */
+  
+  (axonQuery) => do
+    // Check query with eval
+    // If it succeeds, continue and provide link to shell pre-filled with query
+    try eval(axonQuery)
+    // If it fails, consider input is a uri, return it formatted as uri
+    catch return axonQuery.parseUri
+  
+    // If a his function is used and view meta isn't specified in query, display as chart
+    // Else let shell decide on the default
+    tab: if (axonQuery.contains("his") and not axonQuery.contains("view")) "chart"
+         else null
+         
+    // Build request dict
+    req: {view: "shell",
+          state: {expr: axonQuery, tab: tab}}
+          
+    // Generate and return relative uri
+    uiLink(req)
+    
+    /*urlBase: "https://skyspark-prod.ucdavis.edu/ui/ucdavis?view=shell&state="
+  
+    convertString: "{tab:\"chart\" expr:\"" + axonQuery.replace("\"", "\\\"") + "\"}"
+  
+    return urlBase + ioToBase64(convertString, {uri})*/
+  end

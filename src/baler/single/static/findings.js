@@ -1,0 +1,341 @@
+// Findings (research file 15): the morning view ("Today", §5) and the findings list and record (§2, §3, §4).
+// Built with h() only: nothing a person typed, or the server sent, goes into innerHTML. A viewer sees the same
+// pages without the action buttons, and is told who can act.
+(function () {
+  "use strict";
+  const UI = window.BalerUI;
+  const { h, api, notify, uiDialog } = UI;
+  const $ = (sel) => document.querySelector(sel);
+  const gen = {};
+  const latest = (k) => { const g = (gen[k] = (gen[k] || 0) + 1); return () => gen[k] === g; };
+  const canAct = () => ["operator", "admin"].includes(UI.role());
+  let SITE = null;  // the site the morning view shows (its URI)
+
+  const card = (title, ...kids) => h("section", { class: "card mv-block" }, title ? h("h2", { class: "sub" }, title) : null, ...kids);
+  const chip = (text, kind) => text ? h("span", { class: `chip chip-${kind || "plain"}` }, text) : null;
+  const go = (id) => { location.hash = `findings/${id}`; };
+  const findingRow = (x, extra) => h("li", { class: "mv-row", "data-finding": x.id },
+    h("a", { href: `#findings/${x.id}` }, chip(x.chip, (x.chip || "").toLowerCase().replace(/[^a-z]/g, "") || "cost"),
+      " ", h("b", {}, x.title)),
+    h("div", { class: "small" }, x.state_word, " · ", x.age, x.owner ? ` · with ${x.owner}` : "", x.new ? [" ", chip("new", "new")] : null),
+    extra || null);
+
+  // ------------------------------------------------------------ Today: the morning view
+  async function today(arg) {
+    const ok = latest("today");
+    const box = $("#view-today");
+    if (arg) SITE = decodeURIComponent(arg);
+    let m;
+    try { ({ data: m } = await api("GET", "/morning" + (SITE ? `?site=${encodeURIComponent(SITE)}` : ""))); }
+    catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error" }, e.message)); return; }
+    if (!ok()) return;
+    if (!m.site) { box.replaceChildren(h("h1", {}, "Today"), h("p", { class: "muted" }, m.empty || "No sites yet.")); return; }
+    SITE = m.site;
+    const pick = m.sites.length > 1 ? h("select", { id: "mv-site", onchange: (ev) => { location.hash = `today/${encodeURIComponent(ev.target.value)}`; } },
+      m.sites.map((s) => h("option", { value: s.uri, selected: s.uri === m.site }, s.dis))) : null;
+    const hd = m.health;
+    const parts = [
+      h("div", { class: "row wrap mv-head" }, h("h1", {}, m.site_dis), pick, h("span", { class: "muted small" }, m.now_local)),
+      h("p", { class: "small", id: "mv-since" }, `Since ${m.since.at_local}`,
+        m.since.who ? ` (last shift: ${m.since.who})` : ` (${m.since.why})`, " · ",
+        h("b", {}, `${hd.units} units`), `: ${hd.words}`),
+      m.who_can_act ? h("p", { class: "muted small" }, m.who_can_act) : null,
+      systemLine(m), notesBlock(m), actionNow(m), zonesBlock(m), overridesBlock(m), topBlock(m), cameBack(m), cantVouch(m), totalsBlock(m),
+      sinceBlock(m)];
+    box.replaceChildren(...parts.filter(Boolean));
+  }
+
+  // the software's own items (data feeds, connections): one line at the top, never among the building's units
+  function systemLine(m) {
+    const s = m.system || { count: 0 };
+    return h("p", { class: `small mv-system${s.count ? " warn" : " muted"}`, id: "mv-system" }, h("b", {}, "System: "),
+      s.words || "", s.count ? [" · ", h("a", { href: s.link || "#findings/system" }, "details")] : null);
+  }
+
+  function notesBlock(m) {
+    const list = m.notes.map((n) => h("div", { class: "mv-note", "data-note": n.id },
+      h("p", {}, n.text), h("p", { class: "small muted" }, `${n.who}, ${n.at_local}`),
+      n.done.length ? h("ul", { class: "small" }, n.done.map((d) => h("li", {}, `${d.ref} ${d.title}: ${d.action}`))) : null,
+      canAct() ? h("button", { type: "button", class: "link small", onclick: async () => {
+        try { await api("POST", `/morning/notes/${n.id}/dismiss`, {}); today(); } catch (e) { notify(e.message); }
+      } }, "Dismiss") : null));
+    const form = canAct() ? h("form", { class: "mv-note-form", onsubmit: async (ev) => {
+      ev.preventDefault();
+      const t = ev.target.text.value.trim();
+      if (!t) return;
+      try { await api("POST", "/morning/notes", { site: m.site, text: t }); ev.target.reset(); notify("Note left for the next shift", "done"); today(); }
+      catch (e) { notify(e.message); }
+    } }, h("textarea", { name: "text", rows: 2, maxlength: 4000, placeholder: "A note for the next shift" }),
+      h("button", { type: "submit" }, "Leave note")) : null;
+    if (!list.length && !form) return null;
+    return card("From the last shift", list.length ? list : h("p", { class: "muted small" }, "No note."), form);
+  }
+
+  function actionNow(m) {
+    if (!m.action_now.length) return null;
+    return h("section", { class: "card mv-block mv-urgent", id: "mv-action-now" }, h("h2", { class: "sub" }, "Action now"),
+      h("ul", { class: "mv-list" }, m.action_now.map((x) => findingRow(x))));
+  }
+
+  function zonesBlock(m) {
+    if (!m.zones.length) return null;
+    return card(`Zones off setpoint (${m.zones.length})`, h("ul", { class: "mv-list" }, m.zones.map((z) => h("li", { class: "mv-row" },
+      h("b", {}, z.zone), ` ${z.temp} ${z.unit} vs ${z.setpoint} ${z.unit} (${z.off_by > 0 ? "+" : ""}${z.off_by}) since ${z.since_local}`,
+      h("div", { class: "small muted" }, z.ahu_dis ? `served by ${z.ahu_dis} · ` : "", z.occupancy)))),
+      h("p", { class: "small muted" }, m.zones[0].rule));
+  }
+
+  function overridesBlock(m) {
+    if (!m.overrides.length) return null;
+    return card(`Overrides (${m.overrides.length})`, h("ul", { class: "mv-list" }, m.overrides.map((o) => h("li", { class: "mv-row" },
+      o.new ? [chip("new", "new"), " "] : null, h("b", {}, o.dis), ` at ${o.value} ${o.unit} (level ${o.level})`,
+      h("div", { class: "small muted" }, `${o.equip_dis || ""} · by ${o.who} · for ${o.for}${o.until_local ? ` · until ${o.until_local}` : " · no end"} · ${o.source}`)))));
+  }
+
+  function topBlock(m) {
+    const t = m.top_of;
+    const head = `Top findings (${t.shown} of ${t.of})`;
+    if (!m.top.length) return card(head, h("p", { class: "muted small" }, "No open findings to show."));
+    return card(head, h("ol", { class: "mv-list", id: "mv-top" }, m.top.map((x) => findingRow(x))),
+      h("p", { class: "small muted" }, `Ranked: ${t.rule}. `, h("a", { href: "#findings" }, "All findings")));
+  }
+
+  function cameBack(m) {
+    if (!m.came_back.length) return null;
+    return card("Came back, waiting, overdue", h("ul", { class: "mv-list" }, m.came_back.map((x) => h("li", { class: "mv-row" },
+      h("a", { href: `#findings/${x.id}` }, h("b", {}, x.title)), h("div", { class: "small" }, x.words)))));
+  }
+
+  function cantVouch(m) {  // the building's units only: the data items are the System line's
+    if (!m.cant_vouch.length) return null;
+    return card("Can't vouch for", h("ul", { class: "mv-list small" }, m.cant_vouch.map((u) => h("li", {}, h("b", {}, u.dis), `: ${u.words}`))));
+  }
+
+  function totalsBlock(m) {
+    const t = m.totals;
+    const cell = (k, label) => h("span", { class: `mv-total mv-${k}` }, h("b", {}, String(t[k])), ` ${label}`);
+    return card("All units", h("p", { class: "mv-totals" }, cell("fault", "fault"), cell("healthy", "healthy"),
+      cell("not_judged", "not judged"), cell("not_reporting", "not reporting"), cell("out_of_service", "out of service"),
+      h("span", { class: "muted" }, ` = ${t.units} units`)),
+    h("details", {}, h("summary", { class: "small" }, "Every unit"),
+      h("ul", { class: "small" }, m.units.map((u) => h("li", {}, h("b", {}, u.dis), `: ${u.words}`)))));
+  }
+
+  function sinceBlock(m) {
+    const k = m.marks;
+    const lines = [["New", k.new], ["Cleared", k.cleared], ["Came back", k.came_back], ["Reported fixed", k.reported_fixed],
+      ["Done by the last shift", k.done_by_last_shift]].filter(([, xs]) => xs.length);
+    const quiet = k.went_quiet.length ? h("li", {}, h("b", {}, "Went quiet: "), k.went_quiet.map((u) => `${u.dis} (${u.last_local})`).join(", ")) : null;
+    if (!lines.length && !quiet) return card("Since last shift", h("p", { class: "muted small" }, "Nothing changed."));
+    return card("Since last shift", h("ul", { class: "small" }, lines.map(([label, xs]) => h("li", {}, h("b", {}, `${label}: `),
+      xs.flatMap((x, i) => [i ? ", " : "", h("a", { href: `#findings/${x.id}` }, x.ref),
+        // New: its state in the words Today's list says it ("Not judged since ...")
+        label === "New" && x.state_word ? h("span", { class: "mv-state" }, ` (${x.state_word})`) : "",
+        x.who ? ` (${x.who}${x.action && label.startsWith("Done") ? `: ${x.action}` : ""})` : ""]))), quiet));
+  }
+
+  // ------------------------------------------------------------ the findings list and one finding
+  let STATE = "open";
+  let HIDE_SNOOZED = false;
+  async function findings(arg) {
+    const [id, qs] = (arg || "").split("?");
+    if (id && /^\d+$/.test(id)) return one(+id);
+    const system = id === "system";  // the System line's data and connection items, not the building's
+    const ok = latest("findings");
+    const box = $("#view-findings");
+    let rows;
+    // the System line's link names its site: the same items it counts (that site's, not reporting now)
+    const sysSite = system ? new URLSearchParams(qs || "").get("site") : null;
+    const q = system ? `&kind=data${sysSite ? `&site=${encodeURIComponent(sysSite)}` : ""}` : "";
+    try { ({ data: rows } = await api("GET", `/findings?state=${STATE}${q}`)); }
+    catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error" }, e.message)); return; }
+    if (!ok()) return;
+    if (system && STATE === "open") rows = rows.filter((f) => f.occurring);
+    const snoozed = rows.filter((f) => f.snoozed).length;
+    if (HIDE_SNOOZED) rows = rows.filter((f) => !f.snoozed);
+    const sites = new Set(rows.map((f) => f.site)).size > 1;  // more than one site: the number carries the site's short name
+    const pick = h("select", { id: "findings-state", onchange: (ev) => { STATE = ev.target.value; findings(arg); } },
+      [["open", "Open"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => h("option", { value: v, selected: v === STATE }, l)));
+    const hide = h("label", { class: "small" }, h("input", { type: "checkbox", id: "findings-hide-snoozed", checked: HIDE_SNOOZED,
+      onchange: (ev) => { HIDE_SNOOZED = ev.target.checked; findings(arg); } }), ` Hide snoozed (${snoozed})`);
+    const exp = h("button", { type: "button", id: "findings-export", onclick: () => exportLog("xlsx") }, "Export findings log");
+    const pdf = h("button", { type: "button", id: "findings-export-pdf", onclick: () => exportLog("pdf") }, "PDF");
+    const logo = UI.role() === "admin" ? h("label", { class: "small muted", title: "printed on the findings-log PDF" }, "PDF logo ",
+      h("input", { type: "file", id: "findings-logo", accept: "image/png", onchange: (ev) => setLogo(ev.target) })) : null;
+    const table = rows.length ? h("table", { class: "grid small", id: "findings-table" },
+      h("thead", {}, h("tr", {}, ["", "Finding", "Class", "State", "Since", "Owner", "Due"].map((x) => h("th", {}, x)))),
+      h("tbody", {}, rows.map((f) => h("tr", { "data-finding": f.id, class: "clickable", onclick: () => go(f.id) },
+        h("td", {}, sites ? f.site_ref : f.ref), h("td", {}, h("a", { href: `#findings/${f.id}` }, f.title), h("div", { class: "muted" }, f.location || "")),
+        h("td", {}, f.class), h("td", { class: "finding-state", "data-state": f.state }, f.state_name,  // the stored state, then what the data says
+          f.state_word !== f.state_name ? h("div", { class: "muted" }, f.state_word) : null,
+          f.snoozed ? h("div", { class: "muted snoozed" }, `snoozed until ${f.snooze_local}`) : null), h("td", {}, f.first_seen_local),
+        h("td", {}, f.owner_name || ""), h("td", { class: f.overdue ? "warn" : "" }, f.due_local || "")))))
+      : h("p", { class: "muted small" }, "No findings here.");
+    box.replaceChildren(h("div", { class: "row wrap" }, h("h1", {}, system ? "System: data and connections" : "Findings"), pick, hide, exp, pdf, logo),
+      ...[system ? h("p", { class: "muted small" }, "Data and connection items; not counted as building faults. ", h("a", { href: "#findings" }, "All findings")) : null, table]
+        .filter(Boolean));  // replaceChildren writes a null as the text "null"
+  }
+
+  async function setLogo(input) {
+    const file = input.files[0];
+    if (!file) return;
+    try {
+      const png = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.onerror = () => no(new Error("could not read the file")); r.readAsDataURL(file); });
+      const { data } = await api("POST", "/findings/logo", { png });
+      notify(`Logo set (${data.width} × ${data.height}): it prints on the PDF`, "done");
+    } catch (e) { notify(e.message); }
+    input.value = "";
+  }
+
+  async function exportLog(ext) {
+    try {
+      const res = await fetch(`/findings/export.${ext}?state=${STATE}`, { headers: { Authorization: `Bearer ${localStorage.getItem("baler.token")}` } });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+      const name = (/filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "") || [])[1] || `findings.${ext}`;
+      const a = h("a", { href: URL.createObjectURL(await res.blob()), download: name });
+      document.body.append(a); a.click(); a.remove();
+    } catch (e) { notify(e.message); }
+  }
+
+  function chartOf(el, snap) {
+    const series = (snap.series || []).filter((s) => s.kind !== "text" && s.t && s.t.length).map((s) => ({
+      name: `${s.dis} (${s.role})`, unit: s.unit || "", t: Float64Array.from(s.t), bool: s.kind === "bool", step: s.kind === "bool",
+      v: Float64Array.from(s.v, (x) => (x == null ? NaN : x)) }));
+    if (!series.length) { el.replaceChildren(h("p", { class: "muted small" }, "No samples were recorded with this finding.")); return; }
+    BalerChart.draw(el, series, { start: snap.window.start * 1000, end: snap.window.end * 1000,
+      bands: (snap.faults || []).map(([a, b]) => ({ start: a * 1000, end: b * 1000, strong: true })) });
+  }
+
+  async function one(id) {
+    const ok = latest("findings");
+    const box = $("#view-findings");
+    let f;
+    try { ({ data: f } = await api("GET", `/findings/${id}`)); }
+    catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error" }, e.message)); return; }
+    if (!ok()) return;
+    const snaps = f.snapshots || [];
+    let shown = snaps[0];
+    const chart = h("div", { class: "chart finding-chart", id: "finding-chart" });
+    const about = h("div", { class: "small", id: "finding-evidence" });
+    const showSnap = (s) => {
+      shown = s;
+      chartOf(chart, s);
+      const r = s.rule || {}, c = s.cost || {};
+      about.replaceChildren(
+        h("p", {}, h("b", {}, `${s.kind[0].toUpperCase()}${s.kind.slice(1)} snapshot`), `, taken ${s.captured_at_local} by ${s.who || "Baler"}`),
+        h("p", {}, `Window: ${s.window.start_local} to ${s.window.end_local}`),
+        h("p", {}, `Rule: ${r.name || ""}, version ${r.version || ""}`, r.description ? ` — ${r.description}` : ""),
+        h("p", {}, `Data: ${(s.sufficiency || {}).outcome || ""}`),
+        h("p", {}, c.per_day != null ? `Cost: ${c.per_day} ${c.currency || ""} a day${c.estimated ? " (estimated)" : ""}; ${c.formula}` : `Cost: not costed (${c.why || "no cost basis"})`,
+          `; tariff: ${c.tariff || "no tariff"}`),
+        h("details", {}, h("summary", {}, "Assumptions"), h("ul", {}, (s.assumptions || []).map((a) => h("li", {}, `${a.what}: ${a.value} (source: ${a.source})`)))),
+        h("p", { class: "muted mono" }, `SHA-256 ${s.checksum}`));
+    };
+    const snapPick = snaps.length > 1 ? h("select", { id: "finding-snap", onchange: (ev) => showSnap(snaps[+ev.target.value]) },
+      snaps.map((s, i) => h("option", { value: i }, `${s.kind}, ${s.captured_at_local}`))) : null;
+    const cs = f.check_state || {};
+    const judged = !!(f.judgeable && f.judgeable.ok);  // the server's judgeable(): not judged unless it says so
+    // a fixed fault still on (PERSISTS) is said once, by the state word: no second line about the clock
+    const check = f.state === "fixed" && !(f.judgeable || {}).persists ? h("p", { class: judged && cs.status === "ready" ? "ok" : "warn", id: "finding-check" },
+      !judged ? `${((w) => w[0].toUpperCase() + w.slice(1))((f.judgeable || {}).words || "not judged")}: ${(f.judgeable || {}).clock || "the clear-period clock is stopped"}.` :
+      cs.status === "ready" ? `Ready to confirm: clear ${cs.days_clear} days with ${Math.round((cs.coverage || 0) * 100)}% coverage.` :
+        cs.status === "manual" ? "Raised by hand: confirm once you have looked at the equipment." :
+          cs.reason || `Waiting for data: ${cs.days_clear || 0} of ${cs.of} days clear.`) : null;
+    const hist = h("table", { class: "grid small", id: "finding-history" },
+      h("thead", {}, h("tr", {}, ["When", "Who", "What", "Note"].map((x) => h("th", {}, x)))),
+      h("tbody", {}, (f.history || []).map((e) => h("tr", {}, h("td", {}, e.at_local),
+        h("td", {}, e.who), h("td", {}, e.action, e.from !== e.to && e.to ? ` (${e.from || ""} → ${e.to})` : ""), h("td", {}, e.note || "")))));
+    const links = canAct() ? h("div", { id: "finding-links" }) : null;
+    box.replaceChildren(...[
+      h("p", { class: "small" }, h("a", { href: "#findings" }, "← Findings"), " · ", h("a", { href: "#today" }, "Today")),
+      h("h1", {}, `${f.ref} ${f.title}`),
+      h("p", { class: "muted" }, f.location || ""),
+      h("p", {}, h("b", {}, f.state_word), " · ", f.sentence, f.snoozed ? ` · snoozed until ${f.snooze_local}` : ""),
+      check,
+      f.action ? h("p", { class: "card" }, h("b", {}, "Check first: "), f.action) : null,
+      f.owner_name ? h("p", { class: "small" }, `With ${f.owner_name}${f.owner_email ? ` <${f.owner_email}>` : ""}${f.due_local ? `, due ${f.due_local}` : ""}${f.overdue ? " (overdue)" : ""}`) : null,
+      canAct() ? actions(f) : h("p", { class: "muted small" }, "Read-only: an operator or admin can act on this finding."),
+      h("section", { class: "card" }, h("div", { class: "row wrap" }, h("h2", { class: "sub" }, "Frozen evidence"), snapPick), chart, about,
+        // a snapshot no event of this finding produced: said, never charted as its evidence
+        (f.unlinked_evidence || []).length ? h("p", { class: "warn", id: "finding-unlinked" },
+          (f.unlinked_evidence || []).map((u) => `${u.kind} snapshot ${u.id}: ${u.unlinked}`).join("; ")) : null),
+      links ? h("section", { class: "card" }, h("h2", { class: "sub" }, "Links sent"), links) : null,
+      h("section", { class: "card" }, h("h2", { class: "sub" }, "History"), hist)].filter(Boolean));
+    if (shown) showSnap(shown); else chart.replaceChildren(h("p", { class: "muted small" }, "No snapshot."));
+    if (links) loadLinks(f, links);
+  }
+
+  async function loadLinks(f, el) {
+    let ls;
+    try { ({ data: ls } = await api("GET", `/findings/${f.id}/links`)); } catch (e) { el.textContent = e.message; return; }
+    if (!ls.length) { el.replaceChildren(h("p", { class: "muted small" }, "None.")); return; }
+    el.replaceChildren(h("ul", { class: "small" }, ls.map((l) => h("li", {},
+      `${l.name}${l.email ? ` <${l.email}>` : ""}, sent by ${l.issued_by} ${l.created_at_local} · `,
+      l.revoked_at ? `withdrawn by ${l.revoked_by} ${l.revoked_at_local}` : l.expires_at * 1000 < Date.now() ? `expired ${l.expires_at_local}` :
+        [`works until ${l.expires_at_local}`, l.last_used_at ? `, opened ${l.last_used_at_local}` : ", not opened yet", " ",
+          h("button", { type: "button", class: "link", onclick: async () => {
+            try { await api("POST", `/findings/${f.id}/links/${l.id}/revoke`, {}); notify("Link withdrawn", "done"); one(f.id); } catch (e) { notify(e.message); }
+          } }, "Withdraw")]))));
+  }
+
+  async function step(f, action, body) {
+    try { await api("POST", `/findings/${f.id}/${action}`, body || {}); one(f.id); return true; }
+    catch (e) { notify(e.message); return false; }
+  }
+
+  function actions(f) {
+    const open = ["new", "acknowledged", "assigned", "recurred"].includes(f.state);
+    const b = (label, fn, cls) => h("button", { type: "button", class: cls || "", "data-act": label, onclick: fn }, label);
+    return h("div", { class: "row wrap finding-actions" },
+      f.state === "new" ? b("Acknowledge", () => step(f, "ack")) : null,
+      open ? b("Send to…", () => sendDialog(f), "primary") : null,
+      open ? b("Assign", async () => {
+        const v = await uiDialog({ title: "Assign", fields: [{ name: "owner_name", label: "Who" }, { name: "owner_email", label: "Email" },
+          { name: "owner_phone", label: "or phone" }, { name: "due", label: "Due (YYYY-MM-DD)" }], ok: "Assign" });
+        if (v) step(f, "assign", Object.fromEntries(Object.entries(v).filter(([, x]) => x)));
+      }) : null,
+      open ? b("Report fixed", async () => {
+        const v = await uiDialog({ title: "Report it fixed", fields: [{ name: "found", label: "What was found" }, { name: "done", label: "What was done" },
+          { name: "by", label: "By (if not you)" }], ok: "Report fixed" });
+        if (v) step(f, "fixed", Object.fromEntries(Object.entries(v).filter(([, x]) => x)));
+      }) : null,
+      f.can_verify ? b("Confirm verified", () => step(f, "verify"), "primary") : null,
+      !["verified", "wontfix"].includes(f.state) ? b("Won't fix", () => wontfix(f)) : null,
+      f.state === "wontfix" ? b("Reopen", async () => {
+        const v = await uiDialog({ title: "Reopen", fields: [{ name: "note", label: "Why" }], ok: "Reopen" });
+        if (v) step(f, "reopen", v);
+      }) : null,
+      open && f.class !== "safety" && !f.snoozed ? b("Snooze", async () => {
+        const v = await uiDialog({ title: "Snooze until", fields: [{ name: "until", label: "Date (YYYY-MM-DD)" }], ok: "Snooze" });
+        if (v) step(f, "snooze", v);
+      }) : null,
+      f.snoozed ? b("Unsnooze", () => step(f, "unsnooze")) : null,
+      b("Recompute", () => step(f, "recompute"), "link"));
+  }
+
+  async function wontfix(f) {
+    const reasons = ["required operation or by design", "accepted by owner", "false finding (sensor or data)", "duplicate"];
+    const sel = h("select", { name: "reason" }, reasons.map((r) => h("option", { value: r }, r)));
+    const note = h("input", { name: "note", placeholder: "note (optional)" });
+    const v = await uiDialog({ title: "Close as won't fix", body: h("div", {}, h("label", {}, "Reason ", sel), h("br"), note), ok: "Won't fix", danger: true });
+    if (v) step(f, "wontfix", { reason: sel.value, note: note.value || undefined });
+  }
+
+  async function sendDialog(f) {
+    const v = await uiDialog({ title: `Send ${f.ref} to someone`, text: "They get an email with everything needed, and a link to this one finding (building network only).",
+      fields: [{ name: "name", label: "Name" }, { name: "email", label: "Email" }, { name: "due", label: "Due (YYYY-MM-DD, optional)" },
+        { name: "note", label: "Note (optional)" }], ok: "Send" });
+    if (!v) return;
+    let out;
+    try { ({ data: out } = await api("POST", `/findings/${f.id}/send`, Object.fromEntries(Object.entries(v).filter(([, x]) => x)))); }
+    catch (e) { notify(e.message); return; }
+    const text = h("textarea", { rows: 10, readonly: true, class: "mono small", id: "send-text" }, out.text);
+    await uiDialog({ title: out.emailed ? `Sent to ${v.name}` : "Not emailed: pass it on yourself", ok: "Done", cancel: null,
+      body: h("div", {}, out.email_error ? h("p", { class: "warn small" }, out.email_error) : null,
+        h("p", { class: "small" }, "The same text, to paste into a work-order system:"), text,
+        h("p", { class: "small" }, h("button", { type: "button", onclick: () => { text.select(); navigator.clipboard && navigator.clipboard.writeText(out.text); } }, "Copy text")))});
+    one(f.id);
+  }
+
+  window.BalerFindings = { today, findings };
+})();

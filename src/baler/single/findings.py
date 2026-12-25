@@ -1,0 +1,2133 @@
+"""
+Findings: the detected fault owns its follow-up (research file 15, the §7 first version). There is no separate
+ticket: a finding is the fault itself, numbered per site, with an owner, a due date, a state and a history.
+
+One finding per equipment and rule, for good (G1). A rule firing again while it is open adds an occurrence (A1);
+after "fixed" or "verified" it is the same finding, now "recurred" (A2); after "won't fix" it is counted silently
+and stays closed (A3). A fixed finding is never closed by the system: once the fault has stayed clear for the
+rule's clear period, on the day types it happened on and with enough data, "verified" is proposed and a person
+confirms it in one click (A4). While the data is missing the clock stops and the finding says so (A5). A
+connection that stops reporting is one data item for that connection, not one fault per rule (A6).
+
+States: new, acknowledged, assigned, fixed (awaiting verification), verified, wontfix, recurred. Snooze is an
+overlay (until a date), not a state; safety findings are never snoozed, capped or closed by the system.
+
+Frozen evidence (§4.5): at creation, at a recurrence and when "verified" is proposed, the rule as it stood, the
+window, the samples behind the chart, the assumptions, the data sufficiency and the cost are copied into
+finding_snapshots and never recalculated. A recompute adds a dated snapshot beside them. Snapshots and the
+history are append-only, and findings are never deleted: the database refuses (db.SCHEMA's triggers).
+
+    GET   /findings?site=&state=open|closed|all       the caller's sites' findings (any role)
+    POST  /findings {rule_id, equip} | {equip, title, ...}   raise one from a fault, or by hand (operator)
+    GET   /findings/<id>                               the record, its snapshots and history (any role)
+    PATCH /findings/<id> {class, owner_name, owner_email, owner_phone, due, action, measure, work_order}  operator
+    POST  /findings/<id>/<action>  ack | assign | fixed | verify | wontfix | reopen | snooze | unsnooze |
+                                   recompute                                                   operator
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import sqlite3
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from baler.single import frozen
+
+log = logging.getLogger(__name__)
+
+STATES = ("new", "acknowledged", "assigned", "fixed", "verified", "wontfix", "recurred")
+OPEN = ("new", "acknowledged", "assigned", "recurred")
+CLOSED = ("verified", "wontfix")
+WORDS = {"new": "New", "acknowledged": "Acknowledged", "assigned": "Assigned",
+         "fixed": "Fixed, awaiting verification", "verified": "Verified", "wontfix": "Won't fix",
+         "recurred": "Recurred"}
+CLASSES = ("safety", "comfort", "energy", "equipment", "data")
+WONTFIX_REASONS = ("required operation or by design", "accepted by owner", "false finding (sensor or data)",
+                   "duplicate")
+NOT_REPORTING = "data:not-reporting"
+MAX_SAMPLES = 2000     # a point's samples kept with a snapshot; more are averaged into stated buckets
+MAX_POINTS = 6         # points on a frozen chart
+MAX_WINDOW = 7 * 86400
+MAX_RECOMPUTES = 20  # recomputed snapshots a finding keeps (each is up to a few thousand samples)
+EDITABLE = ("class", "owner_name", "owner_email", "owner_phone", "due", "action", "measure", "work_order")
+MEASURE_KEYS = ("description", "benefits", "annual_energy", "energy_unit", "annual_cost", "implementation_cost")
+
+# what to check first, by pack rule: specific and checkable (F16). A rule a person wrote has none until one is typed.
+ACTIONS = {
+    "ahu_dat_sp": "Compare discharge air temperature with its setpoint at the unit; check the heating and cooling valve "
+                  "commands reach the actuators and the valves move.",
+    "ahu_static_sp": "Check the duct static sensor tubing and the fan speed command; look for a closed fire or smoke "
+                     "damper downstream.",
+    "ahu_heat_cool": "Check the heating valve closes fully when commanded to 0% (leak-by or a stuck actuator), and that "
+                     "the heating and cooling sequences share one setpoint with a dead band.",
+    "ahu_econ_missed": "Check the outside air damper actuator strokes from minimum to fully open, and the economizer "
+                       "enable and high-limit settings in the program.",
+    "ahu_excess_oa": "Check the outside air damper closes to minimum when it is warm outside; check the outside air "
+                     "temperature sensor reads correctly.",
+    "ahu_mat_bounds": "Check the mixed air temperature sensor: location (stratification), calibration and wiring.",
+    "ahu_fan_mismatch": "Check the fan's status against its command at the starter or drive: tripped overload, hand/off/"
+                        "auto switch, or a failed current switch.",
+    "ahu_fan_24h": "Check the unit's occupancy schedule and any operator override holding the fan on.",
+    "ahu_filter": "Check the filter differential pressure and replace the filters if loaded.",
+    "ahu_cool_saturated": "Check chilled water supply temperature and flow at the coil, the valve stroke, and the coil "
+                          "for fouling.",
+    "ahu_valve_hunting": "Check the loop's tuning (gain and integral time) and the actuator for stiction.",
+    "ahu_static_hunting": "Check the static pressure loop tuning and the sensor tubing for pulsation.",
+    "ahu_fan_hunting": "Check the fan speed loop tuning and the static pressure signal it follows.",
+    "ahu_dat_hunting": "Check the discharge air loop tuning and the valve or damper it drives for stiction.",
+    "ahu_humidity": "Check the cooling coil leaves air cold enough to dehumidify, and the humidifier is off.",
+    "vav_zone_sp": "Check the zone sensor location and reading, the box airflow against its setpoint, and the reheat.",
+    "vav_zone_cold": "Check the reheat valve opens on demand and the box minimum airflow is not too high.",
+    "vav_zone_hot": "Check the box delivers its maximum airflow and the supply air from the air handler is cool enough.",
+    "vav_flow_sp": "Check the box damper actuator moves, the flow sensor tubing, and the airflow calibration factor.",
+    "vav_damper_pinned": "Check whether the box is undersized for the zone, or its damper is stuck open.",
+    "vav_reheat_cooling": "Check the reheat valve closes fully (leak-by) and the heating and cooling setpoints don't overlap.",
+    "vav_occupied_no_flow": "Check the box damper actuator and the occupancy schedule the box follows.",
+    "vav_damper_hunting": "Check the box airflow loop tuning and the actuator for stiction.",
+    "vav_zone_oscillation": "Check the zone loop tuning and whether the reheat valve cycles fully open and shut.",
+    "chw_supply_sp": "Check the chillers are running and loaded, and the chilled water setpoint and reset.",
+    "chw_low_dt": "Check coil valves for ones stuck open or with bypasses open, and three-way valves bypassing.",
+    "chw_cond_warm": "Check cooling tower fans and spray, the condenser water setpoint and the tower bypass.",
+    "chiller_mismatch": "Check the chiller's own panel for a trip or lockout, and its flow switches.",
+    "chiller_cycling": "Check the chiller's minimum run time, the chilled water setpoint dead band and loop volume.",
+    "pump_cycling": "Check the pump's enable logic and minimum run time.",
+    "plant_cycling_kw": "Check the equipment's staging logic and minimum run and off times.",
+    "hw_supply_low": "Check the boilers fire and the hot water setpoint and reset.",
+    "hw_low_dt": "Check coil valves stuck open and bypasses on the hot water loop.",
+    "boiler_warm_weather": "Check the boiler's outside-air lockout setting and any demand keeping it on.",
+    "boiler_cycling": "Check the boiler's minimum run time, firing rate and the loop's dead band.",
+    "rtu_dat_sp": "Check the unit's compressor stages and heating run when called, and its discharge sensor.",
+    "rtu_heat_cool": "Check the unit's heating and cooling setpoints don't overlap, and both stages' relays.",
+    "rtu_compressor_cycling": "Check the compressor's minimum run and off times and the refrigerant charge.",
+    "hp_aux_heat_mild": "Check the auxiliary heat lockout temperature and the heat pump's defrost settings.",
+    "rtu_fan_24h": "Check the unit's occupancy schedule and any override holding the fan on.",
+    "meter_night_load": "Walk the building after hours and list what is running; compare with the schedules.",
+    "meter_demand_spike": "Look at what started at the time of the peak; stagger equipment starts.",
+    "meter_pf": "Check capacitor banks and large motor loads.",
+    "meter_voltage": "Check the supply voltage with the utility and the meter's wiring.",
+    "meter_register_back": "Check the meter for a reset or a replacement, and its configuration.",
+    "sensor_flat": "Check the sensor's wiring and whether the controller is holding its last value.",
+    "sensor_temp_range": "Check the sensor's wiring and its type set in the controller.",
+    "sensor_humidity_range": "Check the humidity sensor's wiring and scaling.",
+}
+_SAFETY_WORDS = ("freeze", "smoke", "fire", "life safety", "pressuriz", "carbon monoxide", "refrigerant leak",
+                 "gas leak", "legionella")
+_COMFORT_RULES = ("vav_zone_sp", "vav_zone_cold", "vav_zone_hot", "vav_occupied_no_flow", "vav_zone_oscillation")
+
+
+class FindingError(ValueError):
+    def __init__(self, msg: str, status: int = 400):
+        super().__init__(msg)
+        self.status = status
+
+
+# ------------------------------------------------------------------ small helpers
+
+def _j(v) -> str:
+    return json.dumps(v, sort_keys=True, default=str, allow_nan=False)
+
+
+def _finite(v):
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, dict):
+        return {k: _finite(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_finite(x) for x in v]
+    return v
+
+
+def settings(app) -> dict:
+    from baler.single import site_settings
+
+    return site_settings.get(app, "findings")
+
+
+def rule_settings(app, rule_id: str | None) -> dict:
+    """The clear period and class for a rule's findings: its own (finding_rules) over the site's (findings)."""
+    from baler.single import site_settings
+
+    base = settings(app)
+    own = (site_settings.get(app, "finding_rules") or {}).get(rule_id or "") or {}
+    return {"clear_days": own.get("clear_days", base["clear_days"]),
+            "clear_coverage": own.get("clear_coverage", base["clear_coverage"]),
+            "class": own.get("class"), "source": "set for this rule" if own else "the site's default"}
+
+
+def _records(app, uris) -> dict[str, dict]:
+    import openhay as oh
+
+    from baler import haystack_api as ha
+
+    uris = [u for u in dict.fromkeys(uris) if u and u.startswith("urn:")]
+    if not uris:
+        return {}
+    got = app.backend.read_ids([oh.Ref(ha.uri_to_ref(u)) for u in uris])
+    return {u: r for u, r in zip(uris, got) if r}
+
+
+def _ref_uri(v) -> str | None:
+    from baler import haystack_api as ha
+
+    i = getattr(v, "id", None)
+    return ha.ref_to_uri(i) if i else None
+
+
+def _dis(rec, fallback="") -> str:
+    return str((rec or {}).get("dis") or fallback)
+
+
+def site_tz(app, site: str | None) -> str:
+    from baler.single import ranges
+
+    try:
+        return ranges.zone_of(app, [site] if site else None)
+    except Exception:  # noqa: BLE001 - a site with no zone reads in the install's
+        return "UTC"
+
+
+def site_short(app, site: str | None) -> str:
+    """A site's short name, for a finding number shown beside other sites' (F-1 is per site): its shortName tag,
+    else its name without the words every site's name starts with ("Demo Hospital", "Demo Office": "Hospital",
+    "Office"), as few of its words as tell it apart from every other site ("Demo Hospital", "Demo Office",
+    "Acme Plant": "Demo Hospital", "Demo Office", "Acme"). Two that would still read the same (two sites of one
+    name) each get their site id after it: "Alpha Campus (alpha)", "Alpha Campus (alpha2)"."""
+    key = app.store.generation
+    cached = getattr(app, "_site_short", None)  # per app, per graph generation
+    if cached is None or cached[0] != key:
+        try:
+            from baler import haystack_api as ha
+
+            recs = {ha.ref_to_uri(r["id"].id): r for r in app.backend.read_filter("site", None)}
+        except Exception:  # no graph: the number alone, this time (not cached: the next read tries again)
+            log.warning("findings: site names not readable", exc_info=True)
+            return ""
+        words = {u: str(r.get("dis") or u.rsplit(":", 1)[-1]).split() for u, r in recs.items()}
+        common = 0
+        if len(words) > 1:
+            while all(len(w) > common + 1 for w in words.values()) and \
+                    len({w[common].lower() for w in words.values()}) == 1:
+                common += 1
+        rest = {u: w[common:] for u, w in words.items()}
+
+        def short(u):  # the fewest leading words that no other site's name shares; else the whole name
+            for k in range(1, len(rest[u]) + 1):
+                cand = " ".join(rest[u][:k]).lower()
+                if not any(" ".join(r[:k]).lower() == cand for v, r in rest.items() if v != u):
+                    return " ".join(rest[u][:k])
+            return " ".join(words[u]) or u
+        out = {u: str(recs[u].get("shortName") or short(u)) for u in words}
+        same: dict[str, list] = {}
+        for u, n in out.items():
+            same.setdefault(n.lower(), []).append(u)
+        for us in same.values():  # two sites that would read the same (the same name): each with its own id
+            if len(us) > 1:
+                for u in us:
+                    out[u] = f"{out[u]} ({u.rsplit(':', 1)[-1]})"
+        cached = (key, out)
+        app._site_short = cached
+    return cached[1].get(site or "", "")
+
+
+def local(ts: float | None, tz: str, seconds: bool = False) -> str | None:
+    """A time as the site reads it, with its zone named (R2): "2026-12-24 07:42 EST" (seconds: "07:42:05 EST")."""
+    if ts is None:
+        return None
+    d = datetime.fromtimestamp(ts, ZoneInfo(tz))
+    return d.strftime("%Y-%m-%d %H:%M:%S " if seconds else "%Y-%m-%d %H:%M ") + (d.tzname() or tz)
+
+
+def connector_of(point_uri: str) -> str:
+    """The connection a point comes in through: urn:point:<kind>/<name>/... -> "<kind>/<name>"."""
+    tail = point_uri.split(":", 2)[-1]
+    parts = tail.split("/")
+    return "/".join(parts[:2]) if len(parts) > 2 else parts[0]
+
+
+def connector_name(key: str) -> str:
+    kind, _, name = key.partition("/")
+    word = {"fbf": "Windrow connection", "haystack": "Haystack source", "calc": "computed points",
+            "opcua": "OPC UA connection", "snmp": "SNMP connection", "sql": "SQL source", "obix": "oBIX connection"}
+    return f"{word.get(kind, kind + ' connection')} {name}".strip() if name else word.get(kind, kind)
+
+
+def actor_of(app, claims: dict) -> dict:
+    """Who a signed-in person is, by name where their account has one (a confirmation is by name)."""
+    from baler.single import edit
+
+    u = app.accounts.get_user(claims.get("sub")) or {}
+    email = u.get("email") or claims.get("email")
+    name = u.get("display_name") or email or edit._who(app, claims) or "unknown caller"
+    return {"who": name, "email": email, "kind": "user", "role": claims.get("role"),
+            "sub": claims.get("sub")}  # sub: the same-person check (recorded_sub), never shown
+
+
+SYSTEM = {"who": "Baler", "email": None, "kind": "system", "role": None, "sub": None}
+# a finding sync made, once, from a fault that had already cleared when findings arrived on the database (sync)
+HISTORY = "found in history when findings started"
+
+
+# ------------------------------------------------------------------ what a finding is about
+
+def all_rules(app) -> dict:
+    from baler.single import faults
+
+    return faults.rules_and_calcs(app)
+
+
+def classify(app, rule: dict | None, rule_id: str | None) -> str:
+    """F13: safety, comfort, energy cost, equipment risk, data. A rule's class set under finding_rules wins."""
+    from baler.single import calc_quality
+
+    own = rule_settings(app, rule_id).get("class")
+    if own:
+        return own
+    if rule_id == NOT_REPORTING or (rule or {}).get("pack_rule") in calc_quality.HEALTH:
+        return "data"
+    text = f"{(rule or {}).get('name') or ''} {(rule or {}).get('description') or ''}".lower()
+    if any(w in text for w in _SAFETY_WORDS):
+        return "safety"
+    if (rule or {}).get("pack_rule") in _COMFORT_RULES or "zone too" in text or "comfort" in text:
+        return "comfort"
+    from baler.single import fault_cost
+
+    if (rule or {}).get("cost_per_hour") or (rule or {}).get("pack_rule") in fault_cost.MODELS:
+        return "energy"
+    return "equipment"
+
+
+def _pack_rule(key: str | None) -> dict:
+    from baler.single import rule_packs
+
+    for p in rule_packs.PACKS:
+        for r in p["rules"]:
+            if r["key"] == key:
+                return r
+    return {}
+
+
+def location_of(app, equip_rec: dict | None, site_dis: str) -> str:
+    """F3: building, then floor and room where the equipment's record says."""
+    parts = [site_dis] if site_dis else []
+    rec = equip_rec or {}
+    refs = [_ref_uri(rec.get(t)) for t in ("floorRef", "spaceRef")]
+    named = _records(app, [r for r in refs if r])
+    for r in refs:
+        if r and r in named:
+            parts.append(_dis(named[r]))
+    for t in ("floor", "room"):
+        v = rec.get(t)
+        if isinstance(v, str) and v.strip():
+            parts.append(f"{t} {v.strip()}")
+    return ", ".join(parts)
+
+
+# ------------------------------------------------------------------ frozen evidence
+
+def _bucket(ts, vals, n: int):
+    """More than n samples: averaged into n equal time buckets (said in the snapshot, never silent)."""
+    import numpy as np
+
+    edges = np.linspace(ts[0], ts[-1] + 1, n + 1)
+    idx = np.clip(np.searchsorted(edges, ts, side="right") - 1, 0, n - 1)
+    out_t, out_v = [], []
+    for k in range(n):
+        m = idx == k
+        if m.any():
+            v = vals[m]
+            v = v[~np.isnan(v)]
+            out_t.append(int(ts[m][0]))
+            out_v.append(float(v.mean()) if len(v) else None)
+    return out_t, out_v, int((edges[1] - edges[0]) / 1000)
+
+
+def _series(conn, uri: str, a: float, b: float) -> dict:
+    """A point's samples in [a, b): ms times, values (null = no value), the interval, gaps and coverage."""
+    import numpy as np
+
+    from baler.single import history
+
+    ts, vals = history.read_arrays(conn, uri, int(a * 1000), int(b * 1000))
+    if not isinstance(vals, np.ndarray):  # text values: not drawn
+        return {"t": [], "v": [], "interval_s": None, "gaps": [], "coverage": 0.0, "kind": "text", "n": len(ts)}
+    v = vals.astype(np.float64)
+    out = {"n": len(ts), "kind": "bool" if vals.dtype == bool else "number"}
+    if len(ts) == 0:
+        return {**out, "t": [], "v": [], "interval_s": None, "gaps": [[a, b]], "coverage": 0.0}
+    d = np.diff(ts) / 1000.0
+    interval = float(np.median(d)) if len(d) else None
+    g = max(3 * (interval or 0), 600.0)
+    gaps = []
+    if ts[0] / 1000 - a > g:
+        gaps.append([a, ts[0] / 1000])
+    for i in np.nonzero(d > g)[0].tolist():
+        gaps.append([ts[i] / 1000, ts[i + 1] / 1000])
+    if b - ts[-1] / 1000 > g:
+        gaps.append([ts[-1] / 1000, b])
+    missing = sum(y - x for x, y in gaps)
+    out.update({"interval_s": interval, "gaps": [[round(x), round(y)] for x, y in gaps],
+                "coverage": round(max(0.0, 1 - missing / max(b - a, 1)), 4)})
+    if len(ts) > MAX_SAMPLES:
+        t2, v2, step = _bucket(ts, v, MAX_SAMPLES)
+        out.update({"t": t2, "v": v2, "averaged_s": step})
+    else:
+        out.update({"t": ts.tolist(), "v": [None if math.isnan(x) else float(x) for x in v.tolist()]})
+    return out
+
+
+def _role(rec: dict) -> str:
+    for tag, word in (("sp", "setpoint"), ("cmd", "output"), ("sensor", "measured")):
+        if tag in rec:
+            return word
+    return "value"
+
+
+def _evidence_points(app, subject: str, flagged: list[str]) -> list[tuple[str, dict, str]]:
+    """The points a frozen chart shows: the flagged ones, then the same equipment's setpoints, outputs and sensors
+    measuring the same thing, up to MAX_POINTS."""
+    from baler import haystack_api as ha
+
+    recs = _records(app, flagged)
+    out = [(u, recs.get(u) or {}, "flagged") for u in flagged[:MAX_POINTS]]
+    if not subject.startswith("urn:") or subject in flagged:
+        return out
+    try:
+        sibs = app.backend.read_filter(f"point and his and equipRef==@{ha.uri_to_ref(subject)}", 200)
+    except Exception:  # noqa: BLE001
+        sibs = []
+    kinds = {k for r in recs.values() for k in ("temp", "pressure", "flow", "humidity", "power", "speed", "valve",
+                                                   "damper", "fan") if k in r}
+    scored = []
+    for r in sibs:
+        u = ha.ref_to_uri(r["id"].id)
+        if u in flagged:
+            continue
+        same = sum(1 for k in kinds if k in r)
+        scored.append((-(same * 10 + (5 if "sp" in r else 3 if "cmd" in r else 1)), str(r.get("dis") or u), u, r))
+    for _s, _d, u, r in sorted(scored)[: max(0, MAX_POINTS - len(out))]:
+        out.append((u, r, _role(r)))
+    return out
+
+
+def _rule_as_judged(app, rule: dict | None, rule_id: str | None, subject: str, site: str | None = None) -> dict:
+    """F4: the rule, version, thresholds, delays and gates in force (its code, or its calc's definition and the
+    parameter overrides on this equipment)."""
+    if rule_id == NOT_REPORTING:
+        s = settings(app)
+        return {"id": rule_id, "name": "Not reporting", "version": "built in",
+                "thresholds": f"no reading for {s['not_reporting_minutes']} minutes (site setting findings."
+                              "not_reporting_minutes)"}
+    r = rule or {}
+    out = {"id": rule_id, "name": r.get("name") or rule_id, "severity": r.get("severity"), "filter": r.get("filter"),
+           "code": r.get("code"), "form": r.get("form"), "lookback_min": r.get("lookback_min"),
+           "pack_rule": r.get("pack_rule"), "description": r.get("description"),
+           "cost_per_hour": r.get("cost_per_hour")}
+    pack = _pack_rule(r.get("pack_rule"))
+    if pack:
+        out["pack"] = {"key": pack["key"], "as_shipped": pack["code"] == r.get("code"),
+                       "needs": pack.get("needs") or []}
+    cid = r.get("calc_id") or (int(rule_id[5:]) if (rule_id or "").startswith("calc:") and rule_id[5:].isdigit()
+                               else None)
+    if cid:
+        with app.pool.connection() as conn:
+            row = conn.execute("SELECT c.version, v.definition, v.saved_at FROM calcs c JOIN calc_versions v ON "
+                               "v.calc_id = c.id AND v.version = c.version WHERE c.id = ?", (int(cid),)).fetchone()
+            params = conn.execute("SELECT param, scope, scope_ref, value, at FROM calc_params WHERE calc_id = ? "
+                                  "ORDER BY param", (int(cid),)).fetchall()
+        if row:
+            out.update({"calc_id": int(cid), "version": row[0], "definition": json.loads(row[1]),
+                        "version_saved_at": row[2]})
+        from baler.single import access
+
+        mine = {subject, site or ""}  # never another site's or equipment's overrides (they'd be frozen here)
+        out["overrides"] = [{"param": p, "scope": s, "on": ref, "value": json.loads(v) if v else v, "set_at": at}
+                            for p, s, ref, v, at in params
+                            if s in ("portfolio", "equipType") or access.to_uri(ref) in mine]
+    else:
+        out["version"] = "rule " + hashlib.sha256((r.get("code") or "").encode()).hexdigest()[:10]
+    return out
+
+
+def _cost(app, rule: dict | None, rule_id, cls: str, subject: str, site: str | None, rows: list, a: float, b: float,
+          tz: str) -> dict:
+    """F14 for the evidence window: per day and per year, the formula, the hours counted, the tariff or the
+    words "no tariff". No cost on safety, comfort and data findings."""
+    from baler import haystack_api as ha
+    from baler.single import fault_cost, faults
+
+    if cls in ("safety", "comfort", "data"):
+        return {"costed": False, "why": f"{cls} findings carry no cost"}
+    got = faults.summarize(app, rows, a, b, {rule_id: rule or {}}) if rows else {"rows": []}
+    row = next(iter(got["rows"]), None)
+    pricer = fault_cost.Pricer(app)
+    tariff = pricer.tariff(ha.uri_to_ref(site)) if site else {}
+    tariff_text = (f"{tariff.get('name') or 'tariff'}: " + ", ".join(
+        f"{k} {tariff[k]}" for k in ("rate", "elec_rate", "gas_rate", "demand_rate", "currency") if tariff.get(k)
+    )) if tariff else "no tariff"
+    if not row or row.get("cost") is None:
+        return {"costed": False, "why": (row or {}).get("not_costed") or "no fault hours in the window",
+                "tariff": tariff_text}
+    days = max((b - a) / 86400, 1 / 24)
+    per_day = row["cost"] / days
+    estimated = "measured" not in (row.get("cost_basis") or "")
+    cur = row.get("currency") or ""
+    return {"costed": True, "currency": cur, "per_day": round(per_day, 2), "per_year": round(per_day * 365, 2),
+            "hours": row["hours"], "days": round(days, 2), "cost_per_hour": row["cost_per_hour"],
+            "basis": row.get("cost_basis"), "tariff": tariff_text, "estimated": estimated,
+            "formula": f"{row['hours']:.2f} h in fault over {days:.2f} days x {row['cost_per_hour']:.2f} {cur}/h "
+                       f"= {per_day:,.2f} {cur} a day; x 365 days = {per_day * 365:,.0f} {cur} a year (not 8,760 h: "
+                       "the fault's own hours a day)",
+            "window": [local(a, tz), local(b, tz)]}
+
+
+def _alarm_rows(app, rule_id: str, points: list[str], a: float, b: float, valid_only: bool = False) -> list[tuple]:
+    """valid_only: the periods judged on valid inputs (the stored flag, fault_validity), the building faults."""
+    if not points:
+        return []
+    with app.pool.connection() as conn:
+        return conn.execute(
+            f"SELECT rule_id, point_uri, opened_at, cleared_at, backfilled, id FROM alarms WHERE rule_id = ? AND "
+            f"point_uri IN ({','.join('?' * len(points))}) AND opened_at < ? AND coalesce(cleared_at, 1e18) > ?"
+            + (" AND inputs_valid = 1" if valid_only else ""), (rule_id, *points, b, a)).fetchall()
+
+
+def _store(conn, fid: int, kind: str, now: float, who, body: str, digest: str, event_id: int) -> int:
+    """Freeze what the finding is judged with into a new snapshot (never an update): F4, F6, F7, F11, F12, F14.
+    event_id: the finding_events row that produced it, written just before it in the same transaction, whose
+    detail names the snapshot's checksum ("evidence"); snapshots() presents a snapshot as evidence only when that
+    event is there and matches (PRODUCED_BY)."""
+    return frozen.create(conn, "finding_snapshots", fid, kind, now, who, body, digest, event_id)
+
+
+def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
+             flagged: list[str] | None = None) -> tuple[str, str]:
+    """The snapshot's body (JSON) and its SHA-256, read but not stored."""
+    from baler import haystack_api as ha
+
+    rules = all_rules(app)
+    rule = rules.get(f["rule_id"]) if f.get("rule_id") else None
+    tz = site_tz(app, f["site"] or None)
+    flagged = flagged or (_snap_points(app, f["id"]) if f.get("id") else []) or []
+    if window is None:
+        first = f["first_seen"]
+        a = first - max(3 * 3600, 0.25 * max(now - first, 0))
+        a = max(a, now - MAX_WINDOW)
+        window = (a, now)
+    a, b = window
+    pts = _evidence_points(app, f["subject"], flagged) if f["kind"] != "data" else \
+        [(u, r, "flagged") for u, r in _records(app, flagged).items()][:MAX_POINTS * 3]
+    # the building faults only (judged on valid inputs, OP-1): a part judged on stale data is never its evidence, its
+    # hours or its times (a split period's stale start included)
+    rows = _alarm_rows(app, f["rule_id"], flagged, a, b, valid_only=True) if f.get("rule_id") else []
+    series = []
+    with app.pool.connection() as conn:
+        for uri, rec, role in pts:
+            s = _series(conn, uri, a, b)
+            unit = rec.get("unit")
+            series.append({"point": uri, "ref": ha.uri_to_ref(uri), "dis": _dis(rec, uri.rsplit("/", 1)[-1]),
+                           "unit": str(unit) if unit else None, "role": role, **s})
+    faults_in = sorted([[max(o, a), min(c if c is not None else b, b)] for _r, _p, o, c, *_x in rows
+                        if min(c if c is not None else b, b) > max(o, a)])
+    s = settings(app)
+    cfg = rule_settings(app, f.get("rule_id"))
+    main = [x for x in series if x["role"] == "flagged"]
+    cov = min((x["coverage"] for x in main), default=0.0)
+    missing = []
+    pack = _pack_rule((rule or {}).get("pack_rule"))
+    if pack and f["subject"].startswith("urn:equip"):
+        try:
+            for need in pack.get("needs") or []:
+                found = app.backend.read_filter(f"point and equipRef==@{ha.uri_to_ref(f['subject'])} and "
+                                                + " and ".join(need.split()), 5)
+                if not found:
+                    missing.append(need)
+        except Exception:  # a filter the graph can't read: said in the log, the needs left unchecked
+            log.warning("findings: needs of %s on %s not checked", pack.get("key"), f["subject"], exc_info=True)
+    if not main or all(x["n"] == 0 for x in main):
+        outcome = "not judged: no readings from the flagged point in the window"
+    elif cov < s["clear_coverage"]:
+        outcome = f"not judged: readings cover {cov:.0%} of the window (at least {s['clear_coverage']:.0%} needed)"
+    elif missing:
+        outcome = "not judged: " + ", ".join(missing) + " missing"
+    else:
+        outcome = "judged"
+    sufficiency = {"points": [{"dis": x["dis"], "present": x["n"] > 0, "interval_s": x["interval_s"],
+                               "samples": x["n"], "coverage": x["coverage"],
+                               "first": local(x["t"][0] / 1000, tz) if x["t"] else None,
+                               "last": local(x["t"][-1] / 1000, tz) if x["t"] else None} for x in series],
+                   "missing": missing, "coverage": cov, "outcome": outcome}
+    tariff_cost = _cost(app, rule, f.get("rule_id"), f["class"], f["subject"], f["site"] or None,
+                        [r[:5] for r in rows], a, b, tz)
+    assumptions = [
+        {"what": "time zone", "value": tz, "source": "the site record's tz tag, else the install's"},
+        {"what": "clear period before \"verified\" is proposed",
+         "value": f"{cfg['clear_days']} days, {cfg['clear_coverage']:.0%} coverage, on the fault's day types",
+         "source": f"{cfg['source']} (ours, not from a standard)"},
+        {"what": "not reporting after", "value": f"{s['not_reporting_minutes']} minutes", "source": "site setting (ours)"},
+    ]
+    if tariff_cost.get("basis"):
+        assumptions.append({"what": "cost per hour", "value": f"{tariff_cost['cost_per_hour']} {tariff_cost['currency']}",
+                            "source": tariff_cost["basis"]})
+    assumptions.append({"what": "tariff", "value": tariff_cost.get("tariff") or "no tariff", "source": "Energy, tariffs"})
+    ev = _finite({
+        "kind": kind, "captured_at": now, "captured_at_local": local(now, tz), "tz": tz,
+        "rule": _rule_as_judged(app, rule, f.get("rule_id"), f["subject"], f.get("site")),
+        "window": {"start": a, "end": b, "start_local": local(a, tz), "end_local": local(b, tz),
+                   "first_seen": local(f["first_seen"], tz), "last_seen": local(f["last_seen"], tz)},
+        "series": series, "faults": faults_in, "assumptions": assumptions, "sufficiency": sufficiency,
+        "cost": tariff_cost, "flagged": flagged})
+    return frozen.seal(ev)
+
+
+def _snap_points(app, fid: int) -> list[str]:
+    with app.pool.connection() as conn:
+        rows = conn.execute("SELECT DISTINCT point_uri FROM finding_occurrences WHERE finding_id = ? ORDER BY point_uri",
+                            (fid,)).fetchall()
+        if rows:
+            return [r[0] for r in rows]
+        row = conn.execute("SELECT evidence FROM finding_snapshots WHERE finding_id = ? ORDER BY id LIMIT 1",
+                           (fid,)).fetchone()
+    return json.loads(row[0]).get("flagged") or [] if row else []
+
+
+# ------------------------------------------------------------------ the record
+
+COLS = ("id", "site", "number", "kind", "rule_id", "subject", "title", "equip_dis", "location", "class", "state",
+        "snooze_until", "owner_name", "owner_email", "owner_phone", "due_at", "action", "measure", "correction",
+        "wontfix_reason", "work_order", "first_seen", "last_seen", "occurring", "occurrences", "recurrences", "silent",
+        "fixed_at", "fixed_by", "check_state", "verified_at", "verified_by", "created_at", "created_by", "updated_at")
+
+
+def _row(r) -> dict:
+    d = dict(zip(COLS, r))
+    for k in ("measure", "correction", "check_state"):
+        d[k] = json.loads(d[k]) if d[k] else None
+    d["occurring"] = bool(d["occurring"])
+    return d
+
+
+def load(app, fid: int) -> dict | None:
+    with app.pool.connection() as conn:
+        r = conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE id = ?", (fid,)).fetchone()
+    return _row(r) if r else None
+
+
+def event(conn, fid: int, actor: dict, action: str, frm: str | None, to: str | None, note: str | None = None,
+          detail: dict | None = None, now: float | None = None) -> int:
+    """One line of the finding's history (append-only); its id."""
+    return conn.execute("INSERT INTO finding_events (finding_id, at, who, who_kind, action, from_state, to_state, note, "
+                        "detail) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id",
+                        (fid, now or time.time(), actor["who"], actor["kind"], action, frm, to, note,
+                         _j(detail) if detail else None)).fetchone()[0]
+
+
+def _create(app, *, site: str, kind: str, rule_id: str | None, subject: str, title: str, equip_dis: str,
+            location: str, cls: str, first_seen: float, last_seen: float, occurring: bool, actor: dict, now: float,
+            action: str | None = None, flagged: list[str] | None = None, occ: list[tuple] = (),
+            from_history: bool = False) -> int:
+    """The finding, its occurrences, its "created" event and its creation snapshot, all or none: the evidence is
+    read first, so a finding never exists without its frozen evidence."""
+    draft = {"id": None, "site": site, "kind": kind, "rule_id": rule_id, "subject": subject, "class": cls,
+             "first_seen": first_seen, "last_seen": last_seen}
+    body, digest = evidence(app, draft, "creation", now, flagged=flagged)
+    with app.pool.connection() as conn, conn.transaction():
+        number = conn.execute("SELECT coalesce(max(number), 0) + 1 FROM findings WHERE site = ?", (site,)).fetchone()[0]
+        fid = conn.execute(
+            "INSERT INTO findings (site, number, kind, rule_id, subject, title, equip_dis, location, class, state, "
+            "action, first_seen, last_seen, occurring, occurrences, created_at, created_by, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,'new',?,?,?,?,?,?,?,?) RETURNING id",
+            (site, number, kind, rule_id, subject, title[:300], equip_dis, location, cls, action, first_seen, last_seen,
+             int(occurring), max(1, len(occ)), now, actor["who"], now)).fetchone()[0]
+        for aid, uri, opened, *_began in occ:
+            conn.execute("INSERT OR IGNORE INTO finding_occurrences (finding_id, alarm_id, point_uri, opened_at, seen_at) "
+                         "VALUES (?,?,?,?,?)", (fid, aid, uri, opened, now))
+        ev = event(conn, fid, actor, "created", None, "new", note=HISTORY if from_history else None,
+                   detail={"rule": rule_id, "subject": subject, "evidence": digest,
+                           **({"from_history": True} if from_history else {})}, now=now)
+        _store(conn, fid, "creation", now, actor["who"], body, digest, ev)
+    return fid
+
+
+# ------------------------------------------------------------------ keeping findings in step with the faults
+
+def _point_map(app) -> dict[str, tuple[str | None, str | None]]:
+    """Every his point: (equip uri, site uri), cached until the graph changes."""
+    key = (id(app.store), app.store.generation)
+    got = _MAP.get("k")
+    if got and got[0] == key:
+        return got[1]
+    out = {}
+    for r in app.backend.read_filter("point and his", None):
+        from baler import haystack_api as ha
+
+        out[ha.ref_to_uri(r["id"].id)] = (_ref_uri(r.get("equipRef")), _ref_uri(r.get("siteRef")))
+    _MAP["k"] = (key, out)
+    return out
+
+
+_MAP: dict = {}
+
+
+def reporting(app, now: float) -> dict:
+    """Which points are not reporting (no reading for not_reporting_minutes): {point uri: last reading or None},
+    with the map of points to equipment and site."""
+    limit = now - settings(app)["not_reporting_minutes"] * 60
+    pm = _point_map(app)
+    last = {}
+    with app.pool.connection() as conn:
+        uris = list(pm)
+        for i in range(0, len(uris), 500):
+            part = uris[i:i + 500]
+            for uri, ms in conn.execute(f"SELECT uri, last_ts FROM points WHERE uri IN ({','.join('?' * len(part))})",
+                                        part):
+                last[uri] = ms / 1000 if ms is not None else None
+    stale = {u: last.get(u) for u in pm if last.get(u) is None or last[u] < limit}
+    return {"map": pm, "last": last, "stale": stale, "limit": limit}
+
+
+def _occurred(app, fid: int, actor: dict, now: float, alarm_ids: list[tuple], conn, recur_ev=None,
+              seen: float | None = None) -> str | None:
+    """A1/A2/A3: a fault fired again on an existing finding. Runs inside the caller's write transaction and reads
+    the state there, so a person's change made a moment before is never overwritten. Returns "recurred" when it
+    reopened a fixed or verified finding (only for a fault that began after the fix: a period written for the
+    past is an occurrence, not a recurrence)."""
+    f = _row(conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE id = ?", (fid,)).fetchone())
+    new = []  # (opened, began): began (where a split period's fault began, sync) decides a recurrence only; every
+    # time shown or stored for it is the valid part's own opened time, never before its first valid evaluation
+    for aid, uri, opened, *began in alarm_ids:
+        if conn.execute("INSERT OR IGNORE INTO finding_occurrences (finding_id, alarm_id, point_uri, opened_at, "
+                        "seen_at) VALUES (?,?,?,?,?)", (fid, aid, uri, opened, now)).rowcount:
+            new.append((opened, began[0] if began else opened))
+    if not new:
+        return None
+    if f["state"] == "wontfix":  # A3: ignore means ignore; counted silently
+        conn.execute("UPDATE findings SET silent = silent + ?, last_seen = max(last_seen, ?), updated_at = ? WHERE "
+                     "id = ?", (len(new), seen or now, now, fid))
+        return None
+    after = [o for o, b in new if f["fixed_at"] and b > f["fixed_at"]]
+    if f["state"] in ("fixed", "verified") and after:  # A2: the same finding, recurred
+        conn.execute("UPDATE findings SET state = 'recurred', recurrences = recurrences + 1, occurrences = occurrences + ?, "
+                     "last_seen = ?, check_state = NULL, updated_at = ? WHERE id = ?", (len(new), now, now, fid))
+        when = min(after)
+        ev = event(conn, fid, actor, "recurred", f["state"], "recurred",
+                   note=f"fired again {local(when, site_tz(app, f['site'] or None))}",
+                   detail={"reversal_at": when, **({"evidence": recur_ev[1]} if recur_ev else {})}, now=now)
+        if recur_ev:
+            _store(conn, fid, "recurrence", now, "Baler", *recur_ev, ev)
+        return "recurred"
+    # seen: when its faults were last seen (sync: the clear time of faults found in history), never moved back
+    conn.execute("UPDATE findings SET occurrences = occurrences + ?, last_seen = max(last_seen, ?), updated_at = ? "
+                 "WHERE id = ?", (len(new), seen or now, now, fid))
+    return None
+
+
+# a period sync reads, and when its fault BEGAN: a period split where its inputs became valid (fault_validity)
+# began where the stale-judged one it continues did. The split is no clear: never "cleared and came back" (A2)
+_ALARM_COLS = ("a.rule_id, a.point_uri, a.opened_at, a.cleared_at, a.backfilled, a.id, a.inputs_valid, "
+               "coalesce((SELECT p.opened_at FROM alarms p WHERE p.id = a.continues), a.opened_at)")
+
+
+def sync(app, now: float | None = None) -> dict:
+    """Bring findings up to date with the alarm list and the data: new findings, occurrences, recurrences, the
+    not-reporting items, and the verification check on fixed findings. Idempotent; run every minute. Each minute
+    reads only the alarms new since the last run (and the open ones no finding holds yet)."""
+    from baler import haystack_api as ha
+    from baler.single import calc_quality, fault_validity, faults
+
+    now = now or time.time()
+    s = settings(app)
+    rules = all_rules(app)
+    rep = reporting(app, now)  # for the data items and the clear check only: never whether a fault is held
+    since = now - s["new_since_days"] * 86400
+    # the stored flag (fault_validity): written when a period is stored; any period still without one is written
+    # here, from the readings around when it began, before anything below reads it
+    fault_validity.stamp_pending(app, since, now)
+    out = {"created": 0, "occurrences": 0, "recurred": 0, "proposed": 0, "failed": 0}
+    with app.pool.connection() as conn:
+        seen = int((conn.execute("SELECT v FROM meta WHERE k = 'findings_alarm_seen'").fetchone() or ["0"])[0])
+        before = int((conn.execute("SELECT v FROM meta WHERE k = 'findings_from_alarm'").fetchone() or ["0"])[0])
+        fresh = conn.execute(f"SELECT {_ALARM_COLS} FROM alarms a WHERE id > ? ORDER BY id", (seen,)).fetchall()
+        # open faults judged on valid inputs no finding holds yet (one failed to be made, say): looked at again
+        held_back = conn.execute(
+            f"SELECT {_ALARM_COLS} FROM alarms a WHERE "
+            "id <= ? AND cleared_at IS NULL AND inputs_valid = 1 AND NOT EXISTS (SELECT 1 FROM finding_occurrences o "
+            "WHERE o.alarm_id = a.id)", (seen,)).fetchall()
+        # once, on a database a sync before OP-1's fix read: the recent cleared faults it dropped because their
+        # unit was not reporting when it read them (it went by the unit's state then, not the fault's own data)
+        if not conn.execute("SELECT 1 FROM meta WHERE k = 'findings_rescan_judged'").fetchone():
+            held_back += conn.execute(
+                f"SELECT {_ALARM_COLS} FROM alarms a WHERE "
+                "id <= ? AND id > ? AND cleared_at > ? AND backfilled = 0 AND inputs_valid = 1 AND NOT EXISTS (SELECT "
+                "1 FROM finding_occurrences o WHERE o.alarm_id = a.id)", (seen, before, since)).fetchall()
+            conn.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('findings_rescan_judged', ?)", (str(now),))
+        # once, when findings first arrive on a database that already has alarms (findings_from_alarm, db.Pool):
+        # every cleared fault judged on valid inputs that cleared within new_since_days becomes a finding with its
+        # real dates, "found in history when findings started" (HISTORY). Read only: no alarm is written, so the
+        # notify cursor (notify.owed, which reads the alarms and notify_log) sees nothing new from it
+        history = {}
+        if before and not conn.execute("SELECT 1 FROM meta WHERE k = 'findings_history_taken'").fetchone():
+            history = {r[5]: r for r in conn.execute(
+                f"SELECT {_ALARM_COLS} FROM alarms a WHERE id <= ? AND cleared_at > ? AND backfilled = 0 AND "
+                "inputs_valid = 1 AND NOT EXISTS (SELECT 1 FROM finding_occurrences o WHERE o.alarm_id = a.id)",
+                (before, since)).fetchall()}
+    history_failed = False
+    top = max([seen] + [r[5] for r in fresh])  # the watermark is the newest id read, never one read separately
+    health = {rid for rid, r in rules.items() if r.get("pack_rule") == "sensor_stale"}
+    # OP-1: every fault still open is held, however it was stored (a period a calc or a backfill wrote that is
+    # still open now is a fault now). A cleared one becomes a finding only if it was stored after findings arrived
+    # on this database (findings_from_alarm, db.Pool): the history before is not read again.
+    # A6 and OP-1: only a fault judged on valid inputs is a building fault (the stored flag, r[6]), whatever its
+    # unit's state is now; one judged on stale data is the connection's data item's to say
+    # The one exception is the back-fill above (history): the recent cleared ones, once, when findings arrive.
+    rows = list({r[5]: r for r in fresh + held_back + list(history.values())}.values())
+    rows = [r for r in rows if r[0] not in health and r[6] == 1 and (
+        r[3] is None or r[5] in history or (r[5] > before and not r[4] and r[3] > since))]
+    groups: dict[tuple, list] = {}
+    if rows:
+        start = max(min(r[2] for r in rows), now - 2 * 86400)  # grouping needs the faults, not months of pricing
+        if history:  # the back-fill, once: every fault it read, back to new_since_days, is grouped (none dropped)
+            start = min(r[2] for r in rows)
+        summary = faults.summarize(app, [r[:5] + (r[5],) for r in rows], start, now, rules)
+        by_point: dict = {}
+        for r in rows:
+            by_point.setdefault((r[0], r[1]), []).append(r)
+        for g in summary["rows"]:
+            subject = ha.ref_to_uri(g["equip"]) if g["equip"] else ha.ref_to_uri(g["point_ids"][0])
+            pids = {ha.ref_to_uri(p) for p in g["point_ids"]}
+            members = [x for (rid, uri), xs in by_point.items() if rid == g["rule_id"] and uri in pids for x in xs]
+            groups[(g["rule_id"], subject)] = [g, members]
+        # a point summarize didn't list (it lists 20 a group): its own group by its equipment
+        grouped = {m[5] for _g, ms in groups.values() for m in ms}
+        for r in rows:
+            if r[5] not in grouped:
+                e = rep["map"].get(r[1], (None, None))[0]
+                key = (r[0], e or r[1])
+                if key in groups:
+                    groups[key][1].append(r)
+    for (rule_id, subject), (g, members) in groups.items():
+        # rows holds only faults judged on valid inputs: positive evidence, held whatever the unit's state is now;
+        # judgeable() then says whether the finding can be judged NOW (an overlay, never this)
+        if not members:
+            continue
+        rule = rules.get(rule_id) or {}
+        occ = [(m[5], m[1], m[2], m[7]) for m in members]
+        # found in history: every one of its faults read by the back-fill; it keeps its true end (cleared then)
+        past = all(m[5] in history for m in members)
+        ended = max(m[3] for m in members) if past else now
+        try:
+            with app.pool.connection() as conn:
+                got = conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE rule_id = ? AND subject = ? AND "
+                                   "kind != 'manual'", (rule_id, subject)).fetchone()
+            if got:
+                f = _row(got)
+                known = _known(app, f["id"], [m[5] for m in members])
+                occ = [o for o in occ if o[0] not in known]
+                if not occ:
+                    continue
+                recur_ev = None
+                # a fault that began after the fix recurs it (A2), a replayed one still open now too: it cleared
+                # and came back. (A replayed one already cleared is never read: sync's rows above.)
+                if f["state"] in ("fixed", "verified") and any(o[3] > (f["fixed_at"] or now) for o in occ):
+                    recur_ev = evidence(app, f, "recurrence", now)
+                with app.pool.connection() as conn, conn.transaction():
+                    what = _occurred(app, f["id"], SYSTEM, now, occ, conn, recur_ev, seen=ended)
+                out["occurrences"] += len(occ)
+                if what == "recurred":
+                    out["recurred"] += 1
+                    _tell_sender(app, f["id"], "recurred")
+                continue
+            site = ha.ref_to_uri(g["site"]) if g.get("site") else ""
+            equip_rec = _records(app, [subject]).get(subject) if subject.startswith("urn:equip") else None
+            cls = classify(app, rule, rule_id)
+            _create(app, site=site, kind="data" if cls == "data" else "rule", rule_id=rule_id, subject=subject,
+                    title=f"{g['equip_dis']}: {g['rule']}", equip_dis=g["equip_dis"],
+                    location=location_of(app, equip_rec, g.get("site_dis") or ""), cls=cls,
+                    first_seen=min(m[2] for m in members), last_seen=ended,
+                    occurring=any(m[3] is None for m in members), actor=SYSTEM, now=now,
+                    action=ACTIONS.get(rule.get("pack_rule") or ""), flagged=sorted({m[1] for m in members}), occ=occ,
+                    from_history=past)
+            out["created"] += 1
+        except sqlite3.IntegrityError:
+            continue  # a person raised the same finding a moment ago: the next run adds these to it
+        except Exception:  # one group failing never stops the rest; its alarms are read again
+            log.exception("findings: %s on %s", rule_id, subject)
+            out["failed"] += 1
+            history_failed = history_failed or any(m[5] in history for m in members)  # read again next run
+            top = min(top, min(m[5] for m in members) - 1) if any(m[5] > seen for m in members) else top
+    _not_reporting(app, rep, now, out)
+    with app.pool.connection() as conn, conn.transaction():
+        conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('findings_alarm_seen', ?)", (str(top),))
+        if history and not history_failed:
+            conn.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('findings_history_taken', ?)", (str(now),))
+        # occurring now: any of its faults still open (one statement, whatever the number of findings)
+        conn.execute(
+            "UPDATE findings SET occurring = n, updated_at = ? FROM (SELECT f.id AS fid, EXISTS (SELECT 1 FROM "
+            "finding_occurrences o JOIN alarms a ON a.id = o.alarm_id WHERE o.finding_id = f.id AND a.cleared_at IS "
+            "NULL) AS n FROM findings f WHERE f.kind != 'manual' AND f.rule_id != ?) WHERE id = fid AND occurring != n",
+            (now, NOT_REPORTING))
+        conn.execute("UPDATE findings SET last_seen = ? WHERE occurring = 1 AND rule_id != ? AND last_seen < ?",
+                     (now, NOT_REPORTING, now - 300))
+    _snoozes(app, now)
+    out["proposed"] = _check_fixed(app, rep, now)
+    out["health"] = len(calc_quality.HEALTH)
+    return out
+
+
+def _known(app, fid: int, alarm_ids: list[int]) -> set[int]:
+    if not alarm_ids:
+        return set()
+    with app.pool.connection() as conn:
+        return {a for (a,) in conn.execute(f"SELECT alarm_id FROM finding_occurrences WHERE finding_id = ? AND alarm_id "
+                                           f"IN ({','.join('?' * len(alarm_ids))})", (fid, *alarm_ids))}
+
+
+def _not_reporting(app, rep: dict, now: float, out: dict) -> None:
+    """A6: one data finding per site and connection while any of its points is not reporting. A point that has
+    never reported is not "stopped" (the morning view lists it as not judged)."""
+    groups: dict[tuple, list[str]] = {}
+    for u, last in rep["stale"].items():
+        if last is None:
+            continue
+        _e, site = rep["map"].get(u, (None, None))
+        groups.setdefault((site or "", connector_of(u)), []).append(u)
+    with app.pool.connection() as conn:
+        existing = {r[0]: _row(r[1:]) for r in conn.execute(
+            f"SELECT subject, {', '.join(COLS)} FROM findings WHERE rule_id = ?", (NOT_REPORTING,)).fetchall()}
+    live = set()
+    for (site, conn_key), pts in groups.items():
+        subject = f"conn:{site}:{conn_key}"
+        live.add(subject)
+        name = connector_name(conn_key)
+        f = existing.get(subject)
+        try:
+            if f is None:
+                sites = _records(app, [site]) if site else {}
+                _create(app, site=site, kind="data", rule_id=NOT_REPORTING, subject=subject,
+                        title=f"Not reporting: {name}", equip_dis=name, location=_dis(sites.get(site)),
+                        cls="data", first_seen=min((rep["last"].get(u) or now) for u in pts), last_seen=now,
+                        occurring=True, actor=SYSTEM, now=now, flagged=sorted(pts)[:MAX_POINTS * 3],
+                        occ=[(_quiet_id(u), u, rep["last"].get(u) or now) for u in pts],
+                        action="Check the connection to the devices listed: network, power, and the source's "
+                               "own status page; then check each device answers.")
+                out["created"] += 1
+                continue
+            recur_ev = evidence(app, f, "recurrence", now) if (not f["occurring"] and f["state"] in ("fixed", "verified")) \
+                else None
+            recurred = False
+            with app.pool.connection() as conn, conn.transaction():
+                cur = _row(conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE id = ?", (f["id"],)).fetchone())
+                if not cur["occurring"]:  # it stopped again: an occurrence, and a recurrence after a fix
+                    if cur["state"] in ("fixed", "verified"):
+                        conn.execute("UPDATE findings SET state = 'recurred', recurrences = recurrences + 1, occurrences = "
+                                     "occurrences + 1, occurring = 1, last_seen = ?, check_state = NULL, updated_at = ? "
+                                     "WHERE id = ?", (now, now, f["id"]))
+                        ev = event(conn, f["id"], SYSTEM, "recurred", cur["state"], "recurred",
+                                   note="stopped reporting again",
+                                   detail={"reversal_at": min((rep["last"].get(u) or now) for u in pts),
+                                           **({"evidence": recur_ev[1]} if recur_ev else {})}, now=now)
+                        if recur_ev:
+                            _store(conn, f["id"], "recurrence", now, "Baler", *recur_ev, ev)
+                        recurred = True
+                    elif cur["state"] == "wontfix":
+                        conn.execute("UPDATE findings SET silent = silent + 1, occurring = 1, last_seen = ? WHERE id = ?",
+                                     (now, f["id"]))
+                    else:
+                        conn.execute("UPDATE findings SET occurrences = occurrences + 1, occurring = 1, last_seen = ?, "
+                                     "updated_at = ? WHERE id = ?", (now, now, f["id"]))
+                elif cur["last_seen"] < now - 300:
+                    conn.execute("UPDATE findings SET last_seen = ? WHERE id = ?", (now, f["id"]))
+                for u in pts:
+                    conn.execute("INSERT OR IGNORE INTO finding_occurrences (finding_id, alarm_id, point_uri, opened_at, "
+                                 "seen_at) VALUES (?, ?, ?, ?, ?)", (f["id"], _quiet_id(u), u, rep["last"].get(u) or now,
+                                                                     now))
+            if recurred:
+                out["recurred"] += 1
+                _tell_sender(app, f["id"], "recurred")
+        except Exception:  # one connection failing never stops the rest
+            log.exception("findings: not reporting %s", subject)
+            out["failed"] += 1
+    with app.pool.connection() as conn:
+        for subject, f in existing.items():
+            if subject not in live and f["occurring"]:
+                conn.execute("UPDATE findings SET occurring = 0, updated_at = ? WHERE id = ?", (now, f["id"]))
+
+
+def _quiet_id(uri: str) -> int:
+    """A not-reporting occurrence's stand-in for an alarm id: negative, stable per point."""
+    return -int(hashlib.sha256(uri.encode()).hexdigest()[:12], 16)
+
+
+def _snoozes(app, now: float) -> None:
+    """A snooze that has run out ends on its own, in the history (A9)."""
+    with app.pool.connection() as conn, conn.transaction():
+        for fid, state, until in conn.execute("SELECT id, state, snooze_until FROM findings WHERE snooze_until IS NOT "
+                                              "NULL AND snooze_until <= ?", (now,)).fetchall():
+            conn.execute("UPDATE findings SET snooze_until = NULL, updated_at = ? WHERE id = ?", (now, fid))
+            event(conn, fid, SYSTEM, "snooze ended", state, state, note="its date came", now=until)
+
+
+# ------------------------------------------------------------------ A4 and A5: is a fixed fault staying clear?
+
+def _daytype(ts: float, tz: str) -> str:
+    return "weekend" if datetime.fromtimestamp(ts, ZoneInfo(tz)).weekday() >= 5 else "weekday"
+
+
+CHECK_EVERY = 3600  # a fixed finding's clear period is looked at once an hour, not every minute
+
+
+def _silences(t, after: float, quiet: float) -> list[tuple]:
+    """THE gap detector, shared by clear_check and judgeable(): in one point's reading times t (seconds, ascending,
+    read from `after - quiet`), every silence longer than quiet that ends after `after`, as (last reading, next
+    reading); (None, first reading) when the first comes after `after`. A silence that long made the finding not
+    judgeable (no reading for not_reporting_minutes); a shorter dropout is the coverage rule's."""
+    out = []
+    if len(t) and t[0] > after:
+        out.append((None, float(t[0])))
+    for a, b in zip(t[:-1].tolist(), t[1:].tolist()):
+        if b - a > quiet and b > after:
+            out.append((a, b))
+    return out
+
+
+def clear_check(app, f: dict, rep: dict, now: float, known: list[tuple] = (), seen: tuple | None = None) -> dict:
+    """Where a fixed finding stands: waiting (n of N days clear), not judged since (A5), conditions not seen, the
+    fault still on, or ready (propose verified). A day the fault was on is never a clear day. Never changes the
+    state itself."""
+    cfg = rule_settings(app, f["rule_id"])
+    tz = site_tz(app, f["site"] or None)
+    since = f["fixed_at"] or now
+    base0 = {"days_clear": 0, "of": cfg["clear_days"], "checked_at": now}
+    if f["kind"] == "manual":
+        return {**base0, "status": "manual", "rule": "no rule checks a finding raised by hand: a person confirms it "
+                                                    "after looking at the equipment"}
+    pts = _snap_points(app, f["id"])
+    j = judgeable(app, f, now, checking=True)
+    if not j.ok and not j.restarts and not j.on:  # A5: the clock is stopped, never advanced, while it can't be judged
+        return {**base0, "status": "not_judged", "since": j.since, "since_local": j.since_local,
+                "reason": f"{j.reason}: the clear-period clock is stopped"}
+    if f["rule_id"] and f["rule_id"] != NOT_REPORTING:
+        # backfilled ones too: a fault judged later over a gap still means the fix didn't hold
+        faults_since = _alarm_rows(app, f["rule_id"], pts, since, now)
+    else:
+        faults_since = []
+    if f["occurring"] or any(r[3] is None for r in faults_since):
+        return {**base0, "status": "still_on", "reason": "the fault is still on since the fix was reported"}
+    fault_days = set()
+    for _r, _p, o, c, *_x in faults_since:
+        d = datetime.fromtimestamp(max(o, since), ZoneInfo(tz)).date()
+        end = datetime.fromtimestamp(min(c, now), ZoneInfo(tz)).date()
+        while d <= end:
+            fault_days.add(d.isoformat())
+            d += timedelta(days=1)
+    import numpy as np
+
+    from baler.single import history
+
+    per_day: dict[str, float] = {}
+    quiet = settings(app)["not_reporting_minutes"] * 60
+    # (last reading, next reading): times the finding could not be judged since the fix, from its readings and from
+    # what the checker saw (known: a stored "not judged", and the restart already recorded, so a gap later back-filled
+    # still restarted the clock)
+    stopped: list[tuple] = [(a, b) for a, b in known if b and b > since]
+    back: list[float] = []  # seen = (since, when the checker saw it not judged): each point's first reading after
+    with app.pool.connection() as conn:
+        for i, u in enumerate(pts):
+            ts, _v = history.read_arrays(conn, u, int((since - quiet) * 1000), int(now * 1000))
+            if len(ts) == 0:
+                continue  # no reading at all: judgeable() said so above
+            t = ts / 1000.0
+            stopped += _silences(t, since, quiet)
+            if seen:
+                later = t[t > seen[1]]
+                if len(later):
+                    back.append(float(later[0]))
+            t = t[t >= since]
+            if i >= MAX_POINTS or len(t) < 2:
+                continue
+            d = np.diff(t)
+            med = float(np.median(d))
+            g = max(3 * med, 600.0)
+            for x, dx in zip(t[:-1].tolist(), d.tolist()):
+                day = datetime.fromtimestamp(x, ZoneInfo(tz)).date().isoformat()
+                per_day[day] = per_day.get(day, 0.0) + (dx if dx <= g else med) / max(1, min(len(pts), MAX_POINTS))
+    if seen:  # the checker saw it not judged: the clock restarts from when its data actually came back
+        stopped.append((seen[0], max(back) if back else now))
+    with app.pool.connection() as conn:
+        occ = [o for (o,) in conn.execute("SELECT opened_at FROM finding_occurrences WHERE finding_id = ?", (f["id"],))]
+    need = {_daytype(o, tz) for o in occ} or {"weekday"}
+    good = sorted(d for d, secs in per_day.items() if secs / 86400 >= cfg["clear_coverage"] and d not in fault_days)
+    # the day the fix was reported and today are partial: whole days only
+    first_day = datetime.fromtimestamp(since, ZoneInfo(tz)).date().isoformat()
+    restarted = None
+    if stopped:
+        # A5, settled: a time the finding could not be judged RESTARTS the clock (consecutive observed clear days),
+        # from the day its data came back; it never resumes. Shorter dropouts stay under the coverage rule.
+        a, b = max(stopped, key=lambda x: x[1])
+        restarted = {"since": a, "until": b, "since_local": local(a, tz) if a else "before the fix was reported",
+                     "until_local": local(b, tz)}
+        first_day = max(first_day, datetime.fromtimestamp(b, ZoneInfo(tz)).date().isoformat())
+    today = datetime.fromtimestamp(now, ZoneInfo(tz)).date().isoformat()
+    good = [d for d in good if first_day < d < today]
+    seen = {("weekend" if datetime.fromisoformat(d).weekday() >= 5 else "weekday") for d in good}
+    total = sum(per_day.values()) / max(now - since, 1)
+    base = {**base0, "days_clear": len(good), "coverage": round(min(total, 1.0), 3),
+            "fault_days": len(fault_days), "day_types_needed": sorted(need), "day_types_seen": sorted(seen),
+            "rule": f"{cfg['clear_days']} days clear with {cfg['clear_coverage']:.0%} coverage, on the day types the "
+                    f"fault happened on ({cfg['source']}; ours, not from a standard)"}
+    if restarted:
+        base["restarted"] = restarted
+    if len(good) >= cfg["clear_days"]:
+        if need <= seen:  # _judged: the verdict it passed, for the proposal's event (popped before it is stored)
+            return {**base, "status": "ready", "_judged": {"ok": j.ok, "reason": j.reason or "every point present "
+                                                                                    "and reporting"}}
+        return {**base, "status": "conditions_not_seen",
+                "reason": "conditions not seen since the fix: no clear " + " or ".join(sorted(need - seen)) + " yet"}
+    if restarted:
+        return {**base, "status": "waiting",
+                "reason": f"clear-period clock restarted: its data stopped {restarted['since_local']} to "
+                          f"{restarted['until_local']}; {len(good)} of {cfg['clear_days']} days clear since"}
+    return {**base, "status": "waiting"}
+
+
+def _check_fixed(app, rep: dict, now: float) -> int:
+    """The clear-period clock, once an hour per fixed finding. It consults judgeable() (through clear_check): while
+    the finding can't be judged the stored clock is stopped at 0 (a "ready" already proposed is withdrawn), and
+    "ready" is never stored. When the data comes back the clock restarts, in the history. A change in the model is
+    looked at on every tick, not hourly: a fixed finding one of whose points left the model (or came back) is checked
+    at once, so a point out of the model between two hourly checks is still seen (a removal and re-add inside one
+    tick, a minute, is not)."""
+    proposed = 0
+    with app.pool.connection() as conn:
+        moved = sorted({fid for fid, u, g in conn.execute(
+            "SELECT f.id, o.point_uri, json_extract(f.check_state, '$.gone') FROM findings f JOIN finding_occurrences o "
+            "ON o.finding_id = f.id WHERE f.state = 'fixed' AND coalesce(json_extract(f.check_state, '$.status'), '') "
+            "!= 'manual'") if (u not in rep["map"]) != (u in json.loads(g or "{}"))})
+        rows = conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE state = 'fixed' AND coalesce(json_extract("
+                            "check_state, '$.status'), '') != 'manual' AND (coalesce(json_extract("
+                            "check_state, '$.checked_at'), 0) <= ? OR id IN (SELECT value FROM json_each(?)))",
+                            (now - CHECK_EVERY, json.dumps(moved))).fetchall()
+    for r in rows:
+        f = _row(r)
+        old = f["check_state"] or {}
+        was = old.get("status")
+        try:
+            known = []
+            if old.get("restarted"):
+                known.append((old["restarted"].get("since"), old["restarted"].get("until")))
+            # judgeable() said no at the last check: the clock restarts from when the data came back
+            seen = None
+            if was == "not_judged":  # since: the last reading, else when the check saw it (a point gone, say)
+                at = old.get("checked_at") or now
+                seen = (old.get("since") or at, at)
+            # a point out of the model: when a check first saw it gone; back at the first check that sees it in the
+            # model again. Its readings may never have stopped: the restart is from that check, never earlier.
+            was_gone = old.get("gone") or {}
+            gone = {u: was_gone.get(u, now) for u in _snap_points(app, f["id"]) if u not in rep["map"]}
+            back = [(at, now) for u, at in was_gone.items() if u not in gone]
+            known += back
+            st = clear_check(app, f, rep, now, known, seen)
+            if gone:
+                st["gone"] = gone
+            if back and (st.get("restarted") or {}).get("until", 0) < now:
+                # back in the model while still on or not judged for another reason: the restart is kept all the same
+                a = min(x[0] for x in back)
+                st["restarted"] = {"since": a, "until": now, "since_local": local(a, site_tz(app, f["site"] or None)),
+                                   "until_local": local(now, site_tz(app, f["site"] or None))}
+            if old.get("restarted") and not st.get("restarted"):
+                st["restarted"] = old["restarted"]  # kept through "still on" and "not judged": one line per gap
+            if was == "ready" and st["status"] == "ready":
+                # still ready: the proposal and its snapshot stand; looked at again in an hour
+                with app.pool.connection() as conn:
+                    conn.execute("UPDATE findings SET check_state = json_set(check_state, '$.checked_at', ?) WHERE id = "
+                                 "? AND state = 'fixed' AND fixed_at = ?", (now, f["id"], f["fixed_at"]))
+                continue
+            snap = evidence(app, f, "verification", now, window=(f["fixed_at"], now)) if st["status"] == "ready" \
+                else None
+        except Exception:  # one finding failing never stops the others
+            log.exception("findings: clear check on %s", f["id"])
+            continue
+        judged = st.pop("_judged", None)  # the judgeable() verdict a "ready" passed: stamped on its event
+        try:
+            with app.pool.connection() as conn, conn.transaction():
+                r2 = st.get("restarted")
+                restart = bool(r2 and (old.get("restarted") or {}).get("until") != r2["until"])
+                if restart:  # one history line per gap: this one, not a "check" repeating it
+                    event(conn, f["id"], SYSTEM, "clock restarted", "fixed", "fixed",
+                          note=f"clear-period clock restarted: data stopped {r2['since_local']} to "
+                               f"{r2['until_local']}", detail=r2, now=now)
+                if snap:  # the proposal's event first, stamped; then its snapshot, linked to it (snapshots())
+                    ev = event(conn, f["id"], SYSTEM, "verified proposed", "fixed", "fixed",
+                               note=f"clear {st['days_clear']} days with {st['coverage']:.0%} coverage: confirm to "
+                                    "close", detail={"evidence": snap[1], "judgeable": judged}, now=now)
+                    st["snapshot"] = _store(conn, f["id"], "verification", now, "Baler", *snap, ev)
+                    st["at"] = now
+                # only while it is still the same fix: a person may have acted since it was read
+                if not conn.execute("UPDATE findings SET check_state = ?, updated_at = ? WHERE id = ? AND state = "
+                                    "'fixed' AND fixed_at = ?", (_j(st), now, f["id"], f["fixed_at"])).rowcount:
+                    raise _Changed
+                if st["status"] != "ready" and st["status"] != was and not restart:
+                    # the restart has its own line; a later change of status doesn't say it again
+                    note = (f"{st['days_clear']} of {st['of']} days clear since its data came back "
+                            f"{r2['until_local']}" if r2 and st["status"] == "waiting" else
+                            st.get("reason") or f"{st['days_clear']} of {st['of']} days clear")
+                    event(conn, f["id"], SYSTEM, "check", "fixed", "fixed", note=note, now=now)
+        except _Changed:
+            continue
+        if st["status"] == "ready":
+            proposed += 1
+    return proposed
+
+
+class _Changed(Exception):
+    """The finding changed under a system update: roll it back, leave the person's change."""
+
+
+# ------------------------------------------------------------------ what people do
+
+def _tell_sender(app, fid: int, what: str) -> None:
+    """H9: the person who sent the finding hears once when it is confirmed or recurs (findings_handoff)."""
+    try:
+        from baler.single import findings_handoff
+    except ImportError:
+        return
+    findings_handoff.tell_sender(app, fid, what)
+
+
+def _when(v, what: str, tz: str = "UTC", end_of_day: bool = False) -> float:
+    """A time from the API: epoch s or ms, an ISO time, or a date (YYYY-MM-DD) in the site's zone: its start, or
+    with end_of_day its last second (a due date is due by the end of that day)."""
+    from baler.single.calcs import _when as when_ms
+
+    bad = FindingError(f"{what} is a date (YYYY-MM-DD) or an ISO time between 1970 and 2200")
+    if isinstance(v, bool):
+        raise bad
+    if isinstance(v, (int, float)):
+        out = float(v) / 1000 if v > 1e11 else float(v)
+    elif isinstance(v, str) and len(v) == 10:
+        try:
+            d = datetime.fromisoformat(v).replace(tzinfo=ZoneInfo(tz))
+        except ValueError:
+            raise bad from None
+        out = (d + timedelta(days=1)).timestamp() - 1 if end_of_day else d.timestamp()
+    elif isinstance(v, str) and len(v) <= 40:
+        try:
+            ms = when_ms(v)  # epoch milliseconds, or None
+        except Exception:  # noqa: BLE001
+            ms = None
+        if ms is None:
+            raise bad
+        out = float(ms) / 1000
+    else:
+        raise bad
+    if not math.isfinite(out) or not 0 <= out <= TIME_MAX:
+        raise bad
+    return out
+
+
+TIME_MAX = 7258118400.0  # 2200-01-01
+
+
+def _money(req: dict, key: str) -> float | None:
+    v = req.get(key)
+    if v is None or v == "":
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or abs(v) > 1e12:
+        raise FindingError(f"{key} is a number")
+    return float(v)
+
+
+def _text(req: dict, key: str, limit: int = 2000, required: bool = False) -> str | None:
+    v = req.get(key)
+    if v is None or (isinstance(v, str) and not v.strip()):
+        if required:
+            raise FindingError(f"{key} is required")
+        return None
+    if not isinstance(v, str):
+        raise FindingError(f"{key} must be text")
+    return v.strip()[:limit]
+
+
+def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = None) -> dict:
+    """A person's step on a finding. Raises FindingError (409 for a step the state doesn't allow)."""
+    now = now or time.time()
+    f = load(app, fid)
+    if f is None:
+        raise FindingError("no such finding", 404)
+    st = f["state"]
+    tz = site_tz(app, f["site"] or None)
+    upd: dict = {}
+    note = _text(req, "note")
+    detail: dict = {}
+    to = st
+    if action == "ack":
+        if st != "new":
+            raise FindingError(f"only a new finding is acknowledged; this one is {WORDS[st].lower()}", 409)
+        to = "acknowledged"
+    elif action == "assign":
+        if st not in OPEN:
+            raise FindingError(f"a {WORDS[st].lower()} finding isn't assigned", 409)
+        name = _text(req, "owner_name", 200, required=True)
+        upd = {"owner_name": name, "owner_email": _text(req, "owner_email", 200), "owner_phone": _text(req, "owner_phone", 60),
+               "due_at": _when(req["due"], "due", tz, True) if req.get("due") else f["due_at"]}
+        if not upd["owner_email"] and not upd["owner_phone"]:
+            raise FindingError("say how to reach the owner: owner_email or owner_phone")
+        to = "assigned"
+        detail = {"owner": name, "due": upd["due_at"], "how": _text(req, "how", 60) or "recorded"}
+    elif action == "fixed":
+        if st not in OPEN:
+            raise FindingError(f"a {WORDS[st].lower()} finding can't be reported fixed", 409)
+        found, done = _text(req, "found", 2000), _text(req, "done", 2000, required=True)
+        by = _text(req, "by", 200) or actor["who"]
+        upd = {"correction": _j({"at": now, "by": by, "recorded_by": actor["who"], "recorded_sub": actor.get("sub"),
+                                 "found": found, "done": done, "cause": _text(req, "cause", 200),
+                                 "actual_cost": _money(req, "actual_cost")}),
+               "fixed_at": now, "fixed_by": by,
+               "check_state": _j({"status": "waiting", "days_clear": 0, "of": rule_settings(app, f["rule_id"])["clear_days"]}
+                                 if f["kind"] != "manual" else
+                                 {"status": "manual", "days_clear": 0, "of": 0, "checked_at": now,
+                                  "rule": "no rule checks a finding raised by hand: a person confirms it after looking "
+                                          "at the equipment"})}
+        to = "fixed"
+        note = note or done
+        detail = {"by": by, "found": found, "done": done}
+    elif action == "verify":
+        cs = f["check_state"] or {}
+        j = None
+        if st == "fixed" and cs.get("status") != "manual":
+            # judgeable() decides: data that stopped since the check said ready means the clear period can't be
+            # confirmed from data. The manual status (a finding raised by hand, no rule checks it) keeps today's
+            # behaviour: a person confirms it after looking at the equipment.
+            j = judgeable(app, f, now)
+            if not j.ok:
+                cs = {"status": "not_judged", "reason": f"{j.words}: {j.clock}"}
+        if st != "fixed" or cs.get("status") not in ("ready", "manual"):
+            raise FindingError("\"verified\" is confirmed once the data shows the fault stayed clear: Baler proposes it "
+                               "(this one is " + (WORDS[st].lower() if st != "fixed" else
+                                                  cs.get("reason") or f"{cs.get('days_clear', 0)} of "
+                                                  f"{cs.get('of', '?')} days clear") + ")", 409)
+        corr = f["correction"] or {}
+        same = (actor.get("sub") and actor["sub"] == corr.get("recorded_sub")) or (
+            not corr.get("recorded_sub") and actor["who"] == corr.get("recorded_by"))  # a link holder has no account
+        if settings(app)["confirmer_must_differ"] and same:
+            raise FindingError("this site has the person who reported the fix confirm someone else's: another "
+                               "operator or an admin confirms (setting findings.confirmer_must_differ)", 409)
+        upd = {"verified_at": now, "verified_by": actor["who"]}
+        to = "verified"
+        detail = {"snapshot": cs.get("snapshot"), "coverage": cs.get("coverage"), "days_clear": cs.get("days_clear"),
+                  "method": cs.get("rule"),  # the judgeable() verdict it passed, and who: stamped on its event
+                  "judgeable": {"ok": True, "reason": (j.reason if j else None) or "every point present and reporting"}
+                  if j else {"ok": None, "reason": "raised by hand: a person confirms it"}, "by": actor["who"]}
+    elif action == "wontfix":
+        if st in CLOSED:
+            raise FindingError(f"this finding is already {WORDS[st].lower()}", 409)
+        reason = req.get("reason")
+        if reason not in WONTFIX_REASONS:
+            raise FindingError("reason is one of: " + "; ".join(WONTFIX_REASONS))
+        if f["class"] == "safety" and actor.get("role") != "admin":
+            raise FindingError("a health and safety finding is closed as won't fix by an admin only", 403)
+        upd = {"wontfix_reason": reason}
+        to = "wontfix"
+        detail = {"reason": reason}
+    elif action == "reopen":
+        if st != "wontfix":
+            raise FindingError("only a won't-fix finding is reopened", 409)
+        if not note:
+            raise FindingError("say why it is reopened: note")
+        upd = {"wontfix_reason": None}
+        to = "new"
+    elif action == "snooze":
+        if f["class"] == "safety":
+            raise FindingError("health and safety findings are never snoozed", 409)
+        if st in CLOSED:
+            raise FindingError(f"a {WORDS[st].lower()} finding isn't snoozed", 409)
+        until = _when(req.get("until"), "until", tz)
+        if until <= now:
+            raise FindingError("until is in the future")
+        if until > now + 366 * 86400:
+            raise FindingError("a snooze lasts a year at most")
+        upd = {"snooze_until": until}
+        detail = {"until": until}
+    elif action == "unsnooze":
+        if not f["snooze_until"]:
+            raise FindingError("not snoozed", 409)
+        upd = {"snooze_until": None}
+    elif action == "recompute":
+        with app.pool.connection() as conn:
+            n, last = conn.execute("SELECT count(*), max(at) FROM finding_snapshots WHERE finding_id = ? AND kind = "
+                                   "'recompute'", (fid,)).fetchone()
+        if n >= MAX_RECOMPUTES:
+            raise FindingError(f"a finding keeps {MAX_RECOMPUTES} recomputed snapshots at most", 409)
+        if last and now - last < 3600:
+            raise FindingError("recomputed less than an hour ago: once an hour at most", 409)
+        body, digest = evidence(app, f, "recompute", now)
+        with app.pool.connection() as conn, conn.transaction():
+            ev = event(conn, fid, actor, "recomputed", st, st, note=note or "a new dated snapshot beside the original",
+                       detail={"evidence": digest}, now=now)
+            _store(conn, fid, "recompute", now, actor["who"], body, digest, ev)
+        return load(app, fid)
+    else:
+        raise FindingError("no such action", 404)
+    with app.pool.connection() as conn, conn.transaction():
+        cur = conn.execute("SELECT state FROM findings WHERE id = ?", (fid,)).fetchone()[0]
+        if cur != st:
+            raise FindingError("the finding changed meanwhile: load it again", 409)
+        sets = {**upd, "state": to, "updated_at": now}
+        conn.execute(f"UPDATE findings SET {', '.join(k + ' = ?' for k in sets)} WHERE id = ?", (*sets.values(), fid))
+        event(conn, fid, actor, {"ack": "acknowledged", "assign": "assigned", "fixed": "reported fixed",
+                                 "verify": "verified", "wontfix": "won't fix", "reopen": "reopened",
+                                 "snooze": "snoozed", "unsnooze": "snooze cleared"}[action], st, to, note, detail, now)
+        if to in CLOSED:  # a closed finding's hand-off links stop working with it
+            n = conn.execute("UPDATE finding_links SET revoked_at = ?, revoked_by = ? WHERE finding_id = ? AND "
+                             "revoked_at IS NULL AND expires_at > ?", (now, actor["who"], fid, now)).rowcount
+            if n:
+                event(conn, fid, actor, "link withdrawn", to, to, note=f"closed as {WORDS[to].lower()}",
+                      detail={"links": n}, now=now)
+    if action == "verify":
+        _tell_sender(app, fid, "verified")
+    return load(app, fid)
+
+
+def edit(app, fid: int, req: dict, actor: dict, now: float | None = None) -> dict:
+    """The fields a person keeps (severity class, owner, due date, action, measure, work order): each change is in
+    the history with old and new value. The frozen evidence has no field here."""
+    now = now or time.time()
+    f = load(app, fid)
+    if f is None:
+        raise FindingError("no such finding", 404)
+    bad = set(req) - set(EDITABLE) - {"note"}
+    if bad:
+        raise FindingError(f"{', '.join(sorted(bad))} can't be changed: the evidence a finding was judged with is "
+                           "frozen; recompute adds a snapshot")
+    upd = {}
+    if "class" in req:
+        if req["class"] not in CLASSES:
+            raise FindingError("class is one of " + ", ".join(CLASSES))
+        if f["class"] == "safety" and req["class"] != "safety" and actor.get("role") != "admin":
+            raise FindingError("a health and safety finding is moved out of that class by an admin only", 403)
+        upd["class"] = req["class"]
+        if req["class"] == "safety" and f["snooze_until"]:
+            upd["snooze_until"] = None  # health and safety findings are never snoozed
+    for k, n in (("owner_name", 200), ("owner_email", 200), ("owner_phone", 60), ("action", 2000), ("work_order", 200)):
+        if k in req:
+            upd[k] = _text(req, k, n)
+    if "due" in req:
+        upd["due_at"] = _when(req["due"], "due", site_tz(app, f["site"] or None), True) if req["due"] else None
+    if "measure" in req:
+        m = req["measure"]
+        if m is not None and (not isinstance(m, dict) or set(m) - set(MEASURE_KEYS)):
+            raise FindingError("measure is {" + ", ".join(MEASURE_KEYS) + "}")
+        clean = {}
+        for k, v in (m or {}).items():
+            if k in ("annual_energy", "annual_cost", "implementation_cost"):
+                if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)):
+                    raise FindingError(f"measure.{k} is a number")
+            elif v is not None and not isinstance(v, str):
+                raise FindingError(f"measure.{k} is text")
+            clean[k] = v.strip()[:2000] if isinstance(v, str) else v
+        upd["measure"] = _j(clean) if clean else None
+    changes = {k: (f.get(k) if k != "measure" else f["measure"], v if k != "measure" else (json.loads(v) if v else None))
+               for k, v in upd.items()}
+    changes = {k: (a, b) for k, (a, b) in changes.items() if a != b}
+    if not changes:
+        return f
+    with app.pool.connection() as conn, conn.transaction():
+        sets = {k: upd[k] for k in changes} | {"updated_at": now}
+        conn.execute(f"UPDATE findings SET {', '.join(k + ' = ?' for k in sets)} WHERE id = ?", (*sets.values(), fid))
+        event(conn, fid, actor, "changed", f["state"], f["state"], _text(req, "note"),
+              {k: {"from": a, "to": b} for k, (a, b) in changes.items()}, now)
+    return load(app, fid)
+
+
+def mark_held(app, rows: list[dict]) -> None:
+    """OP-6: each fault-history row (rule_id, equip) a finding already holds gets "finding": {id, ref}, so its
+    button opens that finding instead of raising one."""
+    from baler.single import access
+
+    keys = {(r["rule_id"], access.to_uri(f"@{r['equip']}")) for r in rows if r.get("rule_id") and r.get("equip")}
+    if not keys:
+        return
+    with app.pool.connection() as conn:
+        held = {(rid, subj): (fid, n, site) for fid, n, rid, subj, site in conn.execute(
+            "SELECT id, number, rule_id, subject, site FROM findings WHERE kind != 'manual' AND rule_id IS NOT NULL")
+            if (rid, subj) in keys}
+    for r in rows:
+        if r.get("rule_id") and r.get("equip"):
+            got = held.get((r["rule_id"], access.to_uri(f"@{r['equip']}")))
+            if got:
+                r["finding"] = {"id": got[0], "ref": f"F-{got[1]}",
+                                "site_ref": f"{site_short(app, got[2])} F-{got[1]}".strip()}
+
+
+def raise_finding(app, req: dict, actor: dict, sc, now: float | None = None) -> tuple[dict, bool]:
+    """CX-2: a person raises a finding from a fault ({rule_id, equip}) or by hand ({equip, title, ...}). From a
+    fault that already has one, that one (created False)."""
+    from baler import haystack_api as ha
+    from baler.single import access
+
+    now = now or time.time()
+    equip = _text(req, "equip", 500, required=True)
+    uri = access.to_uri(equip)
+    if access.limited(sc) and not sc.allows(uri):
+        raise FindingError(f"no such equipment: {equip}", 404)
+    rec = _records(app, [uri]).get(uri)
+    if rec is None:
+        raise FindingError(f"no such equipment: {equip}", 404)
+    site = uri if "site" in rec else (_ref_uri(rec.get("siteRef")) or "")
+    site_dis = _dis(_records(app, [site]).get(site)) if site else ""
+    rule_id = _text(req, "rule_id", 300)
+    if rule_id:
+        with app.pool.connection() as conn:
+            got = conn.execute("SELECT id FROM findings WHERE rule_id = ? AND subject = ? AND kind != 'manual'",
+                               (rule_id, uri)).fetchone()
+        if got:
+            return load(app, got[0]), False
+        rule = all_rules(app).get(rule_id)
+        if rule is None:
+            raise FindingError("no such rule", 404)
+        pts = [u for u, (e, _s) in _point_map(app).items() if e == uri] or [uri]
+        from baler.single import fault_validity
+
+        with app.pool.connection() as conn:  # a period stored a moment ago: its flag first
+            fault_validity.stamp(app, conn, f"rule_id = ? AND point_uri IN ({','.join('?' * len(pts))})",
+                                 (rule_id, *pts))
+        rows = _alarm_rows(app, rule_id, pts, 0, now, valid_only=True)
+        if not rows:
+            if _alarm_rows(app, rule_id, pts, 0, now):
+                raise FindingError("that fault was judged on stale data, not valid inputs: not a building fault", 409)
+            raise FindingError("that rule has no fault on this equipment to raise", 404)
+        cls = classify(app, rule, rule_id)
+        try:  # the same kind sync gives it (a data-health fault is a data item, OP-6), judged by judgeable()
+            fid = _create(app, site=site, kind="data" if cls == "data" else "rule", rule_id=rule_id, subject=uri,
+                          title=f"{_dis(rec)}: {rule.get('name') or rule_id}", equip_dis=_dis(rec),
+                          location=location_of(app, rec, site_dis), cls=cls, first_seen=min(r[2] for r in rows),
+                          last_seen=max((r[3] or now) for r in rows), occurring=any(r[3] is None for r in rows),
+                          actor=actor, now=now, action=ACTIONS.get(rule.get("pack_rule") or ""),
+                          flagged=sorted({r[1] for r in rows}), occ=[(r[5], r[1], r[2]) for r in rows])
+        except sqlite3.IntegrityError:  # the minute's sync raised it a moment ago: that one
+            with app.pool.connection() as conn:
+                got = conn.execute("SELECT id FROM findings WHERE rule_id = ? AND subject = ? AND kind != 'manual'",
+                                   (rule_id, uri)).fetchone()
+            return load(app, got[0]), False
+        return load(app, fid), True
+    title = _text(req, "title", 300, required=True)
+    cls = req.get("class") or "equipment"
+    if cls not in CLASSES:
+        raise FindingError("class is one of " + ", ".join(CLASSES))
+    pts = [access.to_uri(p) for p in (req.get("points") or []) if isinstance(p, str)][:MAX_POINTS]
+    if access.limited(sc) and any(not sc.allows(p) for p in pts):
+        raise FindingError("no such point", 404)
+    start = _when(req["since"], "since") if req.get("since") else now - 86400
+    fid = _create(app, site=site, kind="manual", rule_id=None, subject=uri, title=f"{_dis(rec)}: {title}",
+                  equip_dis=_dis(rec), location=location_of(app, rec, site_dis), cls=cls, first_seen=start,
+                  last_seen=now, occurring=False, actor=actor, now=now, action=_text(req, "action"),
+                  flagged=pts or [ha.ref_to_uri(r["id"].id) for r in app.backend.read_filter(
+                      f"point and his and equipRef==@{ha.uri_to_ref(uri)}", MAX_POINTS)] if "equip" in rec else pts)
+    return load(app, fid), True
+
+
+# ------------------------------------------------------------------ reading
+
+def visible(sc, f: dict) -> bool:
+    from baler.single import access
+
+    if not access.limited(sc):
+        return True
+    return f["site"] in sc.sites and (not f["subject"].startswith("urn:") or sc.allows(f["subject"]))
+
+
+# the action of the event that produces each kind of snapshot (findings_events): a snapshot is presented as evidence
+# only when its event is there and says so
+PRODUCED_BY = {"creation": "created", "recurrence": "recurred", "verification": "verified proposed",
+               "recompute": "recomputed"}
+UNLINKED = "unlinked evidence, not used"
+CHART_OF = {"Evidence": ("creation", "recurrence", "recompute"), "After the fix": ("verification",)}
+
+
+def no_chart_why(full: dict, label: str) -> str | None:
+    """When a chart (label: "Evidence" or "After the fix") has no linked snapshot to draw from but an unlinked one of
+    its kind is there: the words every surface says in its place, never only a checksum line."""
+    loose = [u for u in full.get("unlinked_evidence") or [] if u["kind"] in CHART_OF[label]]
+    if not loose:
+        return None
+    return (f"{label} chart not shown: no linked snapshot to draw it from; "
+            + "; ".join(f"{u['kind']} snapshot {u['id']} is {u['unlinked']}" for u in loose))
+
+
+def _producer(conn, fid: int, r: dict, legacy_to: int | None) -> tuple[str | None, int | None]:
+    """(why snapshot `r` is not evidence, or None; the event that produced it). Its producing event (r["event_id"])
+    must be this finding's, of the action its kind is produced by, at the same moment, and name its checksum; a
+    verification's must carry the judgeable() verdict it passed, ok; and the record must still match its checksum.
+    A snapshot stored before the link (the migration recorded legacy_to, and 1 <= id <= legacy_to) is matched to
+    its event by finding, action and moment instead; with no migration recorded there is no such snapshot."""
+    want = PRODUCED_BY.get(r["kind"])
+    if want is None:
+        return f"no event produces a {r['kind']} snapshot", None
+    if not r["intact"]:
+        return "its body does not match its checksum", None
+    if r["event_id"] is None:
+        if legacy_to is not None and 1 <= r["id"] <= legacy_to:
+            got = conn.execute("SELECT id FROM finding_events WHERE finding_id = ? AND action = ? AND at = ? ORDER BY "
+                               "id LIMIT 1", (fid, want, r["at"])).fetchone()
+            if got:
+                return None, got[0]
+        return "no event produced it", None
+    ev = conn.execute("SELECT finding_id, action, at, detail FROM finding_events WHERE id = ?",
+                      (r["event_id"],)).fetchone()
+    if ev is None:
+        return "the event it names is not in the history", None
+    detail = json.loads(ev[3]) if ev[3] else {}
+    if ev[0] != fid or ev[1] != want or ev[2] != r["at"]:
+        return f"its event is not this finding's {want!r} at its moment", None
+    if detail.get("evidence") != r["checksum"]:
+        return "its event names other evidence", None
+    if r["kind"] == "verification" and (detail.get("judgeable") or {}).get("ok") is not True:
+        return "its event carries no judgeable verdict it passed", None
+    return None, r["event_id"]
+
+
+def _links(conn, fid: int, rows: list[dict]) -> dict[int, str | None]:
+    """{snapshot id: why it is not evidence, or None}. One event produces one snapshot: of the intact records that
+    claim the same event, the lowest id is its snapshot; every other claimant is not evidence."""
+    got = conn.execute("SELECT v FROM meta WHERE k = 'snapshot_links_from'").fetchone()
+    legacy_to = int(got[0]) if got else None
+    why, taken = {}, {}
+    for r in sorted(rows, key=lambda x: x["id"]):
+        w, ev = _producer(conn, fid, r, legacy_to)
+        if w is None and ev in taken:
+            w = f"its event already produced snapshot {taken[ev]}"
+        elif w is None:
+            taken[ev] = r["id"]
+        why[r["id"]] = w
+    return why
+
+
+def snapshots(app, fid: int, with_series: bool = True, unlinked: bool = False) -> list[dict]:
+    """A finding's frozen snapshots, oldest first; each says whether it still matches its checksum (intact). Only
+    the snapshots an event of this finding produced (_links) are its evidence; unlinked=True gives the others
+    instead, each with why (UNLINKED: shown as such, never as the finding's chart)."""
+    with app.pool.connection() as conn:
+        rows = frozen.list_by_owner(conn, "finding_snapshots", fid)
+        why = _links(conn, fid, rows)
+    out = []
+    for r in rows:
+        if (why[r["id"]] is not None) != unlinked:
+            continue
+        e = r["body"]
+        if not with_series:
+            e["series"] = [{k: v for k, v in s.items() if k not in ("t", "v")} for s in e.get("series") or []]
+        extra = {"unlinked": f"{UNLINKED}: {why[r['id']]}"} if unlinked else {}
+        out.append({**e, "id": r["id"], "kind": r["kind"], "at": r["at"], "who": r["who"], "checksum": r["checksum"],
+                    "intact": r["intact"], **extra})  # the record's own fields last: a body can't speak for them
+    return out
+
+
+def history(app, fid: int) -> list[dict]:
+    with app.pool.connection() as conn:
+        rows = conn.execute("SELECT id, at, who, who_kind, action, from_state, to_state, note, detail FROM finding_events "
+                            "WHERE finding_id = ? ORDER BY id", (fid,)).fetchall()
+    return [{"id": i, "at": at, "who": w, "who_kind": k, "action": a, "from": fr, "to": to, "note": n,
+             "detail": json.loads(d) if d else None} for i, at, w, k, a, fr, to, n, d in rows]
+
+
+def data_gap(app, f: dict, now: float) -> dict | None:
+    """judgeable()'s input, private to it: a rule finding (open or fixed) or a fixed data finding whose points have
+    stopped reporting (any with no reading for not_reporting_minutes, or never stored) or are no longer in the model.
+    A finding with no points recorded is a gap too: unknown is not judged. None when all report."""
+    if f["kind"] == "manual" or f["state"] not in (*OPEN, "fixed"):
+        return None
+    pts = _snap_points(app, f["id"])  # which points the finding is about; never whether they exist or report
+    # whether each exists: resolved live against the graph now (a point no longer in it is unknown: not judged).
+    # After the merge onto single-node this lookup moves to point_status.
+    live = _point_map(app)
+    gone = [u for u in pts if u not in live]
+    if f["kind"] == "data" and f["state"] != "fixed":  # an open data item says itself whether its points report
+        return {"points": len(gone), "of": len(pts), "since": None, "since_local": None, "gone": len(gone),
+                "stale": gone, "gone_uris": gone, "last": {}} if gone else None
+    if not pts:
+        return {"points": 0, "of": 0, "since": None, "since_local": None, "stale": [], "gone_uris": [], "last": {}}
+    limit = now - settings(app)["not_reporting_minutes"] * 60
+    last: dict = {}
+    with app.pool.connection() as conn:
+        for i in range(0, len(pts), 500):
+            part = pts[i:i + 500]
+            for uri, ms in conn.execute(f"SELECT uri, last_ts FROM points WHERE uri IN ({','.join('?' * len(part))})",
+                                        part):
+                last[uri] = ms / 1000 if ms is not None else None
+    stale = [u for u in pts if u in gone or last.get(u) is None or last[u] < limit]
+    if not stale:
+        return None
+    since = max((last.get(u) or 0) for u in stale if u not in gone) if len(gone) < len(stale) else None
+    return {"points": len(stale), "of": len(pts), "since": since or None, "gone": len(gone),
+            "since_local": local(since or None, site_tz(app, f["site"] or None)), "stale": stale, "gone_uris": gone,
+            "last": {u: last.get(u) for u in stale}}
+
+
+def gap_words(gap: dict) -> str:
+    """'not judged since …' for a finding whose data stopped (data_gap)."""
+    if not gap["of"]:
+        return "not judged: no points were recorded with it"
+    if gap.get("gone"):
+        return f"not judged: {gap['gone']} of {gap['of']} of its points no longer in the model"
+    when = gap["since_local"] or "no readings stored"
+    return f"not judged since {when} ({gap['points']} of {gap['of']} of its points not reporting)"
+
+
+def _on_points(app, fid: int, opened_by: float | None = None) -> set[str]:
+    """The finding's points with a fault open on them now (opened_by: one open since that time or before)."""
+    with app.pool.connection() as conn:
+        return {u for (u,) in conn.execute(
+            "SELECT DISTINCT o.point_uri FROM finding_occurrences o JOIN alarms a ON a.id = o.alarm_id LEFT JOIN "
+            "alarms p ON p.id = a.continues WHERE o.finding_id = ? AND a.cleared_at IS NULL AND (? IS NULL OR "
+            "coalesce(p.opened_at, a.opened_at) <= ?)",
+            (fid, opened_by, opened_by))}
+
+
+def _point_names(app, f: dict, uris: list[str]) -> dict[str, str]:
+    """A point's name for the words: its record's dis, else (no longer in the model) the one its first snapshot
+    froze, else its id."""
+    recs = _records(app, uris)
+    out = {u: _dis(recs.get(u)) for u in uris if recs.get(u)}
+    missing = [u for u in uris if u not in out]
+    if missing:
+        with app.pool.connection() as conn:
+            for u, d in conn.execute(
+                    "SELECT json_extract(s.value, '$.point'), json_extract(s.value, '$.dis') FROM finding_snapshots, "
+                    "json_each(finding_snapshots.evidence, '$.series') s WHERE finding_id = ? AND "
+                    "json_valid(finding_snapshots.evidence)", (f["id"],)):
+                if u in missing and d and u not in out:
+                    out[u] = str(d)
+    return {u: out.get(u) or u.rsplit("/", 1)[-1] for u in uris}
+
+
+def _partial(app, f: dict, gap: dict) -> str:
+    """"1 of 2 points; AHU-1 DAT no longer in the model": which points a "fault now" was judged without."""
+    tz = site_tz(app, f["site"] or None)
+    names = _point_names(app, f, gap["stale"])
+    gone = set(gap["gone_uris"])
+    said = [f"{names[u]} no longer in the model" if u in gone else
+            f"{names[u]} not reporting since {local(gap['last'].get(u), tz)}" if gap["last"].get(u) else
+            f"{names[u]} has no readings stored" for u in gap["stale"]]
+    more = f"; and {len(said) - 2} more" if len(said) > 2 else ""
+    return f"{gap['of'] - gap['points']} of {gap['of']} points; " + "; ".join(said[:2]) + more
+
+
+@dataclass(frozen=True)
+class Judgeable:
+    """judgeable()'s answer, two verdicts. The ASYMMETRY RULE, for a finding over several points under partial data:
+
+    ok, the NEGATIVE verdict ("not happening now", cleared, the clear-period clock advancing, "ready", verify): every
+      one of its points present in the model and reporting. False: no surface says "Ready to confirm", "not
+      happening now" or offers to confirm, no step or check moves the finding to ready or verified, and the
+      clear-period clock is stopped. Default-deny.
+    on, the POSITIVE verdict ("fault now"): at least one point present and reporting shows the fault. Points missing
+      or stopped beside it don't negate it, but it is partial: `partial` says which ("1 of 2 points; AHU-1 DAT no
+      longer in the model"), and every surface says it with the fault (fault_now, now_words).
+    Every point stopped or missing: neither.
+
+    words: what every surface says when not ok ("not judged since ..."); reason: why, in a few words; since: the
+    last reading (epoch s) or None."""
+    ok: bool
+    since: float | None = None
+    since_local: str | None = None
+    reason: str | None = None
+    words: str | None = None
+    restarts: bool = False  # not ok for a gap that has closed: the clear-period clock restarts (clear_check)
+    on: bool = False
+    partial: str | None = None
+    persists: str | None = None  # fixed, and the fault on since (on): the one sentence every surface says
+
+    @property
+    def clock(self) -> str | None:
+        """What not ok means for a fixed finding's clear-period clock, in the words every surface uses."""
+        return None if self.ok else "the clear-period clock " + (
+            "restarts at the next check" if self.restarts else "is stopped")
+
+    @property
+    def fault_now(self) -> str | None:
+        """"Fault now", marked partial; None when it can't be said."""
+        return ("Fault now" + (f" ({self.partial})" if self.partial else "")) if self.on else None
+
+    @property
+    def now_words(self) -> str:
+        """Happening now or not, as far as the data says: "happening now (1 of 2 points; ...)", "not happening now"
+        (ok only) or the not-judged words."""
+        if self.persists:  # the one sentence, never a second wording of it
+            return self.persists
+        if self.on:
+            return "happening now" + (f" ({self.partial})" if self.partial else "")
+        return "not happening now" if self.ok else (self.words or "not judged")
+
+    def asdict(self) -> dict:
+        return {**asdict(self), "clock": self.clock, "fault_now": self.fault_now, "now_words": self.now_words}
+
+
+STALE_CHECK = 2 * CHECK_EVERY  # a fixed finding whose clear check hasn't run for this long is not judged from it
+
+
+def judgeable(app, f: dict, now: float, checking: bool = False) -> Judgeable:
+    """THE one test of whether a finding can be judged from its data right now, as two verdicts (Judgeable: ok, the
+    negative one; on, the positive one, with what it is partial on). Every state change (verify, the clear-period
+    clock's days and its "ready") and every surface (the list, the finding page, Today and its unit cards, the
+    hand-off, the export, the PDF) takes its answer from here, through public()'s "judgeable" field or by calling it;
+    none reads data_gap, last_seen, occurring or check_state for this itself. Default-deny: an error, a point it
+    can't find, or a clear check that hasn't run is not judgeable. A finding raised by hand (no rule judges it) and a
+    closed one are ok: nothing here judges them. checking: the hourly clear check itself asks (it reads every reading
+    since the fix, so neither its own staleness nor a gap between checks applies)."""
+    if f.get("kind") == "manual":
+        return Judgeable(True, reason="raised by hand: a person judges it")
+    if f.get("state") in CLOSED:
+        return Judgeable(True, reason=WORDS[f["state"]].lower())
+    tz = site_tz(app, f["site"] or None)
+    try:
+        # SWAP POINT: today the input is the finding's points' last readings (data_gap); it becomes
+        # validity(point, now) over _snap_points(app, f["id"]) once that module is merged.
+        # (The live lookup of those points, _point_map in data_gap, moves to point_status at that merge.)
+        gap = data_gap(app, f, now)
+        on = bool(f.get("occurring")) and (gap is None or (
+            gap["points"] < gap["of"] and bool(_on_points(app, f["id"]) - set(gap["stale"]))))
+        late = None if gap or checking else _not_checked(f, now)
+        unseen = None if gap or late or checking else _unseen_gap(app, f, now)
+        partial = _partial(app, f, gap) if gap and on else None
+        persists = _persists(app, f, gap, partial, tz) if on and f.get("state") == "fixed" else None
+    except Exception:  # default-deny: a failure to read is "not judged", never "judged"
+        log.exception("findings: judgeable on %s", f.get("id"))
+        return Judgeable(False, reason="its data could not be read", words="not judged: its data could not be read")
+    if late:
+        at = late[0]
+        w = f"not judged: not checked since {local(at, tz)}" if at else "not judged: its clear check says no time"
+        return Judgeable(False, at, local(at, tz) if at else None, w[len("not judged: "):], w, on=on,
+                         persists=_inside(persists, w))
+    if unseen:
+        a, b = unseen
+        w = (f"not judged from {local(a, tz) if a else 'the clear check'} to {local(b, tz)}: its data stopped after "
+             "the clear check said ready")
+        return Judgeable(False, a, local(a, tz) if a else None, "its data stopped after the clear check said ready", w,
+                         restarts=True, on=on, persists=_inside(persists, w))
+    if gap is None:
+        return Judgeable(True, on=on, persists=persists)
+    reason = ("no points were recorded with it" if not gap["of"] else
+              f"{gap['gone']} of the finding's points no longer in the model" if gap.get("gone") else
+              f"{gap['points']} of the finding's points not reporting")
+    return Judgeable(False, gap["since"], gap["since_local"], reason, gap_words(gap), on=on, partial=partial,
+                     persists=persists)
+
+
+def _inside(persists: str | None, detail: str) -> str | None:
+    """The PERSISTS sentence with more detail inside its brackets: "...not yet cleared (1 of 2 points; not judged:
+    not checked since ...)"."""
+    if not persists:
+        return None
+    return persists[:-1] + f"; {detail})" if persists.endswith(")") else persists + f" ({detail})"
+
+
+def _persists(app, f: dict, gap: dict | None, partial: str | None, tz: str) -> str | None:
+    """A fixed finding whose fault is still on, on a live point (on): it has been on continuously since it was
+    marked fixed (a fault that began after the fix reopened it as recurred, A2). One sentence, with the points
+    still showing it and what it was judged without: "Marked fixed <time>; fault still showing on AHU-1 heating
+    valve, not yet cleared (1 of 2 points; AHU-1 DAT not reporting since ...)". None when no fault open since
+    before the fix shows on a live point (one replayed over history after the fix is no recurrence and no
+    persisting either: it stays "Fault now", still on)."""
+    showing = sorted(_on_points(app, f["id"], f.get("fixed_at") or 0) - set((gap or {}).get("stale") or []))
+    if not showing:
+        return None
+    names = _point_names(app, f, showing)
+    said = ", ".join(names[u] for u in showing[:3]) + (f" and {len(showing) - 3} more" if len(showing) > 3 else "")
+    return (f"Marked fixed {local(f.get('fixed_at'), tz) or 'earlier'}; fault still showing on {said or 'its points'}, "
+            "not yet cleared" + (f" ({partial})" if partial else ""))
+
+
+def _not_checked(f: dict, now: float) -> tuple | None:
+    """(when it last ran,) for a fixed finding the hourly clear check hasn't looked at for STALE_CHECK (since it last
+    did, or since the fix), or (None,) for a "ready" that says no time: its stored count and "ready" are not judged,
+    and nothing is read to find out. None when the check is current."""
+    cs = f.get("check_state") or {}
+    if f.get("state") != "fixed" or cs.get("status") == "manual":
+        return None
+    at = cs.get("checked_at")
+    if not at and cs.get("status") == "ready":
+        return (None,)
+    at = at or f.get("fixed_at") or 0
+    return (at,) if now - at > STALE_CHECK else None
+
+
+def _unseen_gap(app, f: dict, now: float) -> tuple | None:
+    """A gap no hourly check saw: for a fixed finding stored "ready", a silence (the clock's own detector,
+    _silences) in any of its points' readings since that check. Read only then, and only over checked_at (at most
+    STALE_CHECK ago: _not_checked) to now, plus not_reporting_minutes before it to see where a silence began, so the
+    list stays fast. None when there is none."""
+    cs = f.get("check_state") or {}
+    if f.get("state") != "fixed" or cs.get("status") != "ready" or not cs.get("checked_at"):
+        return None
+    from baler.single import history
+
+    after = cs["checked_at"]
+    if now <= after:
+        return None
+    quiet = settings(app)["not_reporting_minutes"] * 60
+    found = []
+    with app.pool.connection() as conn:
+        for u in _snap_points(app, f["id"]):
+            # from not_reporting_minutes before the check: a silence that began before it and ended after it counts
+            ts, _v = history.read_arrays(conn, u, int((after - quiet) * 1000), int(now * 1000))
+            if not len(ts):
+                continue  # none at all: data_gap says so
+            found += _silences(ts / 1000.0, after, quiet)
+    return max(found, key=lambda x: x[1]) if found else None
+
+
+def _j_of(f: dict) -> dict:
+    """A record's judgeable() answer as public() put it; a record without one is not judged (default-deny)."""
+    return f.get("judgeable") or {"ok": False, "on": False, "reason": "not judged", "words": "not judged",
+                                  "now_words": "not judged"}
+
+
+def sentence(f: dict, tz: str, now: float) -> str:
+    """F2: what is wrong, since when, how often; trade words, never a rule code."""
+    since = local(f["first_seen"], tz)
+    times = f["occurrences"]
+    j = _j_of(f)
+    if j.get("persists"):  # the state word says it, once
+        return f"Since {since}, {times} time{'s' if times != 1 else ''}."
+    return f"Since {since}, {times} time{'s' if times != 1 else ''}; {j.get('now_words') or j['words']}."
+
+
+def state_word(f: dict, now: float) -> str:
+    """§5.3 for a finding: fault now, fault not now, or its lifecycle state."""
+    j = _j_of(f)
+    if f["kind"] == "data" and not (f["state"] == "fixed" and not j["ok"]):
+        return "Not reporting" if f["occurring"] else "Reporting again"
+    if f["state"] == "fixed" and j.get("persists"):  # PERSISTS: one sentence, its detail inside it
+        return j["persists"]
+    if f["state"] in CLOSED or f["state"] == "fixed":
+        base = WORDS[f["state"]]
+        cs = f.get("check_state") or {}
+        if f["state"] == "fixed" and not j["ok"] and not j.get("on"):
+            if cs.get("status") == "not_judged":  # public() puts judgeable()'s answer here
+                return f"{base}: not judged since {cs.get('since_local') or 'the fix'} ({cs.get('reason')})"
+            return f"{base}: {j['words']} ({j.get('clock') or 'the clear-period clock is stopped'})"
+        if f["state"] == "fixed" and j["ok"] and cs.get("status") == "ready":
+            return "Ready to confirm"
+        if f["state"] == "fixed" and cs.get("status") == "conditions_not_seen":
+            return f"{base}: conditions not seen since the fix" + (
+                " (clear-period clock restarted)" if cs.get("restarted") else "")
+        if f["state"] == "fixed" and cs.get("status") == "still_on":
+            return f"{base}: the fault is still on" + (f" ({j['partial']})" if j.get("partial") else "")
+        if f["state"] == "fixed" and cs.get("restarted") and cs.get("status") == "waiting":
+            return f"{base}: clear-period clock restarted"
+        return base
+    if f["kind"] == "manual":  # raised by hand: no rule says whether it is happening
+        return f"Open ({WORDS[f['state']].lower()})"
+    if j.get("on"):  # the positive verdict, marked partial when it is
+        return j["fault_now"]
+    if not j["ok"]:
+        w = j["words"]
+        return w[0].upper() + w[1:]
+    if f.get("from_history"):  # it had cleared when findings arrived: never "Fault now" from that
+        return f"Fault, not now ({f['from_history']})"
+    return "Fault, not now"
+
+
+def public(app, f: dict, claims: dict | None, now: float | None = None, full: bool = False,
+           with_duration: bool = True) -> dict:
+    now = now or time.time()
+    tz = site_tz(app, f["site"] or None)
+    j = judgeable(app, f, now)
+    with app.pool.connection() as conn:
+        past = conn.execute("SELECT 1 FROM finding_events WHERE finding_id = ? AND action = 'created' AND "
+                            "json_valid(detail) AND json_extract(detail, '$.from_history')", (f["id"],)).fetchone()
+    f = {**f, "judgeable": j.asdict(), "from_history": HISTORY if past else None}
+    if f["state"] == "fixed" and j.persists:  # the fault still on since the fix: the clock is not running
+        f["check_state"] = {**(f.get("check_state") or {}), "status": "still_on", "days_clear": 0,
+                            "reason": j.persists}
+    elif f["state"] == "fixed" and not j.ok and (f.get("check_state") or {}).get("status") != "manual":
+        # the stored clear check is hourly; data that stopped since wins over its "ready" or "waiting", everywhere
+        f["check_state"] = {**(f.get("check_state") or {}), "status": "not_judged", "since": j.since,
+                            "since_local": j.since_local,
+                            "reason": f"{j.reason}: {j.clock}"}
+    elif f["state"] == "fixed" and (f.get("check_state") or {}).get("status") == "not_judged":
+        # judgeable() says its data is back since the hourly check stored "not judged": never "stopped" any more
+        f["check_state"] = {**f["check_state"], "status": "waiting", "days_clear": 0,
+                            "reason": "its data is back: the clear-period clock restarts from 0 at the next check"}
+    out = {**f, "ref": f"F-{f['number']}", "site_ref": f"{site_short(app, f['site'])} F-{f['number']}".strip(),
+           "state_word": state_word(f, now), "state_name": WORDS[f["state"]],
+           "sentence": sentence(f, tz, now), "tz": tz, "snoozed": bool(f["snooze_until"] and f["snooze_until"] > now),
+           "overdue": bool(f["due_at"] and f["due_at"] < now and f["state"] in OPEN),
+           "first_seen_local": local(f["first_seen"], tz), "last_seen_local": local(f["last_seen"], tz),
+           "due_local": local(f["due_at"], tz), "snooze_local": local(f["snooze_until"], tz),
+           "can_verify": f["state"] == "fixed" and j.ok and (f.get("check_state") or {}).get("status") in
+           ("ready", "manual")}
+    with app.pool.connection() as conn:  # only the two fields, not the samples
+        first = conn.execute("SELECT CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.cost') END, "
+                             "CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.sufficiency.outcome') "
+                             "ELSE 'not judged: its evidence no longer reads' END "
+                             "FROM finding_snapshots WHERE finding_id = ? ORDER BY id LIMIT 1", (f["id"],)).fetchone()
+    if first:
+        out["cost"] = json.loads(first[0]) if first[0] else None
+        out["judged"] = first[1]
+    m = f.get("measure") or {}
+    if m.get("annual_cost") and m.get("implementation_cost") is not None:
+        out["payback_years"] = round(m["implementation_cost"] / m["annual_cost"], 2) if m["annual_cost"] else None
+    if full:
+        snaps = snapshots(app, f["id"])
+        if (claims or {}).get("role") == "viewer":  # QA A4: a viewer sees what a rule looks for, not its code
+            for s in snaps:
+                s["rule"] = {k: v for k, v in (s.get("rule") or {}).items() if k not in ("code", "definition")}
+        out["snapshots"] = snaps
+        out["unlinked_evidence"] = [{k: x[k] for k in ("id", "kind", "at", "who", "checksum", "unlinked", "intact")}
+                                    for x in snapshots(app, f["id"], with_series=False, unlinked=True)]
+        out["history"] = [{**e, "at_local": local(e["at"], tz)} for e in history(app, f["id"])]
+        if with_duration:
+            out["duration"] = duration(app, f, now)
+    return out
+
+
+def duration(app, f: dict, now: float) -> dict:
+    """F8: hours in fault over the hours judged since first seen, and events."""
+    from baler.single import faults
+
+    if not f.get("rule_id") or f["kind"] == "manual" or f["rule_id"] == NOT_REPORTING:
+        return {"events": f["occurrences"], "now": f["occurring"]}
+    pts = _snap_points(app, f["id"])
+    rows = _alarm_rows(app, f["rule_id"], pts, f["first_seen"], now)
+    got = faults.summarize(app, [r[:5] for r in rows], f["first_seen"], now, {f["rule_id"]: {}}) if rows else {"rows": []}
+    hours = sum(r["hours"] for r in got["rows"])
+    span = (now - f["first_seen"]) / 3600
+    return {"events": f["occurrences"], "now": f["occurring"], "hours_in_fault": round(hours, 2),
+            "hours_since_first_seen": round(span, 2), "share": round(hours / span, 3) if span > 0 else None}
+
+
+def listing(app, sc, site: str | None = None, state: str = "open", now: float | None = None, limit: int | None = None,
+            offset: int = 0, closed_since: float | None = None, kind: str | None = None) -> list[dict]:
+    """The findings a caller may see. closed_since: the open ones, and only the closed ones changed since then.
+    kind: "data" (the System line's data and connection items) or "building" (every other)."""
+    now = now or time.time()
+    where, args = [], []
+    if kind == "data":
+        where.append("kind = 'data'")
+    elif kind == "building":
+        where.append("kind != 'data'")
+    elif kind:
+        raise FindingError("kind is data or building")
+    if state == "open":
+        where.append("state NOT IN ('verified', 'wontfix')")
+    elif state == "closed":
+        where.append("state IN ('verified', 'wontfix')")
+    elif state != "all":
+        raise FindingError("state is open, closed or all")
+    if closed_since is not None:
+        where.append("(state NOT IN ('verified', 'wontfix') OR updated_at > ?)")
+        args.append(closed_since)
+    from baler.single import access
+
+    if site:
+        where.append("site = ?")
+        args.append(access.to_uri(site))
+    if access.limited(sc):  # in the query, so a page is a page of what the caller may see
+        where.append(f"site IN ({','.join('?' * len(sc.sites))})" if sc.sites else "0")
+        args += list(sc.sites)
+    page = ""
+    if limit is not None:
+        page = " LIMIT ? OFFSET ?"
+        args += [int(limit), int(offset)]
+    with app.pool.connection() as conn:
+        rows = conn.execute(f"SELECT {', '.join(COLS)} FROM findings {'WHERE ' + ' AND '.join(where) if where else ''} "
+                            f"ORDER BY site, number{page}", args).fetchall()
+    return [public(app, f, None, now) for f in (_row(r) for r in rows) if visible(sc, f)]
+
+
+# ------------------------------------------------------------------ routes
+
+_LAST_TICK: dict = {}
+
+
+def tick(app, every: float = 60.0) -> None:
+    """From the jobs loop: sync at most once a minute."""
+    now = time.time()
+    if now - _LAST_TICK.get(id(app), 0) < every:
+        return
+    _LAST_TICK[id(app)] = now
+    sync(app, now)
+
+
+def register(app) -> None:
+    from baler.single import access
+    from baler.single.app import json_body, require, send_json
+
+    def found(h, claims, fid) -> dict | None:
+        f = load(app, fid)
+        if f is None or not visible(access.scope(app, claims), f):
+            send_json(h, 404, {"error": "no such finding"})
+            return None
+        return f
+
+    @app.route("GET", "/findings")
+    def get_list(h, app, path, query, body):
+        claims = require(h, app)
+        if not claims:
+            return
+        try:
+            try:
+                limit = min(max(int((query.get("limit") or ["500"])[0]), 1), 2000)
+                offset = max(int((query.get("offset") or ["0"])[0]), 0)
+            except ValueError:
+                raise FindingError("limit and offset are whole numbers") from None
+            send_json(h, 200, listing(app, access.scope(app, claims), (query.get("site") or [None])[0],
+                                      (query.get("state") or ["open"])[0], limit=limit, offset=offset,
+                                      kind=(query.get("kind") or [None])[0]))
+        except FindingError as exc:
+            send_json(h, exc.status, {"error": str(exc)})
+
+    @app.route("POST", "/findings")
+    def post_new(h, app, path, query, body):
+        claims = require(h, app, "operator")
+        if not claims:
+            return
+        try:
+            f, created = raise_finding(app, json_body(h), actor_of(app, claims), access.scope(app, claims))
+        except FindingError as exc:
+            send_json(h, exc.status, {"error": str(exc)})
+            return
+        send_json(h, 201 if created else 200, {**public(app, f, claims), "created": created})
+
+    @app.route("GET", "/findings/", "/findings/{n}")
+    def get_one(h, app, path, query, body):
+        claims = require(h, app)
+        if not claims:
+            return
+        f = found(h, claims, int(path.strip("/").split("/")[1]))
+        if f:
+            send_json(h, 200, public(app, f, claims, full=True))
+
+    @app.route("PATCH", "/findings/", "/findings/{n}")
+    def patch_one(h, app, path, query, body):
+        claims = require(h, app, "operator")
+        if not claims:
+            return
+        f = found(h, claims, int(path.strip("/").split("/")[1]))
+        if not f:
+            return
+        try:
+            send_json(h, 200, public(app, edit(app, f["id"], json_body(h), actor_of(app, claims)), claims))
+        except FindingError as exc:
+            send_json(h, exc.status, {"error": str(exc)})
+
+    @app.route("POST", "/findings/",
+               "/findings/{n}/(ack|assign|fixed|verify|wontfix|reopen|snooze|unsnooze|recompute)")
+    def post_act(h, app, path, query, body):
+        claims = require(h, app, "operator")
+        if not claims:
+            return
+        parts = path.strip("/").split("/")
+        f = found(h, claims, int(parts[1]))
+        if not f:
+            return
+        try:
+            send_json(h, 200, public(app, act(app, f["id"], parts[2], json_body(h), actor_of(app, claims)), claims))
+        except FindingError as exc:
+            send_json(h, exc.status, {"error": str(exc)})

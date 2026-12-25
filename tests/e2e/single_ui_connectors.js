@@ -1,0 +1,130 @@
+// The Connectors page in a real browser (tests/test_single_connectors.py): an admin turns BACnet on
+// for the loopback interface, finds Windrow's mock device, picks two points (one by COV), sees the
+// connection's health and last value, and maps the equipment onto a site with a template; an
+// operator sees the same list without the admin's controls; a viewer has no Connectors tab.
+const { chromium } = require("playwright");
+const BASE = process.env.BASE;
+const SHOTS = process.env.SHOTS || "";
+const PASS = process.env.PASS;
+const DEV = process.env.DEV;  // the mock device, 127.0.0.1:port
+const WPORT = process.env.WPORT;  // Windrow's own BACnet port
+const T = 60000;
+
+function check(cond, what) { if (!cond) throw new Error("check failed: " + what); console.log("ok", what); }
+
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 1280, height: 1000 }, deviceScaleFactor: 1 });
+  const errs = [];
+  p.on("pageerror", (e) => errs.push("pageerror " + e));
+  p.on("console", (m) => { if (m.type() === "error") { errs.push(m.text()); console.log("console error:", m.text()); } });
+  p.on("dialog", (d) => { errs.push(`native ${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
+  const shot = async (name) => { if (SHOTS) await p.screenshot({ path: `${SHOTS}/connectors-${name}.png`, fullPage: true }); };
+  async function login(email) {
+    await p.goto(BASE + "/ui/");
+    // the page decides from /auth/me whether someone is logged in: wait for it to show one or the other
+    await p.waitForSelector("#logout:not([hidden]), #view-login:not([hidden])", { timeout: T });
+    if (await p.isVisible("#logout")) await p.click("#logout");
+    await p.waitForSelector("#view-login:not([hidden])", { timeout: T });
+    await p.fill("[name=email]", email);
+    await p.fill("[name=password]", PASS);
+    await p.click("#login-submit");
+    await p.waitForSelector("#view-today:not([hidden])", { timeout: T });  // a sign-in lands on Today
+    await p.click("a[data-tab=points]");
+    await p.waitForSelector("#view-points:not([hidden])", { timeout: T });
+  }
+  const connectors = async () => { await p.goto(BASE + "/ui/#points"); await p.click("#tabs a[data-tab=connectors]");
+    await p.waitForSelector("#bacnet-state", { timeout: T }); };
+
+  await login("admin@example.com");
+  await connectors();
+  check((await p.textContent("#bacnet-state")).startsWith("Off"), "BACnet is off until an admin picks the network");
+  await p.selectOption("#bacnet-form [name=iface]", "127.0.0.1/8");
+  await p.fill("#bacnet-form [name=port]", WPORT);
+  await p.fill("#bacnet-form [name=site]", "site-a");
+  await p.click("#bacnet-form button[type=submit]");
+  // waits on conditions with generous deadlines: under the full suite's load the same steps are slower
+  const until = (ms) => { const end = Date.now() + ms; return () => Date.now() < end; };
+  for (const more = until(150000); more() && !(await p.textContent("#bacnet-state")).includes("running since");) {
+    await p.waitForTimeout(1000); await connectors();
+  }
+  check((await p.textContent("#bacnet-state")).includes("running since") && (await p.textContent("#bacnet-state")).includes("site site-a"),
+    "Windrow is running, started by Baler, on 127.0.0.1/8 for site-a");
+  await p.waitForSelector("#discover-card:not([hidden])", { timeout: T });
+
+  await p.check("#discover-form [name=how][value=one]");
+  await p.fill("#discover-form [name=address]", DEV);
+  await p.click("#discover-form button[type=submit]");
+  await p.waitForSelector("#devices tr.device", { timeout: T });
+  check((await p.textContent("#devices")).includes("3456"), "discovery finds the mock device 3456");
+  await p.click("#devices tr.device .learn");
+  await p.waitForSelector("#objects tr.obj", { timeout: T });
+  const objs = await p.$$eval("#objects tr.obj", (rows) => rows.map((r) => [...r.children].map((td) => td.textContent)));
+  const zat = objs.findIndex((r) => r[1] === "Zone Air Temp");
+  check(zat >= 0 && /fahrenheit/i.test(objs[zat][4]), `objects come with names and units [${objs.map((r) => r[1] + " " + r[4]).join("; ")}]`);
+  await shot("objects");
+  // trend the two analog values: Zone Air Temp by COV, the setpoint polled
+  const rows = p.locator("#objects tr.obj");
+  for (let i = 0; i < objs.length; i++) {
+    const want = ["Zone Air Temp", "Zone Temp Setpoint"].includes(objs[i][1]);
+    await rows.nth(i).locator("[name=pick]").setChecked(want);
+  }
+  await p.selectOption(`#learn-form [name=how${zat}]`, "cov");
+  await p.fill("#learn-form [name=equip]", "AHU 9");
+  await p.fill("#learn-form [name=poll]", "2");
+  await p.click("#learn-form button[type=submit]");
+  await p.waitForSelector("#connections tr.conn", { timeout: T });
+  let row = "", cells = [];
+  for (const more = until(120000); more();) {
+    row = await p.textContent("#connections tr.conn");
+    cells = await p.$$eval("#connections tr.conn td", (tds) => tds.map((td) => td.textContent));
+    if (cells[3] === "ok" && /s ago/.test(cells[4])) break;
+    await p.waitForTimeout(1000); await connectors(); await p.waitForSelector("#connections tr.conn", { timeout: T });
+  }
+  check(cells[3] === "ok" && /s ago/.test(cells[4]) && cells[2] === "2",
+    `the connection shows its 2 points, health and when it last had a value [${cells.join(" | ")}]`);
+  check(row.includes("not on a site"), "until it's mapped, the equipment is on no site");
+  await shot("connection");
+
+  await p.click("#connections tr.conn .map");
+  await p.selectOption(".map-form [name=site]", { label: "HQ" });
+  await p.fill(".map-form [name=dis]", "AHU-9");
+  const tpl = await p.$$eval(".map-form [name=template] option", (o) => o.map((x) => [x.value, x.textContent]));
+  const ahu = tpl.find(([, t]) => /AHU|air handler/i.test(t));
+  check(!!ahu, "the equipment templates are offered: " + tpl.map(([, t]) => t).join(", "));
+  await p.selectOption(".map-form [name=template]", ahu[0]);
+  await p.click(".map-form button[type=submit]");
+  await p.waitForFunction(() => { const r = document.querySelector("#connections tr.conn"); return r && r.textContent.includes("AHU-9") && r.textContent.includes("HQ"); }, null, { timeout: T });
+  check(true, "mapped: AHU-9 on site HQ, with the AHU template's tags");
+  await shot("mapped");
+
+  // the points arrive in the tree under the site, named and with units
+  await p.click("#tabs a[data-tab=points]");
+  await p.fill("#search", "temp and sensor");
+  await p.press("#search", "Enter");
+  const node = p.locator("#tree .node", { has: p.locator(".nm", { hasText: /^Zone Air Temp/ }) }).first();
+  await node.waitFor({ timeout: T });
+  await node.click();
+  await p.waitForFunction(() => { const m = document.querySelector("main").textContent; return m.includes("°F") && m.includes("AHU-9"); },
+    null, { timeout: T }).catch(() => {});
+  const panel = await p.textContent("main");
+  check(panel.includes("°F") && panel.includes("AHU-9"), "the point reads in °F, on equipment AHU-9");
+
+  await login("op@example.com");
+  await connectors();
+  await p.waitForSelector("#connections tr.conn", { timeout: T });
+  check(!(await p.locator("#bacnet-form").count()) && await p.locator("#discover-card").isHidden()
+    && await p.locator("#connections tr.conn").count() === 1 && !(await p.locator("#connections .del").count()),
+  "an operator sees the connections and their health, without the admin's controls");
+  await p.waitForSelector("#conn-audit:not([hidden]) #conn-audit-rows tr", { timeout: T });
+  const audit = await p.$$eval("#conn-audit-rows tr", (rows) => rows.slice(1).map((r) => [...r.children].map((td) => td.textContent)));
+  check(audit.some((r) => r[1] === "admin@example.com" && r[2] === "BACnet settings" && r[3] === "done")
+    && audit.some((r) => r[2] === "trend fbf/site-a/ahu-9" && r[3] === "done"),
+  `the operator sees who changed the connectors [${audit.slice(0, 4).map((r) => r.join(" / ")).join("; ")}]`);
+  await shot("audit");
+  await login("viewer@example.com");
+  check(await p.locator("#tabs a[data-tab=connectors]").isHidden(), "a viewer has no Connectors tab");
+
+  check(!errs.length, "no page errors: " + errs.join(" | "));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });

@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 
 import pytest
+from oxi_store import make_store
 from rdflib import URIRef
 
 from baler.derivation_engine import (
@@ -36,7 +37,7 @@ from baler.mapping import classify_point
 from baler.mqtt_listener import make_on_message
 from baler.mqtt_util import make_client, publish_confirmed
 from baler.remote_store import RemoteStore
-from baler.store import BRICK, PROV, Store
+from baler.store import BRICK, PROV
 from baler.timeseries import connect, read_latest, write_point_value
 
 AVG_FN_SOURCE = "def run(inputs, row):\n    vals = [v for s in inputs.values() for _, v in s[-1:]]\n    return sum(vals) / len(vals) if vals else None"
@@ -114,7 +115,7 @@ def _avg_derivation(derivation_id, p1, p2, **overrides):
 
 @pytest.mark.integration
 def test_formula_derivation_writes_attaches_and_derives(ts_conn, fault_conn, health_conn):
-    store = Store()
+    store = make_store()
     now = datetime.now(timezone.utc)
     equip, p1, p2 = _seed_two_points(store, ts_conn, "test-de/formula-basic", 70.0, 74.0, now)
     derivation = _avg_derivation("test-de:avg", p1, p2)
@@ -150,7 +151,7 @@ def test_a_pass_larger_than_the_read_budget_computes_every_row_from_its_own_inpu
     real_bulk = derivation_engine.timeseries.read_range_bulk
     monkeypatch.setattr(derivation_engine.timeseries, "read_range_bulk",
                         lambda conn, uris, start, end: reads.append(len(uris)) or real_bulk(conn, uris, start, end))
-    store = Store()
+    store = make_store()
     now = datetime.now(timezone.utc)
     history = []
     for e in range(40):
@@ -185,7 +186,7 @@ def test_a_pass_larger_than_the_read_budget_computes_every_row_from_its_own_inpu
 
 @pytest.mark.integration
 def test_formula_derivation_returning_none_writes_nothing(ts_conn, fault_conn, health_conn):
-    store = Store()
+    store = make_store()
     now = datetime.now(timezone.utc)
     equip, p1, p2 = _seed_two_points(store, ts_conn, "test-de/none-result", 1.0, 2.0, now)
     derivation = _avg_derivation("test-de:none", p1, p2, fn_source="def run(inputs, row):\n    return None")
@@ -199,7 +200,7 @@ def test_formula_derivation_returning_none_writes_nothing(ts_conn, fault_conn, h
 
 @pytest.mark.integration
 def test_dry_run_computes_but_writes_nothing(ts_conn, fault_conn, health_conn):
-    store = Store()
+    store = make_store()
     now = datetime.now(timezone.utc)
     _equip, p1, p2 = _seed_two_points(store, ts_conn, "test-de/dryrun", 1.0, 3.0, now)
     derivation = _avg_derivation("test-de:dryrun", p1, p2)
@@ -214,7 +215,7 @@ def test_dry_run_computes_but_writes_nothing(ts_conn, fault_conn, health_conn):
 
 @pytest.mark.integration
 def test_chained_derivations_downstream_reads_upstream_output_same_pass(ts_conn, fault_conn, health_conn):
-    store = Store()
+    store = make_store()
     now = datetime.now(timezone.utc)
     equip, p1, p2 = _seed_two_points(store, ts_conn, "test-de/chain", 10.0, 20.0, now)
 
@@ -244,7 +245,7 @@ def test_chained_derivations_downstream_reads_upstream_output_same_pass(ts_conn,
 
 @pytest.mark.integration
 def test_open_fault_excludes_input_from_evaluation(ts_conn, fault_conn, health_conn, tmp_path, monkeypatch):
-    store = Store()
+    store = make_store()
     now = datetime.now(timezone.utc)
     _equip, p1, p2 = _seed_two_points(store, ts_conn, "test-de/faulty", 70.0, 74.0, now)
     open_fault(fault_conn, "test-de:stale-rule", str(p1), now)
@@ -276,7 +277,7 @@ def _rules_file(tmp_path, monkeypatch, rules):
 def test_only_stale_or_stuck_faults_from_existing_rules_mask_inputs(ts_conn, fault_conn, health_conn, tmp_path, monkeypatch, rules):
     """Baler#58: any open fault used to mask an input - five AHUs' fan duty
     cycle stopped for two months behind faults from deleted rules."""
-    store = Store()
+    store = make_store()
     now = datetime.now(timezone.utc)
     _equip, p1, p2 = _seed_two_points(store, ts_conn, "test-de/notmasked", 70.0, 74.0, now)
     open_fault(fault_conn, "test-de:range-rule", str(p1), now)
@@ -291,7 +292,7 @@ def test_only_stale_or_stuck_faults_from_existing_rules_mask_inputs(ts_conn, fau
 
 @pytest.mark.integration
 def test_uncaught_exception_disables_only_that_target(ts_conn, fault_conn, health_conn):
-    store = Store()
+    store = make_store()
     now = datetime.now(timezone.utc)
     equip_bad, _pb1, _pb2 = _seed_two_points(store, ts_conn, "test-de/bad", 0.0, 5.0, now)
     equip_good, _pg1, _pg2 = _seed_two_points(store, ts_conn, "test-de/good", 10.0, 20.0, now)
@@ -323,7 +324,7 @@ def test_uncaught_exception_disables_only_that_target(ts_conn, fault_conn, healt
 
 @pytest.mark.integration
 def test_disabled_target_is_skipped_and_reenable_resumes(ts_conn, fault_conn, health_conn):
-    store = Store()
+    store = make_store()
     now = datetime.now(timezone.utc)
     equip, p1, p2 = _seed_two_points(store, ts_conn, "test-de/reenable", 1.0, 2.0, now)
     derivation = _avg_derivation("test-de:reenable", p1, p2)
@@ -354,7 +355,7 @@ def _rollup_derivation(derivation_id, root):
 
 @pytest.mark.integration
 def test_rollup_computes_bottom_up_and_traces_lineage_to_leaves(ts_conn, fault_conn, health_conn):
-    store = Store()
+    store = make_store()
     now = datetime.now(timezone.utc)
 
     root = URIRef("urn:equip:test-de:campus-1")
@@ -392,7 +393,7 @@ def test_rollup_computes_bottom_up_and_traces_lineage_to_leaves(ts_conn, fault_c
 
 @pytest.mark.integration
 def test_rollup_cyclic_containment_is_pruned_not_hung(ts_conn, fault_conn, health_conn):
-    store = Store()
+    store = make_store()
     now = datetime.now(timezone.utc)
     root = URIRef("urn:equip:test-de:cyclic-root")
     a = URIRef("urn:equip:test-de:cyclic-a")

@@ -1,0 +1,587 @@
+"""
+The morning view (research file 15 §5): one screen per site, the operator's landing page, readable on a phone
+with no chart. In order:
+
+    0 header        site, time, "since" (the last shift: the previous operator or admin to open this site's
+                    morning view, or 24 hours, whichever is shorter), and how many units are reporting and judged
+    1 note          what the last shift left (§4.2); dismissed, it stays in the site's history
+    2 action now    safety findings, critical faults, and equipment stopped that should be running, happening now
+    3 zones         zones more than findings.comfort_off_by_f (2 °F) from setpoint for comfort_minutes (30) while
+                    occupied, with the unit serving each (thresholds are ours, not from a standard)
+    4 overrides     levels Baler holds and manual levels the controllers report, new ones first
+    5 top findings  at most five, ranked: safety (never capped), comfort likely, cost per day (costed before not
+                    costed), age; happening now first within each tier. Each row says why it ranks where it does
+    6 came back     recurred, fixed and waiting for data, ready to confirm, overdue
+    7 can't vouch   units not reporting or not judged, with the reason in words; the data items
+    8 totals        fault, healthy, not judged, not reporting, out of service: they add up to the unit count
+
+Every unit carries exactly one state in words (§5.3). "Not judged" and "not reporting" are never counted as
+healthy. A unit no enabled rule checks is "not judged: no rule checks it".
+
+NOT_JUDGED holds further sources of "not judged" (unit, reason): the trend audit adds its own. Empty is fine.
+
+    GET  /morning?site=                    any role (a viewer sees no actions, and is told who can act)
+    GET  /morning/notes?site=              the site's notes, dismissed ones too (any role)
+    POST /morning/notes {site, text}       operator
+    POST /morning/notes/<n>/dismiss        operator
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from urllib.parse import quote
+
+from baler.single import findings as fx
+
+log = logging.getLogger(__name__)
+
+CAP = 5
+STOPPED_RULES = ("ahu_fan_mismatch", "chiller_mismatch")
+NOT_JUDGED: list = []  # callables (app, site uri, now) -> [{"equip": uri, "reason": "..."}]
+_COVER: dict = {}
+
+
+def _ago(secs: float) -> str:
+    if secs < 3600:
+        return f"{max(1, int(secs // 60))} min"
+    if secs < 2 * 86400:
+        return f"{secs / 3600:.0f} h"
+    return f"{secs / 86400:.0f} d"
+
+
+def covered(app) -> set[str]:
+    """Equipment some enabled rule or fault calc looks at (its points match the filter); cached per graph and
+    rule set."""
+    from baler import haystack_api as ha
+    from baler.single import calc_quality
+
+    with app.pool.connection() as conn:
+        # a data-health rule (stale, flat, out of range) checks the sensor, not the unit: it doesn't make it judged
+        flts = [f for f, pack in conn.execute("SELECT filter, pack_rule FROM rules WHERE enabled = 1 AND calc_id IS NULL")
+                if pack not in calc_quality.HEALTH]
+        for (d,) in conn.execute("SELECT v.definition FROM calcs c JOIN calc_versions v ON v.calc_id = c.id AND "
+                                 "v.version = c.version WHERE c.shape = 'periods' AND c.enabled = 1"):
+            flts.append(json.loads(d).get("targets"))
+    key = (id(app.store), app.store.generation, tuple(sorted(f for f in flts if f)))
+    if _COVER.get("k") == key:
+        return _COVER["v"]
+    pm = fx._point_map(app)
+    out = set()
+    for flt in {f for f in flts if f}:
+        try:
+            for r in app.backend.read_filter(flt, None):
+                u = ha.ref_to_uri(r["id"].id)
+                e = (pm.get(u) or (None,))[0]
+                out.add(e or u)
+        except Exception:  # a filter that can't be read covers nothing (said in the log)
+            log.warning("morning: rule filter %r not readable", flt, exc_info=True)
+            continue
+    _COVER.update(k=key, v=out)
+    return out
+
+
+def _calc_not_judged(app, site: str, now: float) -> list[dict]:
+    """Points a fault calc could not judge in the last day (calc_failed): "not judged: the rule raised"."""
+    pm = fx._point_map(app)
+    with app.pool.connection() as conn:
+        rows = conn.execute("SELECT f.target, c.name, f.kind, f.error FROM calc_failed f JOIN calcs c ON c.id = f.calc_id "
+                            "AND c.version = f.version WHERE f.stage = 0 AND f.to_ts > ? AND c.shape = 'periods'",
+                            (now - 86400,)).fetchall()
+    out = []
+    for target, name, kind, err in rows:
+        e, s = pm.get(target, (None, None))
+        if s == site:
+            why = "no data to judge" if kind == "absent" else "the rule could not run"
+            out.append({"equip": e or target, "reason": f"{name}: {why}"})
+    return out
+
+
+def not_judged(app, site: str, now: float) -> list[dict]:
+    out = _calc_not_judged(app, site, now)
+    for src in NOT_JUDGED:
+        try:
+            out += list(src(app, site, now) or [])
+        except Exception as exc:  # noqa: BLE001 - one source failing is said, never read as "judged"
+            out.append({"equip": None, "reason": f"a not-judged source failed: {exc}"})
+    return out
+
+
+def _cutoff(app, site: str, me: str, now: float) -> dict:
+    """§5.4: the previous operator or admin on this site who isn't me, or 24 hours, whichever is shorter."""
+    with app.pool.connection() as conn:
+        row = conn.execute("SELECT who, at FROM morning_visits WHERE site = ? AND who != ? AND role IN ('operator', "
+                           "'admin') ORDER BY at DESC LIMIT 1", (site, me)).fetchone()
+    if row and row[1] > now - 86400:
+        return {"at": row[1], "who": row[0], "why": "the last shift"}
+    return {"at": now - 86400, "who": None, "why": "24 hours"}
+
+
+def _equip_states(app, site: str, findings: list[dict], rep: dict, now: float, tz: str) -> list[dict]:
+    """§5.3: one state in words for every unit of the site."""
+    from baler import haystack_api as ha
+
+    try:
+        equips = app.backend.read_filter(f"equip and siteRef==@{ha.uri_to_ref(site)}", None)
+    except Exception:  # noqa: BLE001
+        equips = []
+    pts: dict[str, list[str]] = {}
+    for u, (e, s) in rep["map"].items():
+        if e and s == site:
+            pts.setdefault(e, []).append(u)
+    cov = covered(app)
+    nj: dict[str, list[str]] = {}
+    for x in not_judged(app, site, now):
+        if x.get("equip"):
+            nj.setdefault(x["equip"], []).append(x["reason"])
+    open_by, by_hand = {}, {}
+    for f in findings:
+        if f["kind"] == "manual" and f["state"] not in fx.CLOSED:
+            # raised by hand: no rule judges it, so it never changes the unit's judged state (OP-6); the unit's
+            # words name it after its own state
+            by_hand.setdefault(f["subject"], []).append((f["ref"], fx.WORDS[f["state"]].lower()))
+        elif f["kind"] != "data" and f["state"] not in fx.CLOSED and f["subject"].startswith("urn:"):
+            open_by.setdefault(f["subject"], []).append(f)
+    out = []
+    for r in equips:
+        e = ha.ref_to_uri(r["id"].id)
+        mine = pts.get(e, [])
+        stale = [u for u in mine if u in rep["stale"]]
+        last = max((rep["last"].get(u) or 0 for u in mine), default=0) or None
+        if "outOfService" in r:
+            st, why = "out_of_service", "Out of service"
+        elif not mine:
+            st, why = "not_judged", "Not judged: it has no trended points"
+        elif len(stale) == len(mine):
+            st = "not_reporting"
+            why = (f"Not reporting since {fx.local(last, tz)}" if last else "Not reporting: no readings stored")
+        elif open_by.get(e):
+            # judgeable() (through public()), both verdicts: "Fault now" when one of its findings may say it (marked
+            # partial when it is); data that stopped means "not now" is not known
+            on = sorted((f for f in open_by[e] if f["judgeable"].get("on")), key=lambda f: not f["judgeable"]["ok"])
+            denied = [f for f in open_by[e] if not f["judgeable"]["ok"]]
+            if on:
+                j = on[0]["judgeable"]
+                st, why = "fault", j.get("persists") or j["fault_now"]
+            elif denied:  # never "not now"
+                word = "Fixed finding" if all(f["state"] == "fixed" for f in denied) else "Open finding"
+                st, why = "not_judged", f"{word}, " + denied[0]["judgeable"]["words"]
+            else:
+                st, why = "fault", "Fault, not now" + (  # cleared before findings arrived (fx.HISTORY)
+                    f" ({fx.HISTORY})" if all(f.get("from_history") for f in open_by[e]) else "")
+        elif stale:
+            st, why = "not_judged", f"Not judged: {len(stale)} of its {len(mine)} points not reporting"
+        elif e in nj:
+            st, why = "not_judged", "Not judged: " + nj[e][0]
+        elif e not in cov:
+            st, why = "not_judged", "Not judged: no rule checks it"
+        else:
+            st, why = "healthy", "Healthy"
+        if by_hand.get(e):
+            why += " · raised by hand: " + ", ".join(f"{r} ({w}; no rule judges it)" for r, w in by_hand[e])
+        out.append({"equip": e, "dis": str(r.get("dis") or e), "state": st, "words": why, "last": last,
+                    "went_quiet": bool(st == "not_reporting" and last), "by_hand": [r for r, _w in by_hand.get(e, [])]})
+    return sorted(out, key=lambda x: x["dis"].lower())
+
+
+def not_judged_rows(app, site: str, sc, now: float) -> list[dict]:
+    """For the export's not-judged sheet: every unit not judged or not reporting, then every rule that could not
+    judge, each with its reason; never blank."""
+    tz = fx.site_tz(app, site)
+    rep = fx.reporting(app, now)
+    every = fx.listing(app, sc, site, "all", now)
+    out = []
+    for u in _equip_states(app, site, every, rep, now, tz):
+        if u["state"] in ("not_judged", "not_reporting"):
+            out.append({"what": u["dis"], "reason": u["words"],
+                        "since": fx.local(u["last"], tz) or "no readings stored"})
+    for x in not_judged(app, site, now):
+        out.append({"what": x.get("equip") or "the site", "reason": x["reason"], "since": "in the last 24 hours"})
+    return out
+
+
+_ZONES: dict = {}
+ZONES_FOR = 60.0  # seconds a site's zone list is reused: the landing page reads it on every visit
+
+
+def _zones(app, site: str, now: float, tz: str) -> list[dict]:
+    """Zones off setpoint now, for long enough, while occupied (or with no occupancy sensor: said so); worked out
+    at most once a minute per site."""
+    key = (id(app), site)
+    got = _ZONES.get(key)
+    if got and 0 <= now - got[0] < ZONES_FOR and got[2] == fx.settings(app):
+        return got[1]
+    out = _zones_now(app, site, now, tz)
+    _ZONES[key] = (now, out, fx.settings(app))
+    return out
+
+
+def _zones_now(app, site: str, now: float, tz: str) -> list[dict]:
+    import numpy as np
+
+    from baler import haystack_api as ha
+    from baler.single import history
+
+    s = fx.settings(app)
+    off, mins = s["comfort_off_by_f"], s["comfort_minutes"]
+    try:
+        temps = app.backend.read_filter(f"zone and air and temp and sensor and his and siteRef==@{ha.uri_to_ref(site)}",
+                                        2000)
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    with app.pool.connection() as conn:
+        for t in temps:
+            equip = getattr(t.get("equipRef"), "id", None)
+            if not equip:
+                continue
+            def sib(flt, equip=equip):
+                return app.backend.read_filter(f"point and his and equipRef==@{equip} and {flt}", 1)
+
+            sps = sib("zone and air and temp and sp and not effective") or sib("zone and air and temp and sp")
+            if not sps:
+                continue
+            a, b = int((now - mins * 60 - 900) * 1000), int(now * 1000) + 1
+            tt, tv = history.read_arrays(conn, ha.ref_to_uri(t["id"].id), a, b)
+            st, sv = history.read_arrays(conn, ha.ref_to_uri(sps[0]["id"].id), a - 6 * 3600 * 1000, b)
+            if not isinstance(tv, np.ndarray) or not len(tt) or not isinstance(sv, np.ndarray) or not len(st):
+                continue
+            if tt[-1] < (now - 3600) * 1000:
+                continue  # stale: the not-reporting block says so
+            spv = np.interp(tt, st, sv)
+            diff = tv - spv
+            bad = np.abs(diff) > off
+            if not bad[-1]:
+                continue
+            k = len(bad) - 1
+            while k > 0 and bad[k - 1]:
+                k -= 1
+            since = tt[k] / 1000
+            if now - since < mins * 60:
+                continue
+            occ = sib("occupied and sensor")
+            occ_word = "occupancy not trended: taken as occupied"
+            if occ:
+                ot, ov = history.read_arrays(conn, ha.ref_to_uri(occ[0]["id"].id), a - 86400000, b)
+                if len(ot):
+                    if not bool(np.asarray(ov, dtype=float)[-1] == 1):
+                        continue
+                    occ_word = "occupied"
+            erec = fx._records(app, [ha.ref_to_uri(equip)]).get(ha.ref_to_uri(equip)) or {}
+            ahu = fx._ref_uri(erec.get("ahuRef"))
+            ahu_dis = fx._dis(fx._records(app, [ahu]).get(ahu)) if ahu else None
+            unit = str(t.get("unit") or "")
+            out.append({"zone": str(erec.get("dis") or t.get("dis") or equip), "equip": ha.ref_to_uri(equip),
+                        "ahu": ahu, "ahu_dis": ahu_dis, "temp": round(float(tv[-1]), 1),
+                        "setpoint": round(float(spv[-1]), 1), "unit": unit, "off_by": round(float(diff[-1]), 1),
+                        "since": since, "since_local": fx.local(since, tz), "occupancy": occ_word,
+                        "rule": f"more than {off} {unit or '°F'} from setpoint for {mins} minutes while occupied "
+                                "(our thresholds, site setting findings)"})
+    return sorted(out, key=lambda z: -abs(z["off_by"]))
+
+
+def _overrides(app, site: str, rep: dict, cutoff: float, now: float, tz: str) -> list[dict]:
+    """Levels Baler holds on the site's points, and manual levels (1-8) a controller reports."""
+    from baler import haystack_api as ha
+
+    mine = {u for u, (_e, s) in rep["map"].items() if s == site}
+    with app.pool.connection() as conn:
+        held = conn.execute("SELECT point_uri, level, value, who, written_at, expires_at FROM point_write_levels").fetchall()
+        prio = conn.execute("SELECT point_uri, active, levels, ts FROM point_priority WHERE active BETWEEN 1 AND 8").fetchall()
+    rows = [(u, lv, json.loads(v), who, at, exp, "set through Baler") for u, lv, v, who, at, exp in held if u in mine]
+    rows += [(u, act, (json.loads(levels) or {}).get(str(act)), None, ts, None, "reported by the controller")
+             for u, act, levels, ts in prio if u in mine and not any(r[0] == u for r in rows)]
+    recs = fx._records(app, [r[0] for r in rows])
+    out = []
+    for u, lv, v, who, at, exp, src in rows:
+        rec = recs.get(u) or {}
+        eq = fx._ref_uri(rec.get("equipRef"))
+        out.append({"point": u, "ref": ha.uri_to_ref(u), "dis": fx._dis(rec, u), "equip": eq,
+                    "equip_dis": fx._dis(fx._records(app, [eq]).get(eq)) if eq else None, "level": lv, "value": v,
+                    "unit": str(rec.get("unit") or ""), "who": who or "not given by the source", "since": at,
+                    "since_local": fx.local(at, tz), "for": _ago(now - at), "until_local": fx.local(exp, tz),
+                    "source": src, "new": at > cutoff})
+    return sorted(out, key=lambda o: (not o["new"], -o["since"]))
+
+
+def rank(f: dict, comfort_equips: set[str]) -> tuple[tuple, str]:
+    """§5.2: the sort key and the chip saying why."""
+    cost = f.get("cost") or {}
+    if f["class"] == "safety":
+        tier, chip = 0, "SAFETY"
+    elif f["class"] == "comfort" or f["subject"] in comfort_equips:
+        tier, chip = 1, "COMFORT"
+    elif cost.get("costed"):
+        tier, chip = 2, f"{cost['per_day']:,.0f} {cost.get('currency') or ''}/day{' est' if cost.get('estimated') else ''}"
+    else:
+        tier, chip = 3, "no tariff" if cost.get("tariff") == "no tariff" else "not costed"
+    return (tier, 0 if f["judgeable"].get("on") else 1, -(cost.get("per_day") or 0) if tier == 2 else 0, f["first_seen"]), chip
+
+
+def _item(f: dict, chip: str | None, now: float, cutoff: float) -> dict:
+    return {"id": f["id"], "ref": f["ref"], "title": f["title"], "equip_dis": f["equip_dis"], "location": f["location"],
+            "class": f["class"], "state": f["state"], "state_word": f["state_word"], "occurring": f["occurring"],
+            "chip": chip, "age": _ago(now - f["first_seen"]), "since_local": f["first_seen_local"],
+            "events": f["occurrences"], "owner": f["owner_name"], "due_local": f["due_local"], "overdue": f["overdue"],
+            "new": f["first_seen"] > cutoff or f["created_at"] > cutoff, "check": f.get("check_state"),
+            "judgeable": f["judgeable"], "can_verify": f["can_verify"],
+            "cost": f.get("cost"), "action": f["action"], "from_history": f.get("from_history")}
+
+
+def morning(app, claims: dict, site: str | None = None, now: float | None = None, record: bool = True) -> dict:
+    from baler.single import access
+
+    now = now or time.time()
+    sc = access.scope(app, claims)
+    sites = access.all_sites(app)
+    if access.limited(sc):
+        sites = [s for s in sites if s["uri"] in sc.sites]
+    if site:
+        uri = access.to_uri(site)
+        if not any(s["uri"] == uri for s in sites):
+            raise access.NotFound(f"no such site: {site}")
+    elif sites:
+        uri = sites[0]["uri"]
+    else:
+        return {"site": None, "sites": [], "empty": "no sites yet"}
+    site_dis = next(s["dis"] for s in sites if s["uri"] == uri)
+    tz = fx.site_tz(app, uri)
+    me = fx.actor_of(app, claims)
+    cut = _cutoff(app, uri, me["email"] or me["who"], now)  # the visit key: the account, else its name
+    cutoff = cut["at"]
+    rep = fx.reporting(app, now)
+    every = fx.listing(app, sc, uri, "all", now, closed_since=cutoff)  # never every finding ever closed
+    rules = fx.all_rules(app)
+    units = _equip_states(app, uri, every, rep, now, tz)
+    zones = _zones(app, uri, now, tz)
+    comfort_equips = {z["equip"] for z in zones} | {z["ahu"] for z in zones if z["ahu"]}
+    live = [f for f in every if f["kind"] != "data"]
+
+    def stopped(f):
+        return (rules.get(f["rule_id"] or "") or {}).get("pack_rule") in STOPPED_RULES
+
+    action_now, top_pool = [], []
+    for f in live:
+        if f["state"] in fx.CLOSED or f["state"] == "fixed" or f["snoozed"]:
+            continue
+        sev = (rules.get(f["rule_id"] or "") or {}).get("severity")
+        # a safety finding raised by hand has no rule to say it stopped: it stays here while open
+        now_on = f["judgeable"].get("on") or (f["kind"] == "manual" and f["class"] == "safety")
+        if now_on and (f["class"] == "safety" or stopped(f) or sev == "critical"):
+            word = "Stopped, should be running" if stopped(f) else f["state_word"]
+            action_now.append({**_item(f, "SAFETY" if f["class"] == "safety" else "ALARM", now, cutoff),
+                               "state_word": word})
+            continue
+        top_pool.append(f)
+    ranked = sorted(((rank(f, comfort_equips), f) for f in top_pool), key=lambda x: x[0][0])
+    safety = [x for x in ranked if x[1]["class"] == "safety"]
+    rest = [x for x in ranked if x[1]["class"] != "safety"]
+    top = [_item(f, chip, now, cutoff) for (_k, chip), f in safety + rest[:CAP]]
+    came_back = []
+    for f in live:
+        cs = f.get("check_state") or {}
+        j = f["judgeable"]
+        if f["state"] == "recurred":
+            kind, words = "recurred", f"Recurred: fired again after the fix ({f['last_seen_local']})"
+        elif f["state"] == "fixed" and j.get("persists"):  # PERSISTS: the fault never cleared since the fix
+            kind, words = "still_on", j["persists"]
+        elif f["state"] == "fixed" and j["ok"] and cs.get("status") == "ready":
+            kind, words = "ready", f"Ready to confirm: clear {cs.get('days_clear')} days"
+        elif f["state"] == "fixed":
+            kind = "waiting"
+            words = ("Fixed, " + (f"{j['words']}: {j['clock']}" if not j["ok"] else
+                                  cs.get("reason") or
+                                  f"waiting for data ({cs.get('days_clear', 0)} of {cs.get('of', '?')} days)"))
+        elif f["overdue"]:
+            kind, words = "overdue", f"Overdue: due {f['due_local']}, with {f['owner_name']}"
+        else:
+            continue
+        came_back.append({**_item(f, None, now, cutoff), "kind": kind, "words": words})
+    order = {"recurred": 0, "still_on": 1, "ready": 2, "overdue": 3, "waiting": 4}
+    came_back.sort(key=lambda x: order[x["kind"]])
+    data_items = [_item(f, "DATA", now, cutoff) for f in every if f["kind"] == "data" and f["occurring"]
+                  and f["state"] not in fx.CLOSED]
+    cant = [u for u in units if u["state"] in ("not_reporting", "not_judged")]
+    totals = {k: sum(1 for u in units if u["state"] == k) for k in ("fault", "healthy", "not_judged", "not_reporting",
+                                                                    "out_of_service")}
+    totals["units"] = len(units)
+    marks = _since(app, every, units, cutoff, me["who"], tz)
+    with app.pool.connection() as conn:
+        notes = [{"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tz), "done": json.loads(d) if d else []}
+                 for i, t, w, at, d in conn.execute("SELECT id, text, who, at, done FROM shift_notes WHERE site = ? AND "
+                                                    "dismissed_at IS NULL ORDER BY at DESC", (uri,))]
+        # a shift is a person's: an API key or another machine reading the view never moves the boundary
+        if record and claims.get("role") in ("operator", "admin") and claims.get("kind") in (None, "user"):
+            conn.execute("INSERT INTO morning_visits (site, who, role, at) VALUES (?,?,?,?) ON CONFLICT (site, who) "
+                         "DO UPDATE SET at = excluded.at, role = excluded.role", (uri, me["email"] or me["who"], claims["role"], now))
+    can_act = claims.get("role") in ("operator", "admin")
+    pool_n = len(top_pool)
+    return {
+        "site": uri, "site_dis": site_dis, "sites": sites, "tz": tz, "now": now, "now_local": fx.local(now, tz),
+        "since": {**cut, "at_local": fx.local(cutoff, tz)},
+        "health": health(units),
+        "notes": notes, "action_now": action_now, "zones": zones,
+        "overrides": _overrides(app, uri, rep, cutoff, now, tz), "top": top,
+        "top_of": {"shown": len(top), "of": pool_n, "safety": len(safety), "cap": CAP,
+                   "rule": "safety first (never capped), then comfort likely, then cost per day (costed before not "
+                           "costed), then age; happening now first in each"},
+        "came_back": came_back, "cant_vouch": cant, "data_items": data_items, "totals": totals, "units": units,
+        # Today is the BUILDING: the data and connection items are one System line at the top, never building
+        # faults or units (they are the findings of kind data: the list's "system" filter)
+        "system": {"count": len(data_items), "link": f"#findings/system?site={quote(uri, safe='')}",
+                   "words": (f"{len(data_items)} data or connection item{'s' if len(data_items) != 1 else ''} need"
+                             f"{'' if len(data_items) != 1 else 's'} a look (not counted as building faults or units)"
+                             if data_items else "Data and connections: nothing to look at"),
+                   "items": [{"id": x["id"], "ref": x["ref"], "title": x["title"]} for x in data_items]},
+        "marks": marks, "can_act": can_act,
+        "who_can_act": None if can_act else "read-only: an operator or admin can acknowledge, send, snooze or close these",
+    }
+
+
+HEALTH_PARTS = (("judged", "judged"), ("not_judged", "not judged"), ("not_reporting", "not reporting"),
+                ("never_reported", "never reported"), ("out_of_service", "out of service"))
+
+
+def health(units: list[dict]) -> dict:
+    """The header: the unit count and its parts, each unit in exactly one, so the parts always add up to the
+    count (a unit not reporting is neither judged nor not judged: its own part, and one that never sent a reading
+    is "never reported"). words: the parts in words, the empty ones left out (judged always said)."""
+    def part(u):
+        if u["state"] in ("fault", "healthy"):
+            return "judged"
+        if u["state"] == "not_reporting" and not u["last"]:
+            return "never_reported"
+        return u["state"]  # not_judged, not_reporting, out_of_service
+    n = dict.fromkeys((k for k, _w in HEALTH_PARTS), 0)
+    for u in units:
+        n[part(u)] += 1  # a state with no part is a KeyError here, never a unit left out of the sum
+    words = ", ".join(f"{n[k]} {w}" for k, w in HEALTH_PARTS if n[k] or k == "judged")
+    return {"units": len(units), **n, "words": words}
+
+
+def _since(app, every: list[dict], units: list[dict], cutoff: float, me: str, tz: str) -> dict:
+    """§5.4: what changed since the cut-off."""
+    ids = [f["id"] for f in every if f["kind"] != "data"]  # the building's: the data items are the System line's
+    events = []
+    if ids:
+        with app.pool.connection() as conn:
+            for part in (ids[i:i + 500] for i in range(0, len(ids), 500)):
+                events += conn.execute(f"SELECT finding_id, at, who, who_kind, action, note FROM finding_events WHERE at > ? "
+                                       f"AND finding_id IN ({','.join('?' * len(part))}) ORDER BY at", (cutoff, *part)).fetchall()
+    by = {f["id"]: f for f in every}
+
+    def row(fid, at, who, action, note):
+        f = by[fid]
+        # the state in the same words the Today list says it ("Not judged since ...", "Fault now")
+        return {"id": fid, "ref": f["ref"], "title": f["title"], "at_local": fx.local(at, tz), "who": who,
+                "action": action, "note": note, "state_word": f["state_word"], "from_history": f.get("from_history")}
+    return {
+        "new": [row(f["id"], f["created_at"], None, "new", None) for f in every
+                if f["created_at"] > cutoff and f["kind"] != "data"],
+        "cleared": [row(f["id"], f["last_seen"], None, "cleared", None) for f in every
+                    if not f["occurring"] and f["judgeable"]["ok"] and f["last_seen"] > cutoff and f["kind"] == "rule"
+                    and f["state"] not in fx.CLOSED],  # data that stopped is not a fault that cleared
+        "came_back": [row(i, at, w, a, n) for i, at, w, k, a, n in events if a == "recurred"],
+        "reported_fixed": [row(i, at, w, a, n) for i, at, w, k, a, n in events if a == "reported fixed"],
+        "went_quiet": [{"dis": u["dis"], "last_local": fx.local(u["last"], tz)} for u in units
+                       if u["state"] == "not_reporting" and u["last"] and u["last"] > cutoff],
+        "done_by_last_shift": [row(i, at, w, a, n) for i, at, w, k, a, n in events
+                               if k in ("user", "link") and w != me and a in (
+                                   "acknowledged", "assigned", "sent", "snoozed", "reported fixed", "won't fix",
+                                   "verified", "changed")],
+    }
+
+
+# ------------------------------------------------------------------ the shift note (§4.2)
+
+def add_note(app, claims: dict, site: str, text: str, now: float | None = None) -> dict:
+    """A note to the next shift, with the list of what this person did on the findings since their last note."""
+    now = now or time.time()
+    me = fx.actor_of(app, claims)
+    with app.pool.connection() as conn:
+        prev = conn.execute("SELECT max(at) FROM shift_notes WHERE site = ? AND who = ?", (site, me["who"])).fetchone()[0]
+        since = max(prev or 0, now - 16 * 3600)
+        done = [{"ref": f"F-{n}", "title": t, "action": a} for n, t, a in conn.execute(
+            "SELECT f.number, f.title, e.action FROM finding_events e JOIN findings f ON f.id = e.finding_id WHERE "
+            "e.at > ? AND e.who = ? AND e.who_kind = 'user' AND f.site = ? AND e.action IN ('acknowledged', 'assigned', "
+            "'sent', 'snoozed', 'reported fixed', 'verified', \"won't fix\") ORDER BY e.at", (since, me["who"], site))]
+        nid = conn.execute("INSERT INTO shift_notes (site, text, who, at, done) VALUES (?,?,?,?,?) RETURNING id",
+                           (site, text, me["who"], now, json.dumps(done))).fetchone()[0]
+    return {"id": nid, "site": site, "text": text, "who": me["who"], "at": now, "done": done}
+
+
+def notes(app, site: str, tz: str) -> list[dict]:
+    with app.pool.connection() as conn:
+        rows = conn.execute("SELECT id, text, who, at, done, dismissed_at, dismissed_by FROM shift_notes WHERE site = ? "
+                            "ORDER BY at DESC LIMIT 500", (site,)).fetchall()
+    return [{"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tz), "done": json.loads(d) if d else [],
+             "dismissed_at": da, "dismissed_by": db} for i, t, w, at, d, da, db in rows]
+
+
+def register(app) -> None:
+    from baler.single import access
+    from baler.single.app import json_body, require, send_json
+
+    def site_of(claims, raw) -> str | None:
+        sc = access.scope(app, claims)
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        uri = access.to_uri(raw)
+        ok = any(s["uri"] == uri for s in access.all_sites(app)) and (not access.limited(sc) or uri in sc.sites)
+        return uri if ok else None
+
+    @app.route("GET", "/morning")
+    def get_morning(h, app, path, query, body):
+        claims = require(h, app)
+        if not claims:
+            return
+        try:
+            send_json(h, 200, morning(app, claims, (query.get("site") or [None])[0]))
+        except access.NotFound as exc:
+            send_json(h, 404, {"error": str(exc)})
+
+    @app.route("GET", "/morning/notes")
+    def get_notes(h, app, path, query, body):
+        claims = require(h, app)
+        if not claims:
+            return
+        uri = site_of(claims, (query.get("site") or [""])[0])
+        if uri is None:
+            send_json(h, 404, {"error": "no such site"})
+            return
+        send_json(h, 200, notes(app, uri, fx.site_tz(app, uri)))
+
+    @app.route("POST", "/morning/notes")
+    def post_note(h, app, path, query, body):
+        claims = require(h, app, "operator")
+        if not claims:
+            return
+        req = json_body(h)
+        uri = site_of(claims, req.get("site"))
+        if uri is None:
+            send_json(h, 404, {"error": "no such site"})
+            return
+        text = req.get("text")
+        if not isinstance(text, str) or not text.strip():
+            send_json(h, 400, {"error": "text is the note: what the next shift should know"})
+            return
+        send_json(h, 201, add_note(app, claims, uri, text.strip()[:4000]))
+
+    @app.route("POST", "/morning/", "/morning/notes/{n}/dismiss")
+    def dismiss(h, app, path, query, body):
+        claims = require(h, app, "operator")
+        if not claims:
+            return
+        nid = int(path.strip("/").split("/")[2])
+        with app.pool.connection() as conn:
+            row = conn.execute("SELECT site FROM shift_notes WHERE id = ?", (nid,)).fetchone()
+        sc = access.scope(app, claims)
+        if row is None or (access.limited(sc) and row[0] not in sc.sites):
+            send_json(h, 404, {"error": "no such note"})
+            return
+        who = fx.actor_of(app, claims)["who"]
+        with app.pool.connection() as conn:
+            n = conn.execute("UPDATE shift_notes SET dismissed_at = ?, dismissed_by = ? WHERE id = ? AND dismissed_at IS "
+                             "NULL", (time.time(), who, nid)).rowcount
+        send_json(h, 200 if n else 409, {"ok": bool(n)} if n else {"error": "already dismissed"})

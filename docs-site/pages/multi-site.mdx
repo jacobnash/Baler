@@ -146,6 +146,12 @@ just telemetry, are both done:
   client publishing to `cmd/site-b/...` is silently dropped by the broker
   — a subscriber on `cmd/site-b/#` never receives it.
 
+**Signed commands (single-node, 2026-12).** The ACL is not the last line any more. Single-node Baler signs
+every command with a key per Windrow instance (HMAC-SHA256, with a counter and a timestamp). Windrow refuses
+anything unsigned, forged, replayed or stale. A leaked key stays valid at the device until it is rotated there.
+See [Signed commands to Windrow](/single-node-sign-in#signed-commands-to-windrow). The compose profile's
+senders don't sign yet (open).
+
 ## Edge nodes: per-site broker accounts
 
 A Windrow running *at* a site (a Raspberry Pi on the building network)

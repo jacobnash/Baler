@@ -13,9 +13,54 @@ no-framework architecture (a framework was already considered and
 rejected for that, see docs-site/pages/architecture.mdx).
 """
 
+import gzip
 import json
+import re
+import zlib
 from http.server import BaseHTTPRequestHandler
 from typing import Any
+
+GZIP_MIN_BYTES = 1024  # smaller than this, the gzip header and a CPU pass cost more than they save
+_COMPRESSIBLE = ("text/", "application/json", "application/javascript", "application/vnd.haystack", "image/svg+xml")
+_GZIP_Q = re.compile(r"(?:^|,)\s*(gzip|\*)\s*(?:;\s*q\s*=\s*([0-9.]+))?", re.IGNORECASE)
+
+
+def wants_gzip(handler) -> bool:
+    """The request's Accept-Encoding allows gzip (or *) with a non-zero q (RFC 9110 12.5.3)."""
+    headers = getattr(handler, "headers", None)
+    accept = (headers.get("Accept-Encoding") or "") if headers is not None else ""
+    for m in _GZIP_Q.finditer(accept):
+        try:
+            if m.group(2) is None or float(m.group(2)) > 0:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def compressible(ctype: str | None) -> bool:
+    return bool(ctype) and ctype.lower().startswith(_COMPRESSIBLE)
+
+
+def maybe_gzip(handler, body: bytes, ctype: str | None) -> tuple[bytes, dict[str, str]]:
+    """`body` gzipped, with the headers that say so, when the caller takes gzip and it's worth it (QA C6:
+    a year of one point is 2.4 MB of zinc); else as it is. Vary on Accept-Encoding either way, so a
+    cache never hands the gzipped copy to a client that didn't ask for it."""
+    if not compressible(ctype):
+        return body, {}
+    if len(body) < GZIP_MIN_BYTES or not wants_gzip(handler):
+        return body, {"Vary": "Accept-Encoding"}
+    return gzip.compress(body, compresslevel=5, mtime=0), {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
+
+
+def gzip_pieces(pieces):
+    """A streamed body gzipped as it goes (the pieces are text)."""
+    z = zlib.compressobj(5, zlib.DEFLATED, 31)  # 31: a gzip wrapper
+    for piece in pieces:
+        b = z.compress(piece.encode("utf-8") if isinstance(piece, str) else piece)
+        if b:
+            yield b
+    yield z.flush()
 
 
 def respond_json(handler: BaseHTTPRequestHandler, status: int, payload, default=None, headers: dict | None = None) -> None:

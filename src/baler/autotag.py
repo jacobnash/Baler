@@ -17,13 +17,13 @@ deterministic candidates.
 """
 
 import argparse
-import os
 import time
 
 import requests
 from rdflib import URIRef
 
 from baler import llm_classifier, mapping, model_step, tracing
+from baler._paths import data_path
 from baler.commissioning import llm
 from baler.remote_store import RemoteStore
 from baler.store import BRICK, TD
@@ -39,7 +39,7 @@ _MAX_ATTEMPTS = 3
 _RETRY_DELAY_SECONDS = 0.5
 
 POINT_RULES_PATH = mapping.DEFAULT_RULES_PATH
-EQUIP_RULES_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "rules", "haystack_equip_to_brick.yaml")
+EQUIP_RULES_PATH = data_path("rules", "haystack_equip_to_brick.yaml")
 
 
 def find_unclassified(store) -> list[URIRef]:
@@ -52,7 +52,7 @@ def find_unclassified(store) -> list[URIRef]:
     skipped for having no hasTag triple (#182).
 
     URIRef, not bare str - RemoteStore treats a plain Python str as a
-    Literal, not a URI (see remote_store._to_sparql_term), so every write
+    Literal, not a URI (see sparql_terms.term), so every write
     for one of these would silently corrupt the subject position and 400.
     Confirmed live: this was dropping ~99% of a real sweep on the floor
     before being caught here."""

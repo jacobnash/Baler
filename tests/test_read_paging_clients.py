@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 
 import pytest
+from oxi_store import make_store
 
 from baler.haystack_client import HaystackClient, HaystackError, Records
 from baler.ingest_api import his_paging_headers
@@ -86,7 +87,7 @@ else:
 
     from baler import haystack_api as ha
     from baler import openhay_paging
-    from baler.store import HAYSTACK, Store
+    from baler.store import HAYSTACK
     from baler_fn import BalerClient
 
 needs_openhay = pytest.mark.skipif(oh is None, reason="openhay not installed (pip install -e '.[haystack]')")
@@ -112,7 +113,7 @@ class _NoHistory:
 
 @pytest.fixture(scope="module")
 def big_backend():
-    store = Store()
+    store = make_store()
     triples = []
     for i in range(N):
         uri = URIRef(f"urn:point:site/p-{i:04d}")

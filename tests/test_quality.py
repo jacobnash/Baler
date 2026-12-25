@@ -7,9 +7,10 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from oxi_store import make_store
 
 from baler import fault_detector, quality
-from baler.store import BRICK, Store
+from baler.store import BRICK
 
 # --- the envelope -------------------------------------------------------------
 
@@ -189,7 +190,7 @@ def test_cur_mode_ignores_a_reading_the_device_flags(monkeypatch):
 def test_point_meta_reads_class_and_unit_from_the_graph():
     from rdflib import Literal, URIRef
 
-    store = Store()
+    store = make_store()
     uri = URIRef("urn:point:fbf/vav-1/ZN-T")
     store.add_entity(uri, BRICK.Zone_Air_Temperature_Sensor)
     store.add_relationship(uri, URIRef("urn:baler:haystack#unit"), Literal("°F"))

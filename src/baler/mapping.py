@@ -6,19 +6,31 @@ rules/haystack_to_brick.yaml), because that's literally what the earlier
 needs and nothing more.
 """
 
-import os
 
 import yaml
 from rdflib import RDF, RDFS, SKOS, Literal, URIRef
 
+from baler import sparql_terms as sq
 from baler import tracing
+from baler._paths import data_path
 from baler.schemas import MappingRule
 from baler.store import BRICK, PROJ, TD
 
 tracer = tracing.get_tracer(__name__)
 
-DEFAULT_RULES_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "rules", "haystack_to_brick.yaml")
-EQUIP_RULES_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "rules", "haystack_equip_to_brick.yaml")
+DEFAULT_RULES_PATH = data_path("rules", "haystack_to_brick.yaml")
+# What a point measures or does: a rule needing one of these the point lacks is another kind of
+# point, not a broader one. The point functions (phIoT point.trio), the quantities and substances
+# the rules use (phScience), and the equipment-part markers that name what a status/command is of.
+DEFINING_TAGS = frozenset({
+    "sensor", "cmd", "sp",
+    "temp", "pressure", "humidity", "co2", "co", "tvoc", "flow", "speed", "direction", "irradiance", "dewPoint",
+    "demand", "energy", "power", "elec", "air", "water", "steam",
+    "fan", "damper", "valve", "run", "filter",
+    # a fallback mustn't make a fan's speed a Wind_Speed_Sensor, or a chiller's enable a Fan_Command
+    "wind", "solar", "occupied", "enable", "volt", "pf", "naturalGas", "gas", "heat", "cool",
+})
+EQUIP_RULES_PATH = data_path("rules", "haystack_equip_to_brick.yaml")
 
 
 def load_rules(path: str = DEFAULT_RULES_PATH) -> list[MappingRule]:
@@ -29,7 +41,7 @@ def load_rules(path: str = DEFAULT_RULES_PATH) -> list[MappingRule]:
 def read_tags(store, point_uri) -> set[str]:
     rows = store.query(f"""
         PREFIX haystack: <urn:baler:haystack#>
-        SELECT ?tag WHERE {{ <{point_uri}> haystack:hasTag ?tag }}
+        SELECT ?tag WHERE {{ {sq.iri(point_uri)} haystack:hasTag ?tag }}
     """)
     return {str(r.tag) for r in rows}
 
@@ -68,7 +80,11 @@ def classify_point(store, point_uri, rules: list[MappingRule] | None = None) -> 
             span.set_attribute("matched_rule", rule["brick_class"])
             return "direct", rule["brick_class"]
 
-        overlaps = [(len(set(r["tags"]) & tags), r) for r in rules]
+        # A fallback extends a rule only when the point could be that rule's kind of thing: it
+        # may lack the rule's location markers (zone, discharge, ...), never its quantity or its
+        # point function. QA C10: a duct static pressure (`discharge air pressure sensor`) went
+        # under Discharge_Air_Temperature_Sensor for sharing `discharge air sensor`.
+        overlaps = [(len(set(r["tags"]) & tags), r) for r in rules if not (set(r["tags"]) - tags) & DEFINING_TAGS]
         overlaps = [(score, r) for score, r in overlaps if score > 0]
         if overlaps:
             _, rule = max(overlaps, key=lambda pair: pair[0])
@@ -107,7 +123,7 @@ def classify_on_ingest(store, uri, rules: list[MappingRule]) -> str | None:
     Returns the Brick class asserted, or None. Cheap enough per tag message
     (retained, so a burst on every listener or Windrow restart): one type
     lookup, one tag read, at most one write."""
-    rows = store.query(f"SELECT ?type WHERE {{ <{uri}> a ?type }}")
+    rows = store.query(f"SELECT ?type WHERE {{ {sq.iri(uri)} a ?type }}")
     types = [URIRef(str(r.type)) for r in rows]
     if any(str(t).startswith(str(BRICK)) for t in types):
         return None
@@ -123,10 +139,6 @@ def classify_on_ingest(store, uri, rules: list[MappingRule]) -> str | None:
     return rule["brick_class"]
 
 
-def _values(uris) -> str:
-    return " ".join(f"<{u}>" for u in uris)
-
-
 def classify_on_ingest_many(store, entities: dict, chunk: int = 500) -> dict:
     """classify_on_ingest for many entities at once - {uri: rules} - as the
     listener's tag path applies a batch of tag messages (Baler#233): two
@@ -138,7 +150,7 @@ def classify_on_ingest_many(store, entities: dict, chunk: int = 500) -> dict:
     items = list(entities.items())
     for i in range(0, len(items), chunk):
         part = dict(items[i:i + chunk])
-        values = _values(part)
+        values = sq.iris(part)
         types: dict[str, list[URIRef]] = {}
         for r in store.query(f"SELECT ?s ?type WHERE {{ VALUES ?s {{ {values} }} ?s a ?type }}"):
             types.setdefault(str(r.s), []).append(URIRef(str(r.type)))
@@ -190,7 +202,7 @@ def reclassify(store, uri, rules: list[MappingRule] | None = None) -> tuple[str,
     uri's own rdf:type edge into it is this function's business."""
     with tracer.start_as_current_span("mapping.reclassify") as span:
         span.set_attribute("uri", str(uri))
-        existing_types = store.query(f"SELECT ?type WHERE {{ <{uri}> a ?type }}")
+        existing_types = store.query(f"SELECT ?type WHERE {{ {sq.iri(uri)} a ?type }}")
         for row in existing_types:
             t = URIRef(str(row.type))
             if str(t).startswith(str(BRICK)) or str(t).startswith(str(PROJ)) or t == TD.UnmappedPoint:

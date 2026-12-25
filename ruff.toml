@@ -14,3 +14,11 @@ extend-select = ["BLE001", "RUF013"]
 # exec() it. Test-only, hand-authored inputs - not user-supplied code
 # (that path is sandbox.py, which carries its own scoped noqa).
 "tests/test_axon_convert.py" = ["S102"]
+
+# The Axon runtime (src/baler/axon) follows Haxall's Fantom sources line by
+# line, so a reader can check it against them: keep their shapes (nested ifs,
+# dict.keys(), counters, Number defaults that are immutable values, NaN as
+# f != f, class-level tables never mutated) rather than restyle them.
+"src/baler/axon/**" = ["SIM102", "SIM113", "SIM118", "B008", "RUF012", "PERF102", "UP031", "PLR0124"]
+# exec() of source the Axon compiler emitted, the same reason as above.
+"tests/test_axon_runtime.py" = ["S102"]

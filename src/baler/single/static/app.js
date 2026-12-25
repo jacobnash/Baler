@@ -1,0 +1,2928 @@
+// Single-node Baler browser screens: login/first run, point browser with
+// trends, alarms + rules, Python console. Plain JS, no build step, no
+// external requests. The token lives in localStorage and goes out as
+// `Authorization: Bearer`; any 401 sends you back to the login screen.
+(function () {
+  "use strict";
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+  const TOKEN = "baler.token", HIST = "baler.console.history";
+  let user = null;
+
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  }
+  function h(tag, attrs = {}, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else if (k === "class") el.className = v;
+      else if (v !== false && v != null) el.setAttribute(k, v === true ? "" : v);
+    }
+    for (const k of kids.flat()) if (k != null) el.append(k.nodeType ? k : document.createTextNode(String(k)));
+    return el;
+  }
+  const fmtEpoch = (s) => (s ? BalerChart.fmtTime(s * 1000, true) : "");
+
+  // in-page dialogs (no native prompt/confirm/alert: they block the page and trip automation)
+  function uiDialog({ title, text, body = null, fields = [], ok = "OK", danger = false, cancel = "Cancel" }) {
+    return new Promise((resolve) => {
+      const d = document.getElementById("ui-dialog");
+      const inputs = fields.map((f) => h("input", { name: f.name, value: f.value ?? "", placeholder: f.placeholder || "",
+        readonly: !!f.readonly, class: f.mono ? "mono" : null, "data-field": f.name }));
+      const form = h("form", { method: "dialog", class: "ui-dialog" },
+        title ? h("h3", {}, title) : null, text ? h("p", {}, text) : null, body,
+        fields.map((f, i) => h("label", {}, f.label, h("br"), inputs[i])),
+        h("div", { class: "row" },
+          h("button", { type: "submit", value: "ok", id: "ui-dialog-ok", class: danger ? "danger" : "primary" }, ok),
+          cancel ? h("button", { type: "button", id: "ui-dialog-cancel", onclick: () => d.close("cancel") }, cancel) : null));
+      d.replaceChildren(form);
+      d.returnValue = "";
+      d.onclose = () => resolve(d.returnValue === "ok" ? Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value])) : null);
+      d.showModal();
+      if (inputs[0]) { inputs[0].focus(); inputs[0].select(); }
+    });
+  }
+  // "1 record", "2 records"
+  const plural = (k, word, many = word + "s") => `${Number(k).toLocaleString()} ${Number(k) === 1 ? word : many}`;
+  const askConfirm = async (text, ok = "Delete") => (await uiDialog({ text, ok, danger: true })) !== null;
+  // a message that would have been an alert(): shown at the top of the page, dismissable, gone after 8 s
+  function notify(text, kind = "error") {  // kind "done": something that worked, not styled as an error
+    const t = document.getElementById("toast");
+    const el = h("div", { class: `toast ${kind}`, role: kind === "error" ? "alert" : "status" }, text, " ",
+      h("button", { type: "button", class: "link", onclick: () => el.remove() }, "dismiss"));
+    t.append(el);
+    setTimeout(() => el.remove(), 8000);
+  }
+
+  // ------------------------------------------------------------ API
+  class ApiError extends Error {
+    constructor(status, msg) { super(msg); this.status = status; }
+  }
+  async function api(method, path, body, accept) {
+    const headers = { Accept: accept || "application/json" };
+    const tok = localStorage.getItem(TOKEN);
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    let res;
+    // a read retries while the server is briefly unreachable (a restart takes a few seconds); a write doesn't
+    for (let i = 0; ; i++) {
+      try { res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }); break; }
+      catch (e) {
+        if (method !== "GET" || i >= 4) throw new ApiError(0, "Can't reach the server (it may be restarting). Try again in a moment.");
+        await new Promise((r) => setTimeout(r, 500 * 2 ** i));
+      }
+    }
+    let data = null;
+    const text = await res.text();
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (res.status === 401 && !path.startsWith("/auth/login") && !path.startsWith("/auth/setup")) {
+      localStorage.removeItem(TOKEN);
+      user = null;
+      showLogin();
+      throw new ApiError(401, "log in first");
+    }
+    if (!res.ok) {
+      const msg = (data && (data.error || data.dis || (data.meta && data.meta.dis))) || `${res.status} ${res.statusText}`;
+      throw Object.assign(new ApiError(res.status, typeof msg === "string" ? msg : JSON.stringify(msg)), { data });
+    }
+    return { data, headers: res.headers };
+  }
+  // Replies can arrive in any order (keep-alive, a loaded server). A panel draws a reply only if nothing newer
+  // started for it since it was asked: no later load, and no change made from the panel. Otherwise a late reply
+  // undoes what the panel last showed: an override shown in force after it was relinquished, a new row without
+  // its secret, another site's calendar under this one's name (QA C6 F3 and the sweep after it).
+  //   const ok = latest("rules"); ...await api(...)...; if (!ok()) return;      changing("rules") before a write.
+  const generation = {};
+  function latest(key) { const g = (generation[key] = (generation[key] || 0) + 1); return () => generation[key] === g; }
+  const changing = (key) => { latest(key); };
+  // Haystack grid (Hayson). Haystack errors come back as a grid with meta.err.
+  async function hay(op, params) {
+    const q = new URLSearchParams(params).toString();
+    const { data, headers } = await api("GET", `/api/${op}${q ? "?" + q : ""}`);
+    if (data && data.meta && data.meta.err) throw new ApiError(400, data.meta.dis || "haystack error");
+    return { grid: data, after: headers.get("X-Baler-After") || (data && data.meta && data.meta.after && "@" + data.meta.after.val) };
+  }
+  // Follows `after` paging, up to `max` rows.
+  async function readAll(filter, max = 5000) {
+    let rows = [], after = null;
+    do {
+      const p = { filter };
+      if (after) p.after = after;
+      const { grid, after: next } = await hay("read", p);
+      rows = rows.concat(grid.rows || []);
+      after = next;
+    } while (after && rows.length < max);
+    return { rows, more: !!after };
+  }
+  // Hayson value -> display text
+  function show(v) {
+    if (v == null) return "";
+    if (typeof v !== "object") return String(v);
+    if (Array.isArray(v)) return v.map(show).join(", ");
+    switch (v._kind) {
+      case "marker": return "✓";
+      case "ref": return "@" + v.val + (v.dis ? ` "${v.dis}"` : "");
+      case "number": return `${v.val}${v.unit ? " " + v.unit : ""}`;
+      case "dateTime": return `${v.val} ${v.tz || ""}`;
+      case "date": case "time": case "uri": case "symbol": return v.val;
+      case "coord": return `${v.lat},${v.lng}`;
+      default: return JSON.stringify(v);
+    }
+  }
+  const refVal = (v) => (v && typeof v === "object" ? v.val : v);
+  const dis = (r) => r.dis || (r.id && r.id.dis) || r.navName || refVal(r.id) || "?";
+
+  // ------------------------------------------------------------ auth
+  let setupMode = false;
+  async function showLogin() {
+    $("#tabs").hidden = true; $("#logout").hidden = true; $("#who").textContent = "";
+    showView("login");
+    try {
+      const { data } = await api("GET", "/auth/setup");
+      setupMode = !!data.needsSetup;
+    } catch { setupMode = false; }
+    $("#login-title").textContent = setupMode ? "Create the admin account" : "Log in";
+    $("#login-hint").textContent = setupMode ? "First run: this account can add other users, rules and scripts." : "";
+    $("#confirm-row").hidden = !setupMode;
+    $("#login-form").confirm.required = setupMode;
+    $("#login-form").password.autocomplete = setupMode ? "new-password" : "current-password";
+    $("#login-submit").textContent = setupMode ? "Create account" : "Log in";
+  }
+  $("#login-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target, err = $("#login-error");
+    err.textContent = "";
+    if (setupMode && f.password.value !== f.confirm.value) { err.textContent = "The passwords don't match."; return; }
+    $("#login-submit").disabled = true;
+    try {
+      const { data } = await api("POST", setupMode ? "/auth/setup" : "/auth/login", { email: f.email.value.trim(), password: f.password.value });
+      localStorage.setItem(TOKEN, data.token);
+      f.password.value = f.confirm.value = "";
+      loggedIn(data.user);
+    } catch (e) {
+      err.textContent = e.status === 401 ? "Wrong email or password."
+        : e.status === 429 ? `${heldWhy(e.message)}. Try again in ${(e.data && e.data.retry_after) || "a few"} seconds.`
+        : e.message;
+      if (e.status === 409) showLogin();
+    } finally { $("#login-submit").disabled = false; }
+  });
+  // the server says which count held it: an account's wrong passwords, the address's, or bad tokens (QA R4)
+  function heldWhy(msg) {
+    const why = String(msg || "").split(": try again")[0] || "too many failed sign-ins";
+    return why[0].toUpperCase() + why.slice(1);
+  }
+  $("#logout").addEventListener("click", async () => {
+    try { await api("POST", "/auth/logout"); } catch { /* token may be gone already */ }
+    localStorage.removeItem(TOKEN);
+    user = null;
+    document.body.classList.remove("is-admin", "is-editor", "is-limited");
+    // nothing of the last user's edit tools, nor of the Users view (who exists, which sites, the audit), stays
+    for (const id of ["rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins"]) $(`#${id}`).replaceChildren();
+    $("#user-form").site.replaceChildren();
+    resetPoints();  // the tree and chart were the last user's: their sites (item 8)
+    location.hash = "";
+    showLogin();
+  });
+  function loggedIn(u) {
+    user = u || {};
+    $("#who").textContent = `${user.email || ""}${user.role ? ` (${user.role})` : ""}`;
+    // a refusal says why: a viewer sees the same pages with the action buttons left out, so say so once, here
+    const note = $("#role-note");
+    if (note) {
+      note.hidden = user.role !== "viewer";
+      note.textContent = user.role === "viewer"
+        ? "read-only: acknowledging, muting and changing things need an operator or admin account" : "";
+    }
+    if (user.must_change) {  // a one-time password: nothing else until it is replaced
+      $("#tabs").hidden = true; $("#logout").hidden = false;
+      showView("password");
+      window.BalerUsers.mustChange((data) => { localStorage.setItem(TOKEN, data.token); loggedIn(data.user); });
+      return;
+    }
+    $("#tabs").hidden = false; $("#logout").hidden = false;
+    document.body.classList.toggle("is-admin", user.role === "admin");
+    document.body.classList.toggle("is-editor", user.role === "admin" || user.role === "operator");
+    document.body.classList.toggle("is-limited", Array.isArray(user.sites));  // limited to some sites (item 8)
+    route();
+  }
+
+  // ------------------------------------------------------------ routing
+  const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "password"];
+  function showView(name) {
+    for (const v of views) $(`#view-${v}`).hidden = v !== name;
+    $$("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === name));
+    if (name !== "alarms") stopAlarmTimer();
+  }
+  function route() {
+    if (!user) { showLogin(); return; }
+    const [hashName, ...rest] = location.hash.replace("#", "").split("/");
+    let name = hashName || "today";  // the morning view is where a sign-in lands; an explicit #hash still wins
+    if (user.must_change) { loggedIn(user); return; }
+    let args = rest.join("/");
+    if (!views.includes(name) || ["login", "password"].includes(name) || (["keys", "console", "users"].includes(name) && user.role !== "admin")
+        || (name === "connectors" && !isEditor()) || (["jobs", "connectors"].includes(name) && Array.isArray(user.sites))) {
+      // a link to a page this account can't open says so, and its address is never read as Today's site
+      if (views.includes(name) && !["login", "password"].includes(name)) notify(`The ${name} page is not open to your account: showing Today instead.`);
+      else if (hashName && !views.includes(hashName)) notify(`There is no page "${hashName}": showing Today instead.`);
+      name = "today"; args = "";
+    }
+    showView(name);
+    ({ today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter() })[name](args);
+  }
+  window.addEventListener("hashchange", route);
+
+  // ------------------------------------------------------------ API keys
+  const fmtWhen = (s) => (s ? new Date(s * 1000).toLocaleString() : "");
+  async function loadTls() {  // QA C6 F2: what an admin checks the certificate by
+    const card = $("#tls-card");
+    let t;
+    try { ({ data: t } = await api("GET", "/tls")); } catch { card.hidden = true; return; }
+    card.hidden = false;
+    if (!t.https) {
+      $("#tls-warn").hidden = true;
+      $("#tls-info").replaceChildren(h("tr", {}, h("td", {}, "This server runs plain HTTP: start it with --tls self-signed, or --tls-cert and --tls-key.")));
+      return;
+    }
+    $("#tls-warn").hidden = !t.warning;
+    $("#tls-warn").textContent = t.warning ? `Warning: ${t.warning}.` : "";
+    const rows = [["Subject", t.subject], ["Issued by", t.self_signed ? "itself (self-signed)" : t.issuer], ["Names", t.names.join(", ")],
+      ["SHA-256 fingerprint", t.fingerprint_sha256], ["Valid", `${t.not_before.slice(0, 10)} to ${t.not_after.slice(0, 10)}`],
+      ["Days left", String(Math.floor(t.days_left))], ["File", t.file]];
+    $("#tls-info").replaceChildren(...rows.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", { class: k === "SHA-256 fingerprint" ? "mono" : "" }, v))));
+  }
+
+  async function enterKeys() {
+    loadTls();
+    api("GET", "/auth/users").then(({ data }) => {  // who a key can be for: people, not devices
+      const sel = $("#key-form").user, was = sel.value;
+      sel.replaceChildren(h("option", { value: "" }, "nobody (every site)"),
+        ...data.filter((u) => u.role !== "device").map((u) => h("option", { value: u.id, selected: u.id === was }, u.email)));
+    }).catch(() => {});
+    const list = $("#key-list");
+    const ok = latest("keys");
+    let keys;
+    try { ({ data: keys } = await api("GET", "/auth/api-keys")); } catch (e) { if (ok()) list.textContent = e.message; return; }
+    if (!ok()) return;
+    list.replaceChildren();
+    if (!keys.length) { list.innerHTML = '<p class="muted small">No keys yet.</p>'; return; }
+    const t = document.createElement("table");
+    t.className = "grid";
+    t.innerHTML = "<thead><tr><th>Name</th><th>Role</th><th>For user</th><th>Created</th><th>Expires</th><th>State</th><th></th></tr></thead>";
+    const tb = document.createElement("tbody");
+    for (const k of keys) {
+      const tr = document.createElement("tr");
+      for (const v of [k.name, k.role, k.user || "", fmtWhen(k.created_at), k.expires_at ? fmtWhen(k.expires_at) : "never",
+                       k.revoked_at ? `revoked ${fmtWhen(k.revoked_at)}` : "active"]) {
+        const td = document.createElement("td"); td.textContent = v; tr.append(td);
+      }
+      const td = document.createElement("td");
+      if (!k.revoked_at) {
+        const b = document.createElement("button");
+        b.type = "button"; b.textContent = "Revoke"; b.dataset.revoke = k.id;
+        b.addEventListener("click", async () => {
+          if (!(await askConfirm(`Revoke "${k.name}"? Anything using it stops working at once.`, "Revoke"))) return;
+          changing("keys");
+          try { await api("DELETE", `/auth/api-keys/${encodeURIComponent(k.id)}`); } catch (e) { $("#key-msg").textContent = e.message; }
+          enterKeys();
+        });
+        td.append(b);
+      }
+      tr.append(td); tb.append(tr);
+    }
+    t.append(tb); list.append(t);
+  }
+  $("#key-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    $("#key-msg").textContent = "";
+    const body = { name: f.name.value.trim(), role: f.role.value };
+    if (f.days.value) body.expires_in_days = Number(f.days.value);
+    if (f.user.value) body.user = f.user.value;
+    changing("keys");
+    try {
+      const { data } = await api("POST", "/auth/api-keys", body);
+      $("#key-value").value = data.key;
+      $("#key-new").hidden = false;
+      $("#key-value").select();
+      f.name.value = ""; f.days.value = "";
+      enterKeys();
+    } catch (e) { $("#key-msg").textContent = e.message; }
+  });
+
+  // ------------------------------------------------------------ dashboards
+  const D = { list: [], current: null, tiles: [], choices: { sites: [], equips: [] } };
+  const isEditor = () => user.role === "admin" || user.role === "operator";
+  const selected = (sel) => [...sel.selectedOptions].map((o) => o.value).filter(Boolean);
+  function fillSelect(sel, items, chosen = []) {
+    sel.replaceChildren(...items.map((x) => h("option", { value: x.id, selected: chosen.includes(x.id) }, x.dis)));
+  }
+  async function enterDash(arg) {
+    $$(".editor-only").forEach((el) => { if (!["dash-form", "rec-tools", "rec-panel"].includes(el.id)) el.hidden = !isEditor(); });
+    const ok = latest("dash-list");
+    let list;
+    try { ({ data: list } = await api("GET", "/dashboards")); } catch (e) { if (ok()) $("#dash-msg").textContent = e.message; return; }
+    if (!ok()) return;
+    D.list = list;
+    const [id, qs] = (arg || "").split("?");
+    const pick = $("#dash-pick");
+    pick.replaceChildren(h("option", { value: "" }, D.list.length ? "choose…" : "none yet"),
+      ...D.list.map((d) => h("option", { value: d.id, selected: d.id === id }, d.name)));
+    const d = D.list.find((x) => x.id === id) || (!id && D.list.length === 1 ? D.list[0] : null);
+    $("#dash-bar").hidden = !d;
+    $("#dash-form").hidden = true;
+    if (!d) { $("#dash-tiles").replaceChildren(); return; }
+    pick.value = d.id;
+    const q = new URLSearchParams(qs || "");
+    showDash(d, q.get("sites") ? q.get("sites").split(",") : null, q.get("range") || "");
+  }
+  async function showDash(d, sites, range) {
+    D.current = d;
+    const msg = $("#dash-msg");
+    msg.textContent = "loading…";
+    const q = new URLSearchParams();
+    if (sites && sites.length) q.set("sites", sites.join(","));
+    const eq = D.choices.equips.length ? selected($("#dash-equips")) : [];
+    if (eq.length) q.set("equips", eq.join(","));
+    if (range) q.set("range", range);
+    const t0 = performance.now();
+    const ok = latest("dash");
+    let v;
+    try { ({ data: v } = await api("GET", `/dashboards/${encodeURIComponent(d.id)}/data?${q}`)); }
+    catch (e) { if (ok()) msg.textContent = e.message; return; }
+    if (!ok()) return;
+    D.choices = v.choices;
+    const chosen = sites && sites.length ? sites : v.scope.sites;
+    fillSelect($("#dash-sites"), v.choices.sites, chosen);
+    fillSelect($("#dash-equips"), v.choices.equips.filter((e) => !chosen.length || chosen.includes(e.siteRef)), eq);
+    $("#dash-range").value = range || "";
+    msg.textContent = `${chosen.length ? `${chosen.length} site${chosen.length > 1 ? "s" : ""}` : "all sites"} · ${v.range}${period(v.resolved)} · ${Math.round(performance.now() - t0)} ms`;
+    $("#dash-tiles").replaceChildren(...v.tiles.map(renderTile));
+    v.tiles.forEach((t, i) => { if (t.data.kind === "chart") drawTileChart(t.data, i); });
+  }
+  // a KPI's goal mark (baler.single.kpis): within, near or outside the goal and its band, said in words
+  function goalMark(status, goal) {
+    if (!status) return "";
+    const g = goal ? `goal ${num(goal.value)}${goal.band ? ` ± ${num(goal.band)}` : ""} ${goal.unit || ""} (${goal.basis || ""}), judged ${num(goal.judged)}` : "";
+    return h("span", { class: `goal-mark goal-${status}`, title: g }, status);
+  }
+  // a KPI site's data status (failed, uncertain, good, waiting: calc_status.kpi_status): is there a trustworthy
+  // figure? Neutral colours, a shape and the word, so it reads without colour; a button to the site's Explain.
+  // Apart from the goal result (goalMark), which shows only for a figure worth judging.
+  const DATA_SHAPE = { failed: "✕", uncertain: "◐", good: "●", waiting: "○" };
+  const DATA_ORDER = ["failed", "waiting", "uncertain", "good"];
+  const GOAL_ORDER = ["outside", "near", "within"];
+  function dataMark(r) {
+    if (!r || !r.data_status) return "";
+    const go = r.explain ? () => { location.hash = `calcs/explain?${new URLSearchParams({ calc: r.explain.calc, target: r.explain.target, at: r.explain.at, day: r.explain.day })}`; } : null;
+    return h("button", { type: "button", class: `data-mark data-${r.data_status}`, title: `${r.data_says || ""}${go ? " (click: Explain)" : ""}`,
+      "data-status": r.data_status, disabled: !go, onclick: go },
+      h("span", { class: "shape", "aria-hidden": "true" }, DATA_SHAPE[r.data_status] || ""), ` ${r.data_status}`);
+  }
+  // a site's goal result: only with a good or uncertain figure (the API leaves it out otherwise)
+  function siteGoal(r) {
+    if (!r || !r.goal_result || !["good", "uncertain"].includes(r.data_status)) return "";
+    const m = goalMark(r.goal_result, r.goal);
+    if (r.goal_says) m.title = m.title ? `${r.goal_says} (${m.title})` : r.goal_says;
+    m.dataset.goal = r.goal_result;
+    return m;
+  }
+  function excludedNote(n, rule) {
+    if (!n) return "";
+    return h("p", { class: "small muted excluded-note" }, `${plural(n, "partial day")} left out`,
+      rule && rule.length ? ` (partial days: ${rule.join(", ")})` : "", ".");
+  }
+  function tileTitle(t) { return t.title || t.name || t.filter || t.fn || ({ alarms: "Open alarms", faults: "Faults", energy: "Energy" })[t.type] || t.type; }
+  const num = (x) => (x == null ? "–" : BalerChart.fmtNum ? BalerChart.fmtNum(x) : String(x));
+  function renderTile(t, i) {
+    const d = t.data, body = [];
+    if (d.kind === "error") body.push(h("p", { class: "error small" }, d.error));
+    else if (d.kind === "kpi") {
+      body.push(h("div", { class: "kpi-big" }, num(d.total), " ", h("small", { class: "muted" }, d.unit || "")));
+      if (d.rows && d.rows.length) {
+        const counted = d.counted != null ? d.counted : d.rows.filter((r) => r.value != null).length;
+        const missing = d.no_figure || [];
+        body.push(h("div", { class: "muted small" }, `${d.rollup} of ${counted} site${counted === 1 ? "" : "s"}`,
+          missing.length ? ` · no figure: ${missing.join(", ")}` : ""));
+        if (d.rollup_says) body.push(h("div", { class: "small rollup-says" }, d.rollup_says));
+        body.push(h("table", { class: "grid small" }, h("thead", {}, h("tr", {}, ["Site", "Value", "Data", "Goal"].map((c) => h("th", {}, c)))),
+          h("tbody", {}, d.rows.map((r) =>
+            h("tr", { "data-site": r.dis }, h("td", {}, r.dis), h("td", { class: "num" }, num(r.value)),
+              h("td", {}, dataMark(r)), h("td", { class: "goal-cell" }, siteGoal(r)))))));
+        const said = d.rows.filter((r) => r.data_status && r.data_status !== "good");
+        if (said.length) body.push(h("ul", { class: "small mark-says" }, said.map((r) => h("li", { "data-site": r.dis }, `${r.dis}: ${r.data_status}: ${r.data_says}`))));
+      }
+      body.push(excludedNote(d.excluded_days, d.partial_rule));
+      if (d.marks_error) body.push(h("p", { class: "small muted" }, "Goal marks: ", d.marks_error));
+    } else if (d.kind === "chart") body.push(h("div", { class: "chart", id: `tile-chart-${i}` }));
+    else if (d.kind === "table") body.push(h("div", { class: "scroll" }, h("table", { class: "grid small" },
+      h("thead", {}, h("tr", {}, d.columns.map((c) => h("th", {}, c)))),
+      h("tbody", {}, d.rows.map((r) => h("tr", {}, r.map((x) => h("td", {}, x == null ? "" : String(x)))))))));
+    else if (d.kind === "faults") {
+      body.push(h("div", { class: "kpi-big" }, num(d.totals.hours), " ", h("small", { class: "muted" },
+        "fault hours", d.totals.cost != null || d.totals.cost_by_currency ? ` · cost ${pricedTotal(d.totals)}${uncosted(d.totals)}` : "")));
+      body.push(h("table", { class: "grid small" }, h("tbody", {}, d.rows.slice(0, 10).map((r) =>
+        h("tr", {}, h("td", {}, r.rule, r.evidence ? [" ", h("a", { class: "small evidence-link", title: "the trend and what it shows, in fault history",
+            href: `#alarms/evidence?${new URLSearchParams({ rule: r.rule, equip: r.equip_dis, range: d.range || "pastWeek" })}` }, "evidence")] : null),
+          h("td", {}, r.equip_dis), h("td", {}, r.site_dis || ""),
+          h("td", { class: "num" }, num(r.hours)), faultCost(r))))));
+    } else if (d.kind === "energy") {
+      body.push(h("div", { class: "kpi-big" }, num(d.totals.kwh), " ", h("small", { class: "muted" }, "kWh",
+        d.totals.cost != null || d.totals.cost_by_currency ? ` · cost ${pricedTotal(d.totals)}` : "",
+        d.totals.cost != null && d.totals.cost_note ? " (energy only: demand and fixed are billed monthly)" : "")));
+      if (d.totals.doubtful) body.push(h("p", { class: "small warn doubtful" }, "Doubtful: ", d.totals.doubtful_reason));
+      body.push(h("table", { class: "grid small" }, h("tbody", {}, d.sites.map((r) =>
+        h("tr", {}, h("td", {}, r.dis), h("td", { class: "num", title: r.doubtful_reason || "" }, num(r.kwh), r.doubtful ? h("span", { class: "warn" }, " ⚠") : ""),
+          h("td", { class: "num" }, priced(r.cost, r.currency)))))));
+    } else if (d.kind === "alarms") body.push(d.rows.length ? h("table", { class: "grid small" }, h("tbody", {}, d.rows.map((a) =>
+      h("tr", {}, h("td", {}, a.severity), h("td", {}, a.point), h("td", {}, a.message), h("td", {}, a.acked ? "acked" : "")))))
+      : h("p", { class: "muted small" }, "No open alarms."));
+    return h("section", { class: `card tile tile-${t.type}`, "data-tile": i }, h("h3", {}, tileTitle(t)), body);
+  }
+  function drawTileChart(d, i) {
+    const el = $(`#tile-chart-${i}`);
+    if (!d.ts.length) { el.replaceWith(h("p", { class: "muted small" }, "No data in this period.")); return; }
+    const t = Float64Array.from(d.ts, (s) => Date.parse(s));
+    BalerChart.draw(el, d.series.map((s) => ({ name: s.name, unit: "", t, v: Float64Array.from(s.values, (x) => (x == null ? NaN : x)) })), {});
+  }
+  $("#dash-pick").addEventListener("change", (ev) => { location.hash = ev.target.value ? `dash/${ev.target.value}` : "dash"; });
+  function dashQuery() {
+    const q = new URLSearchParams();
+    const s = selected($("#dash-sites")); if (s.length) q.set("sites", s.join(","));
+    if ($("#dash-range").value) q.set("range", $("#dash-range").value);
+    return q;
+  }
+  $("#dash-apply").addEventListener("click", () => {
+    const q = dashQuery();
+    window.history.replaceState(null, "", `#dash/${D.current.id}${q.toString() ? `?${q}` : ""}`);
+    showDash(D.current, selected($("#dash-sites")), $("#dash-range").value);
+  });
+  $("#dash-copy").addEventListener("click", async () => {
+    const q = dashQuery();
+    const url = `${location.origin}${location.pathname}#dash/${D.current.id}${q.toString() ? `?${q}` : ""}`;
+    try { await navigator.clipboard.writeText(url); $("#dash-msg").textContent = "link copied"; }
+    catch { uiDialog({ title: "Link to this view", fields: [{ name: "url", label: "Copy this link", value: url, readonly: true, mono: true }], ok: "Done", cancel: null }); }
+  });
+  $("#dash-print").addEventListener("click", async () => {
+    // the report needs the login, which a plain link can't carry: fetch it, open it as a page
+    const w = window.open("", "_blank");
+    try {
+      const res = await fetch(`/dashboards/${encodeURIComponent(D.current.id)}/report?${dashQuery()}`,
+        { headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN)}` } });
+      const blob = new Blob([await res.text()], { type: "text/html" });
+      w.location = URL.createObjectURL(blob);
+    } catch (e) { w.close(); $("#dash-msg").textContent = e.message; }
+  });
+
+  // the builder: no code, a form per tile
+  async function openEditor(d) {
+    const f = $("#dash-form");
+    f.hidden = false;
+    f.reset();
+    f.id.value = d ? d.id : "";
+    // say which record this is: a new one, or the one open
+    $("#dash-form-title").textContent = d ? `Edit "${d.name}"` : "New dashboard";
+    $("#dash-save").textContent = d ? "Save changes" : "Create dashboard";
+    if (!d) {  // a new dashboard is its own state: the one that was open is closed, not edited
+      D.newFrom = D.current ? D.current.id : null;
+      D.current = null;
+      $("#dash-pick").value = "";
+      $("#dash-bar").hidden = true;
+      $("#dash-tiles").replaceChildren();
+      window.history.replaceState(null, "", "#dash");
+    }
+    f.name.value = d ? d.name : "";
+    f.range.value = d ? d.range : "pastWeek";
+    f.report_schedule.value = d && d.report_schedule ? d.report_schedule : "";
+    f.report_to.value = d && d.report_to ? d.report_to : "";
+    D.tiles = d ? d.tiles.map((t) => ({ ...t })) : [];
+    if (!D.choices.sites.length) {
+      try { D.choices = (await api("GET", "/dashboards/_/choices")).data; } catch { /* stays empty */ }
+    }
+    fillSelect(f.sites, D.choices.sites, d ? d.scope.sites : []);
+    let kpis = [], fns = [];
+    try { kpis = (await api("GET", "/dashboards/_/kpis")).data; } catch { /* none */ }
+    try { fns = (await api("GET", "/script/functions")).data.map((x) => x.name); } catch { /* admins only */ }
+    f.t_kpi.replaceChildren(...kpis.map((k) => h("option", {}, k)));
+    f.t_fn.replaceChildren(...fns.map((k) => h("option", {}, k)));
+    $("#dash-send").hidden = $("#dash-delete").hidden = !d;
+    showTileFields();
+    listTiles();
+    f.scrollIntoView();
+  }
+  function listTiles() {
+    $("#dash-tile-list").replaceChildren(...D.tiles.map((t, i) => h("li", {}, `${t.type}: ${tileTitle(t)} `,
+      h("button", { type: "button", disabled: i === 0, onclick: () => { D.tiles.splice(i - 1, 0, D.tiles.splice(i, 1)[0]); listTiles(); } }, "↑"),
+      h("button", { type: "button", onclick: () => { D.tiles.splice(i, 1); listTiles(); } }, "Remove"))));
+  }
+  function showTileFields() {
+    const type = $("#dash-form").t_type.value;
+    $$("#tile-add [data-for]").forEach((el) => { el.hidden = !el.dataset.for.split(" ").includes(type); });
+  }
+  $("#dash-form").t_type.addEventListener("change", showTileFields);
+  $("#tile-add-btn").addEventListener("click", () => {
+    const f = $("#dash-form"), type = f.t_type.value;
+    const t = { type, title: f.t_title.value.trim() };
+    if (type === "kpi") Object.assign(t, { name: f.t_kpi.value, fold: f.t_fold.value, rollup: f.t_rollup.value });
+    if (type === "chart") Object.assign(t, { filter: f.t_filter.value.trim(), interval: f.t_interval.value, by: f.t_by.value });
+    if (type === "table") Object.assign(t, { filter: f.t_filter.value.trim(), columns: f.t_columns.value.split(",").map((c) => c.trim()).filter(Boolean) });
+    if (type === "function") t.fn = f.t_fn.value;
+    if ((type === "chart" || type === "table") && !t.filter) { $("#dash-form-msg").textContent = "give a filter"; return; }
+    if ((type === "kpi" && !t.name) || (type === "function" && !t.fn)) { $("#dash-form-msg").textContent = "nothing to pick yet"; return; }
+    $("#dash-form-msg").textContent = "";
+    D.tiles.push(t);
+    f.t_title.value = "";
+    listTiles();
+  });
+  $("#dash-new").addEventListener("click", () => openEditor(null));
+  $("#dash-edit").addEventListener("click", () => openEditor(D.current));
+  $("#dash-cancel").addEventListener("click", () => {
+    const f = $("#dash-form");
+    f.hidden = true;
+    if (!f.id.value && D.newFrom) { location.hash = `dash/${D.newFrom}`; D.newFrom = null; }  // back to the one that was open
+  });
+  $("#dash-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const body = { name: f.name.value.trim(), range: f.range.value.trim() || "pastWeek", tiles: D.tiles,
+                   scope: { sites: selected(f.sites) }, report_schedule: f.report_schedule.value.trim(),
+                   report_to: f.report_to.value.trim() };
+    if (f.id.value) body.id = f.id.value;
+    changing("dash-list"); changing("dash");
+    try {
+      const { data } = await api("POST", "/dashboards", body);
+      f.hidden = true;
+      if (location.hash === `#dash/${data.id}`) enterDash(data.id); else location.hash = `dash/${data.id}`;
+    } catch (e) { $("#dash-form-msg").textContent = e.message; }
+  });
+  $("#dash-send").addEventListener("click", async () => {
+    try {
+      const { data } = await api("POST", `/dashboards/${encodeURIComponent($("#dash-form").id.value)}/send`);
+      $("#dash-form-msg").textContent = data.ok ? `sent to ${data.to.join(", ")}` : data.error;
+    } catch (e) { $("#dash-form-msg").textContent = e.message; }
+  });
+  $("#dash-delete").addEventListener("click", async () => {
+    const f = $("#dash-form");
+    if (!(await askConfirm(`Delete dashboard "${f.name.value}"?`, "Delete"))) return;
+    changing("dash-list"); changing("dash");
+    try { await api("DELETE", `/dashboards/${encodeURIComponent(f.id.value)}`); } catch (e) { $("#dash-form-msg").textContent = e.message; return; }
+    location.hash = "dash";
+  });
+
+  // ------------------------------------------------------------ energy
+  const EN = { choices: null, tariffs: [] };
+  const fmt1 = (x) => (x == null ? "–" : Number(x).toLocaleString(undefined, { maximumFractionDigits: 1 }));
+  const fmt2 = (x) => (x == null ? "–" : Number(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  async function enterEnergy() {
+    $("#en-admin").hidden = user.role !== "admin";
+    if (!EN.choices) {
+      try { EN.choices = (await api("GET", "/dashboards/_/choices")).data; } catch (e) { $("#en-msg").textContent = e.message; return; }
+      fillSelect($("#en-sites"), EN.choices.sites);
+      fillSelect($("#bl-site"), EN.choices.sites);
+      fillSelect($("#tariff-site"), EN.choices.sites);
+      fillSelect($("#cal-site"), EN.choices.sites);
+    }
+    $("#cal-form").hidden = user.role !== "admin";
+    loadCalendar();
+    if (user.role === "admin") loadTariffs();
+    showEnergy();
+  }
+  // KPIs over the same period (GET /kpis): each one's portfolio figure, its goal marks and the partial days left out
+  async function showKpis(q) {
+    const box = $("#en-kpis");
+    const ok = latest("kpis");
+    let k;
+    try { ({ data: k } = await api("GET", `/kpis?${q}`)); } catch (err) { if (ok()) box.replaceChildren(h("p", { class: "error small" }, err.message)); return; }
+    if (!ok()) return;
+    if (!k.kpis.length) { box.replaceChildren(h("p", { class: "muted small" }, "No KPIs yet.")); return; }
+    box.replaceChildren(h("table", { class: "grid small kpis" },
+      h("thead", {}, h("tr", {}, ["KPI", "Portfolio", "Per day", "Sites", "Goal", "Partial days left out", "Sites: data and goal"].map((c) => h("th", {}, c)))),
+      h("tbody", {}, k.kpis.map((x) => x.error ? h("tr", { "data-kpi": x.kpi }, h("td", {}, x.kpi), h("td", { colspan: 6, class: "error" }, x.error))
+        : h("tr", { "data-kpi": x.kpi }, h("td", {}, x.kpi),
+          h("td", { class: "num" }, x.portfolio.by_currency ? Object.entries(x.portfolio.by_currency).map(([c, v]) => `${fmt2(v.value)} ${c}`).join("; ")
+            : `${num(x.portfolio.value)} ${x.value_unit || ""}`),
+          h("td", { class: "num" }, x.portfolio.rate == null ? "–" : `${num(x.portfolio.rate)} ${x.rate_unit || ""}`),
+          h("td", { class: "num" }, String(x.sites)),
+          h("td", {}, goalMark(x.portfolio.status, x.portfolio.goal ? { ...x.portfolio.goal, basis: "portfolio" } : null),
+            x.portfolio.says ? h("div", { class: "small rollup-says" }, x.portfolio.says) : ""),
+          h("td", { class: "num excluded" }, String(x.excluded_days)),
+          h("td", { class: "marks" }, (x.site_marks || []).flatMap((m) => [h("span", { class: "small site-pair", "data-site": m.dis },
+            `${m.dis} `, dataMark(m), " ", siteGoal(m)), " "])))))));
+  }
+  async function showEnergy() {
+    const q = new URLSearchParams({ range: $("#en-range").value });
+    const s = selected($("#en-sites")); if (s.length) q.set("sites", s.join(","));
+    const msg = $("#en-msg"); msg.textContent = "loading…";
+    const t0 = performance.now();
+    const ok = latest("energy");
+    let e;
+    try { ({ data: e } = await api("GET", `/energy?${q}`)); } catch (err) { if (ok()) msg.textContent = err.message; return; }
+    if (!ok()) return;
+    msg.textContent = `${e.range}${period(e.resolved)} · ${Math.round(performance.now() - t0)} ms`;
+    showKpis(q);
+    const cur = e.totals.currency && e.totals.currency !== "mixed" ? ` (${e.totals.currency})` : "";
+    const areaUnits = [...new Set(e.sites.map((r) => r.kwh_per_area_unit).filter(Boolean))];
+    const perArea = e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
+    const cols = ["Site", "Meters", "kWh", "Peak kW", `Cost${cur}`, "Energy", "Demand", "Fixed", perArea, "HDD", "CDD", "Tariff"];
+    // demand and fixed are billed by calendar month: a range that isn't whole months shows them as such, not as 0
+    const monthly = (r, v) => (v == null && r.cost_note ? "billed monthly" : fmt2(v));
+    const mixed = !!e.totals.cost_by_currency;  // each site's cost with its own currency (QA B11)
+    const cost = (r, x) => (mixed && x != null ? `${fmt2(x)} ${r.currency}` : fmt2(x));
+    const row = (r) => [r.dis, r.meter_points, fmt1(r.kwh), fmt1(r.peak_kw), cost(r, r.cost), cost(r, r.cost_energy), monthly(r, r.cost_demand),
+      monthly(r, r.cost_fixed), r.kwh_per_area == null ? "–" : r.kwh_per_area.toFixed(3) + (e.totals.kwh_per_area_unit ? "" : ` ${r.kwh_per_area_unit || ""}`),
+      fmt1(r.hdd), fmt1(r.cdd), r.tariff || ""];
+    const byCur = (k, f) => (e.totals.cost_by_currency ? Object.entries(e.totals.cost_by_currency).map(([c, x]) => `${fmt2(x[k])} ${c}`).join("; ") : f);
+    const tot = ["All sites", "", fmt1(e.totals.kwh), "", byCur("cost", fmt2(e.totals.cost)), byCur("cost_energy", fmt2(e.totals.cost_energy)),
+      byCur("cost_demand", monthly(e.totals, e.totals.cost_demand)), byCur("cost_fixed", monthly(e.totals, e.totals.cost_fixed)), e.totals.kwh_per_area == null ? "–" : e.totals.kwh_per_area.toFixed(3), "", "", ""];
+    $("#en-table").replaceChildren(h("table", { class: "grid small energy" },
+      h("thead", {}, h("tr", {}, cols.map((c) => h("th", {}, c)))),
+      h("tbody", {}, e.sites.map((r) => h("tr", { "data-site": r.dis }, row(r).map((x, i) => i === 2 && r.doubtful
+          ? h("td", { class: "num doubtful", title: r.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
+          : i === 3 && r.peak_at  // the peak's interval and when it started, in the site's time
+            ? h("td", { class: "num peak", title: `highest ${r.demand_interval_min}-minute average (${r.demand_window} intervals)` },
+              x, h("div", { class: "small muted" }, `${r.demand_interval_min} min from ${r.peak_at.slice(5, 16).replace("T", " ")}`))
+            : h("td", { class: i ? "num" : "" }, x)))),
+        h("tr", { class: "total" }, tot.map((x, i) => i === 2 && e.totals.doubtful
+          ? h("td", { class: "num doubtful", title: e.totals.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
+          : h("td", { class: i ? "num" : "" }, x))))),
+      ...(e.totals.coincident_peak_kw != null ? [h("p", { class: "small coincident-peak" },
+        `Portfolio peak (the sites' demand added at each instant): ${fmt1(e.totals.coincident_peak_kw)} kW at `,
+        e.totals.coincident_peak_at.slice(0, 16).replace("T", " "), " UTC",
+        e.totals.coincident.sites > 1 ? `; each site's own peak added would be ${fmt1(e.totals.coincident.site_peaks_sum_kw)} kW` : "", ".")] : []),
+      ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
+      ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
+      ...(e.totals.area_note ? [h("p", { class: "small muted area-note" }, e.totals.area_note[0].toUpperCase() + e.totals.area_note.slice(1), ".")] : []),
+      // why a figure is doubtful, and what was estimated: said in words, not only on hover
+      ...e.sites.filter((r) => r.doubtful || (r.energy_check && r.energy_check.reasons.length)).map((r) =>
+        h("p", { class: "small energy-note " + (r.doubtful ? "warn" : "muted") }, `${r.dis}: `,
+          r.doubtful ? "doubtful: " : "", r.energy_check.reasons.join("; "),
+          Object.keys(r.energy_check.doubtful_days || {}).length ? " (ringed in red on the chart)" : "", ".")),
+      // QA B6: days the data covers only in part are drawn apart and left out of daily means and the baseline
+      ...e.sites.filter((r) => Object.keys(r.partial_days || {}).length).map((r) =>
+        h("p", { class: "small muted partial-note" }, `${r.dis}: `,
+          `${plural(Object.keys(r.partial_days).length, "partial day")} (dashed, left out of the daily mean${r.daily_mean == null ? "" : ` of ${fmt1(r.daily_mean)} kWh over ${plural(r.whole_days, "whole day")}`} and of baselines): `,
+          Object.entries(r.partial_days).sort().map(([d, c]) => `${d} (${fmt1(c.hours)} of ${c.of} h)`).join(", "), ".")));
+    const series = e.sites.filter((r) => Object.keys(r.daily).length).flatMap((r) => {
+      const days = Object.keys(r.daily).sort();
+      const part = r.partial_days || {};
+      const t = Float64Array.from(days, (d) => Date.parse(d + "T12:00:00"));
+      const v = (keep) => Float64Array.from(days, (d) => (r.daily[d] == null || keep(d in part) ? NaN : r.daily[d]));
+      const out = [{ name: r.dis, unit: "kWh/day", t, v: v((p) => p) }];
+      if (Object.keys(part).length) out.push({ name: `${r.dis}, partial days`, unit: "kWh/day", t, v: v((p) => !p), faint: true, color: "#999" });
+      // QA audit 4: a day whose register and kW are apart is ringed, as partial days are dashed
+      const bad = (r.energy_check && r.energy_check.doubtful_days) || {};
+      if (Object.keys(bad).length) out.push({ name: `${r.dis}, doubtful days`, unit: "kWh/day", t, dots: true, color: "#d62728",
+        v: Float64Array.from(days, (d) => (d in bad && r.daily[d] != null ? r.daily[d] : NaN)) });
+      return out;
+    });
+    $("#en-chart").hidden = !series.length;
+    if (series.length) BalerChart.draw($("#en-chart"), series, {});
+    $("#en-legend").replaceChildren(...series.map((x) => h("span", {}, h("span", { class: "sw", style: `background:${x.color}` }), `${x.name} (kWh/day)`)));
+  }
+  $("#en-show").addEventListener("click", showEnergy);
+  // QA B9: the ± worked out in the open, with its source, so it can be checked by hand
+  function uncertaintyWorking(u, total) {
+    const f = (x, d = 0) => Number(x).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+    return h("details", { class: "small", id: "bl-uncertainty" }, h("summary", {}, `How ±${fmt1(total)} kWh is worked out`),
+      h("p", {}, `${u.formula}, from ${u.source}.`),
+      h("p", {}, `t ${f(u.t, 3)} (${u.confidence_pct} %, ${u.df} degrees of freedom) × 1.26 × CV ${f(u.cv * 100, 2)} % × ` +
+        `E ${f(u.expected_kwh)} kWh × √((${u.n} / ${f(u.n_eff, 1)}) × (1 + 2/${u.n}) / ${u.m}) = ±${fmt1(total)} kWh.`),
+      h("p", {}, `The residuals run on from day to day (lag-1 autocorrelation ρ ${f(u.rho, 2)}), so the ${u.n} baseline days ` +
+        `count as ${f(u.n_eff, 1)} independent ones; that widens the band ${f(u.autocorrelation_factor, 2)} times, and 1.26 is ` +
+        `Guideline 14's allowance for the model's own error. Without either, t × RMSE × √m gives ±${f(u.plain_kwh)} kWh.`),
+      h("p", { class: "muted" }, "LBNL's tests of this formula on interval data found it understates the real error of savings, " +
+        "so read the band as the least the uncertainty could be."));
+  }
+  $("#bl-run").addEventListener("click", async () => {
+    const out = $("#bl-out");
+    out.replaceChildren(h("p", { class: "muted small" }, "fitting…"));
+    const q = new URLSearchParams({ site: $("#bl-site").value, baseline: $("#bl-period").value.trim(), range: $("#en-range").value });
+    let b;
+    try { ({ data: b } = await api("GET", `/energy/baseline?${q}`)); } catch (e) { out.replaceChildren(h("p", { class: "error small" }, e.message)); $("#bl-chart").hidden = true; return; }
+    const m = b.model, r = b.report;
+    const pct = (v) => v == null ? "–" : `${fmt1(Math.abs(v) < 0.05 ? 0 : v)} %`;
+    out.replaceChildren(
+      h("p", { class: `small ${r.finding ? "" : "warn"}`, id: "bl-result" }, h("strong", {}, r.verdict)),
+      h("p", { class: "small" }, `${r.days} report days: ${fmt1(r.actual_kwh)} kWh used, ${fmt1(r.expected_kwh)} expected ` +
+        `(difference ${fmt1(r.savings_kwh)} kWh, ${pct(r.savings_pct)}; uncertainty ±${fmt1(r.uncertainty_kwh)} kWh at ${r.confidence_pct} %).`),
+      ...((m.closed_days || m.closed_days_left_out.length || r.closed_days_left_out.length) ? [h("p", { class: "small muted", id: "bl-closed" },
+        m.closed_days ? `${plural(m.closed_days, "closed day")} in the baseline, modelled as a day type of their own. ` : "",
+        m.closed_days_left_out.length ? `Closed days left out of the baseline (too few to model): ${m.closed_days_left_out.join(", ")}. ` : "",
+        r.closed_days_left_out.length ? `Closed days left out of the comparison (the baseline has none to compare them with): ${r.closed_days_left_out.join(", ")}.` : "")] : []),
+      ...((m.notes || []).length ? [h("p", { class: "small warn", id: "bl-notes" }, `Note: ${m.notes.join("; ")}.`)] : []),
+      ...(m.partial_days_left_out.length || r.partial_days_left_out.length ? [h("p", { class: "small muted", id: "bl-partial" },
+        `Left out as partial days (readings for only part of the day): ${[...m.partial_days_left_out, ...r.partial_days_left_out].join(", ")}.`)] : []),
+      h("p", { class: "small" }, `Model: ${m.kind}, chosen by fit from ${plural(m.candidates.length, "candidate")}; ` +
+        `${Object.entries(m.coefficients).map(([k, v]) => `${k} ${fmt1(v)}`).join(", ")}. ` +
+        `${m.days} baseline days (${m.weekend_days} weekend), R² ${m.r2 == null ? "–" : m.r2.toFixed(3)}.`),
+      h("table", { class: "grid small", id: "bl-checks" },
+        h("thead", {}, h("tr", {}, ["Check", "This model", "Needs", ""].map((c) => h("th", {}, c)))),
+        h("tbody", {}, m.checks.map((c) => h("tr", { class: c.ok ? "" : "fails" },
+          h("td", {}, c.check), h("td", { class: "num" }, typeof c.value === "number" ? fmt1(Math.abs(c.value) < 0.05 ? 0 : c.value) : c.value),
+          h("td", {}, c.limit), h("td", {}, c.ok ? "ok" : "fails"))))),
+      h("details", { class: "small" }, h("summary", {}, "Every candidate model"),
+        h("table", { class: "grid small", id: "bl-candidates" },
+          h("thead", {}, h("tr", {}, ["Model", "CV(RMSE)", "Held out", "NMBE", "R²", "Slopes"].map((c) => h("th", {}, c)))),
+          h("tbody", {}, m.candidates.map((c) => h("tr", {}, h("td", {}, c.kind), h("td", { class: "num" }, pct(c.cv_rmse_pct)),
+            h("td", { class: "num" }, pct(c.held_out_cv_pct)),
+            h("td", { class: "num" }, pct(c.nmbe_pct)), h("td", { class: "num" }, c.r2 == null ? "–" : c.r2.toFixed(3)),
+            h("td", {}, c.sign_problems.join("; ") || "ok")))))),
+      h("p", { class: "muted small" }, "Limits from ASHRAE Guideline 14 as LBNL's M&V 2.0 guidance applies them to daily models. " +
+        "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
+      ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []));
+    const t = Float64Array.from(r.daily, (d) => Date.parse(d.day + "T12:00:00"));
+    $("#bl-chart").hidden = false;
+    BalerChart.draw($("#bl-chart"), [{ name: "actual", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.actual) },
+      { name: "expected", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.expected) },
+      { name: "expected, low", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.low), color: "#999", faint: true },
+      { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], {});
+  });
+  // QA portfolio audit 2: each site's closed days and holidays, read by baselines, TOU and occupied()
+  async function loadCalendar() {
+    const site = $("#cal-site").value;
+    if (!site) return;
+    const ok = latest("calendar");
+    let rows;
+    try { ({ data: rows } = await api("GET", `/calendar?${new URLSearchParams({ site })}`)); } catch (e) { if (ok()) $("#cal-msg").textContent = e.message; return; }
+    if (!ok()) return;
+    const admin = user.role === "admin";
+    $("#cal-list").replaceChildren(rows.length ? h("table", { class: "grid small", id: "cal-table" },
+      h("thead", {}, h("tr", {}, ["From", "To", "Kind", "Label", ""].map((c) => h("th", {}, c)))),
+      h("tbody", {}, rows.map((e) => h("tr", { "data-cal": e.label || e.from },
+        h("td", {}, e.from), h("td", {}, e.to), h("td", {}, e.kind), h("td", {}, e.label),
+        h("td", {}, admin ? h("button", { type: "button", class: "danger del", onclick: async () => {
+          if (!(await askConfirm(`Delete ${e.kind} ${e.from} to ${e.to}${e.label ? ` (${e.label})` : ""}?`, "Delete"))) return;
+          changing("calendar");
+          try { await api("DELETE", `/calendar/${e.id}`); } catch (err) { $("#cal-msg").textContent = err.message; return; }
+          loadCalendar();
+        } }, "Delete") : null))))) : h("p", { class: "muted small" }, "No closed days or holidays for this site."));
+  }
+  $("#cal-site").addEventListener("change", loadCalendar);
+  $("#cal-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    changing("calendar");
+    try {
+      await api("POST", "/calendar", { site: $("#cal-site").value, from: f.from.value, to: f.to.value || f.from.value,
+        kind: f.kind.value, label: f.label.value });
+    } catch (e) { $("#cal-msg").textContent = e.message; return; }
+    $("#cal-msg").textContent = "Added. Run Compare again to see the baseline with it.";
+    f.reset();
+    loadCalendar();
+  });
+  async function loadTariffs() {
+    const ok = latest("tariffs");
+    let tariffs;
+    try { tariffs = (await api("GET", "/energy/tariffs")).data; } catch (e) { if (ok()) $("#tariff-msg").textContent = e.message; return; }
+    if (!ok()) return;
+    EN.tariffs = tariffs;
+    const siteDis = Object.fromEntries((EN.choices ? EN.choices.sites : []).map((x) => [x.id, x.dis]));
+    $("#tariff-pick").replaceChildren(h("option", { value: "" }, "(default)"), ...EN.tariffs.map((t) => h("option", { value: t.id }, t.name)));
+    $("#tariff-list").replaceChildren(EN.tariffs.length ? h("table", { class: "grid small" },
+      h("thead", {}, h("tr", {}, ["Name", "Per kWh", "Time of use", "Per kW peak", "Demand over", "Fixed / month", "Sites", ""].map((c) => h("th", {}, c)))),
+      h("tbody", {}, EN.tariffs.map((t) => h("tr", { "data-tariff": t.name },
+        h("td", {}, t.name, t.default ? h("span", { class: "muted" }, " (default)") : null),
+        h("td", { class: "num" }, `${t.energy_rate} ${t.currency}`),
+        h("td", {}, t.tou.map((p) => `${p.days} ${p.from}-${p.to} ${p.rate}`).join("; ")),
+        h("td", { class: "num" }, t.demand_rate), h("td", {}, `${t.demand_interval_min || 15} min ${t.demand_window || "fixed"}`),
+        h("td", { class: "num" }, t.fixed_monthly),
+        h("td", {}, t.sites.map((x) => siteDis[x] || x).join(", ")),
+        h("td", {}, h("button", { type: "button", onclick: () => editTariff(t) }, "Edit"), " ",
+          h("button", { type: "button", onclick: async () => {
+            if (!(await askConfirm(`Delete tariff "${t.name}"?`, "Delete"))) return;
+            changing("tariffs");
+            await api("DELETE", `/energy/tariffs/${encodeURIComponent(t.id)}`); loadTariffs();
+          } }, "Delete"))))))
+      : h("p", { class: "muted small" }, "No tariffs yet: without one, energy shows kWh but no cost."));
+  }
+  function editTariff(t) {
+    const f = $("#tariff-form");
+    f.id.value = t.id; f.name.value = t.name; f.currency.value = t.currency; f.energy_rate.value = t.energy_rate;
+    f.demand_rate.value = t.demand_rate; f.fixed_monthly.value = t.fixed_monthly; f.default.checked = t.default;
+    f.demand_interval_min.value = String(t.demand_interval_min || 15); f.demand_window.value = t.demand_window || "fixed";
+    f.tou.value = t.tou.map((p) => `${p.days} ${p.from}-${p.to} ${p.rate}`).join("\n");
+  }
+  $("#tariff-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target, msg = $("#tariff-msg");
+    const tou = [];
+    for (const line of f.tou.value.split("\n").map((x) => x.trim()).filter(Boolean)) {
+      const m = line.match(/^(all|weekdays|weekends)\s+(\d\d:\d\d)\s*-\s*(\d\d:\d\d)\s+([\d.]+)$/);
+      if (!m) { msg.textContent = `can't read "${line}": write e.g. weekdays 14:00-19:00 0.30`; return; }
+      tou.push({ days: m[1], from: m[2], to: m[3], rate: Number(m[4]) });
+    }
+    const body = { name: f.name.value.trim(), currency: f.currency.value.trim(), energy_rate: Number(f.energy_rate.value || 0),
+      demand_rate: Number(f.demand_rate.value || 0), fixed_monthly: Number(f.fixed_monthly.value || 0), tou, default: f.default.checked,
+      demand_interval_min: Number(f.demand_interval_min.value), demand_window: f.demand_window.value };
+    if (f.id.value) body.id = f.id.value;
+    changing("tariffs");
+    try { await api("POST", "/energy/tariffs", body); msg.textContent = "saved"; f.id.value = ""; loadTariffs(); showEnergy(); }
+    catch (e) { msg.textContent = e.message; }
+  });
+  $("#tariff-assign").addEventListener("click", async () => {
+    changing("tariffs");
+    try {
+      await api("POST", "/energy/sites", { site: $("#tariff-site").value, tariff_id: $("#tariff-pick").value || null });
+      $("#tariff-msg").textContent = "assigned"; loadTariffs(); showEnergy();
+    } catch (e) { $("#tariff-msg").textContent = e.message; }
+  });
+
+  // ------------------------------------------------------------ jobs
+  // Haystack sources (baler.single.sources): how far each is complete to, and whether it is keeping up
+  async function loadSources() {
+    const list = $("#source-list");
+    const ok = latest("sources");
+    let rows;
+    try { ({ data: rows } = await api("GET", "/sources")); } catch (e) { if (ok()) list.textContent = e.message; return; }
+    if (!ok()) return;
+    if (!rows.length) { list.replaceChildren(h("p", { class: "muted small" }, "No sources. Add one with POST /sources (see ", h("a", { href: "/docs/api#sources", target: "_blank", rel: "noopener" }, "the API reference"), ").")); return; }
+    const ago = (s) => (s == null ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`);
+    list.replaceChildren(h("table", { class: "grid small" },
+      h("thead", {}, h("tr", {}, ["Source", "State", "Complete to", "Behind", "Last run", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, rows.map((s) => h("tr", { "data-source": s.name },
+        h("td", {}, h("b", {}, s.name), h("br"), h("span", { class: "muted mono" }, s.url)),
+        h("td", { class: s.state === "ok" ? "okc" : s.state === "not run yet" ? "muted" : "warn" }, s.running ? "running" : s.state),
+        h("td", {}, s.complete_to ? fmtWhen(s.complete_to) : "–"),
+        h("td", { class: "num" }, ago(s.behind_s)),
+        h("td", {}, s.last_start ? `${fmtWhen(s.last_start)}${s.last_seconds != null ? ` (${s.last_seconds} s)` : ""}` : "never",
+          s.last_error ? [h("br"), h("span", { class: "error" }, s.last_error), pinButton(s.last_error, `/sources/${encodeURIComponent(s.id)}/pin`, s.name, loadSources)] : null,
+          s.last_ok && s.last_summary ? [h("br"), h("span", { class: "muted last-summary" }, s.last_summary)] : null),
+        h("td", {}, h("button", { type: "button", onclick: async (ev) => {
+          ev.target.disabled = true;
+          changing("sources");
+          try { await api("POST", `/sources/${encodeURIComponent(s.id)}/run`); } catch (e) { notify(e.message); }
+          loadSources();
+        } }, "Run now")))))));
+  }
+  // A station's own certificate, refused with its SHA-256 fingerprint (baler.single.tlspin): an admin may accept
+  // the fingerprint it presents (the last one in the message) for this one source, after checking it with the owner
+  function pinButton(error, url, name, reload) {
+    const fps = (error || "").match(/\b[0-9A-F]{2}(?::[0-9A-F]{2}){31}\b/g);
+    if (!fps || user.role !== "admin") return null;
+    const fp = fps[fps.length - 1];
+    return [h("br"), h("button", { type: "button", class: "pin", onclick: async () => {
+      if (!(await uiDialog({ title: `Accept this certificate for ${name}?`,
+        text: `SHA-256 ${fp}. Accept it only if the station's owner has confirmed this fingerprint. Only this certificate will be accepted from then on.`,
+        ok: "Accept certificate" }))) return;
+      try { await api("POST", url, { fingerprint: fp }); notify(`${name}: certificate accepted`, "done"); } catch (e) { notify(e.message); }
+      reload();
+    } }, "Accept certificate")];
+  }
+  // Field connections (baler.single.fieldconn): SQL, OPC UA, SNMP, oBIX polled into points
+  const FS = { kinds: [], editing: null };
+  async function loadFieldSources() {
+    const list = $("#field-source-list");
+    const ok = latest("field-sources");
+    let st;
+    try { ({ data: st } = await api("GET", "/connectors/sources")); } catch (e) { if (ok()) list.textContent = e.message; return; }
+    if (!ok()) return;
+    FS.kinds = st.kinds;
+    const title = (k) => (FS.kinds.find((x) => x.kind === k) || { title: k }).title;
+    const admin = user.role === "admin";
+    const lag = (s) => (s == null ? "–" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`);
+    list.replaceChildren(!st.connections.length ? h("p", { class: "muted small" }, "No field connections yet.")
+      : h("table", { class: "grid small", id: "field-source-rows" },
+        h("thead", {}, h("tr", {}, ["Connection", "Health", "Behind", "Last poll", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, st.connections.map((c) => h("tr", { "data-conn": c.name, "data-kind": c.kind },
+          h("td", {}, h("b", {}, c.name), h("br"), h("span", { class: "muted" }, `${title(c.kind)} · ${c.schedule}${c.enabled ? "" : " (off)"}`)),
+          h("td", { class: "health " + (c.health === "ok" ? "okc" : c.health === "not run yet" ? "muted" : "warn") }, c.running ? "polling" : c.health),
+          h("td", { class: "num" }, lag(c.lag_s)),
+          h("td", {}, c.last_start ? `${fmtWhen(c.last_start)} (${c.last_rows ?? 0} rows, ${c.last_seconds} s)` : "never",
+            c.health === "failing" && c.last_error ? [h("br"), h("span", { class: "error last-error" }, c.last_error),
+              pinButton(c.last_error, `/connectors/sources/${encodeURIComponent(c.id)}/pin`, c.name, loadFieldSources)] : null,
+            c.health === "ok" && c.last_warning ? [h("br"), h("span", { class: "warn last-warning" }, c.last_warning)] : null,
+            c.recheck ? [h("br"), h("span", { class: "muted last-recheck" }, c.recheck.summary)] : null),
+          h("td", {}, h("button", { type: "button", class: "poll", onclick: async (ev) => {
+            ev.target.disabled = true;
+            changing("field-sources");
+            try { const { data } = await api("POST", `/connectors/sources/${encodeURIComponent(c.id)}/poll`); notify(data.ok ? `${c.name}: ${data.rows} rows` : `${c.name}: ${data.error}`, data.ok ? "done" : "error"); } catch (e) { notify(e.message); }
+            loadFieldSources();
+          } }, "Poll now"),
+          admin ? h("button", { type: "button", class: "edit", onclick: () => fieldSourceForm(c) }, "Edit") : null,
+          admin ? h("button", { type: "button", class: "delete", onclick: async () => {
+            if (!(await uiDialog({ title: `Delete ${c.name}?`, text: "Its points and their history stay.", ok: "Delete", danger: true }))) return;
+            changing("field-sources");
+            try { await api("DELETE", `/connectors/sources/${encodeURIComponent(c.id)}`); } catch (e) { notify(e.message); }
+            loadFieldSources();
+          } }, "Delete") : null))))));
+    if (admin && !FS.editing) fieldSourceForm(null);
+  }
+  function fieldSourceForm(c) {
+    FS.editing = c;
+    const f = $("#field-source-form");
+    const kind = c ? c.kind : (f.kind && f.kind.value) || (FS.kinds[0] || {}).kind;
+    const k = FS.kinds.find((x) => x.kind === kind) || { fields: [], secrets: [] };
+    const asText = (v) => (Array.isArray(v) ? v.map((i) => [i.address, i.point, i.unit].filter((x) => x != null).join(" | ")).join("\n") : v ?? "");
+    const val = (name) => (c ? asText(c.settings[name]) : "");
+    const field = (fd) => h("label", { class: fd.type === "lines" ? "grow wide" : "", title: fd.help || "" }, fd.label + " ",
+      fd.type === "lines" ? h("textarea", { name: "f-" + fd.name, rows: 3, class: "mono", placeholder: fd.placeholder || "" }, val(fd.name))
+      : fd.type === "bool" ? h("input", { name: "f-" + fd.name, type: "checkbox", checked: c ? !!c.settings[fd.name] : !!fd.default })
+      : h("input", { name: "f-" + fd.name, type: fd.type === "secret" ? "password" : fd.type === "number" ? "number" : "text",
+        value: fd.type === "secret" ? "" : val(fd.name), placeholder: fd.type === "secret" && c && c.secrets[fd.name] ? "(kept)" : fd.placeholder || "", size: 18 }));
+    f.replaceChildren(h("h3", { class: "sub" }, c ? `Change ${c.name}` : "Add a connection"),
+      h("div", { class: "row wrap" },
+        h("label", {}, "Kind ", h("select", { name: "kind", disabled: !!c, onchange: () => fieldSourceForm(null) },
+          ...FS.kinds.map((x) => h("option", { value: x.kind, selected: x.kind === kind }, x.title + (x.available ? ` (${x.available})` : ""))))),
+        h("label", {}, "Name ", h("input", { name: "name", required: true, maxlength: 80, value: c ? c.name : "", size: 16 })),
+        h("label", {}, "Schedule ", h("input", { name: "schedule", value: c ? c.schedule : "every 1min", size: 12 })),
+        h("label", { class: "row" }, h("input", { name: "enabled", type: "checkbox", checked: c ? c.enabled : true }), " Enabled")),
+      h("div", { class: "row wrap" }, ...k.fields.map(field)),
+      ...k.fields.filter((fd) => fd.help).map((fd) => h("p", { class: "muted small field-help" }, `${fd.label}: ${fd.help}`)),
+      h("div", { class: "row" }, h("button", { type: "submit", class: "primary" }, "Save"),
+        h("button", { type: "button", id: "field-source-test" }, "Test connection"),
+        c ? h("button", { type: "button", onclick: () => { FS.editing = null; fieldSourceForm(null); } }, "New") : null,
+        h("span", { id: "field-source-msg", class: "small" })),
+      h("pre", { id: "field-source-out", class: "mono small", hidden: true }));
+    const body = () => {
+      const settings = {}, secrets = {};
+      for (const fd of k.fields) {
+        const el = f.elements["f-" + fd.name];
+        if (fd.type === "secret") { if (el.value) secrets[fd.name] = el.value; } else if (fd.type === "bool") settings[fd.name] = el.checked;
+        else if (el.value.trim() !== "") settings[fd.name] = fd.type === "number" ? Number(el.value) : el.value.trim();
+      }
+      return { id: c ? c.id : undefined, kind, name: f.name.value.trim(), schedule: f.schedule.value.trim(), enabled: f.enabled.checked, settings, secrets };
+    };
+    const msg = (t, bad) => { const m = $("#field-source-msg"); m.textContent = t; m.className = bad ? "small error" : "small"; };
+    $("#field-source-test").onclick = async () => {
+      msg("testing…");
+      try {
+        const { data } = await api("POST", "/connectors/sources/test", body());
+        msg(data.ok ? `OK: ${data.detail}` : data.error, !data.ok);
+        const out = $("#field-source-out");
+        out.hidden = !data.ok; out.textContent = data.ok ? JSON.stringify(data.sample, null, 1).slice(0, 2000) : "";
+      } catch (e) { msg(e.message, true); }
+    };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      changing("field-sources");
+      try {
+        const { data } = await api("POST", "/connectors/sources", body());
+        FS.editing = null; msg(""); notify(["Saved", ...(data.notes || [])].join(": "), "done"); loadFieldSources(); fieldSourceForm(null);
+      }
+      catch (e2) { msg(e2.message, true); }
+    };
+  }
+  // ------------------------------------------------------------ connectors (BACnet/Modbus through Windrow)
+  const CX = { learned: null, device: null };
+  const agoS = (t) => { if (!t) return "never"; const x = Date.now() / 1000 - t; return x < 90 ? `${Math.round(x)} s ago` : x < 5400 ? `${Math.round(x / 60)} min ago` : `${(x / 3600).toFixed(1)} h ago`; };
+  const wr = (m, path, body) => api(m, "/connectors/bacnet/api/" + path, body);
+  function niagaraPick() {  // the Niagara card's suggestion: oBIX unless a module can go in or BACnet is already served
+    const f = $("#niagara-pick");
+    const pick = () => {
+      const route = f.install.value === "yes" ? "nhaystack" : f.bacnet.value === "yes" ? "bacnet" : "obix";
+      const why = { obix: "oBIX: nothing to install, and it gives histories too",
+        nhaystack: "nhaystack: tags and histories in each point's time zone (oBIX also works, with nothing to install)",
+        bacnet: "BACnet for live values through Windrow, and oBIX as well if you want its histories" }[route];
+      $("#niagara-suggest").replaceChildren("Suggested: ", h("strong", {}, why));
+      for (const d of document.querySelectorAll("#niagara-routes details")) d.open = d.dataset.route === route;
+    };
+    f.onchange = pick;
+    pick();
+  }
+
+  async function enterConnectors() {
+    niagaraPick();
+    const card = $("#bacnet-card");
+    const ok = latest("connectors");
+    let st;
+    try { ({ data: st } = await api("GET", "/connectors")); } catch (e) { if (ok()) card.replaceChildren(h("p", {}, e.message)); return; }
+    if (!ok()) return;
+    const cfg = st.settings;
+    const admin = user.role === "admin";
+    const state = !st.installed ? "Windrow isn't installed on this server (pip install 'baler[single,mqtt,bacnet]')"
+      : !st.broker ? "the MQTT broker is off, so Windrow has nowhere to send readings"
+      : st.running ? `running since ${fmtEpoch(st.started_at)}` + (st.restarts ? `, restarted ${st.restarts}×` : "")
+      : cfg.enabled ? "starting…" + (st.last_exit ? ` (last exit ${st.last_exit.code} after ${st.last_exit.ran_s} s)` : "") : "off";
+    const kids = [h("h2", { class: "sub" }, "BACnet"),
+      h("p", { id: "bacnet-state" }, h("strong", {}, st.running ? "On" : "Off"), ": ", state,
+        cfg.address ? ` · interface ${cfg.address} · site ${cfg.site}` : "",
+        cfg.changed_by ? h("span", { class: "muted small" }, ` (changed by ${cfg.changed_by}, ${fmtEpoch(cfg.changed_at)})`) : "")];
+    if (admin && st.installed) {
+      const sel = h("select", { name: "iface" }, h("option", { value: "" }, "choose…"),
+        ...st.interfaces.map((i) => h("option", { value: i.address, selected: cfg.address.split(":")[0] === i.address },
+          `${i.name} ${i.address}${i.loopback ? " (this machine only)" : ""}`)));
+      const f = h("form", { id: "bacnet-form", class: "row wrap" },
+        h("label", {}, "Network interface ", sel),
+        h("label", {}, "UDP port ", h("input", { name: "port", type: "number", min: 1, max: 65535, style: "width:6em",
+          value: cfg.address.includes(":") ? cfg.address.split(":")[1] : 47808 })),
+        h("label", {}, "Site id ", h("input", { name: "site", value: cfg.site, size: 14, title: "the name Windrow and its device account use for this building" })),
+        h("label", { title: "for devices on other subnets: register with their BBMD" }, "BBMD (optional) ",
+          h("input", { name: "foreign", value: cfg.foreign || "", size: 14, placeholder: "10.1.0.1" })),
+        h("button", { type: "submit", class: "primary" }, cfg.enabled ? "Save and restart" : "Turn BACnet on"),
+        cfg.enabled ? h("button", { type: "button", id: "bacnet-off", onclick: () => save({ enabled: false }) }, "Turn off") : null,
+        h("span", { id: "bacnet-msg", class: "small" }));
+      f.onsubmit = (e) => {
+        e.preventDefault();
+        if (!f.iface.value) { $("#bacnet-msg").textContent = "Choose the interface on the building's BACnet network."; return; }
+        save({ enabled: true, address: `${f.iface.value}:${f.port.value || 47808}`, site: f.site.value.trim(), foreign: f.foreign.value.trim() });
+      };
+      kids.push(h("p", { class: "small muted" }, "Who-Is goes to every device on the network you choose, so BACnet stays off until you pick one."), f);
+    }
+    if (st.log.length) kids.push(h("details", { id: "bacnet-log" }, h("summary", {}, "Windrow's log"), h("pre", { class: "mono small" }, st.log.join("\n"))));
+    card.replaceChildren(...kids.filter(Boolean));
+    async function save(body) {
+      changing("connectors");
+      try { await api("POST", "/connectors/bacnet", body); notify(body.enabled === false ? "BACnet turned off" : "Saved: Windrow is starting"); }
+      catch (e) { const m = $("#bacnet-msg"); if (m) m.textContent = e.message; return; }
+      setTimeout(enterConnectors, body.enabled === false ? 500 : 2500);
+    }
+    $("#discover-card").hidden = !(admin && st.running);
+    if (admin && st.running) discoverCard();
+    if (!(admin && st.running)) $("#learn-card").hidden = true;
+    connectionsCard(st.running);
+  }
+  function discoverCard() {
+    const card = $("#discover-card");
+    if (card.dataset.ready) return;
+    card.dataset.ready = "1";
+    const out = h("div", { id: "discover-out" });
+    const f = h("form", { id: "discover-form", class: "row wrap" },
+      h("label", {}, h("input", { type: "radio", name: "how", value: "all", checked: true }), " Who-Is on the network"),
+      h("label", {}, h("input", { type: "radio", name: "how", value: "one" }), " one device at ",
+        h("input", { name: "address", size: 18, placeholder: "10.0.0.5 or 5:12" })),
+      h("button", { type: "submit", class: "primary" }, "Discover"));
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const body = f.how.value === "one" ? { address: f.address.value.trim(), timeout: 5 } : { timeout: 5 };
+      out.replaceChildren(h("p", { class: "muted small" }, "Asking the network (a few seconds)…"));
+      let found;
+      try { ({ data: found } = await wr("POST", "discover", body)); } catch (e2) { out.replaceChildren(h("p", { class: "error" }, e2.message)); return; }
+      if (!found.length) { out.replaceChildren(h("p", {}, "No device answered.")); return; }
+      out.replaceChildren(h("table", { class: "grid", id: "devices" },
+        h("tr", {}, ...["device", "address", "vendor", ""].map((x) => h("th", {}, x))),
+        ...found.map((d) => h("tr", { class: "device" }, h("td", {}, String(d.device_instance)), h("td", { class: "mono" }, d.address),
+          h("td", {}, String(d.vendor_id ?? "")),
+          h("td", {}, h("button", { type: "button", class: "learn", onclick: () => learn(d) }, "Objects…"))))));
+    };
+    card.replaceChildren(h("h2", { class: "sub" }, "Find devices"), f, out);
+  }
+  async function learn(d) {
+    const card = $("#learn-card");
+    card.hidden = false;
+    card.replaceChildren(h("h2", { class: "sub" }, `Device ${d.device_instance}`), h("p", { class: "muted small" }, "Reading its objects…"));
+    let pts;
+    try { ({ data: pts } = await wr("POST", "learn", { device_address: d.address, device_instance: d.device_instance })); }
+    catch (e) { card.replaceChildren(h("h2", { class: "sub" }, `Device ${d.device_instance}`), h("p", { class: "error" }, e.message)); return; }
+    CX.learned = pts; CX.device = d;
+    const site = (await api("GET", "/connectors")).data.settings.site;
+    const rows = pts.map((p, i) => h("tr", { class: "obj" },
+      h("td", {}, h("input", { type: "checkbox", name: "pick", value: i, checked: !/^(device|network-port|structured-view|schedule|calendar|notification-class|trend-log)/.test(p.object_type || "") })),
+      h("td", {}, p.dis || p.label), h("td", { class: "mono small" }, p.object_identifier),
+      h("td", { class: "mono" }, shortVal(p.present_value)), h("td", {}, p.units && p.units !== "no-units" ? p.units : ""),
+      h("td", {}, h("select", { name: "how" + i }, h("option", { value: "poll" }, "poll"), h("option", { value: "cov" }, "COV"))),
+      h("td", {}, h("input", { name: "every" + i, type: "number", min: 1, step: "any", placeholder: "–", title: "blank: the equipment's poll interval", style: "width:5em" }))));
+    const f = h("form", { id: "learn-form" },
+      h("table", { class: "grid", id: "objects" }, h("tr", {}, ...["", "name", "object", "value", "units", "trend by", "every (s)"].map((x) => h("th", {}, x))), ...rows),
+      h("div", { class: "row wrap" },
+        h("label", {}, "Equipment ", h("input", { name: "equip", required: true, size: 16, placeholder: "ahu-1" })),
+        h("label", {}, "Poll every ", h("input", { name: "poll", type: "number", min: 1, value: 60, style: "width:5em" }), " s"),
+        h("label", { title: "Windrow adds itself to the controller's notification classes: this changes the controller's configuration" },
+          h("input", { name: "alarms", type: "checkbox" }), " Receive the controller's alarms"),
+        h("button", { type: "submit", class: "primary" }, "Trend the chosen points"),
+        h("span", { id: "learn-msg", class: "small" })));
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const picked = [...f.querySelectorAll("[name=pick]:checked")].map((c) => Number(c.value));
+      if (!picked.length) { $("#learn-msg").textContent = "Choose at least one object."; return; }
+      const slug = f.equip.value.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "");
+      const points = picked.map((i) => {
+        const p = pts[i], every = f["every" + i].value;
+        return { object_identifier: p.object_identifier, label: p.label, dis: p.dis || p.label, units: p.units,
+          ...(f["how" + i].value === "cov" ? { subscribe_cov: true } : {}), ...(every ? { poll_interval: Number(every) } : {}) };
+      });
+      try {
+        await wr("POST", "connections", { device_address: d.address, device_instance: d.device_instance, topic_prefix: `fbf/${site}/${slug}`,
+          poll_interval: Number(f.poll.value) || 60, points, ...(f.alarms.checked ? { forward_alarms: true } : {}) });
+      } catch (e2) { $("#learn-msg").textContent = e2.message; return; }
+      notify(`Trending ${points.length} points as ${slug}`);
+      card.hidden = true;
+      connectionsCard(true);
+    };
+    card.replaceChildren(h("h2", { class: "sub" }, `Device ${d.device_instance} at ${d.address}: ${pts.length} objects`),
+      h("p", { class: "small muted" }, "Choose what to trend. COV: the device sends changes (polled slowly as a check); poll: read every so often."), f);
+  }
+  async function connectionsCard(running) {
+    const card = $("#conn-card");
+    const ok = latest("connections");
+    if (!running) { card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", { class: "muted small" }, "Windrow isn't running.")); $("#modbus-card").hidden = true; return; }
+    let conns;
+    try { ({ data: conns } = await wr("GET", "connections")); } catch (e) { if (ok()) card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", {}, e.message)); return; }
+    const recs = {};
+    for (const r of (await readAll("equip and windrowSite").catch(() => ({ rows: [] }))).rows) recs[refVal(r.id)] = r;
+    const sites = (await readAll("site").catch(() => ({ rows: [] }))).rows;
+    const tpls = (await api("GET", "/records/templates").catch(() => ({ data: [] }))).data;
+    if (!ok()) return;
+    const body = conns.map((c) => {
+      const ps = c.poll_status || {};
+      const eqId = "urn:equip:" + c.topic_prefix.replace(/\//g, "~2F");
+      const rec = recs[eqId];
+      const site = rec && rec.siteRef ? sites.find((x) => refVal(x.id) === refVal(rec.siteRef)) : null;
+      const where = rec && rec.siteRef ? "on " + ((site && site.dis) || rec.siteRef.dis || refVal(rec.siteRef)) : "not on a site";
+      const tr = h("tr", { class: "conn state-" + (ps.state || "waiting") },
+        h("td", {}, h("span", { class: "eq-name" }, (rec && rec.dis) || c.topic_prefix),
+          h("div", { class: "small muted" }, where)),
+        h("td", { class: "mono small" }, `${c.device_instance} @ ${c.device_address}`), h("td", {}, String(c.points.length)),
+        h("td", { class: "health" }, ps.state || "waiting", ps.failing_count ? ` (${ps.failing_count} failing)` : ""),
+        h("td", {}, agoS(ps.last_value_at)), h("td", { class: "small error" }, ps.last_error ? `${ps.last_error} (${agoS(ps.last_error_at)})` : ""),
+        h("td", {}, ["error", "partial"].includes(ps.state) ? h("button", { type: "button", class: "retry", title: "read this device again now", onclick: async (e) => {
+            e.target.disabled = true;
+            changing("connections");
+            try { await api("POST", "/connectors/bacnet/retry/" + encodeURIComponent(c.id)); notify(`Reading ${c.topic_prefix} again`); connectionsCard(true); }
+            catch (e2) { notify(e2.message); e.target.disabled = false; }
+          } }, "Retry") : "",
+          isEditor() ? h("button", { type: "button", class: "map", onclick: () => mapForm(tr, eqId, rec, sites, tpls) }, "Site…") : "",
+          user.role === "admin" ? h("button", { type: "button", class: "danger del", onclick: async () => {
+            if (!(await askConfirm(`Stop reading ${c.topic_prefix}? Its history stays.`, "Stop"))) return;
+            changing("connections");
+            try { await wr("DELETE", "connections/" + c.id); connectionsCard(true); } catch (e) { notify(e.message); }
+          } }, "Stop") : ""));
+      return tr;
+    });
+    card.replaceChildren(h("h2", { class: "sub" }, `Connections (${conns.length})`),
+      conns.length ? h("table", { class: "grid", id: "connections" },
+        h("tr", {}, ...["equipment", "device", "points", "health", "last value", "last error", ""].map((x) => h("th", {}, x))), ...body)
+        : h("p", { class: "muted small" }, "None yet: find a device and choose its points."));
+    let mb = [];
+    try { ({ data: mb } = await wr("GET", "modbus/connections")); } catch { mb = []; }
+    if (!ok()) return;
+    const mc = $("#modbus-card");
+    mc.hidden = !mb.length;
+    if (mb.length) mc.replaceChildren(h("h2", { class: "sub" }, `Modbus (${mb.length})`), h("table", { class: "grid", id: "modbus" },
+      h("tr", {}, ...["equipment", "device", "points", "health", "last value", "last error"].map((x) => h("th", {}, x))),
+      ...mb.map((c) => { const ps = c.poll_status || {}; return h("tr", {}, h("td", {}, c.topic_prefix), h("td", { class: "mono small" }, `${c.host}:${c.port || 502}`),
+        h("td", {}, String((c.points || []).length)), h("td", {}, ps.state || "waiting"), h("td", {}, agoS(ps.last_value_at)), h("td", { class: "small error" }, ps.last_error || "")); })));
+    connAuditCard();
+  }
+
+  // who changed the connectors, and who tried to (GET /connectors/audit)
+  async function connAuditCard() {
+    const card = $("#conn-audit");
+    const ok = latest("conn-audit");
+    let rows = [];
+    try { ({ data: { rows } } = await api("GET", "/connectors/audit?limit=20")); } catch { if (ok()) card.hidden = true; return; }
+    if (!ok()) return;
+    card.hidden = !rows.length;
+    const prefix = (r) => (r.detail && r.detail.topic_prefix) || "";
+    const words = { settings: () => "BACnet settings", retry: (r) => "retry " + r.target, "POST discover": () => "find devices (Who-Is)",
+      "POST discover/routers": () => "find routers", "POST learn": (r) => "read device " + ((r.detail && r.detail.device_instance) || "") + "'s objects",
+      "POST connections": (r) => "trend " + prefix(r) };
+    const what = (r) => (words[r.action] || ((x) => x.action.replace(/^DELETE connections\/.*/, "stop a connection").replace(/^PATCH connections\/.*/, "change a connection")))(r);
+    card.replaceChildren(h("h2", { class: "sub" }, "Recent changes"), h("table", { class: "grid", id: "conn-audit-rows" },
+      h("tr", {}, ...["when", "who", "what", "result"].map((x) => h("th", {}, x))),
+      ...rows.map((r) => h("tr", { class: r.ok ? "" : "refused" }, h("td", { class: "small" }, fmtEpoch(r.ts)), h("td", {}, r.who || ""),
+        h("td", { class: "mono small" }, what(r)), h("td", { class: r.ok ? "small" : "small error" }, r.ok ? "done" : r.error || "refused")))));
+  }
+  function mapForm(tr, eqId, rec, sites, tpls) {
+    const next = tr.nextElementSibling;
+    if (next && next.classList.contains("map-row")) { next.remove(); return; }
+    const f = h("form", { class: "row wrap map-form" },
+      h("label", {}, "Site ", h("select", { name: "site", required: true }, h("option", { value: "" }, "choose…"),
+        ...sites.map((s) => h("option", { value: "@" + refVal(s.id), selected: rec && rec.siteRef && refVal(rec.siteRef) === refVal(s.id) }, s.dis || refVal(s.id))))),
+      h("label", {}, "Name ", h("input", { name: "dis", size: 16, value: rec && rec.dis ? rec.dis : "" })),
+      h("label", {}, "Template ", h("select", { name: "template" }, h("option", { value: "" }, "none"),
+        ...tpls.map((t) => h("option", { value: t.id }, t.name)))),
+      h("button", { type: "submit", class: "primary" }, "Apply"), h("span", { class: "small map-msg" }));
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      changing("connections");
+      try {
+        await api("POST", "/connectors/map", { equip: "@" + eqId, site: f.site.value, dis: f.dis.value.trim() || undefined, template: f.template.value || undefined });
+        notify("Mapped"); connectionsCard(true);
+      } catch (e2) { f.querySelector(".map-msg").textContent = e2.message; }
+    };
+    tr.after(h("tr", { class: "map-row" }, h("td", { colspan: 7 }, f)));
+  }
+
+  async function enterJobs() {
+    $("#job-form").hidden = user.role !== "admin";
+    if (user.role === "admin") loadSources();
+    if (isEditor()) loadFieldSources();
+    window.BalerCalcs.capacity($("#jobs-capacity"));
+    const list = $("#job-list");
+    const ok = latest("jobs");
+    let jobs;
+    try { ({ data: jobs } = await api("GET", "/jobs")); } catch (e) { if (ok()) list.textContent = e.message; return; }
+    if (!ok()) return;
+    list.replaceChildren();
+    if (!jobs.length) { list.append(h("p", { class: "muted small" }, "No jobs yet.")); return; }
+    const admin = user.role === "admin";
+    const state = (j) => (j.running ? "running" : j.last_ok === null ? "not run yet" : j.last_ok ? "ok" : "failed");
+    const rows = jobs.map((j) => h("tr", { "data-job": j.name },
+      h("td", {}, j.name), h("td", { class: "mono" }, j.schedule + (j.enabled ? "" : " (off)")),
+      h("td", {}, fmtWhen(j.last_start)),
+      h("td", { class: j.last_ok === false ? "error" : "" }, state(j), j.last_error ? `: ${j.last_error}` : "",
+        j.last_ok && j.last_summary ? `: ${j.last_summary}` : ""),
+      h("td", {}, j.enabled ? fmtWhen(j.next_run) : ""),
+      h("td", {}, admin ? [
+        h("button", { type: "button", "data-run": j.id, onclick: () => runJob(j) }, "Run now"), " ",
+        h("button", { type: "button", onclick: () => editJob(j) }, "Edit"), " ",
+        h("button", { type: "button", onclick: async () => {
+          if (!(await askConfirm(`Delete job "${j.name}"?`, "Delete"))) return;
+          changing("jobs");
+          try { await api("DELETE", `/jobs/${encodeURIComponent(j.id)}`); } catch (e) { $("#job-msg").textContent = e.message; }
+          enterJobs();
+        } }, "Delete")] : null)));
+    list.append(h("table", { class: "grid" },
+      h("thead", {}, h("tr", {}, ["Name", "Schedule", "Last run", "Result", "Next run", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, rows)));
+  }
+  async function runJob(j) {
+    const out = $("#job-out");
+    out.hidden = false; out.textContent = `Running ${j.name}...`;
+    changing("jobs");
+    try {
+      const { data } = await api("POST", `/jobs/${encodeURIComponent(j.id)}/run`);
+      out.textContent = data.ok ? `${j.name}: ok in ${data.seconds}s. ${data.summary || ""}\n${data.stdout || ""}`
+        : `${j.name}: failed. ${data.error || data.reason || ""}\n${data.traceback || ""}`;
+    } catch (e) { out.textContent = e.message; }
+    enterJobs();
+  }
+  function editJob(j) {
+    const f = $("#job-form");
+    f.id.value = j.id; f.name.value = j.name; f.schedule.value = j.schedule; f.code.value = j.code;
+    f.enabled.checked = j.enabled;
+    f.scrollIntoView();
+  }
+  $("#job-clear").addEventListener("click", () => { const f = $("#job-form"); f.reset(); f.id.value = ""; });
+  $("#job-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    $("#job-msg").textContent = "";
+    const body = { name: f.name.value.trim(), schedule: f.schedule.value.trim(), code: f.code.value,
+                   enabled: f.enabled.checked };
+    if (f.id.value) body.id = f.id.value;
+    changing("jobs");
+    try {
+      await api("POST", "/jobs", body);
+      f.reset(); f.id.value = "";
+      enterJobs();
+    } catch (e) { $("#job-msg").textContent = e.message; }
+  });
+
+  // ------------------------------------------------------------ points
+  const P = { loaded: false, current: null, checked: new Map(), range: "today", his: new Map(), recs: new Map(), seq: 0 };
+
+  // signing out: the next user loads their own tree (another user may be limited to other sites)
+  function resetPoints() {
+    P.seq++;
+    Object.assign(P, { loaded: false, current: null });
+    for (const m of [P.checked, P.his, P.recs]) m.clear();
+    for (const id of ["tree", "chart", "chart-legend", "chart-msg", "point-title", "point-calc", "ctl-panel", "tags", "overrides-list"]) $(`#${id}`).replaceChildren();
+    $("#chart")._chart = null;  // its canvases went: the chart's resize observer draws nothing until the next draw
+    $("#overrides").hidden = true;
+  }
+
+  async function enterPoints() {
+    $("#rec-bar").hidden = !isEditor();
+    loadOverrides();
+    if (P.loaded) return;
+    P.loaded = true;
+    await loadTree();
+  }
+
+  function pointNode(r) {
+    const id = refVal(r.id);
+    P.recs.set(id, r);
+    const box = h("input", { type: "checkbox", title: "overlay on chart", onclick: (ev) => { ev.stopPropagation(); toggleCheck(r, ev.target.checked); } });
+    box.checked = P.checked.has(id);
+    box.dataset.id = id;
+    const node = h("div", { class: "node point", "data-id": id, onclick: () => selectPoint(r) },
+      h("span", { class: "tw" }, ""), box, h("span", { class: "nm", title: dis(r) }, dis(r)),
+      h("span", { class: "kd" }, r.unit || r.kind || ""));
+    return h("li", {}, node);
+  }
+
+  // A tree node that loads its children on first expand. children() -> [li]
+  function folder(label, kind, children, rec) {
+    const ul = h("ul", { hidden: true });
+    let loaded = false;
+    const tw = h("span", { class: "tw" }, "▸");
+    const node = h("div", { class: "node" }, tw, h("span", { class: "nm", title: label }, label), h("span", { class: "kd" }, kind));
+    node.addEventListener("click", async () => {
+      if (rec) showTags(rec);
+      ul.hidden = !ul.hidden;
+      tw.textContent = ul.hidden ? "▸" : "▾";
+      if (!loaded && !ul.hidden) {
+        loaded = true;
+        ul.append(h("li", { class: "muted small" }, "loading…"));
+        try {
+          const kids = await children();
+          ul.replaceChildren(...(kids.length ? kids : [h("li", { class: "muted small" }, "(empty)")]));
+        } catch (e) {
+          loaded = false;
+          ul.replaceChildren(h("li", { class: "error small" }, e.message));
+        }
+      }
+    });
+    return h("li", {}, node, ul);
+  }
+
+  async function navChildren(navId) {
+    const { grid } = await hay("nav", { navId: "@" + navId });
+    return grid.rows || [];
+  }
+  function equipFolder(r, extraEquips = []) {
+    return folder(dis(r), "equip", async () => {
+      const kids = await navChildren(r.navId || refVal(r.id));
+      const seen = new Set();
+      const out = [];
+      for (const k of extraEquips) { seen.add(refVal(k.id)); out.push(equipFolder(k)); }
+      for (const k of kids) {
+        if (seen.has(refVal(k.id))) continue;
+        if (k.point) out.push(pointNode(k));
+        else if (k.navId) out.push(equipFolder(k));
+      }
+      return out;
+    }, r);
+  }
+
+  // The nav root lists sites and equips; group equips under their site
+  // (siteRef) client-side, and anything else under "Unattached".
+  async function loadTree() {
+    const tree = $("#tree");
+    const ok = latest("tree");
+    tree.replaceChildren(h("div", { class: "muted small" }, "loading…"));
+    try {
+      const { grid } = await hay("nav", {});
+      if (!ok()) return;
+      const rows = grid.rows || [];
+      const sites = rows.filter((r) => r.site);
+      const siteIds = new Set(sites.map((r) => refVal(r.id)));
+      const bySite = new Map();
+      const loose = [];
+      for (const r of rows) {
+        if (r.site) continue;
+        if (r.point) { loose.push(r); continue; }
+        const s = refVal(r.siteRef);
+        if (s && siteIds.has(s)) { if (!bySite.has(s)) bySite.set(s, []); bySite.get(s).push(r); }
+        else loose.push(r);
+      }
+      const top = h("ul");
+      const kinds = new Map();  // site id -> its label's count, filled in once the site's equipment is counted
+      for (const s of sites) {
+        const equips = bySite.get(refVal(s.id)) || [];
+        // the count is every equip on the site, not only those the top of the tree lists (acceptance: "site · 0"
+        // beside a site Tagging lists 248 points for): "site" until it is known
+        const f = folder(dis(s), "site", async () => {
+          const kids = s.navId ? await navChildren(s.navId).catch(() => []) : [];
+          const seen = new Set(equips.map((e) => refVal(e.id)));
+          const out = equips.map((e) => equipFolder(e));
+          for (const k of kids) {
+            if (seen.has(refVal(k.id))) continue;
+            out.push(k.point ? pointNode(k) : equipFolder(k));
+          }
+          return out;
+        }, s);
+        kinds.set(refVal(s.id), f.querySelector(".kd"));
+        top.append(f);
+      }
+      if (sites.length) {
+        readAll("equip and siteRef", 20000).then(({ rows: eq, more }) => {
+          if (!ok()) return;
+          const n = new Map();
+          for (const e of eq) n.set(refVal(e.siteRef), (n.get(refVal(e.siteRef)) || 0) + 1);
+          for (const [sid, kd] of kinds) {
+            const k = n.get(sid) || 0;
+            if (kd) kd.textContent = `site · ${k}${more ? "+" : ""} equip${k === 1 ? "" : "s"}`;
+          }
+        }).catch(() => {});
+      }
+      if (loose.length) {
+        top.append(folder("Unattached", String(loose.length), async () =>
+          loose.map((r) => (r.point ? pointNode(r) : equipFolder(r)))));
+      }
+      tree.replaceChildren(top);
+      if (!rows.length) tree.replaceChildren(h("div", { class: "muted small" }, "No sites or equips yet. Import records first."));
+    } catch (e) {
+      if (e.status !== 401) tree.replaceChildren(h("div", { class: "error small" }, e.message));
+    }
+  }
+
+  $("#search-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const filter = $("#search").value.trim();
+    const info = $("#search-info");
+    if (!filter) { info.textContent = ""; $("#rec-bulk").hidden = true; loadTree(); return; }
+    info.textContent = "searching…";
+    const ok = latest("tree");
+    try {
+      const t = performance.now();
+      let rows, more, byName = false;
+      try {
+        ({ rows, more } = await readAll(filter));
+      } catch (e) {
+        // a name typed into the box (VAV-1-01, Riverside Hospital): not a filter, so look it up by name
+        if (e.status !== 400 || !looksLikeName(filter)) throw e;
+        ({ rows, more } = await nameSearch(filter));
+        byName = true;
+      }
+      if (!ok()) return;
+      const ul = h("ul");
+      for (const r of rows) {
+        if (r.point) ul.append(pointNode(r));
+        else if (r.navId || r.equip) ul.append(equipFolder(r));
+        else ul.append(h("li", {}, h("div", { class: "node", onclick: () => showTags(r) }, h("span", { class: "tw" }, ""), h("span", { class: "nm" }, dis(r)))));
+      }
+      $("#tree").replaceChildren(ul);
+      const tip = rows.length ? null : byName ? nameTip(filter) : markerTip(filter);
+      if (tip) $("#tree").append(h("p", { class: "warn small" }, tip));
+      $("#rec-bulk").hidden = !isEditor() || !rows.length || byName;
+      $("#rec-bulk").textContent = rows.length === 1 && !more ? "Edit this match" : `Edit all ${rows.length}${more ? "+" : ""} matches`;
+      info.replaceChildren(`${rows.length}${more ? "+" : ""} ${rows.length === 1 && !more ? "match" : "matches"}${byName ? " by name (not a Haystack filter)" : ""} in ${Math.round(performance.now() - t)} ms `,
+        h("button", { type: "button", onclick: () => { $("#search").value = ""; info.textContent = ""; loadTree(); } }, "Back to tree"));
+    } catch (e) {
+      if (e.status !== 401) info.replaceChildren(h("span", { class: "error" }, e.status === 400 ? filterError(e.message) : e.message));
+    }
+  });
+  // text with no filter syntax in it (no comparison, quote, ref, ->, parenthesis or and/or/not): a name
+  function looksLikeName(text) {
+    return !/==|!=|<|>|["@()]|->/.test(text) && !/(^|\s)(and|or|not)(\s|$)/.test(text);
+  }
+  // records named like the text: dis or navName equal to it, and sites and equips whose name contains it
+  async function nameSearch(text) {
+    const q = JSON.stringify(text), low = text.toLowerCase();
+    const exact = (await readAll(`dis==${q} or navName==${q}`)).rows;
+    const near = (await readAll("site or equip")).rows.filter((r) => [r.dis, r.navName].some((x) => typeof x === "string" && x.toLowerCase().includes(low)));
+    const seen = new Set(), rows = [];
+    for (const r of exact.concat(near)) { const k = r.id && r.id.val; if (!seen.has(k)) { seen.add(k); rows.push(r); } }
+    return { rows, more: false };
+  }
+  function nameTip(text) {
+    return `Nothing is named like "${text}". This box takes a Haystack filter, e.g. dis == ${JSON.stringify(text)} or ` +
+      "equip and navName == \"AHU-1\"; a name with no filter in it is looked up by name (sites and equips containing it, " +
+      "any record named exactly so).";
+  }
+  // a bad filter, said as one: what was wrong (the server's words) and what a filter looks like
+  function filterError(msg) {
+    return `That isn't a Haystack filter the server can read (${String(msg).replace(/^filter:\s*/, "")}). ` +
+      "A filter is tag names joined by and, or, not, with comparisons and ->, e.g. point and temp and equipRef->ahu, " +
+      "ahu and not airHandlingEquip, point and unit==\"°F\".";
+  }
+  // `ahu == false` matches nothing: a marker has no true/false value
+  function markerTip(filter) {
+    const m = String(filter).replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/(^|[^\w.>-])((?:[A-Za-z_]\w*->)*[A-Za-z_]\w*)\s*==\s*(true|false)\b/);
+    if (!m) return null;
+    return `\`${m[2]} == ${m[3]}\` matched nothing. If ${m[2]} is a marker tag, it has no true/false value, so comparing it ` +
+      `never matches: write \`${m[3] === "true" ? m[2] : "not " + m[2]}\` instead.`;
+  }
+
+  // whether the point is reporting, by the "Sensor not reporting" rule's judgement (baler.single.point_status):
+  // a dead controller's point never reads "ok", and every reading shows its age (integrator acceptance A9)
+  function pointStatus(r) {
+    const el = $("#point-status");
+    const st = r.curStatus, err = r.curErr == null ? "" : String(r.curErr.val != null ? r.curErr.val : r.curErr);
+    const end = r.hisEnd && r.hisEnd.val ? Date.parse(r.hisEnd.val) : NaN;
+    const age = (() => { const x = (Date.now() - end) / 1000; return isNaN(x) ? "" : x < 90 ? `${Math.round(x)} s ago` : x < 5400 ? `${Math.round(x / 60)} min ago` : x < 172800 ? `${(x / 3600).toFixed(1)} h ago` : `${Math.round(x / 86400)} days ago`; })();
+    el.hidden = !st;
+    el.className = "small" + (st === "stale" ? " warn point-stale" : st === "unknown" ? " muted" : "");
+    el.textContent = st === "stale" ? `⚠ Not reporting: ${err.replace(/^not reporting/, "no reading")} (${age})`
+      : st === "unknown" ? `Reporting not checked: ${err.replace(/^no reporting check: /, "")}${age ? ` (${age})` : ""}`
+      : st === "ok" ? `Reporting · last reading ${age}` : `Status: ${st}${err ? `: ${err}` : ""}`;
+  }
+
+  function showTags(r) {
+    changing("record");  // a read for the record shown before this one is no longer drawn (latest("record") below)
+    P.shown = r;
+    $("#point-title").textContent = dis(r);
+    pointStatus(r);
+    const rows = Object.keys(r).sort().map((k) => h("tr", {}, h("td", {}, k), h("td", { class: "mono" }, show(r[k]))));
+    $("#tags").replaceChildren(...rows);
+    $("#point-calc").replaceChildren();
+    if (r.calcId != null) window.BalerCalcs.pointStatus(r, $("#point-calc"));
+    recTools(r);
+    controls(r);
+  }
+
+  // ------------------------------------------------------------ record editing (baler.single.edit)
+  // tags as text: `name` is a marker, name:72°F or name:72 °F a number, name:"text" (or name:text) a string
+  const RESERVED = new Set(["id", "equipRef", "siteRef", "navId", "curVal", "curStatus", "his", "hisStart", "hisEnd",
+    "mod", "writeVal", "brickClass", "brickHasPart", "brickFeeds", "dis", "site", "equip", "point"]);
+  function parseValue(text) {
+    const t = text.trim();
+    if (t === "" || t === "✓") return true;
+    const q = t.match(/^"(.*)"$/);
+    if (q) return q[1];
+    const n = t.match(/^(-?\d+(?:\.\d+)?)\s*(\S*)$/);
+    if (n) return n[2] ? { val: Number(n[1]), unit: n[2] } : Number(n[1]);
+    return t;
+  }
+  function parseTags(text) {
+    const out = {};
+    for (const tok of text.match(/[A-Za-z_][A-Za-z0-9_]*(?::(?:"[^"]*"|\S+))?/g) || []) {
+      const i = tok.indexOf(":");
+      if (i < 0) out[tok] = true; else out[tok.slice(0, i)] = parseValue(tok.slice(i + 1));
+    }
+    return out;
+  }
+  const valueText = (v) => (v && v._kind === "marker") ? "✓" : (v && v._kind === "number") ? `${v.val}${v.unit ? " " + v.unit : ""}`
+    : typeof v === "string" ? v : show(v);
+  const recKind = (r) => (r.site ? "site" : r.equip ? "equip" : r.point ? "point" : "record");
+  async function fullRecord(r) {
+    const { grid } = await hay("read", { id: "@" + refVal(r.id) });
+    return (grid.rows || [])[0] || r;
+  }
+  function recTools(r) {
+    const bar = $("#rec-tools");
+    $("#rec-panel").replaceChildren();
+    bar.hidden = !isEditor();
+    if (!isEditor()) return;
+    const k = recKind(r);
+    bar.replaceChildren(...[
+      h("button", { type: "button", id: "rec-edit", onclick: () => editRecord(r) }, "Edit tags"),
+      k !== "point" ? h("button", { type: "button", id: "rec-add-equip", onclick: () => newEquip(r) }, "Add equipment here") : null,
+      k === "equip" ? h("button", { type: "button", id: "rec-add-point", onclick: () => newPoint(r) }, "Add point") : null,
+      k === "equip" ? h("button", { type: "button", id: "rec-save-tpl", onclick: () => saveTemplate(r) }, "Save as template") : null,
+      k === "equip" && user.role === "admin" ? h("button", { type: "button", id: "rec-computed", title: "a point computed from this equip's points by a one-line expression",
+        onclick: () => window.BalerCalcs.simple(r, $("#rec-panel")) }, "New computed point") : null,
+      h("button", { type: "button", id: "rec-history", onclick: () => recHistory(r) }, "History"),
+      h("button", { type: "button", class: "danger", onclick: () => deleteRecord(r) }, "Delete")].filter(Boolean));
+  }
+  // ------------------------------------------------------------ point writes and schedules (baler.single.writes)
+  // Commands go to the controller through Windrow; every one is audited, and a timed one is relinquished
+  // (or the schedule put back) when it runs out.
+  const plainVal = (t) => { const x = String(t).trim(); return x !== "" && !Number.isNaN(Number(x)) ? Number(x) : x; };
+  const shortVal = (v) => (v == null ? "–" : typeof v === "number" ? fmt1(v) : String(v));
+  const untilText = (s) => (s ? fmtEpoch(s) : "permanent: until relinquished");
+  async function loadOverrides() {
+    const ok = latest("overrides");
+    let rows = [];
+    try { rows = (await api("GET", "/writes/active")).data || []; } catch { rows = []; }
+    if (!ok()) return;
+    const box = $("#overrides");
+    box.hidden = !rows.length;
+    $("#overrides-sum").textContent = `${plural(rows.length, "override")} in force`;
+    $("#overrides-list").replaceChildren(
+      h("tr", {}, ...["point", "level", "value", "who", "why", "until"].map((x) => h("th", {}, x))),
+      ...rows.map((o) => h("tr", {},
+        h("td", {}, h("a", { href: "#", onclick: async (e) => {
+          e.preventDefault();
+          const shown = latest("record");
+          const { grid } = await hay("read", { id: "@" + o.point });
+          if (!shown()) return;
+          const r = (grid.rows || [])[0];
+          if (r) selectPoint(r);
+        } }, o.dis || o.point)),
+        h("td", {}, String(o.level)), h("td", { class: "mono" }, shortVal(o.value)), h("td", {}, o.who || ""),
+        h("td", {}, o.reason || ""), h("td", { class: o.overdue ? "warn" : "" },
+          untilText(o.expires_at) + (o.overdue ? " (overdue: not relinquished yet)" : "")))));
+  }
+  function ctlCard(title, ...kids) {
+    const card = h("div", { class: "card ctl-card" }, h("h3", {}, title), ...kids);
+    $("#ctl-panel").replaceChildren(card);
+    return card;
+  }
+  function controls(r) {
+    $("#ctl-panel").replaceChildren();
+    if (r.point && r.writable) pointControl(r);
+    else if (r.equip && r.windrowSite) scheduleControl(r);
+  }
+  const muteText = (a) => `period ${(a.value || {}).period} (${(a.value || {}).rule || ""}) until ${fmtEpoch(a.expires_at)}`;
+  function auditTable(rows) {
+    return h("table", { class: "grid small", id: "ctl-audit" },
+      h("tr", {}, ...["when", "who", "from", "what", "level", "value", "why", "result"].map((x) => h("th", {}, x))),
+      ...rows.map((a) => h("tr", { class: a.ok ? "" : "fails" },
+        h("td", {}, fmtEpoch(a.ts)), h("td", {}, a.who || ""),
+        h("td", { class: "small" }, [a.ip, a.via === "haystack" ? "Haystack" : a.via === "mute" ? "" : a.via ? "UI" : ""].filter(Boolean).join(" · ")),
+        h("td", {}, a.action),
+        h("td", {}, a.level == null ? "" : String(a.level)), h("td", { class: "mono" }, a.via === "mute" ? muteText(a)
+          : a.value == null ? "relinquish" : shortVal(a.value)),
+        h("td", {}, a.reason || ""),
+        h("td", {}, a.ok ? (a.result && "present_value" in a.result ? `controller reads ${shortVal(a.result.present_value)}` : "ok")
+          : `failed: ${a.error || ""}`))));
+  }
+  // whether commands are on for a Windrow site, and an admin's switch for it
+  function commandsNote(st, reload) {
+    if (!st) return null;
+    if (st.hard_off) return h("p", { class: "small warn", id: "ctl-off" }, "Commands are switched off on this server (BALER_WRITES=off).");
+    const flip = (on) => async () => {
+      const got = await uiDialog({ title: `${on ? "Turn on" : "Turn off"} commands for site ${st.site}`,
+        text: on ? "Operators and admins will be able to command this site's points and schedules. Why? It goes in the audit."
+          : "Nothing new can be commanded at this site; what is held can still be relinquished or put back. Why?",
+        ok: on ? "Turn on" : "Turn off", danger: !on, fields: [{ name: "reason", label: "Reason", value: "" }] });
+      if (!got) return;
+      changing("ctl");
+      try { await api("POST", "/writes/sites", { site: st.site, enabled: on, reason: got.reason }); reload(); }
+      catch (e) { notify(e.message); }
+    };
+    if (!st.enabled) {
+      return h("p", { class: "small warn", id: "ctl-off" }, `Commands are off for site ${st.site}. `,
+        user.role === "admin" ? h("button", { type: "button", id: "ctl-enable", onclick: flip(true) }, `Turn on commands for ${st.site}`)
+          : "An admin can turn them on.");
+    }
+    // QA writes 6: a site can ask its people for a real reason (a few words), not "x"
+    const reasonRule = async () => {
+      const on = !st.require_reason;
+      const got = await uiDialog({ title: on ? `Ask for a real reason at site ${st.site}` : `Stop asking for a real reason at site ${st.site}`,
+        text: on ? "Commands from the UI will need a few words on what and why (at least 10 characters). Haystack pointWrite is recorded with its key and address instead. Why? It goes in the audit."
+          : "Any reason will do again. Why? It goes in the audit.",
+        ok: on ? "Ask for it" : "Stop asking", fields: [{ name: "reason", label: "Reason", value: "" }] });
+      if (!got) return;
+      changing("ctl");
+      try { await api("POST", "/writes/sites", { site: st.site, require_reason: on, reason: got.reason }); reload(); }
+      catch (e) { notify(e.message); }
+    };
+    const rule = st.require_reason ? " A real reason is asked for here." : "";
+    return user.role === "admin" ? h("p", { class: "small muted", id: "ctl-on" }, `Commands are on for site ${st.site}` +
+      (st.changed_by ? ` (${st.changed_by}, ${fmtEpoch(st.changed_at)}: ${st.reason || ""})` : "") + "." + rule + " ",
+    h("button", { type: "button", id: "ctl-disable", onclick: flip(false) }, "Turn off"), " ",
+    h("button", { type: "button", id: "ctl-reason-rule", onclick: reasonRule },
+      st.require_reason ? "Stop asking for a real reason" : "Ask for a real reason"))
+      : rule ? h("p", { class: "small muted", id: "ctl-on" }, rule.trim()) : null;
+  }
+  async function pointControl(r) {
+    const id = refVal(r.id);
+    const msg = h("span", { class: "small", id: "ctl-msg" });
+    const card = ctlCard("Command", h("p", { class: "muted small" }, "Loading the priority array…"));
+    const ok = latest("ctl");
+    let st, audit;
+    try {
+      [st, audit] = (await Promise.all([api("GET", "/writes?point=" + encodeURIComponent(id)),
+        api("GET", `/writes/audit?limit=50&point=${encodeURIComponent(id)}`)])).map((x) => x.data);
+    } catch (e) { if (ok()) card.replaceChildren(h("h3", {}, "Command"), h("p", { class: "small" }, e.message)); return; }
+    if (P.shown !== r || !ok()) return;
+    const routed = st.route && !st.route.error;
+    const lim = st.limits || {};
+    const unit = lim.unit ? " " + lim.unit : "";
+    const meaning = (lv) => (st.meanings || {})[lv] || "";
+    const valText = (v) => (lim.states && Number.isInteger(v) && lim.states[v - 1] ? lim.states[v - 1] : shortVal(v));
+    const ours = new Set(st.levels.map((l) => l.level));
+    // what commands it now, from the controller's own array (Windrow reports it with readings)
+    const c = st.controller;
+    const now = [`Now: ${st.curVal == null ? "no reading yet" : valText(st.curVal) + unit}`];
+    const lastWrite = Math.max(0, ...audit.filter((a) => a.ok && a.action !== "refused" && a.via !== "mute").map((a) => a.ts));
+    const ago = (t) => { const x = Date.now() / 1000 - t; return x < 90 ? `${Math.round(x)} s` : x < 5400 ? `${Math.round(x / 60)} min` : `${(x / 3600).toFixed(1)} h`; };
+    if (c && c.ts >= lastWrite) {
+      now.push(c.active ? `, commanded by level ${c.active} (${meaning(c.active)})` : ", from the relinquish default (no level held)");
+      now.push(` — the controller's array, reported ${ago(c.ts)} ago`);
+    } else if (st.levels.length) {
+      now.push(`, Baler holds level ${st.levels[0].level}` + (c ? "; the controller hasn't reported its array since Baler's last command" : ""));
+    } else if (c) now.push("; the controller hasn't reported its array since Baler's last command");
+    const theirs = c ? Object.keys(c.levels).map(Number).filter((lv) => !ours.has(lv)) : [];
+    const warnings = [
+      ...theirs.map((lv) => `Level ${lv} (${meaning(lv)}) is held on the controller by something other than Baler: Baler can't end it, and it wins over any higher-numbered level.`),
+      ...st.levels.filter((l) => l.overdue).map((l) => `Level ${l.level} ran out at ${fmtEpoch(l.expires_at)} but isn't relinquished yet: Baler retries every 15 s.`),
+      ...st.levels.filter((l) => l.expires_at == null).map((l) => `Level ${l.level} is permanent: it stays until someone relinquishes it.`),
+    ];
+    const lv = h("table", { class: "grid", id: "ctl-levels" },
+      h("tr", {}, ...["level", "value", "who", "why", "until", ""].map((x) => h("th", {}, x))),
+      ...st.levels.map((l) => h("tr", { class: "lvl-" + l.level + (l.overdue ? " fails" : "") },
+        h("td", { title: meaning(l.level) }, `${l.level} · ${meaning(l.level)}`), h("td", { class: "mono" }, valText(l.value) + unit),
+        h("td", {}, l.who || ""), h("td", {}, l.reason || ""), h("td", {}, untilText(l.expires_at) + (l.overdue ? " (overdue)" : "")),
+        h("td", {}, isEditor() && routed && l.level !== 17 && (st.allowed_levels.includes(l.level) || !(st.site || {}).enabled)
+          ? h("button", { type: "button", class: "relinquish",
+            onclick: () => send({ action: "relinquish", level: l.level }, "Relinquish level " + l.level) }, "Relinquish") : ""))));
+    if (!st.levels.length) lv.append(h("tr", {}, h("td", { colspan: 6, class: "muted" }, "Nothing commanded from Baler.")));
+    async function send(body, title, confirmed = false) {
+      let reason = body.reason;
+      if (reason == null) {
+        const got = await uiDialog({ title, text: "Why? It goes in the audit with the write.", ok: "Relinquish",
+          fields: [{ name: "reason", label: "Reason", value: "" }] });
+        if (!got) return;
+        reason = got.reason;
+      }
+      msg.textContent = "Sending to the controller…";
+      changing("ctl"); changing("overrides");
+      try {
+        const { data: out } = await api("POST", "/writes", { point: id, ...body, reason, confirm: confirmed || undefined });
+        msg.textContent = body.value == null
+          ? `Relinquished level ${body.level}. Read back straight after: ${shortVal(out.present_value)}; the next poll shows where it settles.`
+          : `Done: the controller reads ${valText(out.present_value)}${unit}.`;
+        loadOverrides();
+        pointControl(r).then(() => { const m = $("#ctl-msg"); if (m) m.textContent = msg.textContent; });
+      } catch (e) {
+        if (e.data && e.data.needs_confirm && !confirmed) {
+          msg.textContent = "";
+          if (await askConfirm(`${e.message}. Send it anyway?`, "Confirm and send")) return send({ ...body, reason }, title, true);
+          return;
+        }
+        msg.textContent = e.message;
+      }
+    }
+    const levels = st.allowed_levels || [];
+    const levelSel = h("select", { name: "level", style: "max-width:16em" }, ...levels.map((x) => h("option", { value: x, selected: x === 8 }, `${x} · ${meaning(x)}`)));
+    const valueIn = lim.states ? h("select", { name: "value" }, ...lim.states.map((x) => h("option", { value: x }, x)))
+      : lim.kind === "Bool" ? h("select", { name: "value" }, h("option", { value: "active" }, "active (on)"), h("option", { value: "inactive" }, "inactive (off)"))
+      : h("input", { name: "value", type: "number", step: "any", min: lim.min ?? "", max: lim.max ?? "", required: true, style: "width:6em",
+        placeholder: st.curVal == null ? "" : String(st.curVal) });
+    const f = h("form", { id: "ctl-write", class: "row wrap" },
+      h("label", {}, "Value ", valueIn, unit ? h("span", { class: "small" }, unit) : ""),
+      h("label", {}, "Level ", levelSel),
+      h("label", {}, "For ", h("input", { name: "minutes", type: "number", min: 1, max: 10080, value: st.default_minutes || 60, style: "width:5em" }), " min"),
+      user.role === "admin" ? h("label", { class: "small", title: "an override that never ends: it stays until someone relinquishes it" },
+        h("input", { type: "checkbox", name: "permanent", onchange: (e) => { f.minutes.disabled = e.target.checked; } }), " permanent") : null,
+      h("label", {}, "Why ", h("input", { name: "reason", required: true, size: 24, placeholder: "tenant complaint, test…" })),
+      h("button", { type: "submit" }, "Write"));
+    f.onsubmit = (e) => {
+      e.preventDefault();
+      const minutes = f.minutes.value.trim();
+      const permanent = !!(f.permanent && f.permanent.checked);
+      send({ value: plainVal(f.value.value), level: Number(f.level.value), reason: f.reason.value.trim(),
+             ...(permanent ? { permanent: true } : minutes ? { minutes: Number(minutes) } : {}) }, "Write");
+    };
+    const hint = [lim.min != null || lim.max != null ? `range ${lim.min ?? ""}–${lim.max ?? ""}${unit}` : "",
+      levels.length ? `your levels: ${levels[0]}–${levels[levels.length - 1]}` : "",
+      `no duration: ${st.default_minutes || 60} min`]
+      .filter(Boolean).join(" · ");
+    card.replaceChildren(...[h("h3", {}, "Command"),
+      h("p", { class: "small muted" }, routed
+        ? `Through Windrow ${st.route.site} / ${st.route.instance}. A timed write is relinquished when it runs out; level 8 is the manual operator's.`
+        : `Not reachable for commands: ${(st.route && st.route.error) || "no route"}.`),
+      routed ? commandsNote(st.site, () => pointControl(r)) : null,
+      h("p", { id: "ctl-now" }, now.join("")),
+      ...warnings.map((w) => h("p", { class: "small warn ctl-warn" }, w)),
+      lv,
+      isEditor() && routed && levels.length ? f : null,
+      isEditor() && routed && levels.length && hint ? h("p", { class: "small muted" }, hint) : null,
+      msg,
+      routed ? defaultControl(r, st, valText, unit) : null,
+      h("details", {}, h("summary", {}, `Audit (${audit.length})`), auditTable(audit))].filter((x) => x != null && x !== false));
+  }
+  // The relinquish default: the value when no level is held. Not a priority level: an admin changes it
+  // on its own, untimed, and the audit keeps what it replaced so it can be put back.
+  function defaultControl(r, st, valText, unit) {
+    const d = st.default;
+    const out = h("details", { id: "ctl-default" }, h("summary", {}, "Relinquish default" +
+      (d ? `: ${valText(d.value)}${unit} (set by ${d.who}, ${fmtEpoch(d.ts)})` : "")),
+    h("p", { class: "small muted" }, "The value the controller uses when no level is held. Changing it is permanent until changed again; " +
+      "it isn't an override and nothing ends it."));
+    const say = h("span", { class: "small", id: "ctl-default-msg" });
+    async function set(value, reason) {
+      say.textContent = "Sending to the controller…";
+      changing("ctl");
+      try {
+        const { data: got } = await api("POST", "/writes/default", { point: refVal(r.id), value, reason });
+        say.textContent = `Relinquish default now ${valText(got.default)}${unit}` +
+          (got.previous != null ? ` (was ${valText(got.previous)}${unit})` : " (the controller didn't say what it was)") + ".";
+        pointControl(r).then(() => { const m = $("#ctl-default-msg"); if (m) { m.textContent = say.textContent; m.closest("details").open = true; } });
+      } catch (e) { say.textContent = e.message; }
+    }
+    if (d && d.previous != null) out.append(h("p", { class: "small" }, `Before that it was ${valText(d.previous)}${unit}. `,
+      st.can_set_default ? h("button", { type: "button", id: "ctl-default-back", onclick: async () => {
+        const got = await uiDialog({ title: "Put back the relinquish default", text: `Set it back to ${valText(d.previous)}${unit}?`,
+          ok: "Put back", fields: [{ name: "reason", label: "Reason", value: "put back" }] });
+        if (got) set(d.previous, got.reason);
+      } }, `Put back ${valText(d.previous)}${unit}`) : ""));
+    if (st.can_set_default) {
+      const lim = st.limits || {};
+      const v = lim.states ? h("select", { name: "value" }, ...lim.states.map((x) => h("option", { value: x }, x)))
+        : lim.kind === "Bool" ? h("select", { name: "value" }, h("option", { value: "active" }, "active (on)"), h("option", { value: "inactive" }, "inactive (off)"))
+        : h("input", { name: "value", type: "number", step: "any", min: lim.min ?? "", max: lim.max ?? "", required: true, style: "width:6em" });
+      const f = h("form", { id: "ctl-default-form", class: "row wrap" }, h("label", {}, "New default ", v, unit ? h("span", { class: "small" }, unit) : ""),
+        h("label", {}, "Why ", h("input", { name: "reason", required: true, size: 24 })), h("button", { type: "submit" }, "Change default"));
+      f.onsubmit = (e) => { e.preventDefault(); set(plainVal(f.value.value), f.reason.value.trim()); };
+      out.append(f);
+    } else out.append(h("p", { class: "small muted" }, "Only an admin can change it."));
+    out.append(say);
+    return out;
+  }
+  const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+  const dayText = (entries) => (entries || []).map((e) => `${String(e.time).slice(0, 5)} ${e.value}`).join(", ");
+  function parseDay(text) {
+    const out = [];
+    for (const part of text.split(",").map((x) => x.trim()).filter(Boolean)) {
+      const m = part.match(/^(\d{1,2}):(\d{2})\s+(.+)$/);
+      if (!m) throw new Error(`"${part}": write each change as HH:MM value, e.g. 07:00 active`);
+      out.push({ time: `${m[1].padStart(2, "0")}:${m[2]}:00`, value: plainVal(m[3]) });
+    }
+    return out;
+  }
+  async function scheduleControl(r) {
+    const id = refVal(r.id);
+    const card = ctlCard("Schedules", h("p", { class: "small muted" },
+      `On the controller, through Windrow ${r.windrowSite} / ${r.windrowInstance || ""}. `),
+    h("button", { type: "button", id: "sched-load", onclick: () => load() }, "Read schedules"));
+    async function load(note) {
+      card.replaceChildren(h("h3", {}, "Schedules"), h("p", { class: "muted small" }, "Reading the controller…"));
+      const ok = latest("ctl");
+      let got;
+      try { got = (await api("GET", "/schedules?equip=" + encodeURIComponent(id))).data; }
+      catch (e) { if (ok()) card.replaceChildren(h("h3", {}, "Schedules"), h("p", { class: "small" }, e.message)); return; }
+      if (P.shown !== r || !ok()) return;
+      const kids = [h("h3", {}, "Schedules")];
+      if (note) kids.push(h("p", { class: "small", id: "sched-msg", "data-done": "1" }, note));
+      const cn = commandsNote(got.commands, () => load());
+      if (cn) kids.push(cn);
+      const editable = isEditor() && got.commands && got.commands.enabled;
+      for (const s of got.schedules || []) kids.push(scheduleForm(s, load, editable));
+      if (!(got.schedules || []).length) kids.push(h("p", { class: "muted" }, "The controller has no schedule objects."));
+      const writes = got.writes || [];
+      kids.push(h("h4", {}, "Changes from Baler"), writes.length ? h("table", { class: "grid small", id: "sched-writes" },
+        h("tr", {}, ...["when", "object", "who", "why", "put back", "state", ""].map((x) => h("th", {}, x))),
+        ...writes.map((w) => h("tr", {}, h("td", {}, fmtEpoch(w.written_at)), h("td", {}, w.object), h("td", {}, w.who || ""),
+          h("td", {}, w.reason || ""), h("td", {}, w.revert_at ? fmtEpoch(w.revert_at) : "kept"),
+          h("td", { title: w.note || "" }, w.state + (w.note ? ` (${w.note})` : "")),
+          h("td", {}, isEditor() && w.state === "active" ? h("button", { type: "button", class: "sched-revert", onclick: async () => {
+            changing("ctl");
+            try { await api("POST", "/schedules/revert", { id: w.id }); load(`Put back ${w.object}.`); }
+            catch (e) { notify(e.message); }
+          } }, "Put back") : ""))))
+        : h("p", { class: "muted small" }, "None."));
+      card.replaceChildren(...kids);
+    }
+    function scheduleForm(s, reload, editable) {
+      const weekly = s.weekly || {};
+      const msg = h("span", { class: "small" });
+      const rows = DAYS.map((d) => h("tr", {}, h("td", {}, d[0].toUpperCase() + d.slice(1, 3)),
+        h("td", {}, editable ? h("input", { name: d, value: dayText(weekly[d]), size: 40, "aria-label": d })
+          : h("span", { class: "mono" }, dayText(weekly[d]) || "–"))));
+      const f = h("form", { class: "sched-form", "data-object": s.object },
+        h("h4", {}, `${s.object}${s.default != null ? ` · default ${shortVal(s.default)}` : ""}`),
+        h("table", { class: "grid small" }, ...rows),
+        (s.exceptions || []).length ? h("p", { class: "small muted" },
+          `${plural(s.exceptions.length, "exception")} (holidays, special days) on the controller: left as they are.`) : null);
+      if (editable) {
+        f.append(h("div", { class: "row wrap" },
+          h("label", {}, "Put back after ", h("input", { name: "minutes", type: "number", min: 1, max: 44640, value: 1440, style: "width:6em" }),
+            " min (blank keeps it)"),
+          h("label", {}, "Why ", h("input", { name: "reason", required: true, size: 24 })),
+          h("button", { type: "submit" }, "Save to controller"), msg));
+        f.onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const wk = {};
+            for (const d of DAYS) wk[d] = parseDay(f[d].value);
+            msg.textContent = "Writing to the controller…";
+            const m = f.minutes.value.trim();
+            await api("POST", "/schedules", { equip: id, object: s.object, weekly: wk, minutes: m ? Number(m) : null, reason: f.reason.value.trim() });
+            reload(`Saved ${s.object}; the controller now holds it.`);
+          } catch (err) { msg.textContent = err.message; }
+        };
+      }
+      return f;
+    }
+  }
+  function panel(title, ...kids) {
+    const msg = h("span", { class: "small", id: "rec-msg" });
+    const card = h("div", { class: "card rec-card" }, h("h3", {}, title), ...kids, msg);
+    $("#rec-panel").replaceChildren(card);
+    return msg;
+  }
+  // reload the tree and show the changed record (none: it was deleted); callers then say what happened
+  // after a change made from the record pane: the tree again, and the record re-read and shown, but only if the
+  // user hasn't selected another record since the change was started (`ok` from latest("record") taken then).
+  // Otherwise the pane would switch back to the edited record, and the next edit or delete would land on it.
+  async function afterChange(id, ok) {
+    await loadTree();
+    if (!ok()) return false;
+    if (!id) return true;
+    try {
+      const { grid } = await hay("read", { id: "@" + id });
+      if (!ok()) return false;
+      const r = (grid.rows || [])[0];
+      if (r) showTags(r);
+    } catch { /* not readable: leave the pane */ }
+    return true;
+  }
+  // what a change from the record pane says: in the pane if it still shows that record, else as a notice
+  const said = (drawn, title, text) => { if (drawn) panel(title).textContent = text; else notify(text, "done"); };
+  const refOf = (uri) => uri.replace(/[^A-Za-z0-9_:\-.]/g, (c) => "~" + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"));
+  async function editRecord(r0) {
+    const shown = latest("record");
+    const r = await fullRecord(r0);
+    if (!shown()) return;
+    const rows = [];
+    const keys = Object.keys(r).filter((k) => !RESERVED.has(k)).sort();
+    const name = h("input", { name: "dis", value: r.dis || "", size: 40 });
+    const tbody = h("tbody", {}, keys.map((k) => {
+      const inp = h("input", { value: valueText(r[k]), "data-tag": k, "data-orig": valueText(r[k]), "data-str": typeof r[k] === "string" ? "1" : "" });
+      const tr = h("tr", {}, h("td", {}, k), h("td", {}, inp),
+        h("td", {}, h("button", { type: "button", title: "remove tag", onclick: () => { tr.classList.toggle("removed"); } }, "×")));
+      rows.push(tr);
+      return tr;
+    }));
+    const add = h("input", { id: "rec-add-tags", placeholder: 'add tags: critical floor:"2" area:1200 ft²', size: 40 });
+    const save = h("button", { type: "button", class: "primary", id: "rec-save" }, "Save");
+    const msg = panel(`Edit ${recKind(r)}`, h("label", {}, "Name ", name),
+      h("table", { class: "grid small" }, tbody), h("div", { class: "row" }, add), h("div", { class: "row" }, save, " "));
+    save.addEventListener("click", async () => {
+      const set = {}, remove = [];
+      for (const tr of rows) {
+        const inp = tr.querySelector("input");
+        if (tr.classList.contains("removed")) remove.push(inp.dataset.tag);
+        else if (inp.value !== inp.dataset.orig) set[inp.dataset.tag] = inp.dataset.str ? inp.value : parseValue(inp.value);
+      }
+      Object.assign(set, parseTags(add.value));
+      const body = { id: "@" + refVal(r.id) };
+      if (name.value.trim() !== (r.dis || "")) body.dis = name.value.trim();
+      if (Object.keys(set).length) body.set = set;
+      if (remove.length) body.remove = remove;
+      if (Object.keys(body).length === 1) { msg.textContent = "nothing changed"; return; }
+      const ok = latest("record");
+      try {
+        await api("PATCH", "/records", body);
+        said(await afterChange(refVal(r.id), ok), "Saved", `saved: ${[body.dis ? "name" : null, ...Object.keys(set), ...remove.map((x) => "−" + x)].filter(Boolean).join(", ")}`);
+      } catch (e) { msg.textContent = e.message; }
+    });
+  }
+  let templateCache = null;
+  async function newEquip(parent) {
+    const shown = latest("record");
+    templateCache = (await api("GET", "/records/templates")).data;
+    if (!shown()) return;
+    const tpl = h("select", { id: "rec-tpl" }, h("option", { value: "" }, "Blank equip"),
+      templateCache.map((t) => h("option", { value: t.id }, `${t.name} (${t.points.length} points)${t.builtin ? "" : " · saved"}`)));
+    const name = h("input", { id: "rec-equip-name", placeholder: "e.g. AHU-5", size: 24 });
+    const tags = h("input", { id: "rec-equip-tags", placeholder: "blank equip: tags, e.g. ahu", size: 30 });
+    const go = h("button", { type: "button", class: "primary", id: "rec-equip-create" }, "Create");
+    const msg = panel(`New equipment in ${dis(parent)}`, h("label", {}, "Template ", tpl), h("label", {}, "Name ", name),
+      h("label", {}, "Tags ", tags), h("div", { class: "row" }, go, " "));
+    go.addEventListener("click", async () => {
+      if (!name.value.trim()) { msg.textContent = "name it first"; return; }
+      const ok = latest("record");
+      try {
+        const { data } = tpl.value
+          ? await api("POST", "/records/from-template", { template: tpl.value, site: "@" + refVal(parent.id), dis: name.value.trim() })
+          : await api("POST", "/records", { kind: "equip", key: `hand/${refVal(parent.id).replace(/[^A-Za-z0-9]+/g, "-")}/${name.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+            dis: name.value.trim(), parent: "@" + refVal(parent.id), tags: parseTags(tags.value) });
+        said(await afterChange(refOf(data.id), ok), "Created", `created ${name.value.trim()}${data.points ? ` with ${data.points.length} points` : ""}`);
+      } catch (e) { msg.textContent = e.message; }
+    });
+  }
+  async function newPoint(equip) {
+    const name = h("input", { id: "rec-point-name", placeholder: "e.g. Mixed Air Temp", size: 24 });
+    const tags = h("input", { id: "rec-point-tags", placeholder: "mixed air temp sensor", size: 30 });
+    const kind = h("select", { id: "rec-point-kind" }, ["Number", "Bool", "Str"].map((k) => h("option", {}, k)));
+    const unit = h("input", { id: "rec-point-unit", placeholder: "°F", size: 6 });
+    const go = h("button", { type: "button", class: "primary", id: "rec-point-create" }, "Create");
+    const msg = panel(`New point on ${dis(equip)}`, h("label", {}, "Name ", name), h("label", {}, "Tags ", tags),
+      h("label", {}, "Kind ", kind), h("label", {}, "Unit ", unit), h("div", { class: "row" }, go, " "));
+    go.addEventListener("click", async () => {
+      if (!name.value.trim()) { msg.textContent = "name it first"; return; }
+      const t = { ...parseTags(tags.value), kind: kind.value };
+      if (unit.value.trim()) t.unit = unit.value.trim();
+      const ok = latest("record");
+      try {
+        await api("POST", "/records", { kind: "point", dis: `${dis(equip)} ${name.value.trim()}`, equip: "@" + refVal(equip.id), tags: t,
+          key: `hand/${refVal(equip.id).replace(/[^A-Za-z0-9]+/g, "-")}/${name.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-")}` });
+        said(await afterChange(refVal(equip.id), ok), "Created", `created point ${name.value.trim()}`);
+      } catch (e) { msg.textContent = e.message; }
+    });
+  }
+  async function saveTemplate(equip) {
+    const name = h("input", { id: "rec-tpl-name", value: `${dis(equip)} template`, size: 30 });
+    const go = h("button", { type: "button", class: "primary", id: "rec-tpl-save" }, "Save template");
+    const msg = panel("Save as template", h("p", { class: "muted small" }, "Copies this equip's tags and its points' names and tags, to stamp more like it."),
+      h("label", {}, "Name ", name), h("div", { class: "row" }, go, " "));
+    go.addEventListener("click", async () => {
+      try {
+        const { data } = await api("POST", "/records/templates", { from: "@" + refVal(equip.id), name: name.value.trim() });
+        msg.textContent = `saved "${data.name}" with ${data.points.length} points`;
+      } catch (e) { msg.textContent = e.message; }
+    });
+  }
+  async function recHistory(r) {
+    const shown = latest("record");
+    const { data } = await api("GET", `/records/edits?id=${encodeURIComponent("@" + refVal(r.id))}`);
+    if (!shown()) return;
+    panel(`History of ${dis(r)}`, data.length ? h("table", { class: "grid small", id: "rec-history-table" }, h("tbody", {}, data.map((e) =>
+      h("tr", {}, h("td", {}, fmtEpoch(e.ts)), h("td", {}, e.action), h("td", {}, e.by || ""),
+        h("td", { class: "mono" }, JSON.stringify(e.detail)))))) : h("p", { class: "muted small" }, "No edits yet."));
+  }
+  async function deleteRecord(r) {
+    const id = encodeURIComponent("@" + refVal(r.id));
+    const under = (await api("DELETE", `/records?id=${id}&dry=1`)).data.children;
+    const what = under ? ` and the ${plural(under, "record")} under it` : "";
+    if (!(await askConfirm(`Delete ${recKind(r)} "${dis(r)}"${what}? History rows stay stored; every link to ${under ? "them" : "it"} goes.`, "Delete"))) return;
+    const ok = latest("record");
+    try {
+      await api("DELETE", `/records?id=${id}${under ? "&cascade=1" : ""}`);
+      if (ok()) { $("#point-title").textContent = ""; $("#tags").replaceChildren(); $("#rec-tools").hidden = true; }
+      said(await afterChange("", ok), "Deleted", `deleted ${dis(r)}`);
+    } catch (e) { if (ok()) panel("Delete failed").textContent = e.message; else notify(e.message); }
+  }
+  $("#rec-new-site").addEventListener("click", () => {
+    const name = h("input", { id: "rec-site-name", placeholder: "e.g. Riverside Annex", size: 30 });
+    const tz = h("input", { id: "rec-site-tz", value: "New_York", size: 14 });
+    const tags = h("input", { id: "rec-site-tags", placeholder: "area:20000 ft² geoCity:Boston", size: 30 });
+    const go = h("button", { type: "button", class: "primary", id: "rec-site-create" }, "Create site");
+    const msg = panel("New site", h("label", {}, "Name ", name), h("label", {}, "Time zone ", tz), h("label", {}, "Tags ", tags),
+      h("div", { class: "row" }, go, " "));
+    go.addEventListener("click", async () => {
+      if (!name.value.trim()) { msg.textContent = "name it first"; return; }
+      const ok = latest("record");
+      try {
+        await api("POST", "/records", { kind: "site", dis: name.value.trim(), tags: { ...parseTags(tags.value), tz: tz.value.trim() || "UTC" } });
+        said(await afterChange("", ok), "Created", `created site ${name.value.trim()}: select it to add equipment`);
+      } catch (e) { msg.textContent = e.message; }
+    });
+  });
+  $("#rec-bulk").addEventListener("click", () => {
+    const filter = $("#search").value.trim();
+    const set = h("input", { id: "bulk-set", placeholder: 'tags to set: critical floor:"2"', size: 34 });
+    const rm = h("input", { id: "bulk-remove", placeholder: "tags to remove: oldTag other", size: 34 });
+    const preview = h("button", { type: "button", id: "bulk-preview" }, "Preview");
+    const go = h("button", { type: "button", class: "primary", id: "bulk-apply" }, "Apply");
+    const msg = panel(`Edit every match of: ${filter}`, h("label", {}, "Set ", set), h("label", {}, "Remove ", rm),
+      h("div", { class: "row" }, preview, go, " "));
+    const body = (dry) => {
+      const b = { filter, dry_run: dry };
+      const s = parseTags(set.value), r = rm.value.split(/[\s,]+/).filter(Boolean);
+      if (Object.keys(s).length) b.set = s;
+      if (r.length) b.remove = r;
+      return b;
+    };
+    preview.addEventListener("click", async () => {
+      try { const { data } = await api("POST", "/records/bulk", body(true)); msg.textContent = `${plural(data.matched, "record")} would change`; }
+      catch (e) { msg.textContent = e.message; }
+    });
+    go.addEventListener("click", async () => {
+      try {
+        const { data } = await api("POST", "/records/bulk", body(false));
+        msg.textContent = `changed ${plural(data.changed, "record")}`;
+        msg.dataset.done = "1";
+      } catch (e) { msg.textContent = e.message; }
+    });
+  });
+  function selectPoint(r) {
+    P.current = r;
+    $$("#tree .node.sel").forEach((n) => n.classList.remove("sel"));
+    $$(`#tree .node[data-id="${CSS.escape(refVal(r.id))}"]`).forEach((n) => n.classList.add("sel"));
+    showTags(r);
+    drawPoints();
+    if (window.innerWidth <= 760) $("#range-bar").scrollIntoView({ block: "start" });
+  }
+  function toggleCheck(r, on) {
+    const id = refVal(r.id);
+    if (on) P.checked.set(id, r); else P.checked.delete(id);
+    $$(`#tree input[data-id="${CSS.escape(id)}"]`).forEach((b) => { b.checked = on; });
+    drawPoints();
+  }
+
+  // range -> {param for hisRead, start, end (ms), label}
+  const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  function rangeSpec() {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+    switch (P.range) {
+      case "today": return { param: "today", start: +today, end: +addDays(today, 1), label: "today" };
+      case "yesterday": return { param: "yesterday", start: +addDays(today, -1), end: +today, label: "yesterday" };
+      case "7d": { const s = addDays(today, -6); return { param: `${ymd(s)},${ymd(today)}`, start: +s, end: +addDays(today, 1), label: "last 7 days" }; }
+      default: {
+        const [a, b] = P.range.split(",");
+        const s = new Date(a + "T00:00"), e = addDays(new Date(b + "T00:00"), 1);
+        return { param: `${a},${b}`, start: +s, end: +e, label: `${a} to ${b}` };
+      }
+    }
+  }
+  $$("#range-bar [data-range]").forEach((b) => b.addEventListener("click", () => { P.range = b.dataset.range; drawPoints(); }));
+  $("#range-go").addEventListener("click", () => {
+    const a = $("#range-from").value, b = $("#range-to").value || a;
+    if (!a) { $("#chart-msg").textContent = "pick a start date"; return; }
+    P.range = a <= b ? `${a},${b}` : `${b},${a}`;
+    drawPoints();
+  });
+
+  // Hayson his grid -> {t, v} typed arrays
+  function hisArrays(grid, bool) {
+    const rows = grid.rows || [], meta = grid.meta || {};
+    const t = new Float64Array(rows.length), v = new Float64Array(rows.length);
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      t[i] = Date.parse(r.ts && r.ts.val);
+      const x = r.val;
+      v[i] = x == null ? NaN : typeof x === "boolean" ? (x ? 1 : 0) : typeof x === "number" ? x
+        : x._kind === "number" ? (x.val === "NaN" ? NaN : +x.val) : NaN;
+      if (bool && typeof x === "object" && x && x._kind === "number") v[i] = x.val ? 1 : 0;
+    }
+    // the span the server resolved the range to (in the point's tz)
+    const start = meta.hisStart ? Date.parse(meta.hisStart.val) : NaN, end = meta.hisEnd ? Date.parse(meta.hisEnd.val) : NaN;
+    return { t, v, start, end };
+  }
+  async function hisFor(r, spec) {
+    const id = refVal(r.id), key = `${id}|${spec.param}`;
+    if (!P.his.has(key)) {
+      const p = hay("hisRead", { id: "@" + id, range: spec.param }).then(({ grid }) => hisArrays(grid, r.kind === "Bool"));
+      P.his.set(key, p);
+      p.catch(() => P.his.delete(key));
+    }
+    return P.his.get(key);
+  }
+
+  async function drawPoints() {
+    const spec = rangeSpec();
+    $("#range-label").textContent = spec.label;
+    $$("#range-bar [data-range]").forEach((b) => b.classList.toggle("primary", b.dataset.range === P.range));
+    const recs = new Map(P.checked);
+    if (P.current) recs.set(refVal(P.current.id), P.current);
+    const msg = $("#chart-msg");
+    if (!recs.size) { msg.textContent = "Pick a point (tick boxes to overlay several)."; return; }
+    const seq = ++P.seq;
+    msg.textContent = "loading…";
+    const t = performance.now();
+    try {
+      const list = [...recs.values()];
+      const data = await Promise.all(list.map((r) => hisFor(r, spec)));
+      if (seq !== P.seq) return;
+      const series = list.map((r, i) => ({ name: dis(r), unit: r.unit || "", bool: r.kind === "Bool", t: data[i].t, v: data[i].v }));
+      // chart the span the server used for the range (the points' tz), not the browser's
+      const starts = data.map((d) => d.start).filter(Number.isFinite), ends = data.map((d) => d.end).filter(Number.isFinite);
+      BalerChart.draw($("#chart"), series, {
+        start: starts.length ? Math.min(...starts) : spec.start, end: ends.length ? Math.max(...ends) : spec.end });
+      const n = data.reduce((a, d) => a + d.t.length, 0);
+      msg.textContent = `${n.toLocaleString()} samples, ${Math.round(performance.now() - t)} ms`;
+      $("#chart-legend").replaceChildren(...series.map((s, i) => h("span", {},
+        h("span", { class: "sw", style: `background:${s.color}` }), `${s.name}${s.unit ? ` (${s.unit})` : ""} · ${data[i].t.length}`,
+        P.checked.has(refVal(list[i].id)) ? h("button", { type: "button", title: "remove", onclick: () => toggleCheck(list[i], false) }, "×") : null)));
+    } catch (e) {
+      if (seq === P.seq && e.status !== 401) msg.replaceChildren(h("span", { class: "error" }, e.message));
+    }
+  }
+
+  // ------------------------------------------------------------ alarms
+  let alarmTimer = null, alarmsInit = false;
+  function stopAlarmTimer() { if (alarmTimer) { clearInterval(alarmTimer); alarmTimer = null; } }
+  function sevClass(s) {
+    s = String(s || "").toLowerCase();
+    if (/crit|emerg|alarm|fatal/.test(s)) return "critical";
+    if (/high|major|error/.test(s)) return "high";
+    if (/med|warn|minor/.test(s)) return "medium";
+    if (/low/.test(s)) return "low";
+    return "info";
+  }
+  const SEV_RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+
+  function enterAlarms(arg) {
+    if (!alarmsInit) {
+      alarmsInit = true;
+      $$("input[name=alarm-state]").forEach((r) => r.addEventListener("change", loadAlarms));
+      $("#alarms-refresh").addEventListener("click", () => { loadAlarms(); loadFaults(); });
+      $("#faults-range").addEventListener("change", loadFaults);
+    }
+    $("#rule-form").hidden = user.role !== "admin";
+    $("#notify").hidden = user.role !== "admin";
+    $("#rule-lib").hidden = user.role !== "admin";
+    if (user.role === "admin") loadLibrary();
+    loadAlarms();
+    const evq = (arg || "").startsWith("evidence?") ? new URLSearchParams(arg.slice(9)) : null;
+    if (evq) openEvidence(evq); else loadFaults();
+    loadRules();
+    loadPacks();
+    if (user.role === "admin") loadNotify();
+    stopAlarmTimer();
+    alarmTimer = setInterval(() => { if (!document.hidden) loadAlarms(); }, 30000);
+  }
+
+  let libLoaded = false;
+  async function loadLibrary() {
+    if (libLoaded) return;
+    const pick = $("#rule-lib-pick");
+    let lib;
+    try { ({ data: lib } = await api("GET", "/rules/library")); } catch (e) { $("#rule-lib-doc").textContent = e.message; return; }
+    libLoaded = true;
+    pick.replaceChildren(...lib.map((t) => h("option", { value: t.key, "data-doc": t.doc }, `${t.family.toUpperCase()}: ${t.name}`)));
+    const doc = () => { $("#rule-lib-doc").textContent = pick.selectedOptions[0]?.dataset.doc || ""; };
+    pick.addEventListener("change", doc); doc();
+    $("#rule-lib-add").addEventListener("click", async () => {
+      changing("rules");
+      try {
+        await api("POST", `/rules/library/${encodeURIComponent(pick.value)}`, {});
+        $("#rule-lib-doc").textContent = `Added "${pick.selectedOptions[0].textContent}". Edit it below like any rule.`;
+        loadRules();
+      } catch (e) { $("#rule-lib-doc").textContent = e.message; }
+    });
+  }
+
+  async function loadNotify() {
+    const list = $("#notify-list");
+    const ok = latest("notify");
+    let ts;
+    try { ({ data: ts } = await api("GET", "/notify/targets")); } catch (e) { if (ok()) list.textContent = e.message; return; }
+    if (!ok()) return;
+    list.replaceChildren();
+    if (!ts.length) { list.append(h("p", { class: "muted small" }, "Nothing is sent yet.")); return; }
+    list.append(h("table", { class: "grid" },
+      h("thead", {}, h("tr", {}, ["Name", "Kind", "To", "At least", "When", "Last sent", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, ts.map((t) => h("tr", { "data-target": t.name },
+        h("td", {}, t.name), h("td", {}, t.kind), h("td", { class: "mono small" }, t.target),
+        h("td", {}, t.min_severity),
+        h("td", {}, t.delay_min ? `unacked after ${t.delay_min} min` : t.on_clear ? "open and clear" : "open"),
+        h("td", { class: t.last_ok === false ? "error" : "" },
+          t.last_at ? `${fmtWhen(t.last_at)} ${t.last_ok ? "ok" : `failed: ${t.last_error || ""}`}` : ""),
+        h("td", {},
+          h("button", { type: "button", "data-test": t.id, onclick: async () => {
+            changing("notify");
+            try {
+              const { data } = await api("POST", `/notify/targets/${encodeURIComponent(t.id)}/test`);
+              $("#notify-msg").textContent = data.ok ? `Test sent to ${t.name}.` : `Test failed: ${data.error}`;
+            } catch (e) { $("#notify-msg").textContent = e.message; }
+            loadNotify();
+          } }, "Test"), " ",
+          h("button", { type: "button", onclick: async () => {
+            if (!(await askConfirm(`Stop sending to "${t.name}"?`, "Stop sending"))) return;
+            changing("notify");
+            try { await api("DELETE", `/notify/targets/${encodeURIComponent(t.id)}`); } catch (e) { $("#notify-msg").textContent = e.message; }
+            loadNotify();
+          } }, "Remove")))))));
+  }
+  $("#notify-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    $("#notify-msg").textContent = "";
+    changing("notify");
+    try {
+      const { data } = await api("POST", "/notify/targets", {
+        name: f.name.value.trim(), kind: f.kind.value, target: f.target.value.trim(),
+        min_severity: f.min_severity.value, delay_min: Number(f.delay_min.value || 0), on_clear: f.on_clear.checked });
+      const sec = $("#notify-secret");
+      sec.hidden = !data.secret || data.secret === "set";
+      sec.textContent = sec.hidden ? "" : `Webhook secret (shown once): ${data.secret}`;
+      f.name.value = ""; f.target.value = "";
+      loadNotify();
+    } catch (e) { $("#notify-msg").textContent = e.message; }
+  });
+
+  async function loadAlarms() {
+    const state = $("input[name=alarm-state]:checked").value;
+    const info = $("#alarms-info");
+    const ok = latest("alarms");
+    try {
+      const { data } = await api("GET", `/alarms?state=${state}`);
+      if (!ok()) return;
+      const list = (Array.isArray(data) ? data : data.alarms || []).slice();
+      list.sort((a, b) => (!a.cleared_at === !b.cleared_at ? 0 : a.cleared_at ? 1 : -1) || (b.opened_at || 0) - (a.opened_at || 0));
+      const open = list.filter((a) => !a.cleared_at).length;
+      const unacked = list.filter((a) => !a.acked_at).length;
+      const muted = list.filter((a) => a.muted);
+      info.textContent = (state === "open" ? `${open} open` : `${list.length} shown · ${open} open · ${unacked} not acknowledged`)
+        + (muted.length ? ` · ${muted.length} muted` : "") + ` · updated ${new Date().toLocaleTimeString()}`;
+      if (!(user.role === "admin" || user.role === "operator") && list.some((a) => !a.acked_at && !a.cleared_at))
+        info.textContent += " · viewer: you can't acknowledge or mute (an operator or admin can)";
+      // muted faults: how many, who muted each and until when (calculations design A)
+      $("#alarms-muted").replaceChildren(...(muted.length ? [h("p", { class: "muted-note", id: "muted-count" },
+        `${plural(muted.length, "fault")} muted, not notified until each mute ends:`),
+        h("ul", {}, muted.map((a) => h("li", { "data-muted": a.id }, `${a.point_dis || a.point_ref}: ${a.message || a.rule_name || ""} — `,
+          `muted by ${a.muted.who} until ${fmtEpoch(a.muted.until)}: ${a.muted.reason}`)))] : []));
+      if (isEditor()) loadMuteAudit();
+      const empty = { open: "Nothing is in alarm right now. Past faults are in Fault history below.",
+                      unacked: "Nothing waiting to be acknowledged.", all: "No alarms yet." }[state];
+      $("#alarm-list").replaceChildren(...(list.length ? list.map(alarmRow) : [h("p", { class: "muted", id: "alarms-empty" }, empty)]));
+    } catch (e) {
+      if (e.status === 401 || !ok()) return;
+      info.replaceChildren(h("span", { class: "error" }, e.status === 404 ? "The alarm service isn't available on this server yet." : e.message));
+    }
+  }
+  async function loadMuteAudit() {
+    const ok = latest("mute-audit");
+    let rows;
+    try { ({ data: rows } = await api("GET", "/writes/audit?via=mute&limit=100")); } catch (e) { return; }
+    if (!ok()) return;
+    $("#mute-audit summary").textContent = `Mute audit (${rows.length}), beside the write audit`;
+    $("#mute-audit-list").replaceChildren(auditTable(rows));
+    $("#mute-audit-list table").id = "mute-audit-table";
+  }
+  async function muteAlarm(a) {
+    const end = new Date(Date.now() + 4 * 3600_000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const why = h("input", { name: "reason", id: "mute-reason", placeholder: "e.g. contractor on site, valve replaced Friday", required: true });
+    const until = h("input", { type: "datetime-local", name: "until", id: "mute-until", value: end, step: "1" });
+    const got = await uiDialog({ title: a.muted ? "Renew the mute" : "Mute this fault",
+      text: "It isn't notified until the end time, then the mute ends on its own; if the fault is still open it notifies again. At most 30 days.",
+      body: h("div", {}, h("label", {}, "Reason", why), h("label", {}, "Ends at (your local time)", until)), ok: a.muted ? "Renew" : "Mute" });
+    if (got === null) return;
+    changing("alarms");
+    try {
+      await api("POST", `/periods/${a.id}/mute`, { reason: why.value, until: new Date(until.value).toISOString() });
+      notify(`Muted until ${new Date(until.value).toLocaleString()}`, "done");
+    } catch (e) { notify(e.message); }
+    loadAlarms();
+    loadFaults();
+  }
+  function alarmRow(a) {
+    const sev = sevClass(a.severity);
+    const canAck = user.role === "admin" || user.role === "operator";
+    const ack = a.acked_at
+      ? h("span", { class: "small muted" }, `acked ${fmtEpoch(a.acked_at)}${a.acked_by ? " by " + a.acked_by : ""}`)
+      : !canAck ? null : h("button", { type: "button", class: "ack", onclick: async (ev) => {
+        ev.target.disabled = true;
+        changing("alarms");
+        try { await api("POST", `/alarms/${encodeURIComponent(a.id)}/ack`); loadAlarms(); }
+        catch (e) { ev.target.disabled = false; notify(e.message); }
+      } }, "Acknowledge");
+    return h("div", { class: `alarm sev-${sev}${a.cleared_at ? " closed" : ""}` },
+      h("div", { class: "body" },
+        h("div", {}, h("span", { class: `sev sev-${sev}` }, a.severity || sev), " ", h("span", { class: "msg" }, a.message || a.rule_name || "")),
+        h("div", { class: "small" }, a.point_dis || a.point_ref || "", a.rule_name ? h("span", { class: "muted" }, a.source === "connector" ? " · connector down: data from it has stopped" : ` · rule: ${a.rule_name}`) : null),
+        h("div", { class: "small muted" }, `opened ${fmtEpoch(a.opened_at)}`, a.cleared_at ? ` · cleared ${fmtEpoch(a.cleared_at)}` : " · open"),
+        a.muted ? h("div", { class: "small muted-note mute-note" }, `muted by ${a.muted.who} until ${fmtEpoch(a.muted.until)}: ${a.muted.reason}`) : null),
+      ack,  // first: the alarm's own action; mute after it
+      !a.cleared_at && canAck ? h("button", { type: "button", class: "mute", onclick: () => muteAlarm(a) }, a.muted ? "Renew mute" : "Mute") : null);
+  }
+
+  // rules
+  let rules = [];
+  async function loadRules() {
+    const msg = $("#rules-msg");
+    const ok = latest("rules");
+    try {
+      const { data } = await api("GET", "/rules");
+      if (!ok()) return;
+      rules = Array.isArray(data) ? data : data.rules || [];
+      msg.textContent = rules.length ? "" : "No rules yet.";
+      $("#rule-list").replaceChildren(...rules.map(ruleRow));
+    } catch (e) {
+      if (e.status !== 401 && ok()) msg.replaceChildren(h("span", { class: "error" }, e.status === 404 ? "Rules aren't available on this server yet." : e.message));
+    }
+  }
+  function ruleRow(r) {
+    const admin = user.role === "admin";
+    return h("div", { class: "rule" },
+      h("span", { class: `sev sev-${sevClass(r.severity)}` }, r.severity || ""),
+      h("div", { class: "body" }, h("b", {}, r.name), r.enabled ? "" : h("span", { class: "muted" }, " (disabled)"),
+        r.not_judged ? h("span", { class: "warn small not-judged", title: r.not_judged.message || "" },
+          ` · not judged: ${r.not_judged.spans} span${r.not_judged.spans === 1 ? "" : "s"}`) : null,
+        r.description ? h("div", { class: "small rule-desc" }, r.description) : null,
+        // the Haystack filter is for whoever maintains the rule: there, not in the way
+        r.filter ? h("details", { class: "small muted rule-filter" }, h("summary", {}, "which points"),
+          h("span", { class: "mono" }, r.filter)) : null),
+      admin ? h("button", { type: "button", onclick: () => editRule(r) }, "Edit") : null,
+      admin ? h("button", { type: "button", onclick: () => testRule(r.id) }, "Test") : null,
+      admin ? h("button", { type: "button", title: "evaluate now and open/clear alarms", onclick: async (ev) => {
+        ev.target.disabled = true;
+        changing("alarms");
+        try { await api("POST", `/rules/${encodeURIComponent(r.id)}/run`); loadAlarms(); } catch (e) { notify(e.message); }
+        ev.target.disabled = false;
+      } }, "Run now") : null,
+      admin ? h("button", { type: "button", onclick: async () => {
+        if (!(await askConfirm(`Delete rule "${r.name}"?`, "Delete"))) return;
+        changing("rules");
+        try { await api("DELETE", `/rules/${encodeURIComponent(r.id)}`); loadRules(); } catch (e) { notify(e.message); }
+      } }, "Delete") : null);
+  }
+  // rule packs and the first run (baler.single.rule_packs)
+  let packsData = [];
+  async function loadPacks(open) {
+    if (user.role !== "admin") { $("#packs-banner").hidden = true; return; }
+    const ok = latest("packs");
+    let got;
+    try { got = (await api("GET", "/rules/packs")).data; } catch { return; }
+    if (!ok()) return;
+    packsData = got;
+    const all = packsData.flatMap((p) => p.rules);
+    const fit = all.filter((r) => r.points > 0 && !r.installed);
+    const on = all.filter((r) => r.installed).length;
+    $("#packs-banner").hidden = !fit.length || on > 0 || !$("#packs").hidden;
+    $("#packs-banner-text").textContent = `${fit.length} rules apply to your equipment. Run them over your history to see faults and their cost.`;
+    if (open || !$("#packs").hidden) renderPacks();
+  }
+  function renderPacks() {
+    $("#packs").hidden = false; $("#packs-banner").hidden = true;
+    $("#packs-list").replaceChildren(...packsData.map((p) => {
+      const usable = p.rules.filter((r) => r.points > 0);
+      return h("details", { class: "pack", open: usable.length > 0, "data-pack": p.key },
+        h("summary", {}, h("strong", {}, p.name), ` · ${usable.length} of ${p.rules.length} rules apply here`),
+        h("table", { class: "grid small" }, h("tbody", {}, p.rules.map((r) => h("tr", { class: r.points ? "" : "muted" },
+          h("td", {}, h("input", { type: "checkbox", "data-rule": r.key, checked: r.points > 0 && !r.installed, disabled: !r.points || r.installed })),
+          h("td", {}, h("strong", {}, r.name), r.installed ? " (on)" : "", h("br"), r.description),
+          h("td", { class: "num" }, `${r.points} pts`, r.trends && r.trends.coarse
+            ? [h("br"), h("span", { class: "coarse small", title: "these points are trended every 15 minutes or so: too coarse to see hunting or short cycling; they need 1-minute or change-of-value trends" },
+                `${r.trends.coarse} too coarse`)] : null),
+          h("td", { class: "small" }, r.cost_streams && r.cost_streams.length ? `cost: ${r.cost_basis}, sized to the equipment` : r.cost_basis))))));
+    }));
+  }
+  $("#packs-open").addEventListener("click", () => loadPacks(true));
+  $("#packs-browse").addEventListener("click", async () => { await loadPacks(true); $("#packs").scrollIntoView({ block: "start" }); });
+  $("#packs-close").addEventListener("click", () => { $("#packs").hidden = true; loadPacks(); });
+  $("#packs-apply").addEventListener("click", async () => {
+    const keys = $$("#packs-list input[data-rule]:checked").map((x) => x.dataset.rule);
+    const msg = $("#packs-msg");
+    if (!keys.length) { msg.textContent = "tick some rules first"; return; }
+    const days = Number($("#packs-days").value);
+    msg.textContent = `switching on ${keys.length} rules and running them over ${days} days of history…`;
+    changing("rules"); changing("faults"); changing("packs");
+    try {
+      const { data } = await api("POST", "/rules/packs/apply", { rules: keys, backfill_days: days });
+      const failed = data.rules.filter((r) => r.ok === false);
+      msg.textContent = `${data.rules.length} rules on, ${data.rules.reduce((a, r) => a + (r.stored || 0), 0)} faults found in ${data.seconds}s` +
+        (failed.length ? `; ${failed.length} failed: ${failed.map((r) => `${r.name}: ${r.error}`).join("; ")}` : "") +
+        ". Sites added later are checked too.";
+      msg.id = "packs-msg"; msg.dataset.done = "1";
+      $("#faults-range").value = days >= 365 ? "pastYear" : days >= 30 ? "pastMonth" : "pastWeek";
+      await loadFaults();
+      loadRules();
+      $("#faults-list").scrollIntoView({ block: "start" });
+    } catch (e) { msg.textContent = e.message; }
+  });
+
+  // fault history: each rule's alarms as hours (and cost) per equip, with a timeline (baler.single.faults)
+  const money = (x) => (x == null ? "" : x.toLocaleString(undefined, { maximumFractionDigits: 2 }));
+  // what a range word resolved to (baler.single.ranges): " (2026-11-22 to 2026-12-22, America/New_York)"
+  function period(r) {
+    if (!r) return "";
+    const days = r.first === r.last ? r.first : `${r.first} to ${r.last}`;
+    // sites in several zones: each site's range is its own local days (QA B5)
+    if (!r.tz) return r.dates && r.dates.includes(";") ? ` (each site's local days: ${r.dates})` : ` (${days}, each site's local days: ${(r.zones || []).join(", ")})`;
+    return ` (${days}, ${r.tz})`;
+  }
+  // a cost always says what currency it is in (mixed: several sites' tariffs differ)
+  const priced = (x, cur) => (x == null ? "" : `${Number(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${cur || ""}`.trim());
+  // QA B8: a fault with no cost basis says so, with why; it is never 0.00
+  const faultCost = (r) => r.cost == null
+    ? h("td", { class: "num cost not-costed muted", title: r.not_costed || "" }, "not costed")
+    : h("td", { class: "num cost", title: r.cost_basis ? `${priced(r.cost_per_hour, r.currency)} an hour: ${r.cost_basis}` : "" }, priced(r.cost, r.currency));
+  // a total in several currencies lists each; they are never added (QA B11)
+  const pricedTotal = (t, k = "cost") => (t.cost_by_currency
+    ? Object.entries(t.cost_by_currency).map(([c, x]) => priced(typeof x === "object" ? x[k] : x, c)).join("; ")
+    : priced(t[k], t.currency));
+  const uncosted = (t) => (t.faults_not_costed ? ` (excludes ${money(t.hours_not_costed)} h of ${t.faults_not_costed} fault${t.faults_not_costed === 1 ? "" : "s"} not costed)` : "");
+  async function loadFaults() {
+    const list = $("#faults-list"), info = $("#faults-info");
+    const ok = latest("faults");
+    let f;
+    try { ({ data: f } = await api("GET", `/faults?range=${encodeURIComponent($("#faults-range").value)}`)); }
+    catch (e) { if (ok()) info.textContent = e.message; return; }
+    if (!ok()) return;
+    // the API's times are ISO 8601 with offset; the timeline does its arithmetic on the epoch twins
+    f = { ...f, start: f.start_ts, end: f.end_ts, rows: f.rows.map((r) => ({ ...r, intervals: r.intervals_ts })) };
+    info.textContent = `${f.range}${period(f.resolved)} · ${f.totals.faults} fault${f.totals.faults === 1 ? "" : "s"} · ${money(f.totals.hours)} h` +
+      (f.totals.cost != null || f.totals.cost_by_currency ? ` · cost ${pricedTotal(f.totals)}${uncosted(f.totals)}` : f.totals.faults ? " · not costed" : "");
+    // QA A2: time a rule could not judge (a step raised) is "we don't know", not "no fault": said first
+    const unknown = (f.not_judged || []).map((n) => h("p", { class: "warn small not-judged" },
+      `${n.name}: not judged over ${n.spans} span${n.spans === 1 ? "" : "s"} (${n.steps} step${n.steps === 1 ? "" : "s"}) ` +
+      `from ${fmtWhen(n.from)} to ${fmtWhen(n.to)}, because the rule raised: ${n.message}. Faults there are unknown, not absent.`,
+      user.role === "admin" ? [" ", h("button", { type: "button", class: "link small", onclick: async (ev) => {
+        ev.target.disabled = true;
+        try {
+          const { data: r } = await api("POST", `/calcs/${n.calc}/judge-again`, {});
+          if (r.retried) notify(`Judged again on the next pass (${r.retried} span${r.retried === 1 ? "" : "s"})`, "done");
+          else notify(`Not retried: ${r.left} span${r.left === 1 ? " was" : "s were"} already tried 3 times; fix the rule, then save it`);
+        } catch (e) { notify(e.message); }
+        ev.target.disabled = false;
+      } }, "Judge again")] : null));
+    if (!f.rows.length) { list.replaceChildren(...unknown, h("p", { class: "muted small" }, "No faults in this period.")); return; }
+    const span = f.end - f.start;
+    const bar = (r) => h("div", { class: "timeline", title: `${fmtWhen(f.start)} – ${fmtWhen(f.end)}` },
+      r.intervals.map(([a, b]) => h("span", { class: `seg sev-${sevClass(r.severity)}`, title: `${fmtWhen(a)} – ${fmtWhen(b)}`,
+        style: `left:${(100 * (a - f.start)) / span}%;width:${Math.max(0.4, (100 * (b - a)) / span)}%` })));
+    list.replaceChildren(...unknown, h("table", { class: "grid small faults" },
+      h("thead", {}, h("tr", {}, ["Rule", "Equip", "Site", "Hours", "Cost", "Timeline"].map((x) => h("th", {}, x)))),
+      h("tbody", {}, f.rows.map((r) => h("tr", { "data-fault": `${r.rule}|${r.equip_dis}` },
+        h("td", {}, r.rule, r.evidence ? [" ", h("button", { class: "link small evidence-open", type: "button",
+          title: r.evidence.kind === "oscillation" ? "the trend, its spectrum and the period, size and span in words"
+                                                   : "the starts and stops, and the runs and rests in words",
+          onclick: () => showEvidence(r, f) }, "evidence")] : null), h("td", {}, r.equip_dis, r.open ? h("span", { class: "muted" }, " (open)") : null,
+          r.backfilled ? h("span", { class: "muted", title: "from the rule replayed over stored history" }, " (backfilled)") : null,
+          // QA B9: an override on it changed; until the next pass judges it again this is from the old value
+          r.rejudging ? h("span", { class: "muted rejudging", title: r.rejudging }, " (being judged again)") : null,
+          // OP-1: the stored flag, from when it was judged: on stale (or undecided) inputs it is not a building fault
+          r.inputs ? h("span", { class: "muted fault-inputs", title: r.inputs.why },
+            r.inputs.building_fault ? ` (${r.inputs.not_valid} of ${r.inputs.of} judged on stale data)` : " (judged on stale data: not a building fault)") : null,
+          r.muted ? h("span", { class: "muted-note fault-muted", title: r.muted.reason }, ` (muted by ${r.muted.who} until ${fmtEpoch(r.muted.until)})`) : null),
+        h("td", {}, r.site_dis || ""), h("td", { class: "num" }, money(r.hours)), faultCost(r),
+        h("td", { class: "tl" }, bar(r),
+          // OP-6: a finding already holds this fault: open it; otherwise raising one is a clear action, confirmed first
+          r.finding ? h("a", { class: "small open-finding", href: `#findings/${r.finding.id}`, title: "the finding that holds this fault" },
+            `Open finding ${new Set(f.rows.map((x) => x.site)).size > 1 ? r.finding.site_ref : r.finding.ref}`)
+          : isEditor() && r.rule_id && r.equip ? h("button", { type: "button", class: "link small raise-finding",
+            title: "raise a finding for this fault: tracked from here to verified",
+            onclick: async () => {
+              const v = await uiDialog({ title: "Raise a finding for this fault?",
+                text: `${r.rule} on ${r.equip_dis}: a new finding is raised and tracked from here to verified.`, ok: "Raise finding" });
+              if (!v) return;
+              try {
+                const { data } = await api("POST", "/findings", { rule_id: r.rule_id, equip: `@${r.equip}` });
+                location.hash = `findings/${data.id}`;
+              } catch (e) { notify(e.message); }
+            } }, "Raise a finding for this fault…") : null))))));
+  }
+  // #alarms/evidence?rule=&equip=&range= (from a dashboard's faults tile): fault history over that range, that fault's evidence
+  async function openEvidence(q) {
+    const sel = $("#faults-range"), rng = q.get("range") || "pastWeek";
+    if (![...sel.options].some((o) => o.value === rng)) sel.append(h("option", { value: rng }, rng.replace("..", " to ")));
+    sel.value = rng;
+    await loadFaults();
+    const row = $$("#faults-list tr[data-fault]").find((tr) => tr.dataset.fault === `${q.get("rule")}|${q.get("equip")}`);
+    const btn = row && row.querySelector(".evidence-open");
+    if (btn) { btn.click(); row.scrollIntoView({ block: "center" }); }
+    else $("#faults-info").append(h("span", { class: "warn" }, ` · ${q.get("rule")} on ${q.get("equip")} isn't in this period`));
+  }
+  // evidence for a hunting or short-cycling fault (GET /analysis/oscillation, /analysis/cycling)
+  const ev = { r: null, f: null, point: null, episode: 0, occ: 0 };
+  function showEvidence(r, f, point, episode, occ) {
+    Object.assign(ev, { r, f, point: point || r.point_ids[0], episode: episode || 0,
+                        occ: occ == null ? r.intervals.length - 1 : occ });
+    const box = $("#fault-evidence");
+    box.hidden = false;
+    box.replaceChildren(h("p", { class: "muted small" }, "analysing…"));
+    box.scrollIntoView({ block: "nearest" });
+    loadEvidence();
+  }
+  async function loadEvidence() {
+    const { r, f, point, episode, occ } = ev, box = $("#fault-evidence");
+    const [a, b] = r.intervals[occ];
+    const pad = Math.max(3 * 3600, 0.25 * (b - a));
+    const q = new URLSearchParams({ id: point, start: Math.max(f.start, a - pad), end: Math.min(f.end, b + pad) });
+    const osc = r.evidence.kind === "oscillation";
+    if (osc) q.set("episode", episode);
+    else for (const k of ["min_on", "min_off", "per_hour"]) q.set(k, r.evidence[k]);
+    const ok = latest("evidence");
+    let d;
+    try { ({ data: d } = await api("GET", `/analysis/${osc ? "oscillation" : "cycling"}?${q}`)); }
+    catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error small" }, e.message)); return; }
+    if (!ok()) return;
+    const close = h("button", { class: "link small", type: "button", onclick: () => { box.hidden = true; } }, "close");
+    const pick = r.point_ids.length > 1 ? h("select", { id: "evidence-point", onchange: (e) => showEvidence(r, f, e.target.value, 0, occ) },
+      r.point_ids.map((p) => h("option", { value: p, selected: p === point }, p.split("~2F").pop()))) : null;
+    const occPick = r.intervals.length > 1 ? h("label", { class: "small" }, "Occurrence ",
+      h("select", { id: "evidence-occ", onchange: (e) => showEvidence(r, f, point, 0, +e.target.value) },
+        r.intervals.map(([x, y], i) => h("option", { value: i, selected: i === occ }, `${fmtEpoch(x)} – ${fmtEpoch(y)}`)))) : null;
+    const head = h("div", { class: "row wrap" }, h("h3", {}, `${r.rule} · ${d.dis || r.equip_dis}`), occPick, pick, close);
+    const verdict = { hunting: "Hunting", cycling: "Short cycling", steady: "Steady in this span", too_coarse: "Can't judge" }[d.verdict] || d.verdict;
+    const words = d.episodes.length
+      ? h("ol", { class: "evidence-words" }, d.episodes.map((e, i) => h("li", { class: i === d.episode ? "on" : "" },
+          h("span", { class: "muted" }, `${fmtEpoch(e.start)} – ${fmtEpoch(e.end)}: `), e.words,
+          osc && d.episodes.length > 1 && i !== d.episode
+            ? [" ", h("button", { class: "link small", type: "button", onclick: () => { ev.episode = i; loadEvidence(); } }, "show")] : null)))
+      : null;
+    const note = d.reason ? h("p", { class: d.verdict === "too_coarse" ? "warn small" : "muted small", id: "evidence-reason" }, d.reason) : null;
+    const trend = h("div", { class: "chart evidence-trend", id: "evidence-trend" });
+    const parts = [head, h("p", { id: "evidence-verdict" }, h("b", {}, verdict),
+      osc ? (d.sampling && !d.reason ? ` · samples every ${Math.round(d.sampling.median_s)} s` : "") : ` · from the ${d.from}`), note, words, trend];
+    let win = null;
+    if (osc && d.spectrum) {
+      win = h("div", { class: "chart evidence-window", id: "evidence-window" });
+      parts.push(h("div", { class: "evidence-pair" },
+        h("figure", {}, h("figcaption", { class: "small muted" }, "The clearest window, up close"), win),
+        h("figure", {}, h("figcaption", { class: "small muted" }, "Its spectrum: how much of the swing repeats at each period"),
+          spectrumSvg(d.spectrum))));
+    }
+    box.replaceChildren(...parts.filter(Boolean));
+    const bands = d.episodes.map((e, i) => ({ start: e.start * 1000, end: e.end * 1000, strong: i === (d.episode || 0) }));
+    const opts = { start: d.start * 1000, end: d.end * 1000, bands };
+    if (osc) {
+      BalerChart.draw(trend, [{ name: d.dis || "value", unit: d.unit || "", t: Float64Array.from(d.trend.t, (x) => x * 1000), v: Float64Array.from(d.trend.v) }], opts);
+      if (win) BalerChart.draw(win, [{ name: d.dis || "value", unit: d.unit || "", t: Float64Array.from(d.window.t, (x) => x * 1000), v: Float64Array.from(d.window.v) }], {});
+    } else {
+      const series = [{ name: "running", bool: true, t: Float64Array.from(d.trend.t, (x) => x * 1000), v: Float64Array.from(d.trend.on), step: true }];
+      if (d.value) series.push({ name: d.dis || "value", unit: d.unit || "", t: Float64Array.from(d.value.t, (x) => x * 1000), v: Float64Array.from(d.value.v) });
+      BalerChart.draw(trend, series, opts);
+    }
+  }
+  // the spectrum as an SVG: period (log scale) across, power (relative to the median) up, the peak marked
+  function spectrumSvg(sp) {
+    const NS = "http://www.w3.org/2000/svg", W = 420, H = 170, L = 34, R = 10, T = 12, B = 26;
+    const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text != null) e.textContent = text; return e; };
+    const pts = sp.period_min.map((p, i) => [p, sp.power[i]]).filter(([p]) => p > 0 && Number.isFinite(p)).sort((x, y) => x[0] - y[0]);
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "spectrum", id: "evidence-spectrum", role: "img",
+      "aria-label": `spectrum with its peak at ${sp.peak_min} minutes` });
+    if (!pts.length) return svg;
+    const p0 = Math.log(pts[0][0]), p1 = Math.log(pts[pts.length - 1][0]);
+    const top = Math.max(...pts.map((x) => x[1]), 1);
+    const X = (p) => L + ((Math.log(p) - p0) / Math.max(p1 - p0, 1e-9)) * (W - L - R);
+    const Y = (v) => T + (1 - v / top) * (H - T - B);
+    svg.append(el("rect", { x: L, y: T, width: W - L - R, height: H - T - B, class: "frame" }));
+    for (const m of [1.5, 2, 3, 5, 10, 20, 30, 45, 60, 90]) {
+      if (Math.log(m) < p0 || Math.log(m) > p1) continue;
+      svg.append(el("line", { x1: X(m), x2: X(m), y1: T, y2: H - B, class: "grid" }));
+      svg.append(el("text", { x: X(m), y: H - B + 13, "text-anchor": "middle", class: "tick" }, `${m}`));
+    }
+    svg.append(el("text", { x: (L + W - R) / 2, y: H - 2, "text-anchor": "middle", class: "tick" }, "period, minutes"));
+    const times = (v) => (v >= 1000 ? "over 1000×" : `${Math.round(v)}×`);
+    svg.append(el("text", { x: 4, y: T + 8, class: "tick" }, times(top) === "over 1000×" ? ">1000×" : times(top)));
+    svg.append(el("polyline", { points: pts.map(([p, v]) => `${X(p).toFixed(1)},${Y(v).toFixed(1)}`).join(" "), class: "line" }));
+    const pk = sp.peak_min, peakV = Math.max(...pts.filter(([p]) => Math.abs(p / pk - 1) < 0.1).map((x) => x[1]), 0);
+    svg.append(el("line", { x1: X(pk), x2: X(pk), y1: T, y2: H - B, class: "peak" }));
+    const right = X(pk) < (L + W - R) / 2;  // the label on the side with room
+    svg.append(el("text", { x: right ? X(pk) + 5 : X(pk) - 5, y: T + 26, "text-anchor": right ? "start" : "end", class: "peak-label" },
+      `peak ${pk < 10 ? pk.toFixed(1) : Math.round(pk)} min, ${times(peakV)} the background`));
+    return svg;
+  }
+  function editRule(r) {
+    const f = $("#rule-form");
+    f.id.value = r ? r.id : "";
+    f.name.value = r ? r.name : "";
+    f.filter.value = r ? r.filter || "" : "";
+    f.code.value = r ? r.code || "" : "";
+    f.severity.value = r ? r.severity || "warning" : "warning";
+    f.enabled.checked = r ? !!r.enabled : true;
+    f.cost_per_hour.value = r && r.cost_per_hour != null ? r.cost_per_hour : "";
+    f.form.value = r && r.form === "frame" ? "frame" : "window";
+    f.lookback_min.value = r && r.lookback_min ? r.lookback_min : 60;
+    $("#rule-form-msg").textContent = r ? `editing rule ${r.id}` : "new rule";
+    $("#rule-test-out").replaceChildren();
+    f.scrollIntoView({ block: "nearest" });
+  }
+  $("#rule-new").addEventListener("click", () => editRule(null));
+  $("#rule-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const body = { name: f.name.value.trim(), filter: f.filter.value.trim(), code: f.code.value, severity: f.severity.value, enabled: f.enabled.checked,
+                   cost_per_hour: f.cost_per_hour.value === "" ? null : Number(f.cost_per_hour.value), ...ruleShape(f) };
+    if (f.id.value) body.id = isNaN(+f.id.value) ? f.id.value : +f.id.value;
+    saveRule(f, body);
+  });
+  // a moved rule with a version waiting to be accepted: 409 naming it; replacing it is the person's choice
+  async function saveRule(f, body) {
+    changing("rules");
+    try {
+      const { data } = await api("POST", "/rules", body);
+      if (data && data.id != null) f.id.value = data.id;
+      $("#rule-form-msg").replaceChildren(h("span", { class: "okc" }, "saved"));
+      loadRules();
+    } catch (e) {
+      const pending = e.status === 409 && e.data && e.data.pending;
+      const tried = e.status === 400 && e.data && e.data.tried;  // its sample failed at save (A8): what was tried
+      $("#rule-form-msg").replaceChildren(h("span", { class: "error" }, e.message), " ",
+        pending ? h("button", { type: "button", id: "rule-replace", onclick: () => saveRule(f, { ...body, replace: true }) },
+          `Replace version ${pending}`) : null,
+        tried ? h("button", { type: "button", id: "rule-override", onclick: async () => {
+          const got = await uiDialog({ title: "Save anyway", ok: "Save, to be accepted",
+            text: `It failed on ${tried.target}, ${tried.start} to ${tried.end}: ${tried.error}. Saved anyway, it waits ` +
+                  "to be accepted, as any version. Say why the code is right (e.g. that sensor is dead).",
+            fields: [{ name: "reason", label: "Reason" }] });
+          if (got && got.reason.trim()) saveRule(f, { ...body, override: true, reason: got.reason.trim() });
+        } }, "Save anyway…") : null);
+    }
+  }
+  // a rule over stored history: tested before saving, or its past faults stored after (POST /rules/.../backfill)
+  function historyResult(res, what) {
+    const out = $("#rule-test-out");
+    if (!res.ok) { out.replaceChildren(h("p", { class: "error small" }, res.error || "failed")); return; }
+    const f = res.faults;
+    const head = `${what}: ${res.points} points, ${res.steps.toLocaleString()} steps in ${res.seconds}s` +
+      (res.errors ? `, ${res.errors} steps failed (${res.first_error})` : "");
+    if (!f) { out.replaceChildren(h("p", { class: "small", id: "rule-history-msg" }, head)); return; }
+    out.replaceChildren(h("p", { class: "small", id: "rule-history-msg" }, head, h("br"),
+      `${f.rows.length} equip${f.rows.length === 1 ? "" : "s"} in fault, ${money(f.totals.hours)} h` +
+      (f.totals.cost != null ? `, cost ${priced(f.totals.cost, f.totals.currency)}` : "")),
+      f.rows.length ? h("table", { class: "grid small" }, h("tbody", {}, f.rows.slice(0, 20).map((r) =>
+        h("tr", {}, h("td", {}, r.equip_dis), h("td", {}, r.site_dis || ""), h("td", { class: "num" }, money(r.hours)),
+          h("td", { class: "num" }, `${r.occurrences}×`))))) : null);
+  }
+  // how the rule runs: sent the same way by Save and by Test over last 30 days
+  const ruleShape = (f) => ({ form: f.form.value, lookback_min: Math.max(1, Math.round(Number(f.lookback_min.value) || 60)) });
+  $("#rule-history").addEventListener("click", async () => {
+    const f = $("#rule-form");
+    $("#rule-test-out").replaceChildren(h("p", { class: "muted small" }, "running over the last 30 days…"));
+    try {
+      const { data } = await api("POST", "/rules/history-test", { name: f.name.value, filter: f.filter.value.trim(),
+        code: f.code.value, severity: f.severity.value, ...ruleShape(f), days: 30, cost_per_hour: f.cost_per_hour.value === "" ? null : Number(f.cost_per_hour.value) });
+      historyResult(data, "Last 30 days");
+    } catch (e) { $("#rule-test-out").replaceChildren(h("p", { class: "error small" }, e.message)); }
+  });
+  $("#rule-backfill").addEventListener("click", async () => {
+    const id = $("#rule-form").id.value;
+    if (!id) { $("#rule-form-msg").textContent = "save the rule first, then backfill it"; return; }
+    $("#rule-test-out").replaceChildren(h("p", { class: "muted small" }, "backfilling the last 30 days…"));
+    changing("faults");
+    try {
+      const { data } = await api("POST", `/rules/${encodeURIComponent(id)}/backfill`, { days: 30 });
+      if (data.ok) data.seconds = `${data.seconds}`;
+      historyResult(data, data.ok ? `Backfilled ${data.stored} faults (replacing ${data.replaced})` : "Backfill");
+      loadFaults();
+    } catch (e) { $("#rule-test-out").replaceChildren(h("p", { class: "error small" }, e.message)); }
+  });
+  $("#rule-test").addEventListener("click", () => {
+    const id = $("#rule-form").id.value;
+    if (!id) { $("#rule-form-msg").textContent = "save the rule first, then test it"; return; }
+    testRule(id);
+  });
+  async function testRule(id) {
+    const out = $("#rule-test-out");
+    if ($("#rule-form").hidden === false && String($("#rule-form").id.value) !== String(id)) editRule(rules.find((r) => String(r.id) === String(id)));
+    out.replaceChildren(h("p", { class: "muted small" }, "testing…"));
+    try {
+      const { data } = await api("POST", `/rules/${encodeURIComponent(id)}/test`);
+      const m = data.matches || [];
+      out.replaceChildren(...[
+        data.error ? h("pre", { class: "error" }, data.error) : null,
+        h("p", { class: "small" }, `${data.ok ? "ok" : "failed"}: ${m.length} point(s) would alarm`),
+        m.length ? h("div", { class: "tablewrap" }, h("table", { class: "grid" },
+          h("tr", {}, h("th", {}, "point"), h("th", {}, "message")),
+          m.slice(0, 500).map((x) => h("tr", {}, h("td", {}, x.point_dis || x.point_ref), h("td", {}, x.message || ""))))) : null,
+      ].filter(Boolean));
+    } catch (e) { out.replaceChildren(h("pre", { class: "error" }, e.message)); }
+  }
+
+  // ------------------------------------------------------------ console
+  const EXAMPLES = [
+    "read_all('ahu')",
+    "his_read(read_all('bid==\"s1.ahu1.dat\"'), 'yesterday')",
+    "df = his_read(read_all('point and equipRef->ahu and kind==\"Number\"'), '2026-06-01', '2026-07-01')\nrollup(df, '1D', 'mean')",
+  ];
+  let consoleInit = false, lastResult = null;
+  function enterConsole() {
+    const admin = user.role === "admin";
+    $("#console-denied").hidden = admin;
+    $("#console-body").hidden = !admin;
+    if (!admin) return;
+    if (!consoleInit) {
+      consoleInit = true;
+      for (const ex of EXAMPLES) $("#examples").append(h("option", { value: ex }, ex.split("\n").pop().slice(0, 70)));
+      $("#examples").addEventListener("change", (ev) => { if (ev.target.value) $("#code").value = ev.target.value; ev.target.value = ""; $("#code").focus(); });
+      $("#history").addEventListener("change", (ev) => { if (ev.target.value) $("#code").value = ev.target.value; ev.target.value = ""; $("#code").focus(); });
+      $("#code").addEventListener("keydown", codeKeys);
+      $("#run").addEventListener("click", runCode);
+      $("#fn-save").addEventListener("click", saveFunction);
+      $("#from-axon").addEventListener("click", fromAxon);
+      $("#chart-toggle").addEventListener("change", () => lastResult && renderResult(lastResult));
+      if (!$("#code").value) $("#code").value = EXAMPLES[0];
+    }
+    fillHistory();
+    loadFunctions();
+    loadReference();
+    showConfinement();
+  }
+  // the function reference (GET /script/reference: baler.single.console_ref, what the console itself exposes)
+  let reference = null;
+  async function loadReference() {
+    const list = $("#ref-list");
+    if (!reference) {
+      try { reference = (await api("GET", "/script/reference")).data; } catch (e) {
+        if (e.status !== 401) list.replaceChildren(h("p", { class: "error small" }, e.message));
+        return;
+      }
+      $("#ref-find").addEventListener("input", drawReference);
+    }
+    drawReference();
+  }
+  function drawReference() {
+    const q = $("#ref-find").value.trim().toLowerCase();
+    const rows = reference.filter((e) => !q || [e.name, e.axon || "", e.summary].some((x) => x.toLowerCase().includes(q)));
+    $("#ref-list").replaceChildren(...rows.map((e) => h("details", { class: "ref", "data-name": e.name },
+      h("summary", {}, h("code", {}, e.call), e.axon ? h("span", { class: "axon" }, ` ← Axon ${e.axon}`) : null),
+      h("div", { class: "sum" }, e.summary),
+      h("pre", { class: "mono", title: "put this example in the editor", onclick: () => { $("#code").value = e.example; $("#code").focus(); } },
+        e.example),
+      e.writes ? h("div", { class: "warn small" }, "This example writes data (a point and its history).") : null)));
+    if (!rows.length) $("#ref-list").replaceChildren(h("p", { class: "muted small" }, "No function matches."));
+  }
+  // what confines calc, rule, job and tile code on this node (admins): a missing layer is said, never silent
+  async function showConfinement() {
+    const el = $("#confinement");
+    try {
+      const cc = (await api("GET", "/script/confinement")).data;
+      if (!cc) { el.hidden = true; return; }
+      const missing = cc.missing.length;
+      el.className = "small " + (missing ? "warn" : "muted");
+      el.textContent = cc.summary + (missing ? `. Setting code_confinement: ${cc.policy}` +
+        (cc.policy === "refuse" ? " (code non-admins start is refused)." : " (code runs anyway).") : ".") +
+        " Not a security boundary either way.";
+      el.hidden = false;
+    } catch (e) { el.hidden = true; }
+  }
+  function codeKeys(ev) {
+    const ta = ev.target;
+    if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); runCode(); return; }
+    if (ev.key === "Tab" && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      ev.preventDefault();
+      const s = ta.selectionStart, e = ta.selectionEnd;
+      ta.setRangeText("    ", s, e, "end");
+    }
+  }
+  function history() { try { return JSON.parse(localStorage.getItem(HIST)) || []; } catch { return []; } }
+  function fillHistory() {
+    const sel = $("#history");
+    sel.replaceChildren(h("option", { value: "" }, "History…"),
+      ...history().map((c) => h("option", { value: c }, c.replace(/\s+/g, " ").slice(0, 70))));
+  }
+  function remember(code) {
+    const list = [code, ...history().filter((c) => c !== code)].slice(0, 50);
+    localStorage.setItem(HIST, JSON.stringify(list));
+    fillHistory();
+  }
+  async function fromAxon() {
+    const src = $("#code").value;
+    if (!src.trim()) return;
+    try {
+      const { data } = await api("POST", "/script/axon", { axon: src });
+      if (data.status === "failed") {
+        $("#run-info").textContent = `Not converted: ${data.error}. The editor still holds your Axon.`;
+        return;
+      }
+      remember(src);  // the Axon stays in History
+      $("#code").value = data.python;
+      $("#run-info").textContent = data.status === "converted"
+        ? "Converted from Axon: check it, then Run."
+        : `Partly converted: finish ${data.unmapped.map((f) => f + "()").join(", ")} by hand (marked # AXON).`;
+      $("#code").focus();
+    } catch (e) {
+      $("#run-info").textContent = e.message;
+    }
+  }
+  async function runCode() {
+    const code = $("#code").value;
+    if (!code.trim()) return;
+    remember(code);
+    const btn = $("#run");
+    btn.disabled = true;
+    $("#run-info").textContent = "running…";
+    const t = performance.now();
+    try {
+      const { data } = await api("POST", "/script/run", { code });
+      lastResult = data;
+      $("#run-info").textContent = `${data.ok ? "ok" : "error"}${data.axon && data.axon.ran ? " (ran as Axon)" : ""} · ${data.seconds ?? "?"} s run, ${((performance.now() - t) / 1000).toFixed(2)} s total`;
+      renderResult(data);
+    } catch (e) {
+      if (e.status === 403) { $("#console-denied").hidden = false; $("#console-body").hidden = true; }
+      $("#run-info").textContent = "";
+      $("#out").replaceChildren(h("pre", { class: "error" }, e.message));
+    } finally { btn.disabled = false; }
+  }
+  function renderResult(r) {
+    const out = $("#out");
+    const parts = [];
+    if (r.axon && r.axon.ran) {
+      parts.push(h("div", { class: "axon-ran small" }, "Ran as Axon, translated to this Python:",
+        h("pre", { class: "mono" }, r.axon.python),
+        h("button", { type: "button", onclick: () => { $("#code").value = r.axon.python; $("#code").focus(); } }, "Put the Python in the editor")));
+    }
+    for (const n of r.notes || []) parts.push(h("div", { class: "run-note small" }, n));
+    if (r.axon && !r.axon.ran && r.axon.python) {
+      parts.push(h("button", { type: "button", onclick: () => { $("#code").value = r.axon.python; $("#code").focus(); } }, "Put the Python draft in the editor"));
+    }
+    if (r.stdout) parts.push(h("pre", {}, r.stdout));
+    if (!r.ok || r.error) parts.push(h("pre", { class: "error" }, [r.error, r.traceback].filter(Boolean).join("\n\n") || "failed"));
+    $("#chart-toggle-wrap").hidden = !r.chartable;
+    if (r.kind === "table") {
+      if (r.chartable && $("#chart-toggle").checked) parts.push(resultChart(r));
+      parts.push(h("div", { class: "small muted" }, `${(r.summary && r.summary.rows) ?? r.rows.length} rows × ${r.columns.length} columns${r.truncated ? ` (first ${r.rows.length} returned)` : ""}`));
+      parts.push(resultGrid(r));
+    } else if (r.kind === "value") {
+      parts.push(h("pre", {}, typeof r.value === "string" ? r.value : JSON.stringify(r.value, null, 2)));
+    } else if (r.kind === "summary" && r.summary) {
+      parts.push(h("pre", {}, JSON.stringify(r.summary, null, 2)));
+    } else if (r.ok && !r.stdout) {
+      parts.push(h("p", { class: "muted small" }, "(no result)"));
+    }
+    out.replaceChildren(...parts);
+    if (r.kind === "table" && r.chartable && $("#chart-toggle").checked) drawResultChart(r);
+  }
+  const SHOW_ROWS = 1000;
+  function cell(v) {
+    if (v == null) return h("td", { class: "muted" }, "");
+    if (typeof v === "number") return h("td", { class: "num" }, BalerChart.fmtNum(v));
+    if (typeof v === "object") return h("td", { class: "mono" }, JSON.stringify(v));
+    return h("td", {}, String(v));
+  }
+  function resultGrid(r) {
+    const head = h("tr", {}, h("th", {}, r.index_name || ""), r.columns.map((c, j) => h("th", {}, r.units && r.units[j] ? `${c} (${r.units[j]})` : c)));
+    const n = Math.min(r.rows.length, SHOW_ROWS);
+    const body = [];
+    for (let i = 0; i < n; i++) body.push(h("tr", {}, h("td", { class: "mono" }, r.index ? r.index[i] : i), r.rows[i].map(cell)));
+    const wrap = h("div", { class: "tablewrap" }, h("table", { class: "grid" }, h("thead", {}, head), h("tbody", {}, body)));
+    if (r.rows.length > n) return h("div", {}, wrap, h("div", { class: "muted small" }, `showing ${n} of ${r.rows.length} rows`));
+    return wrap;
+  }
+  function resultChart() { return h("div", { class: "chart", id: "result-chart" }); }
+  function drawResultChart(r) {
+    const t = Float64Array.from(r.index, (s) => Date.parse(s));
+    const series = [];
+    r.columns.forEach((c, j) => {
+      const vals = r.rows.map((row) => row[j]).filter((x) => x != null);
+      if (!vals.length || !vals.every((x) => typeof x === "number" || typeof x === "boolean")) return;
+      const bool = vals.every((x) => typeof x === "boolean");
+      const v = Float64Array.from(r.rows, (row) => (row[j] == null ? NaN : +row[j]));
+      series.push({ name: c, unit: (r.units && r.units[j]) || "", bool, t, v });
+    });
+    BalerChart.draw($("#result-chart"), series, {});
+  }
+
+  // saved functions
+  async function loadFunctions() {
+    const list = $("#fn-list");
+    const ok = latest("functions");
+    try {
+      const { data } = await api("GET", "/script/functions");
+      if (!ok()) return;
+      list.replaceChildren(...(data.length ? data.map((f) => h("div", { class: "fn", title: "load into the editor", onclick: () => { $("#code").value = f.code; $("#code").focus(); } },
+        h("div", { class: "body" }, h("div", { class: "mono" }, f.name), f.doc ? h("div", { class: "doc" }, f.doc) : null),
+        h("button", { type: "button", title: "delete", onclick: async (ev) => {
+          ev.stopPropagation();
+          if (!(await askConfirm(`Delete function ${f.name}?`, "Delete"))) return;
+          changing("functions");
+          try { await api("DELETE", `/script/functions/${encodeURIComponent(f.name)}`); loadFunctions(); } catch (e) { notify(e.message); }
+        } }, "×"))) : [h("p", { class: "muted small" }, "None yet. Write `def name(...):` and press Save as function; call it as fn.name(...).")]));
+    } catch (e) {
+      if (e.status !== 401 && ok()) list.replaceChildren(h("p", { class: "error small" }, e.message));
+    }
+  }
+  async function saveFunction() {
+    const code = $("#code").value;
+    const m = code.match(/^def\s+([a-z_][A-Za-z0-9_]*)\s*\(/m);
+    const got = await uiDialog({ title: "Save as function", text: "Call it from any code as fn.<name>(...). The code must define def <name>(...).",
+      fields: [{ name: "name", label: "Function name", value: m ? m[1] : "", mono: true },
+               { name: "doc", label: "One-line description (optional)", value: "" }], ok: "Save" });
+    if (!got) return;
+    const name = got.name.trim(), doc = got.doc.trim();
+    if (!name) { $("#run-info").textContent = "a function needs a name"; return; }
+    changing("functions");
+    try {
+      await api("POST", "/script/functions", { name, code, doc });
+      $("#run-info").textContent = `saved function ${name}`;
+      loadFunctions();
+    } catch (e) { $("#out").replaceChildren(h("pre", { class: "error" }, e.message)); }
+  }
+
+  // ------------------------------------------------------------ start
+  async function start() {
+    if (!localStorage.getItem(TOKEN)) { showLogin(); return; }
+    try {
+      const { data } = await api("GET", "/auth/me");
+      loggedIn(data);
+    } catch (e) {
+      if (e.status !== 401) { localStorage.removeItem(TOKEN); showLogin(); }
+    }
+  }
+  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, plural,
+    role: () => (user || {}).role, me: () => user, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
+  start();
+})();

@@ -395,8 +395,7 @@ what was rejected, never a silent approximation:
 - **Paths into nested dicts** (`ref->thru` where `ref` is a Dict) and `ts->tz`.
 - **Time-of-day spans** (`hisRead(2026-09-03T08:00..2026-09-03T17:00)`) — spans are whole local
   days.
-- **Writes.** There is no `hisWrite` here; that's [`POST /ingest/history`](/api/ingest) or the
-  [Haxall drop-in](/haxall-drop-in).
+- **Writes.** There is no `hisWrite` here; that's [`POST /ingest/history`](/api/ingest).
 
 For the wider question of what a SkySpark user gives up moving here — and what's on the backlog
 to close — see `todo/skyspark-haxall-migration-gaps.md` in the repo.

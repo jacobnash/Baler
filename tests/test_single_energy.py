@@ -1,0 +1,177 @@
+"""Energy on single-node (baler.single.energy): meters found by tags (a
+register or power, never a chiller's own kW), a tariff with time-of-use,
+demand and fixed charges, kWh per area, degree days from the site's
+weather, a weather-normalised baseline with savings, and a portfolio total."""
+
+from __future__ import annotations
+
+import json
+import math
+import sys
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+oh = pytest.importorskip("openhay")
+pytest.importorskip("pyoxigraph")
+pd = pytest.importorskip("pandas")
+requests = pytest.importorskip("requests")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
+import dataset
+
+UTC = timezone.utc
+NY = ZoneInfo("America/New_York")
+U = "urn:point:haystack/site/"
+# a 28-day window ending at last midnight (New York): baseline = first 14 days, report = last 14
+END = datetime.now(NY).replace(hour=0, minute=0, second=0, microsecond=0)
+START = END - timedelta(days=28)
+MID = START + timedelta(days=14)
+
+
+def _temp(day: int) -> float:  # °F, cold and mild spells by turns, all below 65: both periods see the same weather
+    return 45.0 + 15.0 * math.sin(day * 0.9)
+
+
+def _s1_kwh_per_hour(day: int, report: bool) -> float:
+    # baseline: 20 kWh/h + 2 kWh/h per HDD (65 °F base); the report period uses 10 % less
+    hdd = max(65.0 - _temp(day), 0)
+    return (20.0 + 2.0 * hdd) * (0.9 if report else 1.0)
+
+
+@pytest.fixture(scope="module")
+def live(tmp_path_factory):
+    from baler import haystack_api as ha
+    from baler.haystack_import import import_records
+    from baler.single import history as hist
+    from baler.single import weather
+    from baler.single.app import App, make_server
+
+    app = App(tmp_path_factory.mktemp("energy"), graph_in_memory=True)
+    import_records(app.store, [oh.from_hayson(r) for r in json.loads(json.dumps(dataset.records(dataset.SMALL)))],
+                   "site")
+    app.accounts.create_user("admin@example.com", "correct-horse-9", "admin")
+    app.accounts.create_user("viewer@example.com", "correct-horse-9", "viewer")
+    s1 = app.backend.read_filter('site and dis=="Riverside Hospital"', 1)[0]["id"].id
+    temp_uri, _ = weather._ensure_station(app, ha.ref_to_uri(s1), "Riverside Hospital")
+    rows, reg = [], 1000.0
+    t = START - timedelta(hours=2)
+    while t < END + timedelta(hours=1):
+        day = (t - START).days
+        per_h = _s1_kwh_per_hour(day, t >= MID)
+        # a register reading is the total through its time: the one at t closes the 15 minutes before t
+        was = t - timedelta(minutes=15)
+        reg += _s1_kwh_per_hour((was - START).days, was >= MID) / 4
+        tt = t.astimezone(UTC)
+        rows += [(U + "s1.mtr1.kwh", round(reg, 4), tt, "kWh"), (U + "s1.mtr1.kw", per_h, tt, "kW"),
+                 (U + "s1.ch1.kw", 500.0, tt, "kW"),    # a chiller's own power: not a meter
+                 (U + "s2.mtr1.kw", 10.0, tt, "kW"),    # site 2: power only, no register
+                 (temp_uri, _temp(day), tt, "°F")]
+        t += timedelta(minutes=15)
+    with app.pool.connection() as conn:
+        hist.write_point_values(conn, rows)
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def hdr(email="admin@example.com"):
+        tok = requests.post(base + "/auth/login", json={"email": email, "password": "correct-horse-9"}).json()["token"]
+        return {"Authorization": f"Bearer {tok}"}
+    yield app, base, hdr, s1
+    srv.shutdown()
+    app.close()
+
+
+def _rng(a, b):
+    return f"{a.date()}..{(b - timedelta(days=1)).date()}"
+
+
+TARIFF = {"name": "Commercial TOU", "currency": "USD", "energy_rate": 0.10, "demand_rate": 10.0,
+          "fixed_monthly": 30.4375, "tou": [{"days": "weekdays", "from": "14:00", "to": "19:00", "rate": 0.30}],
+          "default": True}
+
+
+def test_kwh_cost_and_normalisation_per_site_and_portfolio(live):
+    _, base, hdr, s1 = live
+    t = requests.post(base + "/energy/tariffs", headers=hdr(), json=TARIFF)
+    assert t.status_code == 200, t.text
+    assert requests.post(base + "/energy/tariffs", headers=hdr("viewer@example.com"), json=TARIFF).status_code == 403
+    e = requests.get(base + "/energy", headers=hdr("viewer@example.com"), params={"range": _rng(MID, END)}).json()
+    rows = {r["dis"]: r for r in e["sites"]}
+    r1, r2 = rows["Riverside Hospital"], rows["Northgate Clinic"]
+    hours = pd.date_range(MID, END, freq="1h", inclusive="left")
+    want = sum(_s1_kwh_per_hour((h - START).days, True) for h in hours)
+    assert r1["meter_points"] == 1 and r1["kwh"] == pytest.approx(want, rel=1e-3)  # the register only
+    assert r2["meter_points"] == 1 and r2["kwh"] == pytest.approx(10.0 * len(hours), rel=1e-3)  # chiller not counted
+    rate = [0.30 if h.day_of_week < 5 and 14 <= h.hour < 19 else 0.10 for h in hours]
+    energy_cost = sum(_s1_kwh_per_hour((h - START).days, True) * r for h, r in zip(hours, rate))
+    assert r1["cost_energy"] == pytest.approx(energy_cost, rel=1e-3)
+    peaks: dict = {}  # each calendar month's (site time) peak hour
+    for h in hours:
+        k = h.strftime("%Y-%m")
+        peaks[k] = max(peaks.get(k, 0.0), _s1_kwh_per_hour((h - START).days, True))
+    # 14 days are part of a month (or two): demand and fixed are billed monthly, so they are listed to
+    # date and kept out of the cost (QA B2); each month's peak is on the tariff's 15-minute interval
+    assert r1["cost_demand"] is None and r1["cost_fixed"] is None
+    assert r1["cost"] == pytest.approx(r1["cost_energy"], abs=0.01)
+    assert {b["month"]: b["peak_kw"] for b in r1["billing"]} == pytest.approx(peaks, rel=1e-3)
+    assert all(not b["whole"] and b["fixed_charge"] == 30.44 for b in r1["billing"])
+    assert [b["demand_charge"] for b in r1["billing"]] == pytest.approx([10.0 * v for v in peaks.values()], rel=1e-3)
+    assert r1["cost_note"].startswith("demand and fixed charges are billed by calendar month")
+    assert r1["currency"] == "USD" and r1["tariff"] == "Commercial TOU"
+    assert r1["area"] == 120000.0 and r1["kwh_per_area"] == pytest.approx(r1["kwh"] / 120000.0, rel=1e-3)
+    assert r1["dd_base"] == 65.0 and r1["hdd"] == pytest.approx(sum(max(65 - _temp(d), 0) for d in range(14, 28)), abs=0.5)
+    assert r2["hdd"] is None  # no weather there
+    assert e["totals"]["kwh"] == pytest.approx(r1["kwh"] + r2["kwh"], abs=0.2)
+    assert e["totals"]["cost"] == pytest.approx(r1["cost"] + r2["cost"], abs=0.02)
+    assert e["totals"]["cost_note"].startswith("Riverside Hospital: demand and fixed")
+    only = requests.get(base + "/energy", headers=hdr(), params={"range": _rng(MID, END), "sites": s1}).json()
+    assert [r["dis"] for r in only["sites"]] == ["Riverside Hospital"]
+
+
+def test_a_site_tariff_overrides_the_default_and_bad_tariffs_are_refused(live):
+    _, base, hdr, s1 = live
+    flat = requests.post(base + "/energy/tariffs", headers=hdr(), json={"name": "Flat", "energy_rate": 0.2}).json()
+    assert requests.post(base + "/energy/sites", headers=hdr(), json={"site": s1, "tariff_id": flat["id"]}).ok
+    e = requests.get(base + "/energy", headers=hdr(), params={"range": _rng(MID, END), "sites": s1}).json()
+    r = e["sites"][0]
+    assert r["tariff"] == "Flat" and r["cost_energy"] == pytest.approx(r["kwh"] * 0.2, rel=1e-3) and r["cost_demand"] == 0
+    assert requests.post(base + "/energy/sites", headers=hdr(), json={"site": s1, "tariff_id": None}).ok
+    for bad in ({"name": ""}, {"name": "x", "energy_rate": -1}, {"name": "x", "currency": "dollars"},
+                {"name": "x", "tou": [{"from": "25:00", "to": "26:00", "rate": 1}]}):
+        assert requests.post(base + "/energy/tariffs", headers=hdr(), json=bad).status_code == 400, bad
+    assert requests.post(base + "/energy/sites", headers=hdr(), json={"site": s1, "tariff_id": "nope"}).status_code == 400
+
+
+def test_a_weather_normalised_baseline_finds_the_savings(live):
+    _, base, hdr, s1 = live
+    b = requests.get(base + "/energy/baseline", headers=hdr(), params={
+        "site": s1, "baseline": _rng(START, MID), "range": _rng(MID, END)}).json()
+    m = b["model"]
+    assert m["terms"] == ["intercept", "per HDD"] and m["days"] == 14 and m["r2"] > 0.99, b
+    assert m["reliable"] and all(c["ok"] for c in m["checks"]) and len(m["candidates"]) >= 3
+    assert m["coefficients"]["per HDD"] == pytest.approx(48.0, rel=0.02)  # 2 kWh/h per HDD = 48 kWh/day
+    rep = b["report"]
+    assert rep["days"] == 14 and rep["savings_pct"] == pytest.approx(10.0, abs=0.3)
+    assert rep["finding"] and rep["verdict"].startswith("Saved ") and 0 <= rep["uncertainty_kwh"] < rep["savings_kwh"]
+    # ten baseline days are too few to judge a model on: said so, and no saving claimed
+    short = requests.get(base + "/energy/baseline", headers=hdr(), params={
+        "site": s1, "baseline": _rng(START, START + timedelta(days=10)), "range": _rng(MID, END)}).json()
+    assert not short["model"]["reliable"] and not short["report"]["finding"]
+    assert short["report"]["verdict"].startswith("Not reliable enough to report savings: baseline days 10")
+    assert rep["expected_kwh"] - rep["actual_kwh"] == pytest.approx(rep["savings_kwh"], abs=0.2)
+    bad = requests.get(base + "/energy/baseline", headers=hdr(), params={"site": s1, "baseline": "1999-01-01",
+                                                                       "range": _rng(MID, END)})
+    assert bad.status_code == 400
+
+
+def test_an_energy_tile_on_a_dashboard(live):
+    _, base, hdr, _ = live
+    did = requests.post(base + "/dashboards", headers=hdr(), json={
+        "name": "Energy", "range": _rng(MID, END), "tiles": [{"type": "energy", "title": "Energy and cost"}]}).json()["id"]
+    d = requests.get(base + f"/dashboards/{did}/data", headers=hdr()).json()["tiles"][0]["data"]
+    assert d["kind"] == "energy" and len(d["sites"]) == 2 and d["totals"]["kwh"] > 0, d
+    assert "kWh" in requests.get(base + f"/dashboards/{did}/report", headers=hdr()).text

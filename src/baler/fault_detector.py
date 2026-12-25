@@ -55,6 +55,7 @@ from baler import (
     timeseries,
     tracing,
 )
+from baler import sparql_terms as sq
 from baler.faults import (
     close_fault,
     close_orphaned_faults,
@@ -75,7 +76,11 @@ BRICK_PREFIX = "PREFIX brick: <https://brickschema.org/schema/Brick#>"
 
 
 def _brick_class_roster(store, brick_class: str) -> set[str]:
-    rows = store.query(f"{BRICK_PREFIX} SELECT ?point WHERE {{ ?point a brick:{brick_class} }}")
+    try:
+        cls = sq.local(brick_class)
+    except sq.SparqlTermError:
+        return set()  # a rule naming no Brick class applies to no point
+    rows = store.query(f"{BRICK_PREFIX} SELECT ?point WHERE {{ ?point a brick:{cls} }}")
     return {str(row.point) for row in rows}
 
 

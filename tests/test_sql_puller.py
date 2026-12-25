@@ -9,10 +9,10 @@ Needs live Postgres, hence integration.
 import time
 
 import pytest
+from oxi_store import make_store
 
 from baler.sql_pull_state import ensure_schema, get_checkpoint
 from baler.sql_puller import pull_once
-from baler.store import Store
 from baler.timeseries import DEFAULT_DSN, connect, read_latest
 
 SOURCE_ID = "test-sql-source"
@@ -40,7 +40,7 @@ def ts_conn():
 
 @pytest.mark.integration
 def test_first_pull_backfills_rows_already_in_the_lookback_window(ts_conn):
-    store = Store()
+    store = make_store()
     now = time.time()
     ts_conn.execute(
         "INSERT INTO sql_puller_test_source (point, value, ts) VALUES (%s, %s, %s)",
@@ -56,7 +56,7 @@ def test_first_pull_backfills_rows_already_in_the_lookback_window(ts_conn):
 
 @pytest.mark.integration
 def test_second_pull_only_ingests_rows_after_the_checkpoint(ts_conn):
-    store = Store()
+    store = make_store()
     now = time.time()
     ts_conn.execute(
         "INSERT INTO sql_puller_test_source (point, value, ts) VALUES (%s, %s, %s)",

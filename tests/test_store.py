@@ -1,12 +1,13 @@
+from oxi_store import make_store
 from rdflib import RDF, Namespace
 
-from baler.store import BRICK, Store
+from baler.store import BRICK
 
 BLDG = Namespace("urn:mybuilding#")
 
 
 def test_load_brick_and_query_feeds():
-    store = Store()
+    store = make_store()
     store.load_ontology("tests/fixtures/brick_subset.ttl")
     assert len(store) > 200  # real excerpt of Brick, not a synthetic stub
 
@@ -24,7 +25,7 @@ def test_load_brick_and_query_feeds():
 
 
 def test_remove_relationship_deletes_exactly_that_triple():
-    store = Store()
+    store = make_store()
     store.add_entity(BLDG.ahu_2, BRICK.AHU)
     store.add_relationship(BLDG.ahu_2, BRICK.feeds, BLDG.vav_1)
     store.add_relationship(BLDG.ahu_2, BRICK.feeds, BLDG.vav_2)
@@ -42,13 +43,13 @@ def test_remove_relationship_deletes_exactly_that_triple():
 
 
 def test_remove_relationship_on_nonexistent_triple_is_a_noop():
-    store = Store()
+    store = make_store()
     store.remove_relationship(BLDG.ahu_3, BRICK.feeds, BLDG.vav_9)  # must not raise
     assert len(store) == 0
 
 
 def test_derived_from_chain_is_walkable():
-    store = Store()
+    store = make_store()
     store.add_entity(BLDG.point_a, BRICK.Point)
     store.add_entity(BLDG.point_b, BRICK.Point)
     store.add_entity(BLDG.point_c, BRICK.Point)

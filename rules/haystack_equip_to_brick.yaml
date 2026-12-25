@@ -16,6 +16,8 @@
 # Variable_Air_Volume_Box (VAV is an alias of it, itself a subclass of
 # Terminal_Unit, not a direct Equipment subclass).
 rules:
+  - tags: [rtu]
+    brick_class: Rooftop_Unit  # verified: rtu is real (phIoT/lib/ahu.trio, a kind of ahu); Brick's Rooftop_Unit subClassOf Air_Handling_Unit. Before [ahu]: an RTU tagged both ties on size, and the first rule wins
   - tags: [ahu]
     brick_class: Air_Handling_Unit
   - tags: [vav]

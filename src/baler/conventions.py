@@ -47,6 +47,7 @@ from datetime import datetime, timezone
 from rdflib import RDF, SKOS, Literal, URIRef
 
 from baler import brick_vocab, schema
+from baler import sparql_terms as sq
 from baler.store import BRICK, PROJ, TD
 
 ROLES = ("equip_type", "equip_id", "point", "ignore")
@@ -253,14 +254,14 @@ def apply(conv: Convention, store, labels: dict[str, str], skip: set[str] | None
 
 
 def _equips_of(store, uri: str) -> list[str]:
-    return [str(r.e) for r in store.query(f"SELECT ?e WHERE {{ ?e <{BRICK.hasPoint}> <{uri}> }}")]
+    return [str(r.e) for r in store.query(f"SELECT ?e WHERE {{ ?e {sq.iri(BRICK.hasPoint)} {sq.iri(uri)} }}")]
 
 
 def _write(store, uri: str, brick_class: str) -> None:
     """The ladder's write: the Brick class, replacing a PROJ/Unmapped
     fallback (the same swap mapping.classify_on_ingest makes)."""
     u = URIRef(uri)
-    for r in store.query(f"SELECT ?t WHERE {{ <{uri}> a ?t }}"):
+    for r in store.query(f"SELECT ?t WHERE {{ {sq.iri(uri)} a ?t }}"):
         t = URIRef(str(r.t))
         if str(t).startswith(str(PROJ)) or t == TD.UnmappedPoint:
             store.remove_relationship(u, RDF.type, t)

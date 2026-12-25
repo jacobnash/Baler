@@ -41,6 +41,7 @@ from datetime import datetime, timezone
 from rdflib import RDF, URIRef
 
 from baler import brick_vocab, json_store, record_edit, webhooks
+from baler import sparql_terms as sq
 from baler.mapping_proposals import HELD
 from baler.store import BRICK, PROJ, TD
 
@@ -229,7 +230,7 @@ def decide(proposals, store, conn, ids: list[str], action: str, user: dict, bric
 def _drop_fallback_types(store, uri: str) -> None:
     """The PROJ/TD:UnmappedPoint a rule miss left, now that a person gave a
     real class - the same swap mapping.classify_on_ingest makes."""
-    rows = store.query(f"SELECT ?t WHERE {{ <{uri}> a ?t }}")
+    rows = store.query(f"SELECT ?t WHERE {{ {sq.iri(uri)} a ?t }}")
     for row in rows:
         t = URIRef(str(row.t))
         if str(t).startswith(str(PROJ)) or t == TD.UnmappedPoint:
@@ -270,7 +271,7 @@ def open_site_visit_issue(conn, cx_repo, store, rows: list[dict], user: dict, no
     project = next((pid for pid, prefixes, site in projects if site is None or _under(topic, [p.rstrip("/") for p in prefixes or []])), None)
     if project is None:
         return None
-    equip = next((str(r.e) for r in store.query(f"SELECT ?e WHERE {{ ?e <{BRICK.hasPoint}> <{rows[0]['entity_uri']}> }}")), None)
+    equip = next((str(r.e) for r in store.query(f"SELECT ?e WHERE {{ ?e {sq.iri(BRICK.hasPoint)} {sq.iri(rows[0]['entity_uri'])} }}")), None)
     now = datetime.now(timezone.utc)
     issue_id = cx_db.new_id()
     labels = [(r["evidence"] or {}).get("label") or _topic(r["entity_uri"]) for r in rows]

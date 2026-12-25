@@ -19,11 +19,12 @@ import pytest
 
 oh = pytest.importorskip("openhay")
 
+from oxi_store import make_store
 from rdflib import RDF, Literal, URIRef
 
 from baler import auth, hisquery
 from baler import haystack_api as ha
-from baler.store import BRICK, HAYSTACK, Store
+from baler.store import BRICK, HAYSTACK
 
 AHU = "urn:equip:fbf/ahu-1"
 DAT = "urn:point:fbf/ahu-1/analogInput,1"
@@ -33,7 +34,7 @@ T0 = datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc)
 
 @pytest.fixture
 def store():
-    s = Store()
+    s = make_store()
     s.add_many([
         (URIRef(AHU), RDF.type, BRICK.Air_Handling_Unit),
         (URIRef(AHU), HAYSTACK.hasTag, Literal("ahu")),
@@ -616,7 +617,7 @@ def test_records_keep_haystack_types_from_an_import(tmp_path, monkeypatch):
     Haystack types: Numbers with units, Refs and Ref lists, dates."""
     from baler import haystack_import as hi
 
-    store = Store()
+    store = make_store()
     ts = FakeTS()
     monkeypatch.setattr(ha, "read_latest_many", ts.latest)
     monkeypatch.setattr(ha, "read_first_ts_many", ts.first)
@@ -682,7 +683,7 @@ def test_http_unsupported_accept_is_406(http):
 def test_brick_location_links_come_back_as_ref_lists():
     """The UI tree (ui/app.js) walks Site > Building > Floor > Zone and
     feeds from these, through /api instead of the graph (Baler#12)."""
-    store = Store()
+    store = make_store()
     g = store.graph
     site, bld = URIRef("urn:location:site-1"), URIRef("urn:location:site/b1")
     ahu = URIRef("urn:equip:windrow/ahu-1")
@@ -699,7 +700,7 @@ def test_live_tags_filter_on_point_history(monkeypatch):
     """`his`, `curVal`, `curStatus` come from point_history, not the graph;
     read must still filter on them (it returned nothing for `point and his`
     on nash-srv while every record showed `his`)."""
-    store = Store()
+    store = make_store()
     g = store.graph
     ahu = URIRef("urn:equip:w/ahu-1")
     hot, cold, idle = (URIRef(f"urn:point:w/ahu-1/{n}") for n in ("hot", "cold", "idle"))
@@ -740,7 +741,7 @@ def test_site_ref_from_brick_containment():
     """siteRef comes from Brick structure (Site > Building > Floor, an AHU
     feeding the floor, its points); nav goes site -> equip -> point, like
     Haxall's."""
-    store = Store()
+    store = make_store()
     g = store.graph
     site, bld, fl = URIRef("urn:location:site-1"), URIRef("urn:location:site/b1"), URIRef("urn:location:f1")
     ahu, orphan, p = URIRef("urn:equip:w/ahu-1"), URIRef("urn:equip:w/orphan"), URIRef("urn:point:w/ahu-1/sat")
@@ -785,7 +786,7 @@ def test_uri_literals_compare_only_with_uri_values():
     from baler.haystack_import import _row
     from baler.ingest import ingest_haystack_equip_tags
 
-    store = Store()
+    store = make_store()
     for rid, link in [("a", oh.Uri("http://x/a")), ("b", "http://x/a"), ("c", oh.Uri("http://x/c"))]:
         ingest_haystack_equip_tags(store, rid, _row({"id": oh.Ref(rid), "site": oh.MARKER, "link": link}))
 
@@ -806,7 +807,7 @@ def test_nested_dicts_and_datetime_zones_round_trip():
     from baler.haystack_import import _row
     from baler.ingest import ingest_haystack_equip_tags
 
-    store = Store()
+    store = make_store()
     rec = oh.from_hayson({
         "id": {"_kind": "ref", "val": "e"}, "site": {"_kind": "marker"},
         "ts": {"_kind": "dateTime", "val": "2020-09-01T01:00:00-04:00", "tz": "New_York"},
@@ -885,3 +886,13 @@ def test_tag_paths_units_and_literals_in_filters():
     assert parse("^hot-water") == parse("hot and water")
     with pytest.raises(hisquery.HisQueryError):
         parse("kind == ^elec")
+
+
+@pytest.mark.parametrize("ref", ["nope", "p:demo:r:2a4f", "AHU-1"])
+def test_an_unknown_bare_ref_is_unknown_rec_on_the_shipped_store(backend, ref):
+    """QA C5: `<nope>` is no IRI, and Oxigraph refused the whole query ("expected IRI"); the
+    rdflib store took it, so this passed there and failed in production."""
+    assert backend.read_ids([oh.Ref(ref)]) == [None]
+    with pytest.raises(ha.OpError, match=f"unknown rec: @{ref}"):
+        backend.his_read(oh.Ref(ref), "today")
+    assert backend.nav(ref) == []

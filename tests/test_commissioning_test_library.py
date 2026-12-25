@@ -13,6 +13,7 @@ import jwt as pyjwt
 import pytest
 import requests
 import test_commissioning_openapi as api
+from oxi_store import make_store
 from rdflib import RDF, Literal, URIRef
 
 from baler.commissioning import active, db, inventory, procedures, runner, test_library
@@ -33,7 +34,7 @@ POINTS = {AHU: (("ahu-9/sf-c", "Fan_Command", True), ("ahu-9/sf-s", "Fan_Status"
 
 
 def store() -> Store:
-    s = Store()
+    s = make_store()
     g = s.graph
     for equip, cls in ((AHU, "Air_Handling_Unit"), (VAV, "Variable_Air_Volume_Box")):
         e = URIRef(equip)

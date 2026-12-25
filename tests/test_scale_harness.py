@@ -18,6 +18,7 @@ sys.path.insert(0, str(SCALE))
 import common
 import ladder
 import loadgen
+from oxi_store import make_store
 
 from baler import mqtt_listener
 
@@ -59,12 +60,12 @@ def test_generator_messages_take_the_listeners_real_paths(monkeypatch):
     goes to history (here without a batcher, so all inline)."""
     from rdflib import URIRef
 
-    from baler.store import BRICK, HAYSTACK, Store
+    from baler.store import BRICK, HAYSTACK
 
     shape = common.Shape(10)
     prefix = shape.equip_prefix(0)
     pts = shape.equip_points(0)
-    store = Store()
+    store = make_store()
     written = []
     monkeypatch.setattr(mqtt_listener, "ingest_reading",
                         lambda store, conn, topic, value, ts, quality=None: written.append((topic, value, ts)))

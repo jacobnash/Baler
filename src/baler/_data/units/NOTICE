@@ -1,0 +1,9 @@
+units.txt is the Fantom unit database (etc/sys/units.txt in https://github.com/fantom-lang/fantom),
+the unit database Project Haystack, Haxall and SkySpark use. Copied unchanged on 2026-12-22
+(sha256 ad6c6c6d27dfed296b2a8ce4c7e3a4bf9684ce84a05770c9657cb69983d25ee7).
+
+Copyright (c) Brian Frank and Andy Frank, and the Fantom contributors.
+Licensed under the Academic Free License version 3.0.
+
+Baler reads it as data (baler/single/units.py). Its corrections to the file (currencies, degree days,
+kW/ton, unscaled dimensionless units) are made in code there, not in this copy.

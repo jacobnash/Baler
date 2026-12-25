@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Baler</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <strong class="brand">Baler</strong>
+  <nav id="tabs" hidden>
+    <a href="#today" data-tab="today">Today</a>
+    <a href="#findings" data-tab="findings">Findings</a>
+    <a href="#points" data-tab="points">Points</a>
+    <a href="#alarms" data-tab="alarms">Alarms</a>
+    <a href="#calcs" data-tab="calcs">Calculations</a>
+    <a href="#console" data-tab="console" class="admin-only">Console</a>
+    <a href="#dash" data-tab="dash">Dashboards</a>
+    <a href="#energy" data-tab="energy">Energy</a>
+    <a href="#jobs" data-tab="jobs" class="unlimited-only">Jobs</a>
+    <a href="#connectors" data-tab="connectors" class="editor-only unlimited-only">Connectors</a>
+    <a href="#tagging" data-tab="tagging">Tagging</a>
+    <a href="#keys" data-tab="keys" id="tab-keys" class="admin-only">API keys</a>
+    <a href="#users" data-tab="users" id="tab-users" class="admin-only">Users</a>
+  </nav>
+  <span class="spacer"></span>
+  <span id="who" class="muted"></span>
+  <span id="role-note" class="small muted" hidden></span>
+  <button id="logout" type="button" hidden>Log out</button>
+</header>
+
+<main>
+  <!-- 1. first run / login -->
+  <section id="view-login" class="view" hidden>
+    <form id="login-form" class="card narrow" autocomplete="on">
+      <h1 id="login-title">Log in</h1>
+      <p id="login-hint" class="muted"></p>
+      <label>Email <input name="email" type="email" autocomplete="username" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <label id="confirm-row" hidden>Confirm password <input name="confirm" type="password" autocomplete="new-password"></label>
+      <button type="submit" class="primary" id="login-submit">Log in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </section>
+
+  <!-- 2. points + trends -->
+  <!-- the morning view and the findings (findings.js) -->
+  <section id="view-today" class="view" hidden></section>
+  <section id="view-findings" class="view" hidden></section>
+
+  <section id="view-points" class="view" hidden>
+    <div class="split">
+      <aside class="pane tree-pane">
+        <form id="search-form">
+          <label for="search" class="small">Haystack filter <span class="muted">(tags, as in read_all; or a name, e.g. VAV-1-01)</span></label>
+          <div class="row">
+            <input id="search" placeholder="e.g. point and temp and equipRef->ahu" class="mono"
+                   title="A Haystack filter: tag names joined by and, or, not; e.g. ahu and not airHandlingEquip, point and unit==&quot;°F&quot;">
+            <button type="submit">Search</button>
+          </div>
+        </form>
+        <div id="search-info" class="muted small"></div>
+        <div class="row wrap editor-only" id="rec-bar" hidden>
+          <button type="button" id="rec-new-site">New site</button>
+          <button type="button" id="rec-bulk" hidden>Edit all matches</button>
+        </div>
+        <div id="tree" class="tree"></div>
+      </aside>
+      <div class="pane detail-pane">
+        <div class="row wrap" id="range-bar">
+          <button type="button" data-range="today">Today</button>
+          <button type="button" data-range="yesterday">Yesterday</button>
+          <button type="button" data-range="7d">Last 7 days</button>
+          <input type="date" id="range-from" aria-label="from">
+          <input type="date" id="range-to" aria-label="to">
+          <button type="button" id="range-go">Go</button>
+          <span id="range-label" class="muted small"></span>
+        </div>
+        <div id="chart-legend" class="legend"></div>
+        <div id="chart" class="chart"></div>
+        <div id="chart-msg" class="muted small"></div>
+        <details id="overrides" class="card" hidden><summary id="overrides-sum"></summary><table id="overrides-list" class="grid"></table></details>
+        <h2 id="point-title" class="sub"></h2>
+      <p id="point-status" class="small" hidden></p>
+        <div id="point-calc" class="small"></div>
+        <div id="rec-tools" class="row wrap editor-only" hidden></div>
+        <div id="rec-panel" class="editor-only"></div>
+        <div id="ctl-panel"></div>
+        <table id="tags" class="grid tags"></table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. alarms + rules -->
+  <section id="view-alarms" class="view" hidden>
+    <div class="row wrap">
+      <h1 class="inline">Alarms</h1>
+      <label class="small" title="in alarm now"><input type="radio" name="alarm-state" value="open" checked> open now</label>
+      <label class="small" title="in alarm now, or cleared but not yet acknowledged"><input type="radio" name="alarm-state" value="unacked"> unacknowledged</label>
+      <label class="small" title="the last 2,000, cleared included"><input type="radio" name="alarm-state" value="all"> all</label>
+      <button type="button" id="alarms-refresh">Refresh</button>
+      <span id="alarms-info" class="muted small"></span>
+    </div>
+    <div id="alarms-muted" class="small"></div>
+    <div id="alarm-list" class="alarm-list"></div>
+    <details id="mute-audit" class="small"><summary>Mute audit</summary><div id="mute-audit-list"></div></details>
+
+    <!-- first run: the packs that apply here, switched on and run over the history already stored -->
+    <div id="packs-banner" class="card banner admin-only" hidden>
+      <strong id="packs-banner-text"></strong>
+      <button type="button" id="packs-open" class="primary">Choose rules</button>
+    </div>
+    <section id="packs" class="card admin-only" hidden>
+      <h2>Rule packs</h2>
+      <p class="muted small">Fault rules by equipment type. Each shows how many points it applies to here. Switched on,
+        a rule becomes an ordinary rule you can edit, and is run over the history already stored, so faults and their
+        cost show at once. A site added later (imported, pulled, or a controller mapped onto it) is run through the
+        rules that are on over its last year within ten minutes, and again when it gains points with history. Costs
+        come from a model sized to each equipment, which says what it assumed; set a figure on a rule to use yours.</p>
+      <div id="packs-list"></div>
+      <div class="row wrap">
+        <label>Run over the last <select id="packs-days"><option value="30">30 days</option><option value="90">90 days</option>
+          <option value="365" selected>year</option></select></label>
+        <button type="button" id="packs-apply" class="primary">Switch on and run over history</button>
+        <button type="button" id="packs-close">Close</button>
+        <span id="packs-msg" class="small"></span>
+      </div>
+      <div id="packs-result"></div>
+    </section>
+
+    <h2 class="sub">Fault history</h2>
+    <div class="row wrap">
+      <label>Period <select id="faults-range"><option>today</option><option>yesterday</option>
+        <option selected>pastWeek</option><option>pastMonth</option><option>thisMonth</option><option>lastMonth</option>
+        <option>pastYear</option></select></label>
+      <span id="faults-info" class="muted small"></span>
+    </div>
+    <div id="faults-list"></div>
+    <section id="fault-evidence" class="evidence" hidden></section>
+
+    <div class="row"><h2 class="sub grow">Rules</h2>
+      <button type="button" id="packs-browse" class="admin-only" title="every pack rule, what it applies to here, and whether its trends are fast enough">Rule packs</button></div>
+    <div id="rules-msg" class="muted small"></div>
+    <div id="rule-list" class="rule-list"></div>
+    <div id="rule-lib" class="row wrap admin-only" hidden>
+      <label class="grow">Starter rules
+        <select id="rule-lib-pick"></select>
+      </label>
+      <button type="button" id="rule-lib-add">Add from library</button>
+      <span id="rule-lib-doc" class="muted small"></span>
+    </div>
+    <form id="rule-form" class="card admin-only" hidden>
+      <input type="hidden" name="id">
+      <div class="row wrap">
+        <label class="grow">Name <input name="name" required></label>
+        <label>Severity
+          <select name="severity">
+            <option>critical</option><option selected>warning</option><option>info</option>
+          </select>
+        </label>
+        <label>Cost per hour <input name="cost_per_hour" type="number" min="0" step="any" placeholder="none"
+          title="what an hour of this fault costs (energy, comfort); fault history multiplies by the hours"></label>
+        <label class="small"><input type="checkbox" name="enabled" checked> enabled</label>
+      </div>
+      <div class="row wrap">
+        <label title="window: the code sees the last lookback minutes, each minute live and each hour over history. whole period: the code sees a whole period at once, as the rule packs' frame rules do">Runs on
+          <select name="form"><option value="window">a window of recent data</option><option value="frame">the whole period (frame)</option></select>
+        </label>
+        <label>Lookback (min) <input name="lookback_min" type="number" min="1" max="86400" step="1" value="60"></label>
+      </div>
+      <label>Filter (which points) <input name="filter" placeholder="point and temp and his" class="mono"></label>
+      <label>Code (Python) <textarea name="code" rows="8" class="mono code" spellcheck="false"></textarea></label>
+      <div class="row wrap">
+        <button type="submit" class="primary">Save rule</button>
+        <button type="button" id="rule-test">Test</button>
+        <button type="button" id="rule-history" title="run this rule, as written, over the stored history; saves nothing">Test over last 30 days</button>
+        <button type="button" id="rule-backfill" title="store this saved rule's past faults in fault history (not notified)">Backfill 30 days</button>
+        <button type="button" id="rule-new">New</button>
+        <span id="rule-form-msg" class="small"></span>
+      </div>
+      <div id="rule-test-out"></div>
+    </form>
+
+    <div id="notify" class="admin-only" hidden>
+      <h2 class="sub">Notifications</h2>
+      <p class="muted small">Where alarms are sent. A delay makes it an escalation: sent only if the alarm is still
+        open and not acknowledged that many minutes after it opened. Webhooks are signed
+        (<code>X-Baler-Signature: sha256=…</code>, keyed by the secret shown once). Email needs <code>BALER_SMTP_*</code>.</p>
+      <div id="notify-list"></div>
+      <form id="notify-form" class="card">
+        <div class="row wrap">
+          <label class="grow">Name <input name="name" required placeholder="on-call"></label>
+          <label>Kind <select name="kind"><option>webhook</option><option>email</option></select></label>
+          <label class="grow">URL or addresses <input name="target" required placeholder="https://… or a@x.com, b@x.com"></label>
+          <label>At least
+            <select name="min_severity"><option>info</option><option selected>warning</option><option>critical</option></select>
+          </label>
+          <label>Delay (min) <input name="delay_min" type="number" min="0" value="0" style="width:5em"></label>
+          <label class="small"><input type="checkbox" name="on_clear" checked> on clear</label>
+          <button type="submit" class="primary">Add</button>
+        </div>
+        <div id="notify-secret" class="small" hidden></div>
+        <span id="notify-msg" class="small"></span>
+      </form>
+    </div>
+  </section>
+
+  <!-- calculations: three views (computed points, KPIs, rules and faults), the library of starter calcs, and one editor (calcs.js) -->
+  <section id="view-calcs" class="view" hidden>
+    <div class="row wrap">
+      <h1 class="inline">Calculations</h1>
+      <nav id="calc-views" class="subtabs">
+        <a href="#calcs/series" data-cview="series">Computed points</a>
+        <a href="#calcs/kpi" data-cview="kpi">KPIs</a>
+        <a href="#calcs/periods" data-cview="periods">Rules and faults</a>
+        <a href="#calcs/library" data-cview="library">Library</a>
+      </nav>
+      <span class="spacer"></span>
+      <button type="button" id="calc-new" class="admin-only">New calc</button>
+      <button type="button" id="calc-refresh">Refresh</button>
+    </div>
+    <p id="calc-capacity" class="card warn" role="alert" hidden></p>
+    <p id="calc-intro" class="muted small"></p>
+    <div id="calc-list"></div>
+    <div id="calc-extra"></div>
+    <section id="calc-editor" class="card" hidden></section>
+    <section id="calc-explain" class="card" hidden></section>
+  </section>
+
+  <!-- dashboards: tiles assembled without code, scoped to sites (baler.single.dashboards) -->
+  <section id="view-dash" class="view" hidden>
+    <div class="row wrap">
+      <h1 class="grow">Dashboards</h1>
+      <label>Dashboard <select id="dash-pick"></select></label>
+      <button type="button" id="dash-new" class="editor-only">New dashboard</button>
+    </div>
+    <div id="dash-bar" class="row wrap card" hidden>
+      <label>Sites <select id="dash-sites" multiple size="3" title="none selected = the dashboard's own scope"></select></label>
+      <label>Equipment <select id="dash-equips" multiple size="3"></select></label>
+      <label>Period <select id="dash-range">
+        <option value="">(saved)</option><option>today</option><option>yesterday</option>
+        <option>pastWeek</option><option>pastMonth</option><option>thisMonth</option><option>lastMonth</option></select></label>
+      <button type="button" id="dash-apply" class="primary">Show</button>
+      <button type="button" id="dash-print">Report (print / PDF)</button>
+      <button type="button" id="dash-copy" title="a link to this view, with these sites and period">Copy link</button>
+      <button type="button" id="dash-edit" class="editor-only">Edit</button>
+      <span id="dash-msg" class="small muted"></span>
+    </div>
+    <div id="dash-tiles" class="tiles"></div>
+
+    <form id="dash-form" class="card editor-only" hidden>
+      <h2 id="dash-form-title">Edit dashboard</h2>
+      <input type="hidden" name="id">
+      <div class="row wrap">
+        <label class="grow">Name <input name="name" required maxlength="120" placeholder="a name, e.g. Plant room weekly"></label>
+        <label>Period <input name="range" value="pastWeek" placeholder="pastWeek"></label>
+        <label>Sites <select name="sites" multiple size="3" title="none = the whole portfolio"></select></label>
+      </div>
+      <div class="row wrap">
+        <label>Email report <input name="report_schedule" placeholder="daily 07:00 (UTC), blank = none"></label>
+        <label class="grow">To <input name="report_to" placeholder="fm@example.com, cfo@example.com"></label>
+      </div>
+      <h3>Tiles</h3>
+      <ol id="dash-tile-list" class="small"></ol>
+      <fieldset class="row wrap" id="tile-add">
+        <label>Type <select name="t_type">
+          <option value="kpi">KPI</option><option value="chart">Chart</option><option value="table">Table</option>
+          <option value="alarms">Open alarms</option><option value="faults">Fault hours and cost</option>
+          <option value="energy">Energy and cost</option>
+          <option value="function">Python function</option></select></label>
+        <label>Title <input name="t_title" placeholder="optional"></label>
+        <label data-for="kpi">KPI <select name="t_kpi"></select></label>
+        <label data-for="kpi">Value <select name="t_fold"><option>last</option><option>sum</option><option>mean</option>
+          <option>max</option><option>min</option></select></label>
+        <label data-for="kpi">Across sites <select name="t_rollup"><option>sum</option><option>mean</option>
+          <option>max</option><option>min</option></select></label>
+        <label data-for="chart table">Points / records (filter) <input name="t_filter" placeholder="zone and air and temp"></label>
+        <label data-for="chart">Every <select name="t_interval"><option>15min</option><option selected>1h</option>
+          <option>1day</option></select></label>
+        <label data-for="chart">Lines <select name="t_by"><option value="site">one per site</option>
+          <option value="point">one per point</option></select></label>
+        <label data-for="table">Columns <input name="t_columns" value="dis, siteRef"></label>
+        <label data-for="function">Function <select name="t_fn"></select></label>
+        <button type="button" id="tile-add-btn">Add tile</button>
+      </fieldset>
+      <div class="row">
+        <button type="submit" class="primary" id="dash-save">Save dashboard</button>
+        <button type="button" id="dash-send">Email report now</button>
+        <button type="button" id="dash-delete">Delete</button>
+        <button type="button" id="dash-cancel">Close</button>
+        <span id="dash-form-msg" class="small error"></span>
+      </div>
+    </form>
+  </section>
+
+  <!-- energy: meters by tags, tariffs, cost, degree days, baselines (baler.single.energy) -->
+  <section id="view-energy" class="view" hidden>
+    <div class="row wrap">
+      <h1 class="grow">Energy</h1>
+      <label>Sites <select id="en-sites" multiple size="3" title="none selected = every site"></select></label>
+      <label>Period <select id="en-range"><option>yesterday</option><option>pastWeek</option>
+        <option selected>pastMonth</option><option>thisMonth</option><option>lastMonth</option><option>thisYear</option></select></label>
+      <button type="button" id="en-show" class="primary">Show</button>
+      <span id="en-msg" class="small muted"></span>
+    </div>
+    <div id="en-table"></div>
+    <div class="chart" id="en-chart"></div>
+    <div id="en-legend" class="legend small"></div>
+    <h2 class="sub">KPIs</h2>
+    <div id="en-kpis"></div>
+
+    <h2 class="sub">Baseline and savings</h2>
+    <p class="muted small">Daily kWh on a baseline period, fitted against day type and weather (degree days, or balance points
+      found from the data); the best-fitting model is checked before any saving is claimed, then the period above is compared
+      with what it expects from that period's own days and weather. Use at least two weeks; a year covers every season.</p>
+    <div class="row wrap">
+      <label>Site <select id="bl-site"></select></label>
+      <label>Baseline <input id="bl-period" placeholder="2026-01-01..2026-03-31" value="lastMonth"></label>
+      <button type="button" id="bl-run">Compare</button>
+    </div>
+    <div id="bl-out"></div>
+    <div class="chart" id="bl-chart" hidden></div>
+
+    <h2 class="sub">Site calendar</h2>
+    <p class="muted small">The days a site isn't in its normal use. <b>Closed</b>: a school's breaks, a shutdown, a refit.
+      <b>Holiday</b>: run as a weekend day. Baselines read them (a closed week isn't a saving), time-of-use weekday rates
+      don't apply on them, and rules' <code>occupied()</code> is false on them.</p>
+    <div class="row wrap"><label>Site <select id="cal-site"></select></label><span id="cal-msg" class="small muted"></span></div>
+    <div id="cal-list"></div>
+    <form id="cal-form" class="card" hidden>
+      <div class="row wrap">
+        <label>From <input type="date" name="from" required></label>
+        <label>To <input type="date" name="to"></label>
+        <label>Kind <select name="kind"><option value="closed">closed</option><option value="holiday">holiday</option></select></label>
+        <label class="grow">Label <input name="label" placeholder="March break"></label>
+        <button type="submit" class="primary">Add</button>
+      </div>
+    </form>
+
+    <div id="en-admin" class="admin-only" hidden>
+      <h2 class="sub">Tariffs</h2>
+      <div id="tariff-list"></div>
+      <form id="tariff-form" class="card">
+        <input type="hidden" name="id">
+        <div class="row wrap">
+          <label class="grow">Name <input name="name" required placeholder="Commercial TOU"></label>
+          <label>Currency <input name="currency" value="USD" size="4"></label>
+          <label>Per kWh <input name="energy_rate" type="number" step="any" min="0" value="0.12"></label>
+          <label>Per kW of monthly peak <input name="demand_rate" type="number" step="any" min="0" value="0"></label>
+          <label>Fixed per month <input name="fixed_monthly" type="number" step="any" min="0" value="0"></label>
+          <label title="the minutes your utility averages demand over, and whether from the hour or any run of them">Demand over
+            <select name="demand_interval_min"><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option></select>
+            <select name="demand_window"><option value="fixed">fixed intervals</option><option value="sliding">sliding</option></select></label>
+          <label class="small"><input type="checkbox" name="default"> default for sites without one</label>
+        </div>
+        <label>Time-of-use rates, one per line <textarea name="tou" rows="2" class="mono"
+          placeholder="weekdays 14:00-19:00 0.30"></textarea></label>
+        <div class="row">
+          <button type="submit" class="primary">Save tariff</button>
+          <label>Use for site <select id="tariff-site"></select></label>
+          <select id="tariff-pick"></select>
+          <button type="button" id="tariff-assign">Assign</button>
+          <span id="tariff-msg" class="small"></span>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- scheduled jobs: console code on a timer (SkySpark's tasks) -->
+  <section id="view-jobs" class="view" hidden>
+    <h1>Jobs</h1>
+    <p id="jobs-capacity" class="card warn" role="alert" hidden></p>
+    <p class="muted small">Console code that runs on a schedule: computed histories (<code>derive(...)</code>),
+      KPIs, imports, reports. It sees the console's API, saved functions as <code>fn.&lt;name&gt;</code>,
+      <code>last_run</code> (the last successful run's start, or None) and <code>now</code>.
+      Schedules: <code>every 15min</code>, <code>every 1h</code>, <code>every 1day</code>, <code>daily 06:00</code> (UTC).</p>
+    <form id="job-form" class="card admin-only">
+      <input type="hidden" name="id">
+      <div class="row wrap">
+        <label class="grow">Name <input name="name" required maxlength="120" placeholder="AHU-1 supply/return delta"></label>
+        <label>Schedule <input name="schedule" required placeholder="every 15min" value="every 15min"></label>
+        <label class="row"><input name="enabled" type="checkbox" checked> Enabled</label>
+      </div>
+      <label>Code <textarea name="code" class="mono" rows="7" required
+        placeholder="start = last_run or '2026-01-01'&#10;his = his_read(read_all('discharge and air and temp'), start, now)&#10;derive('Mean discharge air', his.mean(axis=1), unit='°F')"></textarea></label>
+      <div class="row">
+        <button type="submit" class="primary">Save job</button>
+        <button type="button" id="job-clear">New</button>
+        <span id="job-msg" class="small error"></span>
+      </div>
+    </form>
+    <div id="job-list"></div>
+    <pre id="job-out" class="mono small card" hidden></pre>
+      <section id="sources-card" class="card admin-only">
+      <h2 class="sub">Haystack sources</h2>
+      <p class="muted small">Other Haystack servers (SkySpark, Haxall, another Baler) pulled on a schedule, with nothing
+        installed on their side. "Complete to" is how far every point's history is held: a source that was
+        unreachable is caught up from there on its next good run.</p>
+      <div id="source-list"></div>
+    </section>
+    <section id="field-sources-card" class="card editor-only">
+      <h2 class="sub">Field connections</h2>
+      <p class="muted small">SQL databases, OPC UA servers, SNMP agents and oBIX servers, read on a schedule into
+        points (<code>urn:point:&lt;kind&gt;/&lt;connection&gt;/&lt;point&gt;</code>). Each poll reads only what is new
+        since the last; nothing is written to the devices. Admins add and change connections; operators can poll one now.</p>
+      <div id="field-source-list"></div>
+      <form id="field-source-form" class="admin-only" autocomplete="off"></form>
+    </section>
+</section>
+
+  <!-- field connectors: BACnet and Modbus through Windrow, run by this server -->
+  <section id="view-connectors" class="view" hidden>
+    <h1>Connectors</h1>
+    <p class="muted small">BACnet (and Modbus) devices on the building's network, read by Windrow, which this server runs.
+      Readings arrive as points with names, units and proposed tags; map each piece of equipment onto a site.
+      Commands to devices go through each point's Command card, not here.</p>
+    <section id="bacnet-card" class="card"></section>
+    <section id="discover-card" class="card admin-only" hidden></section>
+    <section id="learn-card" class="card admin-only" hidden></section>
+    <section id="conn-card" class="card"></section>
+    <section id="modbus-card" class="card" hidden></section>
+    <section id="conn-audit" class="card" hidden></section>
+    <section id="niagara-card" class="card">
+      <h2 class="sub">Niagara</h2>
+      <p class="muted small">A Tridium Niagara station (a JACE or a Supervisor, AX or N4) can be read four ways. Answer two
+        questions for a suggestion; each way says what it needs on the station and what it gives. None of them writes
+        to the station's points or histories; the one write any of them can make is oBIX's watch option setting the
+        lease of the watch Baler itself made. <strong>Tested only against stand-ins built from public sources, never against a real station.</strong></p>
+      <form id="niagara-pick" class="row wrap small" autocomplete="off">
+        <label>Can the station's owner install a module? <select name="install"><option value="no">no</option><option value="yes">yes</option></select></label>
+        <label>Does it already serve its points as BACnet? <select name="bacnet"><option value="no">no, or not sure</option><option value="yes">yes</option></select></label>
+        <span id="niagara-suggest"></span>
+      </form>
+      <div id="niagara-routes">
+        <details data-route="obix"><summary><strong>oBIX</strong> (the usual choice: nothing to install)</summary>
+          <p><em>On the station:</em> the oBIX service (obix:ObixNetwork, often already there; on N4 the oBIX servlet under
+            the web service) and a user that may read the points and histories. HTTP Basic sign-in, so use HTTPS.
+            Read-only rights are enough to read; with the watch option on, Baler also sets the lease of its own watch,
+            which a read-only account may be refused (Baler then keeps the station's lease). A station's own (self-signed)
+            certificate is refused, with its SHA-256 fingerprint, until an admin who has checked that fingerprint with the
+            owner accepts it for that connection; only that certificate is accepted after.</p>
+          <p><em>Gives:</em> live values (polled, or through an oBIX watch with a lease), history backfill from a date and
+            catch-up after, and each point's name, slot path, display name, units, true/false text, enum names and the
+            device and network it is under. <em>Not:</em> writes, beyond its own watch's lease. Add it under <a href="#jobs">Jobs, Field connections</a>
+            as kind oBIX; an item ending in <code>**</code> (e.g. <code>config/Drivers/**</code>) finds every point under it.</p></details>
+        <details data-route="nhaystack"><summary><strong>nhaystack</strong> (Project Haystack, if the module can be installed)</summary>
+          <p><em>On the station:</em> the open-source nhaystack module (AFL-3.0) and its NHaystackService enabled; a read-only
+            user. N4 signs in with the Haystack SCRAM-SHA-256 handshake (or HTTP Basic if that's all the web service takes);
+            AX with HTTP Basic.</p>
+          <p><em>Gives:</em> every point and history with Haystack tags (the station's own tags where it has them, kind,
+            unit and enum otherwise), discovery through read and nav, history backfill in each point's own time zone with
+            catch-up, slot paths and the device and network each point is under. Untagged points get tag
+            <em>suggestions</em>, never applied. <em>Not:</em> writes. Add it under <a href="#jobs">Jobs, Haystack sources</a>
+            with the URL <code>https://station/haystack</code>.</p></details>
+        <details data-route="bacnet"><summary><strong>BACnet</strong> (if the station exports its points as a BACnet server)</summary>
+          <p><em>On the station:</em> its BACnet export (a BACnet server device) on the building network. <em>Gives:</em>
+            live values with names and units, read through Windrow by the BACnet card above, like any other BACnet device.
+            <em>Not:</em> the station's histories.</p></details>
+        <details data-route="mqtt"><summary><strong>MQTT</strong> (if the station publishes to a broker)</summary>
+          <p><em>On the station:</em> an MQTT driver that publishes to this server's broker (port 1883) with a Baler
+            account of role <code>device</code> (its name is the MQTT user name). <em>Gives:</em> live values as they are published.
+            <em>Not:</em> histories before it starts, or writes.</p>
+          <p>Topic <code>fbf/&lt;site&gt;/&lt;device&gt;/&lt;point&gt;</code>; payload a JSON object
+            <code>{"value": 21.5, "ts": 1767225600, "quality": "good"}</code> (<code>ts</code> in epoch seconds and
+            <code>quality</code> optional). Many at once on <code>fbf/&lt;site&gt;/&lt;device&gt;/batch</code>:
+            <code>{"points": {"zone-temp": 21.5}, "ts": 1767225600}</code>. Tags on <code>&lt;point topic&gt;/tags</code>
+            as a JSON object of tag names and values.</p></details>
+      </div>
+      <p class="muted small">Before connecting to someone else's station, <code>python -m baler.single niagara-check --url https://station --user reader</code>
+        reads a little from it (no writes, about two minutes at most) and writes a report with names and values hidden for its owner
+        to look over: see <code>docs/niagara-check-for-station-owners.md</code>.</p>
+    </section>
+  </section>
+
+  <!-- tagging workbench: points and equipment tagged in batches, previewed, undoable -->
+  <section id="view-tagging" class="view" hidden>
+    <h1>Tagging</h1>
+    <p class="muted small">Points and equipment as the connectors brought them in, tagged by name or through the
+      problems found: each change is previewed before it is applied, and every change can be undone. Tags are Haystack 4 (with the Brick class beside
+      each kind of point); after a change only the calcs and rules it reaches are worked out again.</p>
+    <section class="card"><h2 class="sub">Sites</h2><div id="tag-progress"></div></section>
+    <section id="tag-suggest-card" class="card" hidden><h2 class="sub">Suggestions <span class="pill">experimental</span></h2><div id="tag-batches"></div></section>
+    <section id="tag-equip" class="card" hidden></section>
+    <section class="card"><h2 class="sub">Problems, by damage</h2><div id="tag-problems"></div></section>
+    <section class="card">
+      <h2 class="sub">Tag by name</h2>
+      <div class="row wrap">
+        <label class="grow">Find a kind of point <input id="tag-pick-q" placeholder="zone temp, discharge air, valve…"></label>
+        <button type="button" id="tag-pick-go">Search</button>
+      </div>
+      <div id="tag-pick-out"></div>
+      <div class="row wrap editor-only">
+        <label>Points named <input id="tag-pat-match" class="mono" placeholder="*ZN-T*"></label>
+        <label class="grow">get the tags <input id="tag-pat-tags" class="mono" placeholder="zone air temp sensor"></label>
+        <button type="button" id="tag-pat-preview">Preview</button>
+        <button type="button" id="tag-pat-apply" class="primary">Apply</button>
+      </div>
+      <div id="tag-pat-out"></div>
+    </section>
+    <section class="card" id="tag-equip-card">
+      <h2 class="sub">Equipment</h2>
+      <div class="row wrap editor-only">
+        <label class="grow">Make equipment from points named <input id="tag-eq-pattern" class="mono" placeholder="//site/bldg/fl/&lt;vav&gt;/"></label>
+        <label>as <select id="tag-eq-type"><option value="">the kind its name says</option></select></label>
+        <button type="button" id="tag-eq-go">Preview…</button>
+      </div>
+      <p class="muted small editor-only">* is any text, ? one character, and &lt;name&gt; the part that names each piece of equipment: one action makes every one the pattern finds and puts its points on it.</p>
+      <div class="row wrap editor-only">
+        <label class="grow">Move points named <input id="tag-mv-match" class="mono" placeholder="*/misc/OAT or //site/bldg/&lt;equip&gt;/*"></label>
+        <label>onto <select id="tag-mv-equip"><option value="">the equipment &lt;equip&gt; names</option></select></label>
+        <button type="button" id="tag-mv-go">Preview…</button>
+      </div>
+      <details class="editor-only" id="tag-refs-card">
+        <summary class="small">Refs from a table (equipment, then what it refers to)</summary>
+        <p class="muted small">Two columns a row: a piece of equipment and its parent, by name on this site (case doesn't matter), pasted from a spreadsheet or a CSV file. A name that isn't on the site is shown, never guessed; an empty parent takes the ref away.</p>
+        <div class="row wrap">
+          <label>Ref tag <input id="tag-refs-tag" class="mono" value="ahuRef"></label>
+          <label>or a file <input type="file" id="tag-refs-file" accept=".csv,.tsv,.txt,text/csv,text/plain"></label>
+        </div>
+        <textarea id="tag-refs-text" class="mono" rows="5" style="width:100%" placeholder="VAV-1, AHU-1&#10;VAV-2, AHU-2"></textarea>
+        <button type="button" id="tag-refs-go">Preview…</button>
+      </details>
+      <div class="row wrap">
+        <button type="button" id="tag-csv-export">Export the site as CSV</button>
+        <label class="editor-only">Import an edited CSV <input type="file" id="tag-csv-import" accept=".csv,text/csv"></label>
+      </div>
+      <p class="muted small editor-only">One row per equipment and per point: edit tags (space between them), unit, kind, a point's equipment and the equipment's refs (by name) in a spreadsheet, then import it: only the differences are applied, as one change, after a preview. An equipment row with no id is new equipment.</p>
+      <div id="tag-equips"></div>
+    </section>
+    <section class="card editor-only" id="tag-tpl-card">
+      <h2 class="sub">Templates per kind of equipment</h2>
+      <p class="muted small">Point name patterns to tags, kept on this node for the next site: one row a line, <span class="mono">pattern: tags</span> (the pattern is matched on the point's own part of its name, e.g. <span class="mono">znt: zone air temp sensor</span>).</p>
+      <div class="row wrap">
+        <label>Saved <select id="tag-tpl-pick"><option value="">a new template</option></select></label>
+        <label>Name <input id="tag-tpl-name"></label>
+        <label>for <select id="tag-tpl-type"></select></label>
+      </div>
+      <textarea id="tag-tpl-rows" class="mono" rows="6" style="width:100%" placeholder="znt: zone air temp sensor&#10;zntsp: zone air temp sp"></textarea>
+      <div class="row wrap">
+        <button type="button" id="tag-tpl-save">Save</button>
+        <button type="button" id="tag-tpl-go" class="primary">Apply to this site…</button>
+        <button type="button" id="tag-tpl-del" class="danger">Delete</button>
+      </div>
+      <div id="tag-tpl-out"></div>
+    </section>
+    <section class="card"><h2 class="sub">What each source brought in</h2><div id="tag-import"></div></section>
+    <section class="card">
+      <h2 class="sub">Changes</h2>
+      <div class="row wrap">
+        <button type="button" id="tag-export">Export the session as a file</button>
+        <label class="editor-only">Re-apply a session file <input type="file" id="tag-reapply" accept=".json,application/json"></label>
+        <a href="/tagging/export-model" class="small" id="tag-xeto" download>Model as Xeto (optional)</a>
+      </div>
+      <div id="tag-changes"></div>
+    </section>
+  </section>
+
+  <!-- API keys (admins): for unattended clients that a 12-hour login would cut off -->
+  <section id="view-keys" class="view" hidden>
+    <h1>API keys</h1>
+    <p class="muted small">For things that run unattended: the Haxall/SkySpark history extension (its
+      <code>authToken</code>), scripts, Grafana. A login lasts 12 hours; a key lasts until it expires or is revoked.
+      Send it as <code>Authorization: Bearer &lt;key&gt;</code>; Haystack clients can use it as their bearer token.
+      Every route it can call: <a href="/docs/api" target="_blank" rel="noopener">the API reference</a>.</p>
+    <form id="key-form" class="card">
+      <div class="row wrap">
+        <label class="grow">Name <input name="name" required maxlength="100" placeholder="haxall his ext"></label>
+        <label>Role
+          <select name="role"><option>viewer</option><option selected>operator</option><option>admin</option></select>
+        </label>
+        <label>Expires in days <input name="days" type="number" min="1" max="3650" placeholder="never"></label>
+        <label title="a key for a user takes their sites, and stops when they can't sign in">For user
+          <select name="user"><option value="">nobody (every site)</option></select></label>
+        <button type="submit" class="primary">Create key</button>
+      </div>
+      <div id="key-new" hidden>
+        <p class="small"><strong>Copy this key now. It is not shown again.</strong></p>
+        <textarea id="key-value" class="mono" rows="3" readonly></textarea>
+      </div>
+      <span id="key-msg" class="small error"></span>
+    </form>
+    <div id="key-list"></div>
+    <section id="tls-card" class="card" hidden>
+      <h2 class="sub">HTTPS certificate</h2>
+      <p id="tls-warn" class="small warn" hidden></p>
+      <table class="grid small" id="tls-info"></table>
+    </section>
+  </section>
+
+  <!-- Users (admins): accounts, roles, who may reach what -->
+  <section id="view-users" class="view" hidden>
+    <h1>Users</h1>
+    <p class="muted small">Viewers read; operators also acknowledge, write points and edit records; admins change
+      everything here. A <em>device</em> account is an MQTT publisher (Windrow) and can't sign in. Any change to a user
+      signs them out everywhere.</p>
+    <form id="user-form" class="card">
+      <div class="row wrap">
+        <label class="grow">Email <input name="email" type="email" required maxlength="254" autocomplete="off"></label>
+        <label>Name <input name="display_name" maxlength="120" autocomplete="off"></label>
+        <label>Role
+          <select name="role"><option selected>viewer</option><option>operator</option><option>admin</option><option>device</option></select>
+        </label>
+        <label>Password <input name="password" type="password" autocomplete="new-password" placeholder="empty: one-time"></label>
+        <label title="a viewer or operator limited to one site; more can be ticked after">Site <select name="site"></select></label>
+        <button type="submit" class="primary" id="user-add">Add user</button>
+      </div>
+      <span id="user-msg" class="small error"></span>
+    </form>
+    <div id="user-list"></div>
+    <details class="card" id="user-audit-box">
+      <summary>Audit: sign-ins and changes</summary>
+      <h2 class="sub">Changes to users, sites and API keys</h2>
+      <div id="user-changes"></div>
+      <h2 class="sub">Sign-ins and sign-outs</h2>
+      <div id="user-signins"></div>
+    </details>
+  </section>
+
+  <!-- a one-time password: replaced before anything else -->
+  <section id="view-password" class="view" hidden>
+    <form id="password-form" class="card narrow">
+      <h1>Choose your password</h1>
+      <p class="muted small">An admin set a one-time password for you. Choose your own (at least 12 characters) to go on.</p>
+      <label>One-time password <input name="current" type="password" required autocomplete="current-password"></label>
+      <label>New password <input name="new" type="password" required minlength="12" autocomplete="new-password"></label>
+      <label>New password again <input name="confirm" type="password" required minlength="12" autocomplete="new-password"></label>
+      <button type="submit" class="primary" id="password-submit">Set password</button>
+      <p id="password-msg" class="small error"></p>
+    </form>
+  </section>
+
+  <!-- 4. python console -->
+  <section id="view-console" class="view" hidden>
+    <p id="console-denied" class="card error" hidden>The Python console is for admins only. Ask an admin to run scripts for you.</p>
+    <p id="confinement" class="small muted" hidden></p>
+    <div class="split" id="console-body">
+      <div class="pane console-pane">
+        <div class="row wrap">
+          <select id="examples" aria-label="examples"><option value="">Examples…</option></select>
+          <select id="history" aria-label="history"><option value="">History…</option></select>
+          <span class="spacer"></span>
+          <button type="button" id="from-axon" title="Turn the Axon in the editor into console Python">From Axon</button>
+          <button type="button" id="fn-save">Save as function</button>
+        </div>
+        <textarea id="code" class="mono code" rows="10" spellcheck="false" placeholder="read_all('ahu')"></textarea>
+        <div class="row wrap">
+          <button type="button" id="run" class="primary">Run <span class="muted small">(Ctrl+Enter)</span></button>
+          <label class="small" id="chart-toggle-wrap" hidden><input type="checkbox" id="chart-toggle"> Chart</label>
+          <span id="run-info" class="muted small"></span>
+        </div>
+        <div id="out"></div>
+      </div>
+      <aside class="pane fn-pane">
+        <h2 class="sub">Saved functions</h2>
+        <div id="fn-list" class="fn-list"></div>
+        <h2 class="sub">Function reference</h2>
+        <p class="muted small">Every console function, the Axon it replaces and an example (click one to put it in
+          the editor). <code>help(name)</code> in the console says the same. An Axon line runs too: it is
+          translated to Python first, and the Python is shown.</p>
+        <input id="ref-find" type="search" placeholder="find: his_read, hisRead, unit…" aria-label="find a function">
+        <div id="ref-list" class="ref-list"></div>
+      </aside>
+    </div>
+  </section>
+</main>
+<div id="tip" class="tip" hidden></div>
+<dialog id="ui-dialog"></dialog>
+<div id="toast" aria-live="polite"></div>
+<script src="chart.js"></script>
+<script src="app.js"></script>
+<script src="tagging.js"></script>
+<script src="calcs.js"></script>
+<script src="tagging-ops.js"></script>
+<script src="tagging-suggest.js"></script>
+<script src="users.js"></script>
+<script src="findings.js"></script>
+</body>
+</html>

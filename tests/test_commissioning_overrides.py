@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
+from oxi_store import make_store
 from rdflib import RDF, Literal, URIRef
 
 from baler.commissioning import (
@@ -50,7 +51,7 @@ HOLIDAYS = {"object": "calendar,1", "name": "Holidays", "present_value": False,
 
 
 def store() -> Store:
-    s = Store()
+    s = make_store()
     g = s.graph
     for equip, cls, points in ((VAV, "Variable_Air_Volume_Box", ((ZNT, "Zone_Air_Temperature_Sensor", False),
                                                                 (ZSP, "Zone_Air_Temperature_Setpoint", True),

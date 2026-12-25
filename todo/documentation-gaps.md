@@ -99,5 +99,5 @@ one big pass.
 
 All 5 OpenAPI specs at the repo root are correctly wired into `zudoku.config.tsx`'s `apis`
 array — nothing orphaned. `fault-detection.mdx`, `webhooks.mdx`, `validate.mdx`,
-`gateway-auth.mdx`, `haxall-drop-in.mdx`, `weather-stations.mdx`, `adding-a-data-source.mdx`,
+`gateway-auth.mdx`, `weather-stations.mdx`, `adding-a-data-source.mdx`,
 `multi-site.mdx` all correctly cover their feature with no README-only duplicate.

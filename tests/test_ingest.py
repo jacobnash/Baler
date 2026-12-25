@@ -10,6 +10,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from oxi_store import make_store
 from rdflib import OWL
 
 from baler.ingest import (
@@ -28,7 +29,7 @@ from baler.ingest import (
 )
 from baler.mqtt_listener import make_on_message
 from baler.mqtt_util import make_client, publish_confirmed
-from baler.store import BRICK, TD, Store
+from baler.store import BRICK, TD
 from baler.timeseries import connect, read_latest
 
 
@@ -41,7 +42,7 @@ def ts_conn():
 
 @pytest.mark.integration
 def test_ingest_reading_writes_graph_and_timeseries(ts_conn):
-    store = Store()
+    store = make_store()
     topic = "test-ingest:zone-temp"
     point_uri = ingest_reading(store, ts_conn, topic, 71.0, ts=time.time())
 
@@ -56,7 +57,7 @@ def test_ingest_reading_writes_graph_and_timeseries(ts_conn):
 
 @pytest.mark.integration
 def test_ingest_reading_preserves_value_types(ts_conn):
-    store = Store()
+    store = make_store()
     ingest_reading(store, ts_conn, "test-ingest:fan-status", "active", ts=time.time())
     assert read_latest(ts_conn, str(topic_to_point_uri("test-ingest:fan-status"))) == "active"
 
@@ -69,7 +70,7 @@ def test_ingest_reading_is_idempotent_on_same_topic_and_ts(ts_conn):
     A *different* value at the same (point, ts) legitimately overwrites -
     matching Haxall's IHisExt.write contract (an existing timestamp plus a
     new value overwrites the current one) - see test_timeseries.py."""
-    store = Store()
+    store = make_store()
     topic = "test-ingest:idempotent"
     ts = time.time()
 
@@ -83,7 +84,7 @@ def test_ingest_reading_is_idempotent_on_same_topic_and_ts(ts_conn):
 
 
 def test_ingest_tags_writes_marker_and_valued_triples():
-    store = Store()
+    store = make_store()
     topic = "test-ingest:tags-point"
     tags = {"zone": True, "air": True, "equipRef": "AHU-1"}
 
@@ -106,7 +107,7 @@ def test_ingest_tags_writes_marker_and_valued_triples():
 def test_ingest_tags_stores_nested_dicts_as_nodes_and_lists_as_json():
     """A nested Dict is its own node holding typed values (so filter paths
     can step into it, Baler#10); a plain list is still JSON text."""
-    store = Store()
+    store = make_store()
     topic = "test-ingest:nested-tags"
     point_uri = ingest_tags(store, topic, {"geoCoord": {"lat": 37.5, "lng": -122.3}, "enum": ["a", "b"]})
 
@@ -124,7 +125,7 @@ def test_ingest_tags_stores_nested_dicts_as_nodes_and_lists_as_json():
 
 @pytest.mark.integration
 def test_listener_routes_tags_suffix_without_touching_timeseries(ts_conn):
-    store = Store()
+    store = make_store()
     on_message = make_on_message(store, ts_conn)
     topic = "test-ingest:tags-routing"
     tags_msg = SimpleNamespace(
@@ -143,7 +144,7 @@ def test_listener_routes_tags_suffix_without_touching_timeseries(ts_conn):
 
 
 def test_listener_routes_bacnet_equip_tags_suffix_to_hasPoint_and_equip_tags():
-    store = Store()
+    store = make_store()
     on_message = make_on_message(store, None)
     topic_prefix = "fbf/ahu-listener-test"
     equip_msg = SimpleNamespace(
@@ -175,7 +176,7 @@ def test_listener_routes_bacnet_equip_tags_suffix_to_hasPoint_and_equip_tags():
 
 
 def test_listener_routes_haystack_equip_ref_tags_suffix():
-    store = Store()
+    store = make_store()
     on_message = make_on_message(store, None)
     ref = "AHU-listener-test-1"
     equip_msg = SimpleNamespace(
@@ -198,7 +199,7 @@ def test_listener_plain_tags_branch_resolves_equip_ref_when_equip_already_landed
     /equip/tags or /equip/{ref}/tags ones) now also resolves equipRef
     automatically - previously ingest_tags ran and stopped, leaving
     HAYSTACK:equipRef an inert literal forever."""
-    store = Store()
+    store = make_store()
     on_message = make_on_message(store, None)
     ingest_haystack_equip_tags(store, "AHU-listener-test-2", {"ahu": True})  # equip side lands first
 
@@ -218,7 +219,7 @@ def test_listener_plain_tags_branch_resolves_equip_ref_when_equip_already_landed
 
 @pytest.mark.integration
 def test_listener_handles_malformed_payload_without_crashing(ts_conn):
-    store = Store()
+    store = make_store()
     on_message = make_on_message(store, ts_conn)
     bad_msg = SimpleNamespace(topic="test-ingest:bad", payload=b"not json")
 
@@ -228,7 +229,7 @@ def test_listener_handles_malformed_payload_without_crashing(ts_conn):
 
 
 def test_ingest_equip_tags_uses_equip_identity_not_point_identity():
-    store = Store()
+    store = make_store()
     equip_uri = ingest_equip_tags(store, "fbf/ahu-3", {"ahu": True, "dis": "AHU-3"})
 
     assert equip_uri == topic_prefix_to_equip_uri("fbf/ahu-3")
@@ -241,7 +242,7 @@ def test_ingest_equip_tags_uses_equip_identity_not_point_identity():
 
 
 def test_link_point_to_equip_writes_both_directions():
-    store = Store()
+    store = make_store()
     point_uri = topic_to_point_uri("fbf/ahu-3/zone-temp")
     equip_uri = topic_prefix_to_equip_uri("fbf/ahu-3")
 
@@ -256,7 +257,7 @@ def test_link_equip_ref_resolves_after_equip_is_ingested():
     exists yet - a point tagged before its equip rec arrives is a normal
     transient state, not an error, and a second call after the equip
     arrives completes the link."""
-    store = Store()
+    store = make_store()
     point_uri = ingest_tags(store, "test-ingest:linked-point", {"zone": True, "equipRef": "AHU-1"})
 
     assert link_equip_ref(store, point_uri) is None  # equip rec not ingested yet
@@ -269,13 +270,13 @@ def test_link_equip_ref_resolves_after_equip_is_ingested():
 
 
 def test_link_equip_ref_is_none_when_point_has_no_equip_ref():
-    store = Store()
+    store = make_store()
     point_uri = ingest_tags(store, "test-ingest:no-equip-ref", {"writable": True})
     assert link_equip_ref(store, point_uri) is None
 
 
 def test_merge_equip_asserts_owl_sameas_both_directions():
-    store = Store()
+    store = make_store()
     bacnet_equip = topic_prefix_to_equip_uri("fbf/ahu-3")
     haystack_equip = haystack_ref_to_equip_uri("AHU-1")
 
@@ -286,7 +287,7 @@ def test_merge_equip_asserts_owl_sameas_both_directions():
 
 
 def test_points_of_equip_returns_only_its_own_points_when_unmerged():
-    store = Store()
+    store = make_store()
     equip_uri = topic_prefix_to_equip_uri("fbf/ahu-4")
     point_uri = topic_to_point_uri("fbf/ahu-4/zone-temp")
     link_point_to_equip(store, point_uri, equip_uri)
@@ -295,7 +296,7 @@ def test_points_of_equip_returns_only_its_own_points_when_unmerged():
 
 
 def test_points_of_equip_unions_across_a_merged_pair_from_either_side():
-    store = Store()
+    store = make_store()
     bacnet_equip = topic_prefix_to_equip_uri("fbf/ahu-5")
     haystack_equip = haystack_ref_to_equip_uri("AHU-5")
     bacnet_point = topic_to_point_uri("fbf/ahu-5/zone-temp")
@@ -311,7 +312,7 @@ def test_points_of_equip_unions_across_a_merged_pair_from_either_side():
 
 
 def test_link_part_of_writes_both_directions():
-    store = Store()
+    store = make_store()
     parent = topic_prefix_to_equip_uri("fbf/ahu-3")
     child = topic_prefix_to_equip_uri("fbf/ahu-3/economizer")
 

@@ -1,0 +1,629 @@
+"""
+The Python console and saved functions for single-node Baler: type Python
+in the browser against live data, get a grid (and a chart) back. The
+scripting language a SkySpark user's Axon maps onto (examples:
+docs-site/pages/single-node-scripting.mdx, each one a test).
+
+    POST /script/run          {"code": "...", "format": "full|summary"}  -> result
+    POST /script/axon         {"axon": "..."} -> {"python", "status": converted|partial|failed, "unmapped"}
+    GET  /script/reference    every console function: what it does, an example, the Axon it replaces
+    GET  /script/functions    saved functions
+    POST /script/functions    {"name", "code", "doc"}  (code defines def <name>(...))
+    DELETE /script/functions/<name>
+
+Code runs in a worker process (baler.single.runner) under CPU, memory and
+wall-clock limits, and reads/writes only through the data calls below,
+which this process answers from the stores. Calcs, rules, jobs and dashboard
+tiles run sandboxed (baler.single.sandbox: no secrets in the environment, an
+empty directory of their own, no network); the console keeps the server's
+environment. Admin-only: neither is a security boundary (see runner's
+docstring).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import json
+import os
+import pickle
+import queue
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import weakref
+from datetime import datetime, timezone
+
+import numpy as np
+import openhay as oh
+
+from baler import haystack_api as ha
+from baler import hisquery
+from baler.single import history as hist
+from baler.single import sandbox
+
+WALL_S = float(os.environ.get("BALER_SCRIPT_WALL_S", "60"))
+WARM_WORKERS = int(os.environ.get("BALER_SCRIPT_WORKERS", "2"))
+MEM_MB = int(os.environ.get("BALER_SCRIPT_MEM_MB", "1024"))  # the worker's resident memory cap
+# Scripts running at once (console and rules share it). Each worker may use
+# MEM_MB, so this times MEM_MB bounds the console's memory: unbounded, a 100k
+# soak with 48 clients had ~20 workers at once and the 4 GB container died.
+CONCURRENCY = int(os.environ.get("BALER_SCRIPT_CONCURRENCY") or min(4, os.cpu_count() or 1))
+QUEUE_S = float(os.environ.get("BALER_SCRIPT_QUEUE_S", "30"))  # how long a run waits for a free slot
+
+
+def _rss_mb(pid: int) -> float:
+    """A worker's resident memory: /proc on Linux, psutil elsewhere (macOS, Windows),
+    where without it the watchdog would read 0 and never fire."""
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+    try:
+        import psutil
+
+        return psutil.Process(pid).memory_info().rss / 2**20
+    except Exception:  # noqa: BLE001 - not installed, or the worker just exited
+        return 0.0
+_NAME = re.compile(r"^[a-z_][a-zA-Z0-9_]{0,63}$")
+
+
+def _plain(v):
+    """openhay value -> JSON-able python for a DataFrame cell."""
+    if v is oh.MARKER:
+        return True
+    if isinstance(v, oh.Ref):
+        return v.id
+    if isinstance(v, oh.Number):
+        return v.val
+    if isinstance(v, (str, bool, int, float)) or v is None:
+        return v
+    if isinstance(v, datetime):
+        return v.isoformat()
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _plain(x) for k, x in v.items()}
+    return str(v)
+
+
+class Worker:
+    def __init__(self, sandboxed: bool = True):
+        """A sandboxed worker (calcs, rules, jobs, tiles) gets the allowlisted environment and starts in an
+        empty directory of its own, removed by kill(); a console worker keeps the server's environment."""
+        self.sandboxed, self.sandbox, self.home = sandboxed, None, None
+        args = [sys.executable, "-m", "baler.single.runner"]
+        if sandboxed:
+            self.home = tempfile.mkdtemp(prefix="baler-worker-")
+            env, args = sandbox.worker_env(self.home), args + ["--sandbox"]
+        else:
+            env = dict(os.environ)
+            env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+        try:
+            self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, env=env, cwd=self.home,
+                                         start_new_session=True)  # its own process group: killed as one
+        except BaseException:
+            self._clean()
+            raise
+
+    def ready(self, timeout: float = 60) -> None:
+        """The worker's first frame: ready, with what sandbox it got."""
+        _kind, body = self.read(timeout)
+        with contextlib.suppress(ValueError, TypeError, AttributeError):
+            self.sandbox = json.loads(body).get("sandbox")
+
+    def read(self, timeout: float):
+        """One frame, or TimeoutError (the caller kills the process, which
+        ends the blocked read)."""
+        box: list = []
+
+        def rd():
+            try:
+                head = self.proc.stdout.read(5)
+                if len(head) < 5:
+                    box.append(None)
+                    return
+                n = struct.unpack(">I", head[1:])[0]
+                box.append((head[:1], self.proc.stdout.read(n)))
+            except Exception:  # noqa: BLE001
+                box.append(None)
+
+        t = threading.Thread(target=rd, daemon=True)
+        t.start()
+        t.join(timeout)
+        if t.is_alive():
+            raise TimeoutError
+        if not box or box[0] is None:
+            raise EOFError("worker exited")
+        return box[0]
+
+    def send(self, obj) -> None:
+        body = pickle.dumps(obj, protocol=5)
+        try:
+            self.proc.stdin.write(b"J" + struct.pack(">I", len(body)) + body)
+            self.proc.stdin.flush()
+        except (BrokenPipeError, ConnectionResetError) as exc:  # the worker died (its memory cap): say so
+            raise EOFError("worker exited") from exc
+
+    def kill(self) -> None:
+        with contextlib.suppress(Exception):
+            os.killpg(self.proc.pid, signal.SIGKILL)  # the worker and anything it started
+        with contextlib.suppress(Exception):
+            self.proc.kill()
+            self.proc.wait(2)
+        self._clean()
+
+    def _clean(self) -> None:
+        if self.home:
+            shutil.rmtree(self.home, ignore_errors=True)
+
+
+# every console made in this process (a test's teardown closes the ones a test made: tests/conftest.py)
+CONSOLES: weakref.WeakSet = weakref.WeakSet()
+
+
+class Console:
+    """Warm workers (one job each, then replaced) and the data calls. Two pools: sandboxed workers for the
+    engine (calcs, rules, jobs, tiles), BALER_SCRIPT_WORKERS of them warm; console workers, one kept warm
+    once the console is first used."""
+
+    def __init__(self, app):
+        self.app = app
+        CONSOLES.add(self)
+        self.pool: queue.Queue[Worker] = queue.Queue()  # sandboxed
+        self.console_pool: queue.Queue[Worker] = queue.Queue()
+        self._fill = threading.Lock()
+        self.slots = threading.BoundedSemaphore(CONCURRENCY)
+        self.closed = False
+        self.sandbox: dict | None = None  # what the last sandboxed worker got (sandbox.enter)
+        self._note = threading.Lock()
+        self.probed = threading.Event()  # set once a sandboxed worker has reported its layers
+        self._missing: list | None = None  # the layers missing at the last report (logged when it changes)
+        threading.Thread(target=self._refill, daemon=True).start()
+
+    def _refill(self, sandboxed: bool = True) -> None:
+        pool, want = (self.pool, WARM_WORKERS) if sandboxed else (self.console_pool, min(1, WARM_WORKERS))
+        with self._fill:
+            while not self.closed and pool.qsize() < want:
+                w = Worker(sandboxed)
+                try:
+                    w.ready(60)
+                except (TimeoutError, EOFError):
+                    w.kill()
+                    return
+                if sandboxed:
+                    self._noted(w)
+                pool.put(w)
+
+    def close(self) -> None:
+        """Stop the warm workers (App.close): without it each closed app left its warm worker processes running
+        until garbage collection, and a test suite's closed apps piled up gigabytes of them."""
+        self.closed = True
+        with self._fill:  # a refill under way finishes first, then nothing is added
+            for pool in (self.pool, self.console_pool):
+                while True:
+                    try:
+                        pool.get_nowait().kill()
+                    except queue.Empty:
+                        break
+
+    def _worker(self, sandboxed: bool = True) -> Worker:
+        try:
+            return (self.pool if sandboxed else self.console_pool).get_nowait()
+        except queue.Empty:
+            w = Worker(sandboxed)
+            try:
+                w.ready(60)
+            except BaseException:
+                w.kill()
+                raise
+            if sandboxed:
+                self._noted(w)
+            return w
+
+    def _noted(self, w: Worker) -> None:
+        """What sandbox a worker got (kept on the worker, which is what a run is judged against, and as the
+        console's latest for the admin's report); the layers in the log whenever the set missing changes, and a
+        warning, once, if the data directory is readable from it or a part of Landlock failed to set up."""
+        got = dict(w.sandbox or {})
+        root = sandbox.exposed_by(got, self.app.data) if getattr(self.app, "data", None) else None
+        if root:
+            got["data_dir_readable"] = root
+        w.sandbox = got
+        gone = sandbox.missing(got)
+        with self._note:
+            first, self.sandbox = self.sandbox is None, got
+            changed, self._missing = gone != self._missing, gone
+        self.probed.set()
+        if changed:  # every layer, active or not and why: a missing layer is never silent
+            print(sandbox.describe(got), file=sys.stderr, flush=True)
+            if gone:
+                try:
+                    mode = policy(self.app)
+                except Exception:  # noqa: BLE001 - a closed or half-made app: the line above still went out
+                    mode = "refuse"
+                then = ("code that non-admins start is refused" if mode == "refuse" else
+                        "calc, rule, job and tile code runs anyway")
+                print(f"warning: code confinement is missing {', '.join(gone)}: {then} (setting code_confinement "
+                      f"= {mode})", file=sys.stderr, flush=True)
+        if not first:
+            return
+        if root:
+            print(f"warning: the data directory is under {root}, which calc, rule and job workers may read "
+                  "(Landlock): move it out of the Python install and the code's path", file=sys.stderr)
+        for k in ("landlock_error", "landlock_skipped"):
+            if got.get(k):
+                print(f"warning: script workers' Landlock: {got[k]}", file=sys.stderr)
+
+    def confinement(self) -> dict:
+        """What sandboxed workers get, for admins (GET /script/confinement): the policy, one line in plain words,
+        each layer and which are missing."""
+        got = self.sandbox
+        out = {"policy": policy(self.app), "summary": sandbox.describe(got), "missing": sandbox.missing(got)}
+        if got is not None:
+            out["layers"] = sandbox.layers(got)
+        return out
+
+    def refusal(self, who: dict | None, got: dict | None = None, probed: bool | None = None) -> str | None:
+        """Why code `who` started may not run, or None: the setting code_confinement is "refuse" and a layer is
+        missing from `got` (the worker's report; by default the latest worker's). `who` None is the engine's own
+        run (no request started it); an admin always runs. Never waits: before any worker has reported, refused
+        at once."""
+        if who is None or who.get("role") == "admin" or policy(self.app) != "refuse":
+            return None
+        if probed is None:
+            probed, got = self.sandbox is not None, self.sandbox
+        gone = sandbox.missing(got)
+        if not gone:
+            return None
+        what = ", ".join(gone) if probed else "every layer (not probed yet: no worker has reported)"
+        return (f"refused: code confinement is missing {what} on this node, and the setting code_confinement is "
+                f"\"refuse\" (code from non-admins doesn't run until every layer is active; an admin can run it)")
+
+    def functions(self) -> dict[str, str]:
+        with self.app.pool.connection() as conn:
+            return dict(conn.execute("SELECT name, code FROM functions").fetchall())
+
+    def run(self, code: str, claims: dict | None, fmt: str = "full", wall_s: float = WALL_S,
+            variables: dict | None = None, cpu_s: int | None = None, sandboxed: bool = True) -> dict:
+        """Run `code` in a worker. Sandboxed unless the caller is the console (`sandboxed=False`)."""
+        t0 = time.perf_counter()
+        slots = self.slots  # release the one acquired, even if it's swapped meanwhile
+        if not slots.acquire(timeout=QUEUE_S):
+            return {"ok": False, "error": f"busy: {CONCURRENCY} scripts already running and none finished in "
+                                          f"{QUEUE_S:.0f}s (BALER_SCRIPT_CONCURRENCY)"}
+        try:
+            res = self._run(code, claims, fmt, wall_s, variables, cpu_s, sandboxed)
+        finally:
+            slots.release()
+        res["wall_seconds"] = round(time.perf_counter() - t0, 4)
+        return res
+
+    def _run(self, code, claims, fmt, wall_s, variables, cpu_s=None, sandboxed=True) -> dict:
+        w = self._worker(sandboxed)
+        threading.Thread(target=self._refill, args=(sandboxed,), daemon=True).start()
+        if sandboxed:
+            # who started it: the caller given, else the request this thread is answering (STARTED_BY), else
+            # the engine. Every run execs every saved function's top level, so any run counts as running code.
+            # Judged against this worker's own report.
+            why = self.refusal(claims if claims is not None else STARTED_BY.get(), w.sandbox, True)
+            if why:
+                w.kill()
+                return {"ok": False, "error": why, "refused": True}
+        deadline = time.monotonic() + wall_s
+        over = threading.Event()
+        done = threading.Event()
+
+        def watch():  # resident memory, the cap RLIMIT_DATA only approximates (Linux /proc)
+            while not done.wait(0.05):
+                if _rss_mb(w.proc.pid) > MEM_MB:
+                    over.set()
+                    w.kill()
+                    return
+
+        threading.Thread(target=watch, daemon=True).start()
+        try:
+            w.send({"code": code, "format": fmt, "tz": ha._iana(ha.DEFAULT_TZ), "functions": self.functions(),
+                    "vars": variables or {}, "cpu_s": cpu_s})
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError
+                kind, body = w.read(left)
+                if kind == b"R":
+                    return json.loads(body)
+                if kind == b"C":
+                    try:
+                        reply = self._call(json.loads(body), claims)
+                    except Exception as exc:  # noqa: BLE001 - goes back to the script as an exception
+                        reply = {"error": f"{type(exc).__name__}: {exc}"}
+                    w.send(reply)
+                else:
+                    raise EOFError("bad frame")
+        except TimeoutError:
+            return {"ok": False, "error": f"TimeoutError: stopped after {wall_s:.0f}s (BALER_SCRIPT_WALL_S)"}
+        except EOFError:
+            if over.is_set():
+                return {"ok": False, "error": f"MemoryError: the script went over its memory limit ({MEM_MB} MB resident)"}
+            rc = w.proc.poll()
+            why = "CPU time limit" if rc in (-24, -9) else f"exit {rc}"
+            return {"ok": False, "error": f"the script's process ended ({why}); memory or CPU limit?"}
+        finally:
+            done.set()
+            w.kill()
+
+    def _points_tz(self, ids: list[str]) -> str:
+        """The points' own timezone (IANA), as Axon's hisRead uses: the
+        first point's `tz`, else the server's BALER_TZ."""
+        recs = self.app.backend.read_ids([oh.Ref(i) for i in ids[:1]]) if ids else []
+        tz = recs[0].get("tz") if recs and recs[0] else None
+        return ha._iana(tz if isinstance(tz, str) else ha.DEFAULT_TZ)
+
+    # ---- data calls, answered here from the stores
+    def _call(self, req: dict, claims: dict | None):
+        op = req.get("op")
+        app = self.app
+        if op == "read_all":
+            rows = app.backend.read_filter(str(req["filter"]), int(req["limit"]) if req.get("limit") else None)
+            return [{k: _plain(v) for k, v in r.items()} for r in rows]
+        if op == "his_read":
+            ids = [str(i) for i in req["ids"]][:5000]
+            tz = req.get("tz") or self._points_tz(ids)
+            start, end = req.get("start"), req.get("end")
+            if end is None and not re.match(r"^\d{4}-\d{2}-\d{2}[T ]", start or ""):
+                span = hisquery.resolve_span(start, datetime.now(timezone.utc), tz)
+                a, b = span.start, span.end
+            else:
+                a = _parse_time(start, tz)
+                b = _parse_time(end, tz) if end else datetime.now(timezone.utc)
+            a_ms, b_ms = int(a.timestamp() * 1000), int(b.timestamp() * 1000)
+            out = {}
+            with app.pool.connection() as conn:
+                for pid in ids:
+                    ts, vals = hist.read_arrays(conn, ha.ref_to_uri(pid), a_ms, b_ms)
+                    if not isinstance(vals, np.ndarray):
+                        vals = np.array(vals, dtype=object)
+                    out[pid] = (ts, vals)
+            return {"series": out, "tz": tz}
+        if op == "units":  # points' unit tags, for a script's convert() and the console's column headings
+            ids = [str(i) for i in req["ids"]][:5000]
+            try:
+                recs = app.backend.read_ids([oh.Ref(i) for i in ids]) if ids else []
+            except Exception:  # noqa: BLE001 - an id that isn't a record's: no units, the history as read
+                return {}
+            return {pid: r.get("unit") for pid, r in zip(ids, recs) if r and isinstance(r.get("unit"), str)}
+        if op == "last_before":  # each point's last reading before a time: what a frame read can't see
+            ms = int(float(req["t"]) * 1000)
+            with app.pool.connection() as conn:
+                out = {}
+                for pid in [str(i) for i in req["ids"]][:5000]:
+                    got = hist.value_before(conn, ha.ref_to_uri(pid), ms)
+                    out[pid] = (list(got) if req.get("values") else got[0]) if got else None
+            return out
+        if op == "his_write":
+            uri = ha.ref_to_uri(str(req["id"]))
+            if ha._kind_of(uri) != "point":
+                raise ValueError(f"not a point: {req['id']}")
+            from baler.single.calcs import written_by
+
+            if written_by(uri):
+                raise ValueError(f"{req['id']}: {written_by(uri)}")
+            ts, values = req["ts"], req["values"]
+            if len(ts) != len(values) or len(ts) > 5_000_000:
+                raise ValueError("ts and values must be the same length (at most 5M)")
+            rows = [(uri, v if isinstance(v, (int, float, bool)) or v is None else str(v),
+                     datetime.fromtimestamp(t / 1000, timezone.utc), req.get("unit")) for t, v in zip(ts, values)]
+            with app.pool.connection() as conn:
+                return hist.write_point_values(conn, rows)
+        if op == "energy_inputs":  # a script's energy(): the Energy page's own program, run in the worker
+            from baler.single import energy
+
+            sites = [str(x) for x in req["sites"]] if req.get("sites") else None
+            _resolved, v = energy.inputs(app, str(req.get("range") or "pastMonth"), sites)
+            v.pop("_START"), v.pop("_END")
+            return {"vars": v, "template": energy.TEMPLATE}
+        if op == "calc_derive":  # derive()/kpi() with an expression: a tracked calc for one record, run now
+            from baler.single import calc_engine, calcs
+
+            owner = str(req["owner"])
+            rec = (app.backend.read_filter(f"id==@{owner}", 1) or [None])[0]
+            if rec is None:
+                raise ValueError(f"no record @{owner}")
+            body = {**(req.get("extra") or {}), "name": str(req["name"]).strip(), "shape": req.get("shape") or "series",
+                    "targets": f"id==@{owner}", "expr": str(req["expr"]), "inputs": req.get("inputs") or {}}
+            if req.get("unit"):
+                body["unit"] = req["unit"]
+            with app.pool.connection() as conn:
+                same = [r[0] for r in conn.execute("SELECT id FROM calcs WHERE name = ?", (body["name"],)).fetchall()]
+            same = [c for c in same if (calcs.get(app, c) or {}).get("definition", {}).get("targets") == body["targets"]]
+            if same:
+                body["id"] = same[0]
+            try:
+                saved = calcs.save(app, body, (claims or {}).get("sub") or "script")
+            except calcs.CalcError as exc:
+                raise ValueError(f"{body['name']}: {exc}") from None
+            run = calc_engine.tick(app, only=saved["id"])
+            err = next((x["error"] for x in run if x.get("error")), None)
+            return {**saved, "point": ha.uri_to_ref(calcs.output_uri(saved["id"], ha.ref_to_uri(owner))), "failed": err}
+        if op == "derive_point":
+            from baler.ingest import ingest_tags, link_point_to_equip
+
+            name = str(req["name"]).strip()
+            if not name:
+                raise ValueError("derive needs a name")
+            slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-").lower()[:80]
+            if (req.get("tags") or {}).get("kpi") and (req.get("site") or req.get("equip")):
+                # the same KPI name on each site is a point per site (a plain derive keeps its one point)
+                owner = str(req.get("site") or req.get("equip"))
+                slug = f"{re.sub(r'[^A-Za-z0-9_.-]+', '-', owner.split(':')[-1]).strip('-').lower()[:60]}/{slug}"
+            # the series' own zone, as a Haystack tz name (America/New_York -> New_York)
+            tz = str(req.get("tz") or ha.DEFAULT_TZ)
+            tags = {"dis": name, "point": True, "his": True, "derived": True, "kind": "Number",
+                    "tz": "UTC" if tz in ("UTC", "Etc/UTC") else tz.split("/")[-1]}
+            if req.get("unit"):
+                tags["unit"] = str(req["unit"])
+            for k, v in (req.get("tags") or {}).items():
+                if re.match(r"^[a-z][a-zA-Z0-9_]*$", k) and isinstance(v, (str, int, float, bool)):
+                    tags[k] = v
+            from baler.single import edit
+
+            parent = req.get("equip") or req.get("site")  # a KPI can belong to a whole site
+            with edit.lock(app):  # the record lock, as every record write takes
+                uri = ingest_tags(app.store, f"derived/{slug}", tags)
+                if parent:
+                    from rdflib import URIRef
+
+                    link_point_to_equip(app.store, uri, URIRef(ha.ref_to_uri(str(parent))))
+            return ha.uri_to_ref(str(uri))
+        raise ValueError(f"unknown call {op!r}")
+
+
+# Who started the run this thread is about to make: set by baler.single.app for each request (ANONYMOUS until
+# `require` verifies a caller), unset (None) on the engine's own threads (scheduler, calc engine, jobs).
+# A new thread starts with an empty context here (so a request's caller doesn't follow work it hands to a thread);
+# on free-threaded 3.14 with -X thread_inherit_context=1 threads copy the starter's context, and would carry it.
+STARTED_BY: contextvars.ContextVar = contextvars.ContextVar("baler_started_by", default=None)
+ANONYMOUS = {"role": None, "anonymous": True}
+
+
+@contextlib.contextmanager
+def as_engine():
+    """Runs made inside are the engine's (STARTED_BY None), whatever request this thread is answering: work the
+    engine would do anyway (a calc recomputed after a tag change), not code the requester chose to run."""
+    token = STARTED_BY.set(None)
+    try:
+        yield
+    finally:
+        STARTED_BY.reset(token)
+
+
+def policy(app) -> str:
+    """The setting code_confinement (baler.single.site_settings): what to do when a confinement layer is missing.
+    "warn" (the default) runs code and logs it; anything else, "refuse" included, refuses code non-admins start
+    (fails closed)."""
+    from baler.single import site_settings
+
+    return "warn" if site_settings.get(app, "code_confinement") == "warn" else "refuse"
+
+
+def _parse_time(text: str, tz: str) -> datetime:
+    from zoneinfo import ZoneInfo
+
+    dt = datetime.fromisoformat(str(text).replace(" ", "T"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo(tz))
+    return dt
+
+
+def register(app) -> None:
+    from baler.single.app import json_body, require, require_code, send_json
+
+    app.console = Console(app)
+
+    @app.route("POST", "/script/run")
+    def run(h, app, path, query, body):
+        claims = require(h, app, "admin")
+        if not claims:
+            return
+        req = json_body(h)
+        code = req.get("code")
+        if not isinstance(code, str) or not code.strip():
+            send_json(h, 400, {"error": "send {\"code\": \"...\"}"})
+            return
+        from baler.single.axon_help import console_code
+
+        # a line of Axon runs as its Python translation, through the same run as typed code (and says so)
+        try:
+            code, axon = console_code(code)
+        except Exception:  # noqa: BLE001 - the translator's own failure: run the code as typed
+            axon = None
+        res = app.console.run(code, claims, req.get("format", "full"), sandboxed=False)
+        if axon and (axon["ran"] or not res.get("ok")):
+            res["axon"] = axon
+            if not axon["ran"]:
+                res.setdefault("notes", []).append(
+                    ("This looks like Axon. Its Python may do more than read (a write, or something that can't be told "
+                     "apart from one), so it wasn't run: check it, then run it:\n" if axon.get("writes") else
+                     "This looks like Axon. A draft in console Python (finish what's marked # AXON):\n")
+                    + axon["python"])
+        send_json(h, 200, res)
+
+    @app.route("GET", "/script/reference")
+    def reference(h, app, path, query, body):
+        """Every name console code sees, with what it does, an example and the Axon it replaces
+        (baler.single.console_ref)."""
+        if require(h, app, "admin"):
+            from baler.single.console_ref import REFERENCE
+
+            send_json(h, 200, REFERENCE)
+
+    @app.route("GET", "/script/confinement")
+    def confinement(h, app, path, query, body):
+        """Which layers confine calc, rule, job and tile code here, each with why not, and the setting (admins;
+        /health says only complete or incomplete)."""
+        if require(h, app, "admin"):
+            send_json(h, 200, app.console.confinement())
+
+    @app.route("POST", "/script/axon")
+    def axon(h, app, path, query, body):
+        """Axon -> console Python (baler.single.axon_help): converts, never runs."""
+        if not require(h, app, "admin"):
+            return
+        src = json_body(h).get("axon")
+        if not isinstance(src, str) or not src.strip():
+            send_json(h, 400, {"error": "send {\"axon\": \"...\"}"})
+            return
+        from baler.single.axon_help import to_python
+
+        send_json(h, 200, to_python(src))
+
+    @app.route("GET", "/script/functions")
+    def list_fns(h, app, path, query, body):
+        if require(h, app):
+            with app.pool.connection() as conn:
+                rows = conn.execute("SELECT name, code, doc, updated_at, updated_by FROM functions ORDER BY name")
+                send_json(h, 200, [dict(zip(("name", "code", "doc", "updated_at", "updated_by"), r)) for r in rows])
+
+    @app.route("POST", "/script/functions")
+    def save_fn(h, app, path, query, body):
+        claims = require_code(h, app)  # a saved function is code: admin and the code grant
+        if not claims:
+            return
+        req = json_body(h)
+        name, code = str(req.get("name", "")), str(req.get("code", ""))
+        if not _NAME.match(name):
+            send_json(h, 400, {"error": "name: a Python identifier starting lower-case"})
+            return
+        try:
+            compile(code, f"<function {name}>", "exec")
+        except SyntaxError as exc:
+            send_json(h, 400, {"error": f"SyntaxError: {exc}"})
+            return
+        if not re.search(rf"^def {re.escape(name)}\s*\(", code, re.MULTILINE):
+            send_json(h, 400, {"error": f"the code must define `def {name}(...)`"})
+            return
+        with app.pool.connection() as conn:
+            from baler.single.edit import (
+                _who as who_is,  # a key by its name, never its id
+            )
+            conn.execute("INSERT OR REPLACE INTO functions (name, code, doc, updated_at, updated_by) VALUES (?,?,?,?,?)",
+                         (name, code, req.get("doc"), time.time(), who_is(app, claims) or claims.get("sub")))
+        send_json(h, 200, {"ok": True, "name": name})
+
+    @app.route("DELETE", "/script/functions/", "/script/functions/{id}")
+    def del_fn(h, app, path, query, body):
+        if require(h, app, "admin"):
+            name = path.rsplit("/", 1)[1]
+            with app.pool.connection() as conn:
+                conn.execute("DELETE FROM functions WHERE name = ?", (name,))
+            send_json(h, 200, {"ok": True})

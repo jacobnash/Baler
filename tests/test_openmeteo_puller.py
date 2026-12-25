@@ -5,10 +5,11 @@ Needs live Postgres, hence integration.
 """
 
 import pytest
+from oxi_store import make_store
 from rdflib import RDF, URIRef
 
 from baler.openmeteo_puller import DEFAULT_VARIABLE_TAGS, pull_once
-from baler.store import BRICK, Store
+from baler.store import BRICK
 from baler.timeseries import connect, read_latest
 
 STATION_ID = "test-station"
@@ -33,7 +34,7 @@ def ts_conn():
 
 @pytest.mark.integration
 def test_pull_once_ingests_a_reading_per_variable_and_classifies_into_brick(ts_conn):
-    store = Store()
+    store = make_store()
     client = FakeOpenMeteoClient({
         "temperature_2m": 23.2,
         "relative_humidity_2m": 61,
@@ -61,7 +62,7 @@ def test_pull_once_ingests_a_reading_per_variable_and_classifies_into_brick(ts_c
 
 @pytest.mark.integration
 def test_pull_once_requests_every_configured_variable(ts_conn):
-    store = Store()
+    store = make_store()
     client = FakeOpenMeteoClient({var: 1.0 for var in DEFAULT_VARIABLE_TAGS})
 
     pull_once(client, store, ts_conn, STATION_ID, DEFAULT_VARIABLE_TAGS)
@@ -71,7 +72,7 @@ def test_pull_once_requests_every_configured_variable(ts_conn):
 
 @pytest.mark.integration
 def test_pull_once_skips_a_variable_missing_from_the_response(ts_conn):
-    store = Store()
+    store = make_store()
     client = FakeOpenMeteoClient({"temperature_2m": 23.2})  # the API omits a variable it has no data for
     variable_tags = {
         "temperature_2m": {"weather": True, "air": True, "temp": True, "sensor": True},
@@ -135,7 +136,7 @@ def test_points_carry_their_unit_and_switching_units_replaces_it(ts_conn):
 
     from baler.store import HAYSTACK
 
-    store = Store()
+    store = make_store()
     metric = FakeUnitsClient({"time": "2026-11-06T20:45", "temperature_2m": 10.7},
                              {"temperature_2m": "°C"})
     pull_once(metric, store, ts_conn, STATION_ID, {"temperature_2m": DEFAULT_VARIABLE_TAGS["temperature_2m"]})

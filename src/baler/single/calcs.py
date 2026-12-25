@@ -1,0 +1,1451 @@
+"""Calculations (todo/calculations-design.md, revision 2): step 1, the model.
+
+A calc is a saved definition with an output shape: `series` (a computed point's history), `periods`
+(fault periods, as rules make) or `kpi` (one value per target per site-local day). This step holds the
+definition and its versions, binds it (targets, then each target's inputs, with units checked and
+converted), and refuses a dependency cycle. The engine that runs calcs is step 2.
+
+    targets   a Haystack filter: one output per matching equip or site
+    inputs    {name: spec}; a spec is a filter relative to the target (the target's point that matches,
+              as rules' sib() does), "@ref" (one point for every target), or "calc:<id>" (that calc's
+              output for the same target); or a dict {filter|ref|calc, unit}, where unit is the unit the
+              expression wants that input in: a point in another unit of the same kind is converted,
+              one of another kind (or with no unit) is refused for that target, with the reason
+    params    {name: {type, unit, default, min, max, doc}}
+    expr      one pandas expression, or lines of assignments ending in `result = ...`
+
+Routes (a site-limited caller sees each calc's rows for its own sites only; viewers never see an expression or
+its parameters):
+
+    GET    /calcs                     every calc
+    GET    /calcs/<n>                 one calc
+    GET    /calcs/<n>/versions        its versions
+    GET    /calcs/<n>/versions/<v>    one of them
+    GET    /calcs/<n>/diff            a pending version against the current one
+    GET    /calcs/<n>/params          its parameters and overrides
+    GET    /calcs/<n>/params/audit    who changed them, when and why
+    GET    /calcs/<n>/explain         how one target's value was worked out (?target=, ?at=)
+    GET    /calcs/<n>/quality         its fault periods' and values' quality (what was not judged, and why)
+    GET    /calcs/<n>/audit           who changed what and when (no expression)
+    GET    /calcs/<n>/runs            the last runs: when, how long, rows, and the error in words
+    GET    /calcs/untracked           points a script wrote once: candidates to make calcs
+    GET    /calcs/storage             what staging and kept values hold, all calcs
+    GET    /calcs/capacity            is the node full: passes that ran out of time
+    GET    /calcs/deleted             operators and admins: deleted calcs
+    GET    /calcs/audit               operators and admins: every calc's change trail (?calc=<n>: one)
+    POST   /calcs                     admin with the code grant: a new calc, or a new version of one ({id, ...})
+    POST   /calcs/bind                what a definition would apply to (targets, inputs); nothing stored
+    POST   /calcs/test                the expression over a few days of one target; stored nowhere
+    POST   /calcs/<n>/check           admin: check reach, one target in full {target}
+    POST   /calcs/<n>/params          admin: an override {param, scope, ref, value, reason}, or {..., clear: true}
+    POST   /calcs/<n>/judge-again     admin: spans not judged ({span} or all), judged again on the next pass
+    POST   /calcs/<n>/switch          admin: {on: true|false, reason}
+    POST   /calcs/<n>/versions/<v>/accept     admin with the code grant: a pending version becomes current
+           (one with steps not judged only with override and a reason)
+    POST   /calcs/<n>/versions/<v>/reject     admin: a pending version dropped
+    POST   /calcs/<n>/versions/<v>/rollback   admin with the code grant: an old version, recomputed as a new
+           pending one
+    POST   /calcs/deleted/<n>/restore admin with the code grant: a deleted calc back
+    DELETE /calcs/<n>                 admin: delete it (restorable from /calcs/deleted)
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import time
+from datetime import datetime, timezone
+
+from baler.single import site_settings, units
+
+SHAPES = ("series", "periods", "kpi")
+FOLDS = ("mean", "sum", "max", "min", "last", "expr")
+INTERVALS = {"1min": 60, "5min": 300, "15min": 900, "30min": 1800, "1h": 3600, "1day": 86400}
+PARAM_TYPES = ("number", "bool", "text", "duration")
+ROLLUPS = ("sum", "mean", "area_mean", "worst", "latest")
+PARTIAL = ("exclude", "include", "prorate")
+NAME = re.compile(r"^[a-z_][A-Za-z0-9_]*$")
+# names an expression may not take for an input or parameter: they mean something already
+RESERVED = {"result", "his", "points", "pd", "np", "math", "params", "sib", "site_oat", "occupied", "local_hour",
+            "held", "stale", "silent", "reversals", "changes", "covered"}
+
+
+LAG_S = 60  # a periods calc judges a moment this long after it: readings stamped just before it have come in
+
+
+class CalcError(ValueError):
+    pass
+
+
+class NotFound(CalcError):
+    """What the request names isn't there (a calc, a version, a target, a span, a period): 404."""
+
+
+# QA A5: a number past this is no sensible id, count, time, setting or parameter (1e308 and 2**64 were 500s)
+MAX_NUMBER = 1e15
+TEXT_LIMITS = {"name": 200, "description": 2000, "targets": 2000, "expr": 20000, "note": 500, "unit": 50,
+               "doc": 2000, "filter": 2000, "rule_id": 200, "pack_rule": 200, "target": 2000}
+
+
+def number_ok(v, lo: float = -MAX_NUMBER, hi: float = MAX_NUMBER) -> bool:
+    """A JSON number (not a boolean), finite, within lo..hi."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi
+
+
+def text_field(req: dict, key: str, required: bool = False, what: str | None = None, strip: bool = True) -> str:
+    """Field `key` of `req` as text, stripped ("" when left out or null); CalcError, in plain words, for anything
+    else (an object, a number) or text past its limit (TEXT_LIMITS). `strip` False: as given (a field a stored
+    definition has always kept as given, so saving it again is still no new version)."""
+    v = req.get(key)
+    limit = TEXT_LIMITS.get(key, 500)
+    if v is None:
+        v = ""
+    if not isinstance(v, str) or len(v.strip() if strip else v) > limit:  # measured as kept (as require_reason)
+        raise CalcError(f"{what or key} is text, up to {limit} characters")
+    if required and not v.strip():
+        raise CalcError(f"{what or key} is needed")
+    return v.strip() if strip else v
+
+
+def flag(req: dict, key: str) -> bool:
+    """A true/false field: true or false, or left out (false); anything else ("yes", 1) is a CalcError."""
+    v = req.get(key)
+    if v is not None and not isinstance(v, bool):
+        raise CalcError(f"{key} is true or false (or leave it out)")
+    return v is True
+
+
+def choice(req: dict, key: str, among, default=None):
+    """An optional field that is one of `among`: left out (null or "") it is `default`; anything else (false, an
+    object) is a CalcError listing what it takes."""
+    v = req.get(key)
+    if v is None or v == "":
+        return default
+    if not isinstance(v, str) or v not in among:
+        raise CalcError(f"{key} is one of {', '.join(among)}")
+    return v
+
+
+def mapping(req: dict, key: str, what: str) -> dict:
+    """An optional object field: left out (null) it is {}; anything else ("", false, a list) is a CalcError."""
+    v = req.get(key)
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise CalcError(f"{key} is {what}")
+    return v
+
+
+def calc_id_field(req: dict, key: str = "id") -> int | None:
+    """A calc's id in a body: a whole number or its digits; None when left out."""
+    v = req.get(key)
+    if v in (None, ""):
+        return None
+    n = v if isinstance(v, int) and not isinstance(v, bool) else _num(v) if isinstance(v, str) else None
+    if n is None or not 0 <= n <= MAX_NUMBER:
+        raise CalcError(f"{key} is a calc's number")
+    return n
+
+
+class SampleFailed(CalcError):
+    """A8: the expression failed on its sample at save. `tried`: target, start, end, error, explain."""
+
+    def __init__(self, msg: str, tried: dict):
+        super().__init__(msg)
+        self.tried = tried
+
+
+class PendingConflict(CalcError):
+    """A new version saved while another waits to be accepted (409): the request names it, and only
+    `"replace": true` replaces it, so a second edit never silently throws away the first."""
+
+    def __init__(self, msg: str, pending: int):
+        super().__init__(msg)
+        self.pending = pending
+
+
+def pending_version(conn, cid: int):
+    """(version, saved_by, saved_at, definition) of the calc's version waiting to be accepted, or None."""
+    return conn.execute("SELECT s.version, v.saved_by, v.saved_at, v.definition FROM calc_stage s JOIN calc_versions v "
+                        "ON v.calc_id = s.calc_id AND v.version = s.version WHERE s.calc_id = ? AND s.kind = 'pending' "
+                        "AND s.state IN ('staging', 'ready') ORDER BY s.version DESC LIMIT 1", (cid,)).fetchone()
+
+
+def check_pending(conn, cid: int, replace: bool, d: dict | None = None) -> dict | None:
+    """Before a new pending version: PendingConflict if one waits and `replace` isn't set; the pending one's
+    {id, version, state} when `d` is exactly its definition (saving it again is not a new version), and None
+    when `d` is the current definition (no version at all: e.g. a moved rule only switched off)."""
+    p = pending_version(conn, cid)
+    if p is None:
+        return None
+    if d is not None and json.loads(p[3]) == d:
+        return {"id": cid, "version": p[0], "state": "pending", "unchanged": True}
+    if d is not None:
+        cur = conn.execute("SELECT v.definition FROM calcs c JOIN calc_versions v ON v.calc_id = c.id AND "
+                           "v.version = c.version WHERE c.id = ?", (cid,)).fetchone()
+        if cur and json.loads(cur[0]) == d:
+            return None
+    if replace:
+        return None
+    at = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(p[2] or 0))
+    raise PendingConflict(f"version {p[0]} is waiting to be accepted (saved by {p[1]} at {at}): accept or reject it "
+                          'first, or send "replace": true to replace it', p[0])
+
+
+def output_uri(calc_id: int, target_uri: str) -> str:
+    """The output point a calc writes for one target: fixed by the calc and the target, so another
+    calc can name it (`calc:<id>`) before it exists."""
+    return f"urn:point:calc/{calc_id}/{target_uri.split(':', 2)[-1]}"  # a URI: its ref escapes it
+
+
+def written_by(uri: str) -> str | None:
+    """Why `uri` can't be written by hand (a calc's output: the calc owns its history), or None."""
+    m = re.match(r"^urn:point:calc/(\d+)/", uri)
+    if not m:
+        return None
+    return (f"this point is calc {m.group(1)}'s output: its history is the calc's to write. Change the calc, "
+            "or its inputs, and it recomputes")
+
+
+def _input(name: str, spec) -> dict:
+    if not NAME.match(name) or name in RESERVED:
+        raise CalcError(f"input {name!r}: a name is letters, digits and _, starting with a letter, and not one of "
+                        f"{', '.join(sorted(RESERVED))}")
+    if isinstance(spec, str):
+        spec = {"ref": spec[1:]} if spec.startswith("@") else {"calc": spec[5:]} if spec.startswith("calc:") else {"filter": spec}
+    kinds = ("filter", "ref", "calc", "all", "energy")
+    if isinstance(spec, dict):
+        for k in (*kinds, "unit"):
+            v = spec.get(k)
+            if not (v is None or (isinstance(v, str) and len(v) <= TEXT_LIMITS["filter"])
+                    or (k == "calc" and _int(v) and 0 <= v <= MAX_NUMBER)):
+                raise CalcError(f"input {name!r}: {k} is text, up to {TEXT_LIMITS['filter']} characters")
+    if not isinstance(spec, dict) or len([k for k in kinds if spec.get(k)]) != 1:
+        raise CalcError(f"input {name!r}: give one of filter, @ref, calc:<id>, all (every matching point) or "
+                        "energy: daily (the site's kWh per whole day, as the Energy page has it)")
+    out = {k: str(spec[k]).strip() for k in kinds if spec.get(k)}
+    if out.get("energy", "daily") != "daily":
+        raise CalcError(f"input {name!r}: energy is daily (kWh per whole site-local day)")
+    if "calc" in out and _num(out["calc"]) is None:
+        raise CalcError(f"input {name!r}: calc:<id> takes a calc's number")
+    if spec.get("unit"):
+        out["unit"] = units.name(str(spec["unit"]))
+    return out
+
+
+def _param(name: str, d) -> dict:
+    if not NAME.match(name) or name in RESERVED:
+        raise CalcError(f"parameter {name!r}: a name is letters, digits and _, starting with a letter")
+    if not isinstance(d, dict) or d.get("type", "number") not in PARAM_TYPES:
+        raise CalcError(f"parameter {name!r}: type is one of {', '.join(PARAM_TYPES)}")
+    t = d.get("type", "number")
+    out = {"type": t, "doc": text_field(d, "doc", what=f"parameter {name!r}: doc", strip=False)}
+    if text_field(d, "unit", what=f"parameter {name!r}: unit", strip=False):
+        out["unit"] = units.name(d["unit"])
+    for k in ("min", "max"):
+        if d.get(k) is not None:
+            if t != "number" or not number_ok(d[k]):
+                raise CalcError(f"parameter {name!r}: {k} is for numbers (finite, at most {MAX_NUMBER:g} across)")
+            out[k] = d[k]
+    if "default" not in d:
+        raise CalcError(f"parameter {name!r} needs a default")
+    out["default"] = check_value(name, out, d["default"])
+    return out
+
+
+def check_value(name: str, p: dict, v):
+    """`v` as parameter `name` (declared as `p`) takes it, or CalcError saying why not."""
+    t = p["type"]
+    ok = {"number": isinstance(v, (int, float)) and not isinstance(v, bool), "bool": isinstance(v, bool),
+          "text": isinstance(v, str), "duration": isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0}[t]
+    if ok and t in ("number", "duration") and not number_ok(v):  # NaN, infinities, 1e308 (QA A5)
+        ok = False
+    if ok and t == "text" and len(v) > TEXT_LIMITS["doc"]:
+        ok = False
+    if not ok:
+        shown = repr(v) if len(repr(v)) <= 60 else repr(v)[:57] + "..."
+        raise CalcError(f"parameter {name!r} is a {t}" + (" (seconds, 0 or more)" if t == "duration" else
+                                                          " (finite)" if t == "number" else
+                                                          f" (up to {TEXT_LIMITS['doc']} characters)" if t == "text"
+                                                          else "") + f", not {shown}")
+    if t == "number" and (("min" in p and v < p["min"]) or ("max" in p and v > p["max"])):
+        raise CalcError(f"parameter {name!r}: {v} is outside {p.get('min', '')}–{p.get('max', '')}")
+    return v
+
+
+def _int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def parse(req: dict) -> dict:
+    """A calc definition as POST /calcs reads it, checked; CalcError says what is wrong."""
+    d = {"name": text_field(req, "name"), "description": text_field(req, "description"),
+         "shape": choice(req, "shape", SHAPES, "series"), "targets": text_field(req, "targets"),
+         "expr": text_field(req, "expr")}
+    if not d["name"] or not d["targets"] or not d["expr"]:
+        raise CalcError("a calc needs name, targets (a filter) and expr")
+    text_field(req, "note")
+    text_field(req, "reason")  # the reason to save over a failed sample
+    for k in ("replace", "override"):
+        flag(req, k)
+    try:
+        compile(d["expr"], "<calc>", "eval")
+    except SyntaxError:  # not one expression: statements, which end by setting result
+        try:
+            compile(d["expr"], "<calc>", "exec")
+        except SyntaxError as exc:
+            raise CalcError(f"expr: SyntaxError: {exc.msg} (line {exc.lineno})") from None
+        if d["shape"] != "periods" and not re.search(r"^result\s*=", d["expr"], re.MULTILINE):
+            raise CalcError("an expression of several statements ends by setting result = ...")
+    ins = {} if req.get("inputs") is None else req["inputs"]
+    if d["shape"] == "periods":  # a rule: targets are its points, its code reads them as `his` (calc_periods)
+        if ins != {}:
+            raise CalcError("a periods calc reads its targets' points as his: no inputs (yet)")
+    elif not isinstance(ins, dict) or not ins:
+        raise CalcError("inputs: at least one, as {name: filter}")
+    d["inputs"] = {k: _input(k, v) for k, v in ins.items()}
+    ps = mapping(req, "params", "{name: {type, default, ...}}")
+    d["params"] = {k: _param(k, v) for k, v in ps.items()}
+    clash = set(d["inputs"]) & set(d["params"])
+    if clash:
+        raise CalcError(f"{', '.join(sorted(clash))}: both an input and a parameter")
+    try:
+        iv = choice(req, "interval", INTERVALS, "1day" if d["shape"] == "kpi" else None)
+    except CalcError:
+        raise CalcError(f"interval is one of {', '.join(INTERVALS)}, or none") from None
+    if d["shape"] == "kpi" and iv != "1day":
+        raise CalcError("a kpi is one value per site-local day: interval 1day")
+    d["interval"] = iv
+    raw = [k for k, v in d["inputs"].items() if "all" in v or "energy" in v]
+    d["fold"] = choice(req, "fold", FOLDS, "expr" if raw else "mean")
+    if raw and d["fold"] != "expr":  # a frame of points, or whole days: no one interval to fold them onto
+        raise CalcError(f"{', '.join(raw)}: an all or energy input is given as it is: fold expr, and the "
+                        "expression folds it")
+    d["unit"] = units.name(text_field(req, "unit", strip=False)) or None
+    prec = req.get("precision")
+    if prec is not None and (not isinstance(prec, int) or isinstance(prec, bool) or not 0 <= prec <= 6):
+        raise CalcError("precision is 0 to 6 decimals (leave it out: the finest of the inputs')")
+    d["precision"] = prec
+    reach = req.get("reach")
+    if reach not in (None, ""):
+        ok = reach in ("day", "week", "month", "quarter", "year", "unbounded") or number_ok(reach, 0)
+        if not ok:
+            raise CalcError("reach is seconds (0 or more), day, week, month, quarter, year or unbounded: how far after "
+                            "an input changes the output can differ")
+        d["reach"] = reach
+    refresh = req.get("refresh")
+    if refresh not in (None, ""):
+        if not number_ok(refresh, 60, 366 * 86400):
+            raise CalcError("refresh is seconds, 60 to 31622400 (a year): how often the calc runs")
+        d["refresh"] = int(refresh)
+    q = mapping(req, "quality", "{min_coverage, partial, mask_faulted, min_members}")
+    if not isinstance(q.get("mask_faulted", True), bool):
+        raise CalcError("quality: mask_faulted is true or false")
+    cov = q.get("min_coverage", 0.9)
+    if not number_ok(cov, 0, 1) or not isinstance(q.get("partial", "exclude"), str) or q.get("partial", "exclude") not in PARTIAL:
+        raise CalcError(f"quality: min_coverage 0 to 1, partial one of {', '.join(PARTIAL)}")
+    d["quality"] = {"min_coverage": cov, "partial": q.get("partial", "exclude"), "mask_faulted": bool(q.get("mask_faulted", True))}
+    if "min_members" in q:  # the share of an every-matching-point input's members that must report (default 0.9);
+        mm = q["min_members"]  # kept out of the definition unless given, so a calc saved again unchanged stays one version
+        if not number_ok(mm, 0, 1):
+            raise CalcError("quality: min_members is a share, 0 to 1")
+        d["quality"]["min_members"] = mm
+    if d["shape"] == "periods":
+        d["severity"] = choice(req, "severity", ("info", "warning", "critical"), "warning")
+        d["form"] = choice(req, "form", ("frame", "window"), "frame")
+        # left out: the default; sent as 0 or null: refused, never quietly the default (QA B2)
+        look, step, hist = req.get("lookback_min", 60), req.get("step", 900), req.get("history_days", 30)
+        cost = req.get("cost_per_hour")
+        if d["form"] not in ("frame", "window") or not _int(look) or not 1 <= look <= 60 * 1440:
+            raise CalcError("form is frame or window; lookback_min is 1 to 86400 (60 days)")
+        if not _int(step) or not 60 <= step <= 3600 or 86400 % step:
+            raise CalcError("step is seconds, 60 to 3600, dividing a day: the moments the rule is judged at")
+        if not _int(hist) or not 0 <= hist <= 3660:
+            raise CalcError("history_days is 0 to 3660: how far back a new periods calc looks the first time")
+        if cost not in (None, "") and not number_ok(cost, 0):
+            raise CalcError(f"cost_per_hour is a number, 0 to {MAX_NUMBER:g}")
+        from baler.single.alarms import holds_past
+
+        if d["form"] == "frame" and holds_past(d["expr"], look):
+            raise CalcError(holds_past(d["expr"], look))
+        d.update(lookback_min=look, step=step, history_days=hist,
+                 cost_per_hour=None if cost in (None, "") else cost)
+        lag = req.get("lag_s", LAG_S)
+        if not isinstance(lag, int) or isinstance(lag, bool) or not 0 <= lag <= step:
+            raise CalcError("lag_s is seconds, 0 to the step: how long after a moment it is judged, so readings "
+                            "stamped before it have arrived")
+        if lag != LAG_S:  # the default is left out, so a definition saved before it existed is unchanged
+            d["lag_s"] = lag
+        for k in ("rule_id", "pack_rule"):  # a rule moved here: its stored periods keep the rule's id; its cost
+            v = req.get(k)  # model (fault_cost), as the pack rule's
+            if _int(v) and k == "rule_id" and 0 <= v <= MAX_NUMBER:
+                v = str(v)
+            elif v is not None and not isinstance(v, str):
+                raise CalcError(f"{k} is text")
+            if v:
+                d[k] = text_field({k: v}, k)
+    if d["shape"] == "kpi":
+        k = mapping(req, "kpi", "{rollup, better, normalise, area_unit, dd_base, goal}")
+        if not isinstance(k.get("rollup", "sum"), str) or k.get("rollup", "sum") not in ROLLUPS \
+                or not isinstance(k.get("better", "lower"), str) or k.get("better", "lower") not in ("lower", "higher"):
+            raise CalcError(f"kpi: rollup one of {', '.join(ROLLUPS)}; better lower or higher")
+        # not given: sum, except for an absolute temperature, whose sites are averaged (no_sum below)
+        rollup = k.get("rollup", "mean" if units.dimension(d["unit"]) == "temperature" else "sum")
+        d["kpi"] = {"rollup": rollup, "better": k.get("better", "lower")}
+        _kpi_view(d, k)
+    no_sum(d, d["unit"])
+    return d
+
+
+def no_sum(d: dict, unit: str | None, where: str = "") -> None:
+    """CalcError when the calc adds absolute temperatures (fold or roll-up sum of °F, °C, K): 70 °F and 70 °F are not
+    140 °F. A temperature difference (Δ°F) adds."""
+    if units.dimension(unit) != "temperature":
+        return
+    bad = [w for w, v in (("fold", d.get("fold")), ("rollup", (d.get("kpi") or {}).get("rollup"))) if v == "sum"]
+    if bad:
+        raise CalcError(f"{' and '.join(bad)} sum adds absolute temperatures ({unit}){where}, which means nothing: "
+                        f"use mean, max, min or last (a difference, in {units.difference(unit)}, can be summed)")
+
+
+GOAL_PARAMS = ("goal", "goal_band")  # a KPI's goal, as parameters: overridden per site, never recomputed (kpis.py)
+
+
+def _kpi_view(d: dict, k: dict) -> None:
+    """A KPI's own view (design F): what it is normalised by, in which area unit and degree-day base, and its goal
+    with a band. Each is kept out of the definition unless given, so a KPI saved before them is unchanged."""
+    from baler.single import kpis
+
+    if "normalise" in k:
+        try:
+            d["kpi"]["normalise"] = kpis.parse_normalise(k["normalise"], d)
+        except kpis.KpiError as exc:
+            raise CalcError(f"kpi: {exc}") from None
+    if "area_unit" in k:
+        if not isinstance(k["area_unit"], str) or units.dimension(k["area_unit"]) != "area":
+            raise CalcError("kpi: area_unit is a unit of area (ft², m²)")
+        d["kpi"]["area_unit"] = units.name(k["area_unit"])
+    if "dd_base" in k:
+        b = k["dd_base"]
+        if not isinstance(b, dict) or not number_ok(b.get("value"), -100, 200) or units.name(b.get("unit")) not in ("°F", "°C"):
+            raise CalcError("kpi: dd_base is {value, unit: °F or °C}: the degree days' base temperature")
+        d["kpi"]["dd_base"] = {"value": b["value"], "unit": units.name(b["unit"])}
+    if "goal" in k:
+        g = k["goal"]
+        if not isinstance(g, dict) or not number_ok(g.get("value")) or not number_ok(g.get("band", 0), 0):
+            raise CalcError("kpi: goal is {value, band}: a number, and how far on the wrong side of it is still near "
+                            "(0 or more, in the goal's unit)")
+        taken = [p for p in GOAL_PARAMS if p in d["params"] or p in d["inputs"]]
+        if taken:
+            raise CalcError(f"kpi: a goal is kept as the parameters {' and '.join(GOAL_PARAMS)}: "
+                            f"{', '.join(taken)} is already an input or parameter")
+        used = sorted(set(re.findall(r"\b(goal|goal_band)\b", d["expr"])))
+        if used:
+            raise CalcError(f"kpi: the expression uses {' and '.join(used)}: a goal judges the KPI's values, it isn't "
+                            "an input to them (its overrides recompute nothing). Give the expression a parameter of "
+                            "its own")
+        d["kpi"]["goal"] = {"value": g["value"], "band": g.get("band", 0)}
+        unit = kpis.home_unit(d)
+        d["params"]["goal"] = {"type": "number", "doc": f"the goal for {d['name']}, in {unit}", "unit": unit,
+                               "default": g["value"]}
+        d["params"]["goal_band"] = {"type": "number", "doc": "how far on the wrong side of the goal is still near",
+                                    "unit": unit, "min": 0, "default": g.get("band", 0)}
+
+
+# ------------------------------------------------------------------ binding
+
+def _uri(r) -> str:
+    from baler import haystack_api as ha
+
+    return ha.ref_to_uri(r["id"].id)
+
+
+def _unit_of(r) -> str | None:
+    u = r.get("unit")
+    return units.name(str(u)) if u else None
+
+
+def bind(app, d: dict, calc_id: int | None = None) -> dict:
+    """Which targets the calc applies to and, for each, the point bound to each input (with the unit
+    conversion it needs), or why it is left out. Nothing is stored."""
+    try:
+        targets = app.backend.read_filter(d["targets"], None)
+    except Exception as exc:  # noqa: BLE001 - the filter's own error, said as the calc's
+        raise CalcError(f"targets: {exc}") from None
+    cache: dict[str, list] = {}
+
+    def matching(flt: str) -> list:
+        if flt not in cache:
+            try:
+                cache[flt] = app.backend.read_filter(f"point and ({flt})", None)
+            except Exception as exc:  # noqa: BLE001
+                raise CalcError(f"input filter {flt!r}: {exc}") from None
+        return cache[flt]
+
+    refs: dict[str, object] = {}
+    for name, spec in d["inputs"].items():
+        if "ref" in spec:
+            got = app.backend.read_filter(f"id==@{spec['ref']}", 1)
+            if not got:
+                raise CalcError(f"input {name!r}: no record @{spec['ref']}")
+            refs[name] = got[0]
+    out = []
+    for t in sorted(targets, key=lambda r: str(r["id"].id)):
+        tid = str(t["id"].id)
+        site = "site" in t
+        row = {"target": _uri(t), "dis": t.get("dis") or tid, "inputs": {}, "problems": [],
+               "tz": t.get("tz") if isinstance(t.get("tz"), str) else None,
+               "site": str(t["siteRef"].id) if t.get("siteRef") is not None else None,
+               "output": output_uri(calc_id, _uri(t)) if calc_id is not None else None}
+        for name, spec in d["inputs"].items():
+            if "energy" in spec:
+                sid = tid if site else row["site"]
+                pts = _meter_points(app, sid) if sid else []
+                if not pts:
+                    row["problems"].append(f"no site meter with energy or power points for {name}")
+                    continue
+                row["inputs"][name] = {"energy": "daily", "site": sid, "points": pts, "dis": "site meter",
+                                       "unit": "kWh"}
+                continue
+            if "all" in spec:
+                owner = "siteRef" if site else "equipRef"
+                cands = sorted((r for r in matching(spec["all"]) if str(getattr(r.get(owner), "id", "")) == tid),
+                               key=lambda r: str(r["id"].id))
+                if not cands:
+                    row["problems"].append(f"no point for {name} ({spec['all']})")
+                    continue
+                us = {_unit_of(r) for r in cands}
+                b = {"points": [_uri(r) for r in cands], "dis": f"{len(cands)} points",
+                     "unit": next(iter(us)) if len(us) == 1 else None}
+                want = spec.get("unit")
+                if want or len(us) > 1:
+                    b["convert_each"], bad = {}, []
+                    to = want or next(u for u in sorted(us, key=str) if u)
+                    for r in cands:
+                        try:
+                            sc, o = units.factor(_unit_of(r), to)
+                        except units.UnitError:
+                            bad.append(r.get("dis") or str(r["id"].id))
+                            continue
+                        if (sc, o) != (1.0, 0.0):
+                            b["convert_each"][_uri(r)] = {"scale": sc, "offset": o}
+                    if bad:
+                        row["problems"].append(f"{name}: {', '.join(bad[:3])} not convertible to {to}")
+                        continue
+                    b["unit"] = to
+                row["inputs"][name] = b
+                continue
+            if "calc" in spec:
+                row["inputs"][name] = {"calc": int(spec["calc"]), "point": output_uri(int(spec["calc"]), _uri(t))}
+                continue
+            if "ref" in spec:
+                cands = [refs[name]]
+            else:
+                owner = "siteRef" if site else "equipRef"
+                cands = [r for r in matching(spec["filter"]) if str(getattr(r.get(owner), "id", "")) == tid]
+            if not cands:
+                row["problems"].append(f"no point for {name} ({spec.get('filter') or '@' + spec.get('ref', '')})")
+                continue
+            cands.sort(key=lambda r: str(r["id"].id))
+            p = cands[0]
+            b = {"point": _uri(p), "dis": p.get("dis") or str(p["id"].id), "unit": _unit_of(p)}
+            if len(cands) > 1:
+                b["note"] = f"{len(cands)} points match; using {b['dis']}"
+            want = spec.get("unit")
+            if want:
+                try:
+                    s, o = units.factor(b["unit"], want)
+                except units.UnitError:
+                    row["problems"].append(f"{name}: {b['dis']} is in {b['unit'] or 'no unit'}, not convertible to {want}")
+                    continue
+                if (s, o) != (1.0, 0.0):
+                    b["convert"] = {"from": b["unit"], "to": want, "scale": s, "offset": o}
+            row["inputs"][name] = b
+        out.append(row)
+    fits = [r for r in out if not r["problems"]]
+    return {"targets": len(out), "fits": len(fits), "bound": out}
+
+
+def _meter_points(app, site: str) -> list[str]:
+    """A site's meter points as the Energy page picks them (energy.TEMPLATE's _meter_points): its electric
+    meters that aren't submeters, its siteMeter if it marks one; their energy and power points."""
+    ms = [m for m in app.backend.read_filter("elec and meter and equip", None)
+          if str(getattr(m.get("siteRef"), "id", "")) == site and m.get("submeterOf") is None]
+    if any(m.get("siteMeter") for m in ms):
+        ms = [m for m in ms if m.get("siteMeter")]
+    ids = {str(m["id"].id) for m in ms}
+    if not ids:
+        return []
+    pts = app.backend.read_filter("point and his and elec and (energy or power)", None)
+    return sorted(_uri(p) for p in pts if str(getattr(p.get("equipRef"), "id", "")) in ids)
+
+
+def points_of(row: dict) -> list[str]:
+    """Every point a bound target reads, whatever the input's kind: for change tracking and data ends."""
+    out = []
+    for b in row["inputs"].values():
+        out += b["points"] if "points" in b else [b["point"]]
+    return out
+
+
+# ------------------------------------------------------------------ store, versions, dependencies
+
+def _deps(d: dict) -> set[int]:
+    return {int(s["calc"]) for s in d["inputs"].values() if "calc" in s}
+
+
+def _all(conn) -> dict[int, dict]:
+    return {cid: json.loads(defn) for cid, defn in conn.execute(
+        "SELECT c.id, v.definition FROM calcs c JOIN calc_versions v ON v.calc_id = c.id AND v.version = c.version")}
+
+
+def check_cycle(conn, calc_id: int | None, d: dict) -> None:
+    """CalcError naming the path if saving `d` as `calc_id` would make calcs depend on themselves."""
+    defs = _all(conn)
+    if calc_id is not None:
+        defs[calc_id] = d
+    for dep in _deps(d):
+        if dep not in defs:
+            raise CalcError(f"input calc:{dep}: no such calc")
+        if defs[dep].get("shape") == "periods":  # its output is fault periods, not a point's history
+            raise CalcError(f"input calc:{dep}: {defs[dep].get('name')} is a rule (periods): its fault periods "
+                            "can't be read as an input yet, and the input would compute nothing")
+    if calc_id is None:
+        return  # a new calc: nothing can depend on it yet
+    graph = {cid: _deps(x) for cid, x in defs.items()}
+
+    def find(c: int, path: list[int]) -> list[int] | None:
+        for n in sorted(graph.get(c, ())):
+            if n == calc_id:
+                return [*path, n]
+            if n not in path:
+                got = find(n, [*path, n])
+                if got:
+                    return got
+        return None
+
+    loop = find(calc_id, [calc_id])
+    if loop:
+        names = {cid: x["name"] for cid, x in defs.items()}
+        raise CalcError("this would make a cycle: " + " → ".join(f"{names.get(c, c)} (calc {c})" for c in loop))
+
+
+def _check_units(app, d: dict, cid: int | None) -> None:
+    """CalcError if the expression's unit, worked through from the inputs' (calc_engine.infer_unit), means
+    nothing or disagrees with the unit the calc declares, for a target it binds."""
+    from baler.single.calc_engine import output_unit
+
+    try:
+        rows = bind(app, d, cid)["bound"]
+    except CalcError:
+        return  # a filter that reads nothing yet: the engine says why per target
+    for row in rows:
+        if not row["problems"]:
+            unit, problem = output_unit(d, row)
+            if problem:
+                raise CalcError(f"unit: {problem} (for {row['dis']})")
+            no_sum(d, unit, f" for {row['dis']}")
+
+
+def _same_as_current(app, cid: int | None, d: dict) -> bool:
+    if cid is None:
+        return False
+    with app.pool.connection() as conn:
+        cur = conn.execute("SELECT v.definition FROM calcs c JOIN calc_versions v ON v.calc_id = c.id AND "
+                           "v.version = c.version WHERE c.id = ?", (cid,)).fetchone()
+    return bool(cur) and json.loads(cur[0]) == d
+
+
+def save(app, req: dict, who: str, _rollback_of: int | None = None) -> dict:
+    """Save a calc (new, or a new version of `req["id"]`). A calc with nothing computed yet takes the new
+    version at once; one with stored outputs gets it as pending (applied in step 3, after a diff)."""
+    d = parse(req)
+    cid = calc_id_field(req)
+    if d["shape"] != "periods":  # a rule's code: its own lookback is its reach, its result true/false
+        _check_units(app, d, cid)
+    from baler.single.calc_engine import check_reach
+
+    if d["shape"] != "periods":
+        check_reach(d)
+    sample, unsampled = None, None
+    if _rollback_of is None and not _same_as_current(app, cid, d):  # QA A8: found at save, not when staged
+        from baler.single.calc_engine import dry_run
+
+        try:
+            sample = dry_run(app, d, cid)
+        except SampleFailed as exc:
+            # the way out, as accept's: an admin saves anyway with override and a reason; it waits to be
+            # accepted (a new calc: saved switched off), audited with what the sample said
+            why = req.get("reason")
+            if req.get("override") is not True or not isinstance(why, str) or not why.strip():
+                raise
+            unsampled = {"tried": exc.tried, "reason": why.strip()[:500]}
+    now = time.time()
+    with app.pool.connection() as conn, conn.transaction():
+        if cid is not None:
+            row = conn.execute("SELECT version FROM calcs WHERE id = ?", (cid,)).fetchone()
+            if not row:
+                raise NotFound(f"no calc {cid}")
+            cur = conn.execute("SELECT definition FROM calc_versions WHERE calc_id = ? AND version = ?",
+                               (cid, row[0])).fetchone()
+            old_d = json.loads(cur[0]) if cur else None
+            if cur and old_d == d:  # the same definition again (a job saving it each run): no version
+                return {"id": cid, "version": row[0], "state": "unchanged"}
+        check_cycle(conn, cid, d)
+        if cid is None:
+            # never a deleted calc's id: its output points and their history are still named by it
+            cid = conn.execute("INSERT INTO calcs (id, name, shape, version, enabled, created_at, created_by) "
+                               "VALUES ((SELECT max(x) + 1 FROM (SELECT coalesce(max(id), 0) AS x FROM calcs UNION ALL "
+                               "SELECT coalesce(max(id), 0) FROM calc_trash)), ?, ?, 1, 1, ?, ?) RETURNING id",
+                               (d["name"], d["shape"], now, who)).fetchone()[0]
+            v, state, old_d = 1, "current", None
+            if unsampled:  # nothing to stage beside: off until a person switches it on
+                conn.execute("UPDATE calcs SET enabled = 0 WHERE id = ?", (cid,))
+        else:
+            v = conn.execute("SELECT max(version) FROM calc_versions WHERE calc_id = ?", (cid,)).fetchone()[0] + 1
+            stored = conn.execute("SELECT 1 FROM calc_spans WHERE calc_id = ? LIMIT 1", (cid,)).fetchone()
+            state = "pending" if stored or unsampled else "current"
+            if state == "pending":
+                same = check_pending(conn, cid, req.get("replace") is True, d)
+                if same:
+                    return same
+        conn.execute("INSERT INTO calc_versions (calc_id, version, definition, state, saved_by, saved_at, note) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)", (cid, v, json.dumps(d), state, who, now, text_field(req, "note", strip=False)))
+        if state == "pending":  # computed beside the live one, then accepted or rejected (calc_versions)
+            from baler.single.calc_versions import open_pending
+
+            open_pending(conn, cid, v, str(req.get("note") or "") or None, auto_accept=False, who=who)  # nothing goes live unaccepted
+        before, after = _changed(old_d, d)
+        only_settings = old_d is not None and set(after) <= set(SETTINGS)
+        audit_calc(conn, cid, "setting-changed" if only_settings else "version-created", who,
+                   {"state": state, **({"rollback_of": _rollback_of} if _rollback_of else {})}, version=v,
+                   before=before if old_d is not None else None, after=after, reason=str(req.get("note") or "") or None)
+        if unsampled:
+            audit_calc(conn, cid, "saved-over-sample", who, {"sample": unsampled["tried"], "state": state,
+                                                             "switched_off": old_d is None},
+                       version=v, before=None, after=None, reason=unsampled["reason"])
+        if state == "current":
+            conn.execute("UPDATE calc_versions SET state = 'superseded' WHERE calc_id = ? AND version < ? "
+                         "AND state = 'current'", (cid, v))
+            conn.execute("UPDATE calcs SET version = ?, name = ?, shape = ?, failures = 0, last_error = NULL, "
+                         "wake = wake + 1 WHERE id = ?",
+                         (v, d["name"], d["shape"], cid))
+        off = not conn.execute("SELECT enabled FROM calcs WHERE id = ?", (cid,)).fetchone()[0]
+    out = {"id": cid, "version": v, "state": state, **({"sample": sample} if sample else {}),
+           **({"sample_failed": unsampled["tried"]} if unsampled else {})}
+    if off:
+        out["note"] = f"calc {cid} is switched off: POST /calcs/{cid}/switch {{\"on\": true}} switches it on"
+    if state == "current" and d["shape"] != "periods":
+        from baler.single.calc_engine import test_cost
+
+        try:
+            cost = test_cost(app, cid, d)
+        except CalcError:
+            cost = None
+        if cost:
+            out["cost"] = cost
+    return out
+
+
+def get(app, cid: int) -> dict | None:
+    with app.pool.connection() as conn:
+        row = conn.execute("SELECT id, name, shape, version, enabled, created_at, created_by, cost FROM calcs WHERE id = ?",
+                           (cid,)).fetchone()
+        if not row:
+            return None
+        cost_json = row[7]
+        vs = conn.execute("SELECT version, state, saved_by, saved_at, note, definition FROM calc_versions "
+                          "WHERE calc_id = ? ORDER BY version", (cid,)).fetchall()
+        from baler.single import calc_failed
+
+        health = calc_failed.health(conn, cid)
+        from baler.single import calc_status
+
+        status = calc_status.state(conn, cid)
+    cur = next(json.loads(v[5]) for v in vs if v[0] == row[3])
+    from baler.single.calc_engine import lag, reach_of
+
+    reach = reach_of(cur)
+    return {"id": row[0], "name": row[1], "shape": row[2], "version": row[3], "enabled": bool(row[4]),
+            "created_at": row[5], "created_by": row[6], "definition": cur, "health": health, "status": status,
+            "reach": {**{k: reach.get(k) for k in ("ms", "cal", "unbounded", "whole", "declared", "on_trust", "says")},
+                      "uncertain": reach["derived"]["uncertain"]},
+            "checks": _checks(app, cid),
+            "cost": json.loads(cost_json) if cost_json else None,
+            "lag": lag(app, cid, cur),
+            "versions": [{"version": v[0], "state": v[1], "saved_by": v[2], "saved_at": v[3], "note": v[4]} for v in vs]}
+
+
+def _checks(app, cid: int) -> list[dict]:
+    """The calc's last reach checks (calc_engine.check_target), newest first."""
+    cols = ("target", "at", "auto", "compared", "differences", "first_ms", "last_ms", "max_diff", "repaired", "error")
+    with app.pool.connection() as conn:
+        rows = conn.execute(f"SELECT {', '.join(cols)} FROM calc_checks WHERE calc_id = ? ORDER BY id DESC LIMIT 5",
+                            (cid,)).fetchall()
+    return [dict(zip(cols, r)) for r in rows]
+
+
+def to_target_uri(app, c: dict, cid: int, target: str) -> str | None:
+    """The target a `target=` names (its uri, its output's, or the last part of its id), or None."""
+    t = target.lstrip("@").strip()
+    bound = bind(app, c["definition"], cid)["bound"]
+    got = [r for r in bound if t in (r["target"], r["output"])] or [
+        r for r in bound if r["target"].endswith(("/" + t, ":" + t))]
+    return got[0]["target"] if len(got) == 1 else None
+
+
+def limit_calc(c: dict, sc) -> dict:
+    """A calc as a site-limited caller sees it: its reach checks and failed spans on their targets only, and no
+    error text (it may name any target)."""
+    out = dict(c)
+    if "checks" in out:
+        out["checks"] = [x for x in out["checks"] if sc.allows(x.get("target"))]
+    h = out.get("health") or {}
+    out["health"] = {**{k: h.get(k) for k in ("state", "failures_in_a_row", "not_judged_steps", "not_judged_spans",
+                                              "no_data_steps") if k in h},
+                     "spans": [{k: v for k, v in x.items() if k != "error"} for x in h.get("spans") or []
+                               if sc.allows(x.get("target"))]}
+    if isinstance(out.get("status"), dict):
+        out["status"] = {k: out["status"].get(k) for k in ("state", "last_ok")}
+    return out
+
+
+def untracked(app) -> list[dict]:
+    """Derived points a script wrote as a Series (derive_once, or derive/kpi before calcs): they don't follow
+    their inputs. Each with its owner, whether it is a KPI, and when it was last written."""
+    out = []
+    for p in app.backend.read_filter("derived and point", None):
+        owner = p.get("equipRef") if p.get("equipRef") is not None else p.get("siteRef")
+        with app.pool.connection() as conn:
+            last = conn.execute("SELECT last_ts FROM points WHERE uri = ?", (_uri(p),)).fetchone()
+        out.append({"id": str(p["id"].id), "dis": p.get("dis"), "owner": str(owner.id) if owner is not None else None,
+                    "kpi": p.get("kpi") is not None, "snapshot": p.get("snapshot") is not None,
+                    "snapshotAt": p.get("snapshotAt"), "last_ts": last[0] if last else None})
+    return sorted(out, key=lambda r: (str(r["dis"]), str(r["owner"])))
+
+
+def all_calcs(app) -> list[dict]:
+    with app.pool.connection() as conn:
+        ids = [r[0] for r in conn.execute("SELECT id FROM calcs ORDER BY id")]
+    return [get(app, i) for i in ids]
+
+
+KEEP_DELETED_S = 7 * 86400  # a deleted calc can be restored for this long; then its staged values go
+_TRASHED = ("calc_versions", "calc_spans", "calc_params", "calc_runs", "calc_checks", "calc_stage", "calc_failed")
+
+
+# A calc's one audit trail (QA A10/B8). Every change to what a calc computes or keeps is a row: who, when,
+# the version, before, after and the reason. Actions: version-created, setting-changed, accept,
+# accept-override, reject, rollback, delete, restore, purge, override-set, override-cleared,
+# override-unchanged, switched-off, enabled, disabled, judge-again.
+SETTINGS = ("step", "lag_s", "lookback_min", "history_days", "severity", "cost_per_hour", "refresh_s", "lookback_s",
+            "unit", "kind", "kpi", "rollup")
+
+
+def _j(v):
+    return None if v is None else json.dumps(v, default=str)
+
+
+def audit_calc(conn, cid: int, action: str, who: str | None, detail=None, *, version: int | None = None,
+               before=None, after=None, reason: str | None = None) -> None:
+    conn.execute("INSERT INTO calc_audit (ts, calc_id, action, who, detail, version, before, after, reason) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (time.time(), cid, action, who, _j(detail), version, _j(before), _j(after),
+                  str(reason).strip() or None if reason is not None else None))
+
+
+def audit_calc_now(app, cid: int, action: str, who: str | None, detail=None, **kw) -> None:
+    with app.pool.connection() as conn:
+        audit_calc(conn, cid, action, who, detail, **kw)
+
+
+def calc_audit(app, cid: int | None = None, limit: int = 200) -> list[dict]:
+    q, args = "SELECT ts, calc_id, action, who, detail, version, before, after, reason FROM calc_audit", ()
+    if cid is not None:
+        q, args = q + " WHERE calc_id = ?", (cid,)
+    with app.pool.connection() as conn:
+        rows = conn.execute(q + " ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
+    load = lambda x: json.loads(x) if x else None
+    return [{"ts": t, "calc": c, "action": a, "who": w, "version": v, "before": load(b), "after": load(af),
+             "reason": why, "detail": load(d)} for t, c, a, w, d, v, b, af, why in rows]
+
+
+CODE_KEYS = ("expr", "params")  # what viewers don't read: the expression (a rule's code) and its parameters
+
+
+def _hidden(side):
+    """One side of an audit row for a viewer: the keys that changed are kept, their code and parameters are not."""
+    if not isinstance(side, dict):
+        return side
+    return {k: ("(hidden from viewers)" if k in CODE_KEYS else v) for k, v in side.items()}
+
+
+def _changed(old: dict | None, new: dict) -> tuple[dict, dict]:
+    """The top-level keys of a definition that differ: (before, after)."""
+    old = old or {}
+    keys = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+    return {k: old.get(k) for k in keys}, {k: new.get(k) for k in keys}
+
+
+def dependents(app, cid: int) -> list[str]:
+    """What reads this calc, in words: other calcs, dashboard KPI tiles that read its KPI by name, and
+    chart and table tiles whose filter finds one of its output points."""
+    from baler.single import dashboards
+
+    with app.pool.connection() as conn:
+        every = _all(conn)
+    me = every.get(cid)
+    if me is None:
+        return []
+    out = [f"calc {c} ({d['name']}) reads it" for c, d in every.items() if c != cid and cid in _deps(d)]
+    for dash in dashboards.dashboards(app):
+        for t in dash["tiles"]:
+            hit = False
+            if t.get("type") == "kpi":
+                hit = me["shape"] == "kpi" and t.get("name") == me["name"]
+            elif t.get("type") in ("chart", "table") and t.get("filter"):
+                try:
+                    recs = app.backend.read_filter(t["filter"], 5000)
+                except Exception:  # noqa: BLE001 - a tile's filter that no longer parses reads nothing
+                    recs = []
+                hit = any(_number(r.get("calcId")) == cid for r in recs)
+            if hit:
+                out.append(f'dashboard "{dash["name"]}" tile "{t.get("title") or t.get("type")}" shows it')
+    return out
+
+
+def _number(v):
+    v = getattr(v, "val", v)
+    try:
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def delete(app, cid: int, who: str | None = None, force: bool = False, reason: str | None = None) -> bool:
+    """Delete a calc, recoverably: refused while something reads it (unless forced, and then what read it
+    is kept in the record); its definition, versions, parameters and staged values are kept for
+    KEEP_DELETED_S and restore() brings them back; its output points and their history are never
+    touched. Its id is never given to another calc."""
+    deps = dependents(app, cid)
+    readers = [d for d in deps if d.startswith("calc ")]
+    if readers:  # a calc that reads a missing one can't run at all: never forced
+        raise CalcError("other calcs read this one, change them first: " + "; ".join(readers))
+    if deps and not force:
+        raise CalcError("in use: " + "; ".join(deps) + ". Delete with force=true to delete it anyway")
+    with app.pool.connection() as conn, conn.transaction():
+        row = conn.execute("SELECT * FROM calcs WHERE id = ?", (cid,))
+        cols = [c[0] for c in row.description]
+        row = row.fetchone()
+        if row is None:
+            return False
+        kept = {"calcs": [cols, [list(row)]]}
+        for t in _TRASHED:
+            cur = conn.execute(f"SELECT * FROM {t} WHERE calc_id = ?", (cid,))
+            kept[t] = [[c[0] for c in cur.description], [list(r) for r in cur.fetchall()]]
+            conn.execute(f"DELETE FROM {t} WHERE calc_id = ?", (cid,))
+        rules = [r[0] for r in conn.execute("SELECT id FROM rules WHERE calc_id = ?", (cid,))]
+        kept["rules"] = rules
+        conn.execute("UPDATE rules SET calc_id = NULL WHERE calc_id = ?", (cid,))  # a moved rule: back to the loop
+        conn.execute("DELETE FROM calcs WHERE id = ?", (cid,))
+        conn.execute("INSERT OR REPLACE INTO calc_trash (id, name, deleted_at, deleted_by, reason, forced, rows) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)", (cid, row[cols.index("name")], time.time(), who, reason,
+                                                      json.dumps(deps) if deps else None, json.dumps(kept)))
+        audit_calc(conn, cid, "delete", who, {"forced_past": deps or None, "rules_moved_back": rules},
+                   version=row[cols.index("version")], before={"name": row[cols.index("name")]}, after=None, reason=reason)
+    return True
+
+
+def deleted(app) -> list[dict]:
+    purge(app)
+    with app.pool.connection() as conn:
+        rows = conn.execute("SELECT id, name, deleted_at, deleted_by, reason, forced FROM calc_trash "
+                            "WHERE purged_at IS NULL ORDER BY deleted_at DESC").fetchall()
+    return [{"id": i, "name": n, "deleted_at": at, "deleted_by": by, "reason": why,
+             "forced_past": json.loads(f) if f else None, "restorable_until": at + KEEP_DELETED_S}
+            for i, n, at, by, why, f in rows]
+
+
+def switch(app, cid: int, on: bool, who: str, reason: str | None = None) -> dict:
+    """A person switches a calc on or off (the engine switches off a calc that keeps failing). On: its count of
+    failures in a row and its last error start again. Audited, before and after."""
+    with app.pool.connection() as conn, conn.transaction():
+        row = conn.execute("SELECT enabled FROM calcs WHERE id = ?", (cid,)).fetchone()
+        if row is None:
+            raise NotFound(f"no calc {cid}")
+        if bool(row[0]) != on:
+            conn.execute("UPDATE calcs SET enabled = ?, wake = wake + 1" + (", failures = 0, last_error = NULL" if on
+                                                                            else "") + " WHERE id = ?", (int(on), cid))
+            audit_calc(conn, cid, "switched-on" if on else "switched-off", who, None, before={"enabled": bool(row[0])},
+                       after={"enabled": on}, reason=reason)
+    return get(app, cid)
+
+
+def restore(app, cid: int, who: str | None = None, reason: str | None = None) -> dict:
+    """A deleted calc back as it was: its versions, parameters, spans and staged values. Rules it had
+    taken over stay in the rule loop: move them again (POST /rules/to-calcs) if wanted."""
+    purge(app)
+    with app.pool.connection() as conn, conn.transaction():
+        r = conn.execute("SELECT rows FROM calc_trash WHERE id = ? AND purged_at IS NULL", (cid,)).fetchone()
+        if r is None:
+            raise NotFound(f"no deleted calc {cid} to restore (kept {KEEP_DELETED_S // 86400} days)")
+        kept = json.loads(r[0])
+        for t in ("calcs", *_TRASHED):
+            cols, rows = kept.get(t) or ([], [])  # a table added since it was deleted: nothing kept for it
+            for row in rows:
+                conn.execute(f"INSERT INTO {t} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", row)
+        conn.execute("DELETE FROM calc_trash WHERE id = ?", (cid,))
+        audit_calc(conn, cid, "restore", who, before=None, after={"name": kept["calcs"][1][0][kept["calcs"][0].index("name")]},
+                   reason=reason)
+    return get(app, cid)
+
+
+def purge(app, now: float | None = None) -> list[int]:
+    """Deleted calcs past KEEP_DELETED_S: their staged values go, and a tombstone keeps the id taken."""
+    from baler.single.calc_versions import _drop
+
+    cut = (now or time.time()) - KEEP_DELETED_S
+    with app.pool.connection() as conn, conn.transaction():
+        ids = [r[0] for r in conn.execute("SELECT id FROM calc_trash WHERE purged_at IS NULL AND deleted_at < ?", (cut,))]
+        for cid in ids:
+            kept = json.loads(conn.execute("SELECT rows FROM calc_trash WHERE id = ?", (cid,)).fetchone()[0])
+            cols, rows = kept["calc_stage"]
+            for row in rows:
+                _drop(conn, cid, row[cols.index("version")])
+            conn.execute("UPDATE calc_trash SET rows = NULL, purged_at = ? WHERE id = ?", (time.time(), cid))
+            audit_calc(conn, cid, "purge", None)
+    return ids
+
+
+def _when(s) -> int | None:
+    """Epoch ms from an ISO time (a date: its UTC midnight; no zone: UTC) or a number of ms; None if neither."""
+    s = str(s or "").strip()
+    if not s:
+        return None
+    if re.fullmatch(r"\d{1,15}", s):
+        return int(s)
+    try:
+        t = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    try:
+        return int(t.timestamp() * 1000)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _num(s) -> int | None:
+    """A path or query number (a calc id, a version): ASCII digits, within SQLite's integers, or None."""
+    s = str(s)  # one spelling per number: "054" names nothing (QA4: it deleted calc 54)
+    return int(s) if s.isascii() and s.isdigit() and len(s) <= 15 and (s == "0" or s[0] != "0") else None
+
+
+def register(app) -> None:
+    from baler.single import access
+    from baler.single.app import json_body, require, require_code, send_json
+
+    def redact(c: dict, claims: dict) -> dict:
+        if claims.get("role") != "viewer":
+            return c
+        d = {k: v for k, v in c["definition"].items() if k not in ("expr", "params")}
+        return {**c, "definition": d}
+
+    @app.route("GET", "/calcs")
+    @app.route("GET", "/calcs/", "/calcs/(untracked|storage|deleted|audit|capacity)", "/calcs/{n}",
+                "/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs)", "/calcs/{n}/versions/{n}")
+    def get_calcs(h, app, path, query, body):
+        claims = require(h, app)
+        if not claims:
+            return
+        parts = path.rstrip("/").split("/")
+        sc = access.scope(app, claims)
+        if access.limited(sc):
+            _limited_get(h, app, parts, query, claims, sc)
+            return
+        if len(parts) == 3 and parts[2] == "capacity":  # is the node full: passes that ran out of time
+            from baler.single import calc_status
+
+            send_json(h, 200, calc_status.capacity(app))
+            return
+        if len(parts) == 3 and parts[2] == "untracked":  # points a script wrote once: candidates to make calcs
+            send_json(h, 200, untracked(app))
+            return
+        if len(parts) == 3 and parts[2] in ("deleted", "audit"):  # admins and operators: what was deleted, and by whom
+            if claims.get("role") == "viewer":
+                send_json(h, 403, {"error": "needs operator or admin"})
+                return
+            one = (query.get("calc") or [None])[0]
+            if one is not None and _num(one) is None:
+                send_json(h, 400, {"error": "calc=<a calc id>"})
+                return
+            send_json(h, 200, deleted(app) if parts[2] == "deleted" else calc_audit(app, _num(one) if one else None))
+            return
+        if len(parts) == 3 and parts[2] == "storage":  # what staging and kept values hold, all calcs
+            from baler.single import calc_versions
+
+            send_json(h, 200, calc_versions.storage(app))
+            return
+        if len(parts) == 3:
+            c = get(app, int(parts[2])) if parts[2].isdigit() else None
+            if c is None:
+                send_json(h, 404, {"error": "no such calc"})
+                return
+            send_json(h, 200, redact(c, claims))
+            return
+        if len(parts) >= 4 and _num(parts[2]) is not None:
+            _sub(h, app, _num(parts[2]), parts[3:], query, claims)
+            return
+        send_json(h, 200, [redact(c, claims) for c in all_calcs(app)])
+
+    def _limited_get(h, app, parts, query, claims, sc):
+        """A site-limited caller: a calc is shared, what it says about targets is per site. Its targets' rows are
+        those of the caller's sites; error text (which may name any target) and the change trail are left out."""
+        if len(parts) == 3 and parts[2] in ("capacity", "storage"):  # counts over the node, no records named
+            from baler.single import calc_status, calc_versions
+
+            send_json(h, 200, calc_status.capacity(app) if parts[2] == "capacity" else calc_versions.storage(app))
+            return
+        if len(parts) == 3 and parts[2] == "untracked":
+            send_json(h, 200, [r for r in untracked(app) if r["owner"] and sc.allows(r["owner"])])
+            return
+        if len(parts) == 3 and parts[2] in ("deleted", "audit"):  # the change trail of every calc and target
+            send_json(h, 403, {"error": access.REFUSED_MESSAGE})
+            return
+        if len(parts) == 2:
+            send_json(h, 200, [redact(limit_calc(c, sc), claims) for c in all_calcs(app)])
+            return
+        if len(parts) == 3:
+            c = get(app, int(parts[2])) if parts[2].isdigit() else None
+            if c is None:
+                send_json(h, 404, {"error": "no such calc"})
+                return
+            send_json(h, 200, redact(limit_calc(c, sc), claims))
+            return
+        cid, rest = _num(parts[2]), parts[3:]
+        if cid is None or rest not in (["explain"], ["quality"], ["params"], ["runs"]):
+            send_json(h, 403, {"error": access.REFUSED_MESSAGE})  # deleted, audit, versions, diff: the whole trail
+            return
+        c = get(app, cid)
+        if c is None:
+            send_json(h, 404, {"error": "no such calc"})
+            return
+        if rest == ["params"] and claims.get("role") == "viewer":
+            send_json(h, 403, {"error": "parameters are for operators and admins"})
+            return
+        if rest in (["runs"], ["params"]):
+            if rest == ["runs"]:
+                _sub(h, app, cid, rest, query, claims, sc)
+                return
+            from baler.single import calc_params
+
+            tab = calc_params.table(app, cid)
+            send_json(h, 200, {**tab, "rows": [r for r in tab["rows"] if sc.allows(r["target"])]})
+            return
+        # explain and quality: of one target of the caller's sites (the only one, when the calc has just one there)
+        target = (query.get("target") or [""])[0] or None
+        period = (query.get("period") or [""])[0]
+        if period and rest == ["explain"]:
+            with app.pool.connection() as conn:
+                row = conn.execute("SELECT point_uri FROM alarms WHERE id = ? AND calc_id = ?",
+                                   (_num(period), cid)).fetchone() if _num(period) is not None else None
+            if row is None or not sc.allows(row[0]):
+                send_json(h, 404, {"error": "no such period"})
+                return
+        elif target is None:
+            mine = [r for r in bind(app, c["definition"], cid)["bound"] if sc.allows(r["target"])]
+            if len(mine) != 1:
+                send_json(h, 400 if mine else 404, {"error": "target=: one of its targets" if mine
+                                                    else "the calc has no targets you can see"})
+                return
+            target = mine[0]["target"]
+        elif not sc.allows(to_target_uri(app, c, cid, target)):
+            send_json(h, 404, {"error": f"no target {target!r}"})
+            return
+        q = {**query, "target": [target]} if target else query
+        _sub(h, app, cid, rest, q, claims, sc)
+
+    def _sub(h, app, cid, rest, query, claims, sc=None):
+        """GET /calcs/<id>/versions[/<v>], /diff?version=<v>, /params (the tuning table), /params/audit."""
+        from baler.single import calc_params, calc_versions
+
+        c = get(app, cid)
+        if c is None:
+            send_json(h, 404, {"error": "no such calc"})
+            return
+        try:
+            if rest == ["versions"]:
+                out = []
+                for v in c["versions"]:
+                    st = calc_versions.stage_row(app, cid, v["version"])
+                    out.append({**v, "stage": st, "progress": calc_versions.progress(app, cid, v["version"])
+                                if st and st["kind"] == "pending" and st["state"] in ("staging", "ready") else None})
+                send_json(h, 200, out)
+            elif len(rest) == 2 and rest[0] == "versions" and _num(rest[1]) is not None:
+                if _num(rest[1]) not in {x["version"] for x in c["versions"]}:
+                    send_json(h, 404, {"error": f"calc {cid} has no version {_num(rest[1])}"})
+                    return
+                send_json(h, 200, calc_versions.progress(app, cid, _num(rest[1])))
+            elif rest == ["diff"]:
+                v = _num((query.get("version") or [""])[0])
+                if v is None:
+                    send_json(h, 400, {"error": "diff?version=<the pending version>"})
+                    return
+                if v not in {x["version"] for x in c["versions"]}:
+                    send_json(h, 404, {"error": f"calc {cid} has no version {v}"})
+                    return
+                if claims.get("role") == "viewer":
+                    send_json(h, 403, {"error": "a diff is for operators and admins"})
+                    return
+                send_json(h, 200, calc_versions.diff(app, cid, v))
+            elif rest[0] == "params" and claims.get("role") == "viewer":  # as a calc's params are hidden from them
+                send_json(h, 403, {"error": "parameters are for operators and admins"})
+            elif rest == ["params"]:
+                send_json(h, 200, calc_params.table(app, cid))
+            elif rest == ["params", "audit"]:
+                send_json(h, 200, calc_params.audit(app, cid))
+            elif rest == ["explain"]:
+                from baler.single import calc_explain
+
+                period = (query.get("period") or [""])[0]
+                if period:
+                    if _num(period) is None:
+                        send_json(h, 400, {"error": "period=<a period's id>"})
+                        return
+                    out = calc_explain.explain_period(app, cid, _num(period))
+                else:
+                    at = _when((query.get("at") or query.get("day") or [""])[0])
+                    if at is None:
+                        send_json(h, 400, {"error": "explain?target=&at=<ISO time or epoch ms> (or period=<id>)"})
+                        return
+                    out = calc_explain.explain(app, cid, (query.get("target") or [""])[0] or None, at)
+                if sc is not None and not sc.allows(out.get("target")):
+                    send_json(h, 404, {"error": "no such target"})
+                    return
+                if claims.get("role") == "viewer":  # viewers read outputs, not expressions or parameters
+                    out["calc"].pop("expr", None)
+                    for k in ("params", "steps"):
+                        out.pop(k, None)
+                send_json(h, 200, out)
+            elif rest == ["quality"]:
+                from baler.single import calc_explain
+
+                now = int(time.time() * 1000)
+                given = {k: (query.get(k) or [""])[0] for k in ("start", "end")}
+                bad = [k for k, x in given.items() if x and _when(x) is None]
+                if bad:  # "abc" was quietly the last 7 days
+                    send_json(h, 400, {"error": f"{', '.join(bad)}: an ISO time or epoch ms (or leave it out)"})
+                    return
+                a = _when(given["start"]) or now - 7 * 86_400_000
+                b = _when(given["end"]) or now
+                if b <= a:
+                    send_json(h, 400, {"error": "start before end"})
+                    return
+                out = calc_explain.quality(app, cid, (query.get("target") or [""])[0] or None, a, b)
+                if sc is not None:
+                    out = {**out, "targets": [t for t in out.get("targets") or [] if sc.allows(t["target"])],
+                           "not_judged": [x for x in out.get("not_judged") or [] if sc.allows(x.get("target"))],
+                           "health": limit_calc({"health": out.get("health") or {}}, sc)["health"]}
+                send_json(h, 200, out)
+            elif rest == ["audit"]:  # viewers: who, when and what changed, not the expression or parameters
+                rows = calc_audit(app, cid)
+                if claims.get("role") == "viewer":
+                    rows = [{**r, **{k: _hidden(r[k]) for k in ("before", "after")}} for r in rows]
+                send_json(h, 200, rows)
+            elif rest == ["runs"]:  # the last runs: when, how long, rows, and the error in words
+                cols = ("started_at", "version", "seconds", "targets", "rows", "ok", "error", "catchup")
+                with app.pool.connection() as conn:
+                    rows = conn.execute(f"SELECT {', '.join(cols)} FROM calc_runs WHERE calc_id = ? ORDER BY id DESC "
+                                        "LIMIT 50", (cid,)).fetchall()
+                out = [dict(zip(cols, r)) | {"ok": bool(r[5]), "catchup": bool(r[7])} for r in rows]
+                if access.limited(sc):  # the error names each failing target, any site's; the count is install-wide
+                    out = [{**r, "error": None if r["ok"] else "failed", "targets": None, "rows": None} for r in out]
+                send_json(h, 200, out)
+            else:
+                send_json(h, 404, {"error": "no such route"})
+        except NotFound as exc:
+            send_json(h, 404, {"error": str(exc)})
+        except CalcError as exc:
+            send_json(h, 400, {"error": str(exc)})
+        except calc_versions.VersionError as exc:  # the version is there, not in the state asked for (nothing staged)
+            send_json(h, 409, {"error": str(exc)})
+
+    @app.route("POST", "/calcs")
+    @app.route("POST", "/calcs/", "/calcs/(bind|test)", "/calcs/{n}/(check|params|judge-again|switch)", "/calcs/deleted/{n}/restore", "/calcs/{n}/versions/{n}/(accept|reject|rollback)")
+    def post_calc(h, app, path, query, body):
+        # saving an expression (a new calc or version, a restore, accepting or rolling back a version) is code:
+        # admin and the code grant. Parameters, checks and switching on or off stay with admins.
+        p = path.rstrip("/")
+        saves_code = p == "/calcs" or p.startswith("/calcs/deleted/") or "/versions/" in p
+        claims = require_code(h, app) if saves_code else require(h, app, "admin")
+        if not claims:
+            return
+        req = json_body(h)
+        if not isinstance(req, dict):
+            send_json(h, 400, {"error": "send a calc as a JSON object"})
+            return
+        try:
+            if path.rstrip("/") == "/calcs/bind":  # what it would apply to, nothing stored
+                d = parse(req)
+                bid = calc_id_field(req)
+                if bid is not None and get(app, bid) is None:
+                    raise NotFound(f"no calc {bid}")
+                send_json(h, 200, bind(app, d, bid))
+                return
+            if path.rstrip("/") == "/calcs/test":  # the expression over a few days of one target: stored nowhere
+                from baler.single.calc_engine import test_run
+
+                d = parse(req)
+                bid = calc_id_field(req)
+                if bid is not None and get(app, bid) is None:
+                    raise NotFound(f"no calc {bid}")
+                days = req.get("days", 1)
+                if not number_ok(days, 0.04, 7):
+                    raise CalcError("days is a number of days to try it over, 7 at most")
+                send_json(h, 200, test_run(app, d, bid, text_field(req, "target") or None, days))
+                return
+            parts = path.rstrip("/").split("/")
+            from baler.single.edit import (
+                _who as who_is,  # a key by its name, never its id
+            )
+            who = who_is(app, claims) or claims["sub"]
+            if len(parts) == 5 and parts[2] == "deleted":  # /calcs/deleted/<n>/restore
+                send_json(h, 200, restore(app, _num(parts[3]), who, site_settings.require_reason(app, "restore",
+                                                                                                   req.get("reason"))))
+                return
+            if len(parts) == 4 and _num(parts[2]) is not None and parts[3] == "switch":  # {on: true|false, reason}
+                if get(app, _num(parts[2])) is None:
+                    send_json(h, 404, {"error": "no such calc"})
+                    return
+                if not isinstance(req.get("on"), bool):
+                    send_json(h, 400, {"error": 'send {"on": true} or {"on": false}, and a reason'})
+                    return
+                send_json(h, 200, switch(app, _num(parts[2]), req["on"], who,
+                                         site_settings.require_reason(app, "switch", req.get("reason"))))
+                return
+            if len(parts) == 4 and parts[3] == "check" and _num(parts[2]) is not None:  # check reach: one target in full
+                from baler.single.calc_engine import check_target
+
+                if get(app, _num(parts[2])) is None:
+                    send_json(h, 404, {"error": "no such calc"})
+                    return
+                send_json(h, 200, check_target(app, _num(parts[2]), text_field(req, "target") or None))
+                return
+            if len(parts) == 6 and _num(parts[2]) is not None and parts[3] == "versions" and _num(parts[4]) is not None \
+                    and parts[5] in ("accept", "reject", "rollback"):
+                from baler.single import calc_versions
+
+                cid, v = _num(parts[2]), _num(parts[4])
+                got = get(app, cid)
+                if got is None:
+                    send_json(h, 404, {"error": "no such calc"})
+                    return
+                if v not in {x["version"] for x in got["versions"]}:
+                    send_json(h, 404, {"error": f"calc {cid} has no version {v}"})
+                    return
+                why = site_settings.require_reason(app, parts[5], req.get("reason"))
+                if parts[5] == "accept":  # a version with steps not judged: only with override and a reason
+                    send_json(h, 200, calc_versions.accept(app, cid, v, who, override=flag(req, "override"),
+                                                           reason=why))
+                    return
+                if parts[5] == "rollback":  # recomputed as a new pending version: the same rule as a save
+                    send_json(h, 200, calc_versions.rollback(app, cid, v, who, reason=why, replace=flag(req, "replace")))
+                    return
+                send_json(h, 200, calc_versions.reject(app, cid, v, who, reason=why))
+                return
+            if len(parts) == 4 and _num(parts[2]) is not None and parts[3] == "judge-again":
+                # {span: id} or nothing (every span not judged): judged again on the next pass
+                from baler.single.calc_engine import judge_again
+
+                cid, span = _num(parts[2]), req.get("span")
+                if get(app, cid) is None:
+                    send_json(h, 404, {"error": "no such calc"})
+                    return
+                if span is not None and (not _int(span) or not 0 <= span <= MAX_NUMBER):
+                    send_json(h, 400, {"error": "span is a span's id from the calc's health (or leave it out)"})
+                    return
+                if span is not None:
+                    with app.pool.connection() as conn:
+                        if not conn.execute("SELECT 1 FROM calc_failed WHERE id = ? AND calc_id = ?", (span, cid)).fetchone():
+                            send_json(h, 404, {"error": f"calc {cid} has no span {span} not judged"})
+                            return
+                got = judge_again(app, cid, f"asked by {who}", span)
+                audit_calc_now(app, cid, "judge-again", who, {"span": span, **got})
+                send_json(h, 200, got)
+                return
+            if len(parts) == 4 and _num(parts[2]) is not None and parts[3] == "params":
+                # {param, scope, ref, value, reason} sets an override; with "clear": true, clears it
+                from baler.single import calc_params
+
+                cid = _num(parts[2])
+                if get(app, cid) is None:
+                    send_json(h, 404, {"error": "no such calc"})
+                    return
+                args = (app, cid, req.get("param"), req.get("scope"), req.get("ref"))
+                req["reason"] = site_settings.require_reason(app, "override", req.get("reason"))
+                clear = req.get("clear")
+                if not (clear is None or clear is False or clear is True):  # QA B7: "yes" cleared; only true does
+                    send_json(h, 400, {"error": "clear is true (to clear the override), or leave it out"})
+                elif clear is True and "value" in req:  # QA B7: the value was quietly ignored
+                    send_json(h, 400, {"error": "clear: true clears the override: send no value with it"})
+                elif clear is True:
+                    send_json(h, 200, calc_params.clear_override(*args, who, req.get("reason")))
+                elif "value" not in req:
+                    send_json(h, 400, {"error": "send {param, scope, ref, value, reason}, or clear: true"})
+                else:
+                    try:
+                        send_json(h, 200, calc_params.set_override(*args, req["value"], who, req.get("reason")))
+                    except calc_params.OverrideConflict as exc:
+                        send_json(h, 409, {"error": str(exc)})
+                return
+            if path.rstrip("/") != "/calcs":
+                send_json(h, 404, {"error": "no such route"})
+                return
+            send_json(h, 200, save(app, req, who))
+        except PendingConflict as exc:
+            send_json(h, 409, {"error": str(exc), "pending": exc.pending})
+        except NotFound as exc:
+            send_json(h, 404, {"error": str(exc)})
+        except SampleFailed as exc:
+            send_json(h, 400, {"error": str(exc), "tried": exc.tried})
+        except (CalcError, site_settings.SettingError) as exc:
+            send_json(h, 400, {"error": str(exc)})
+        except Exception as exc:
+            from baler.single.calc_versions import VersionError
+
+            if not isinstance(exc, VersionError):
+                raise
+            send_json(h, 409, {"error": str(exc)})
+
+    @app.route("DELETE", "/calcs/", "/calcs/{n}")
+    def del_calc(h, app, path, query, body):
+        claims = require(h, app, "admin")
+        if not claims:
+            return
+        cid = _num(path.rstrip("/").split("/")[2])  # the router let only /calcs/<n> through
+        force = (query.get("force") or [""])[0].lower()
+        if force not in ("", "0", "1", "true", "false", "yes", "no"):  # "maybe" was quietly no
+            send_json(h, 400, {"error": "force is true or false"})
+            return
+        force = force in ("1", "true", "yes")
+        from baler.single.edit import _who as who_is  # a key by its name, never its id
+        who = who_is(app, claims) or claims["sub"]
+        extra = sorted(set(query) - {"reason", "force"})
+        if extra:  # e.g. ?id=55 beside /calcs/54: which one was meant is not guessed (QA4)
+            send_json(h, 400, {"error": f"DELETE /calcs/<id> takes reason and force, not {', '.join(extra)}"})
+            return
+        req = json_body(h)
+        try:
+            why = site_settings.require_reason(app, "delete", (query.get("reason") or [None])[0] or req.get("reason"))
+        except site_settings.SettingError as exc:
+            send_json(h, 400, {"error": str(exc)})
+            return
+        try:
+            ok = delete(app, cid, who, force, why)
+        except CalcError as exc:
+            send_json(h, 409, {"error": str(exc), "dependents": dependents(app, cid)})
+            return
+        send_json(h, 200 if ok else 404, {"ok": True, "restorable_until": time.time() + KEEP_DELETED_S}
+                  if ok else {"error": "no such calc"})

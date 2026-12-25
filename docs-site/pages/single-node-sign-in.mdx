@@ -1,0 +1,287 @@
+---
+title: Sign-in, proxies and CORS (single-node)
+---
+
+Single-node Baler is deployed in one of two ways: on its own with the built-in HTTPS, or behind a
+reverse proxy such as Caddy or nginx that terminates TLS. Sign-in protection works the same way in
+both. Behind a proxy it needs one setting, so that it sees each client's address rather than the
+proxy's.
+
+## Failed sign-ins
+
+Wrong passwords (in the UI and through Haystack's SCRAM login), and tokens or API keys that Baler
+never issued, slow the sender down. An answer that says to wait is `429 Too Many Requests` with a
+`Retry-After` header. The answer says which count held it, and the UI shows the same, for example
+"Too many wrong passwords from this address. Try again in N seconds."
+
+| What | Held after | Then |
+|---|---|---|
+| One account, from one address | 5 wrong passwords in a row | waits of 2 s, 4 s, 8 s … up to 300 s |
+| One address, across accounts | 20 wrong passwords | the same doubling waits |
+| One address sending tokens or keys Baler never issued | 5 | the same doubling waits |
+| One account, from all addresses together | 30 wrong passwords | each sign-in for that account takes 1 s longer; a correct password is never refused |
+
+The hold is on the guesser's address, not on the account. Someone who keeps sending wrong
+passwords for `admin@…` holds their own address; the admin can still sign in from their own machine at the first try.
+The per-account slow-down is the backstop against a guess spread over many addresses.
+
+There is never a permanent lockout. A successful sign-in clears its own count. After 15 minutes
+without a failure, a count starts again from nothing. Counts live in memory and a restart clears them.
+
+An expired or revoked token isn't a failure. A browser left open after signing out sends those,
+gets a plain 401, and shows the sign-in form.
+
+Every failure, every refusal and every sign-in is recorded, with the account, the client's address
+and how (UI or Haystack). Admins can read the newest entries at `GET /auth/audit`. The newest 10,000 are kept.
+
+## Behind a reverse proxy: `BALER_TRUSTED_PROXIES`
+
+Behind a proxy, every connection comes from the proxy. Without this setting, all clients share one
+address: one person's typos hold everyone, and the audit records the proxy.
+
+Set `BALER_TRUSTED_PROXIES` to the proxy's address, or to several addresses or networks separated by commas:
+
+```sh
+BALER_TRUSTED_PROXIES=127.0.0.1            # the proxy runs on the same machine
+BALER_TRUSTED_PROXIES=172.18.0.0/16        # the proxy is another container on a Docker network
+```
+
+The setting only takes effect when a connection comes from one of those addresses. Baler then reads
+`X-Forwarded-For` from the right, skips any trusted proxies, and takes the first address that isn't
+one as the client. Each proxy appends the address it saw, so the entries further left are whatever
+the client chose to send, and Baler ignores them.
+
+From any other address, `X-Forwarded-For` is ignored. This is the default, with the setting unset,
+because anyone can send the header. Only set it when Baler can't be reached except through the
+proxy, for example when it listens on 127.0.0.1 or on a private Docker network.
+
+### Caddy
+
+```caddyfile
+baler.example.com {
+    reverse_proxy 127.0.0.1:8095
+}
+```
+
+Caddy sends `X-Forwarded-For` by default. Run Baler with `BALER_TRUSTED_PROXIES=127.0.0.1`,
+listening on 127.0.0.1 only. If Caddy itself sits behind another proxy or a load balancer, list that
+one in Caddy's own `trusted_proxies` setting, and add it to `BALER_TRUSTED_PROXIES` as well.
+
+### nginx
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name baler.example.com;
+    # ssl_certificate ... ;
+
+    location / {
+        proxy_pass http://127.0.0.1:8095;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;   # streamed answers (large hisRead) arrive as they're written
+    }
+}
+```
+
+`$proxy_add_x_forwarded_for` appends the client's address to any header the client sent. Baler
+takes the rightmost entry, so a forged entry from the client is ignored. Run Baler with
+`BALER_TRUSTED_PROXIES=127.0.0.1`.
+
+### With the built-in HTTPS
+
+No proxy, so leave `BALER_TRUSTED_PROXIES` unset. The connecting address is the client.
+
+Turn it on in one of two ways:
+
+- `--tls self-signed` (or `BALER_TLS=self-signed`): Baler makes its own certificate the first time,
+  keeps it in the data folder under `tls/`, and prints its SHA-256 fingerprint at start-up. Browsers
+  warn until you trust it; compare the fingerprint they show with the printed one. The certificate
+  names `localhost`, `127.0.0.1`, the machine's name and the `--host` address. Add more with
+  `BALER_TLS_NAMES=baler.example.lan,10.0.0.5` before the first start (or delete `tls/` to make a new one).
+- `--tls-cert cert.pem --tls-key key.pem` (or `BALER_TLS_CERT`, `BALER_TLS_KEY`): your own
+  certificate, from your CA or Let's Encrypt. Baler checks the files once a minute and loads a renewed
+  certificate without a restart.
+
+Baler checks the certificate at start and every 12 hours. A self-signed certificate is valid for
+825 days; within 30 days of expiry Baler renews it in place, with the same key and names, so nothing
+needs doing. Your own certificate is never replaced: within 30 days of expiry Baler logs a warning at
+each check until a renewed one is in the files. An admin sees the certificate's names, expiry, days
+left and fingerprint on the Keys tab (or `GET /tls`).
+
+TLS 1.2 is the minimum. Plain HTTP on the same port is refused, not redirected. To send browsers
+that type `http://` to the HTTPS address, add `--http-redirect 8080` (or `BALER_HTTP_REDIRECT`):
+Baler answers plain HTTP on that port with a permanent redirect (308). It needs HTTPS turned on.
+
+## Connections and compression
+
+Baler speaks HTTP/1.1: a client keeps its connection open between requests, so a script that makes
+many small requests pays the round trip and the TLS handshake once, not each time. An idle
+connection is closed after 120 seconds (`BALER_KEEPALIVE_S`; 15 s when `BALER_WORKERS` sets a fixed
+pool, where an idle connection holds a worker), and a request that stalls part way after 60 seconds
+(`BALER_CLIENT_TIMEOUT_S`).
+
+Answers over 1 KB are gzipped when the client asks (`Accept-Encoding: gzip`, which browsers and
+most HTTP libraries send). A year of 5-minute history for one point is about 2.4 MB of zinc, and
+about 0.27 MB gzipped.
+
+## Calling Baler from other web pages: `BALER_CORS_ORIGINS`
+
+The UI is served by Baler itself and needs no CORS. By default, Baler sends no
+`Access-Control-*` headers, so a page on another site can't read Baler's answers from the browser.
+To allow a dashboard on another origin (Grafana, an operations page), list its origins:
+
+```sh
+BALER_CORS_ORIGINS=https://grafana.example.com:3000,https://ops.example.com
+```
+
+Only a listed origin is echoed back, with `Vary: Origin`. `*` allows any origin. Use it only when
+every caller signs in with a token or key: Baler uses no cookies, so CORS never exposes a signed-in
+session.
+
+## Devices on the built-in MQTT broker
+
+Gateways and Windrow sign in to single-node's MQTT broker with a `device` account. Its password opens
+the broker and nothing else: no UI and no API. Name the account `<name>@<site>`, with `<site>` the
+first topic level after `fbf/` that it publishes under (Windrow's `--site-id`), for example
+`windrow@hospital-a`. The broker takes the site from the account it authenticated, as stored (lower
+case), never from the topic or the message.
+
+| Who | Publishes under `fbf/` | Tags may name (Haystack id, `equipRef`, `siteRef`) | Under `cmd/` |
+|---|---|---|---|
+| `name@site` | `fbf/<site>/...` only | nothing on another Site | `cmd/<site>/...` only |
+| a device account with no `@` (install-wide, from before per-site accounts) | anywhere, while the install has at most one Site | anything | `cmd/<name>/...` |
+| anonymous (only while the broker listens on loopback) | anywhere | anything | anywhere |
+
+A last will is held to the same table. A CONNECT whose will names a topic the account may not
+publish is refused.
+
+**Which Site is a device's.** It is one of these:
+- the Site whose Haystack id is `<site>` (`urn:equip:haystack:<site>`);
+- a Site tagged `windrowSite` with `<site>`. Set this tag on an imported Site whose id is something
+  else;
+- a Site holding the device's own connection equipment, once it is mapped there.
+
+**What is refused.** A site's device's tags message is refused whole when a record it names is on
+another Site. That Site has to reach the record through the links that site access follows: hasPart,
+feeds and hasPoint. Equipment linked to a Site belongs to it even before it has points. A record on no
+Site is accepted, and so is an id nothing has yet. On an install with at most one Site, everything is
+accepted. A device can't claim another site's id ahead of it by publishing it first. Only a link in the
+model places a record on a Site.
+
+**Sessions.** A wrong password changes nothing on the broker. A client id that's in use by another
+account's live connection is refused. When the other account's session isn't connected, it is
+discarded, along with its subscriptions and queued messages, before the new account gets the client
+id.
+
+**Counts.** Refused messages are counted. `GET /health` gives the total (`mqtt.refused`). `GET
+/connectors` gives it per device account (`brokerRefused`), for admins only. The log names the account.
+Windrow strips `equipRef` and `siteRef` and publishes no Haystack equipment ids, so it is unaffected.
+
+**The broker library.** The broker is amqtt, pinned to exactly 0.12.2. Baler fixes some of that version's
+session and last-will handling in a subclass of its `Broker`, without editing the library. Before an
+amqtt upgrade, run `tests/test_single_mqtt_broker_regressions.py` against the new version. The upgrade
+must pass every test in it.
+
+## Signed commands to Windrow
+
+Every command single-node Baler sends a Windrow on `cmd/<site>/<instance>/...` is signed: a point write, a
+schedule write, a credential, a scan. Windrow (`windrow.api`, and `windrow.haystack_source` started with
+`--site-id`) runs a command only if it verifies under the key that instance holds. The broker's
+topic ACL still applies, but it is not what keeps a write out. A message can reach the command topic
+without the ACL checking it (amqtt has sent a client's last will that way), and a site's own device
+account may publish there anyway.
+
+**The key.** Each Windrow instance, `(site, instance)`, has one live key: 32 random bytes, with an id
+(`ck_…`). Baler makes it and shows it once, as `<kid>.<base64url key>`. Give it to that Windrow in
+`WINDROW_COMMAND_KEY`, next to its broker password (`MQTT_USERNAME`/`MQTT_PASSWORD`):
+
+- **Enrolling an edge Windrow:** `POST /auth/users {"email": "windrow@hospital-a", "role": "device",
+  "instance": "<its --instance-id>"}` answers with the one-time password and `command_key`.
+- **The Windrow Baler runs itself** (Connectors → BACnet) gets its key in its private `device.json`
+  with its password, and in its environment. Nobody has to copy it.
+- **Any instance, or a new key:** `POST /writes/keys {"site", "instance"}` (admins) issues one. Baler
+  stops signing with the old key at once; restart that Windrow with the new one.
+- **Revoke:** `POST /writes/keys/revoke {"site", "instance"}`. Baler then sends that instance nothing.
+  Deleting the device account revokes the keys it was enrolled with.
+- `GET /writes/keys` lists every key's id, site, instance, counter, and when and by whom it was made and
+  revoked. It never shows a key.
+
+Baler keeps the keys in its database file, like its session-signing key and source passwords. Whoever can
+read that file can sign commands. A key is never logged, never in `/health`, and never in any answer
+after the one that issued it. The audit names the key id only. Without a live key for an instance, Baler
+refuses the command ("no command key") and publishes nothing.
+
+**The message.** A signed command is the usual JSON command plus `sig`:
+
+```json
+{"action": "point_write", "topic": "fbf/hospital-a/ahu-1/zone-sp", "value": 65, "priority": 8,
+ "request_id": "…", "expires_at": 1797840060.5,
+ "sig": {"v": 1, "kid": "ck_3f2a9c1d", "ctr": 41, "ts": 1797840000123, "mac": "<64 hex digits>"}}
+```
+
+- `ctr` rises with every command signed with that key. It is the stored counter plus one, or the time in
+  milliseconds if that is larger, so a database restored from an older backup still signs above what
+  Windrow last accepted.
+- `ts` is when it was signed, in milliseconds since the epoch.
+- `mac` is HMAC-SHA256 under the key, in lower-case hex, of the UTF-8 bytes of these lines joined by
+  a newline (`\n`):
+  1. `baler-cmd-v1`
+  2. the topic it is published on
+  3. the site
+  4. the instance
+  5. the action
+  6. the key id
+  7. `ctr`
+  8. `ts`
+  9. the command without `sig`, as JSON with sorted keys, separators `,` and `:`, ASCII only.
+
+  So a command can't be moved to another instance, topic or action, or have its body changed.
+
+**What Windrow refuses.** Windrow refuses a command, and answers on `cmd/<site>/<instance>/result` with
+`"refused": <reason>`, when it is:
+
+| Reason | The command |
+|---|---|
+| `unsigned` | has no `sig` (a last will, or anything a device account publishes) |
+| `bad_mac` | has a wrong MAC, or another key's id (another site's, or one rotated out) |
+| `replayed` | has a counter not above the highest one already accepted. Windrow keeps that counter on disk, so the limit survives a restart |
+| `stale` | was signed more than 60 seconds ago (`--command-max-age`), or more than 30 seconds in the future |
+| `no_key` | arrived while this Windrow has no key (none given, `revoked`, or unreadable) |
+| `bad_state` | arrived while a corrupt counter file is set aside (see Windrow's `docs/command-channel.md`) |
+
+If Windrow's counter file is missing at start, a command signed before it started is refused as `replayed`.
+`--command-max-skew` sets the 30 seconds.
+
+MACs are compared in constant time. Windrow counts refusals by reason in its status heartbeat
+(`commands_refused`). It logs each refusal with the topic, action, key id and counter, never the key.
+
+**Clocks.** Keep both clocks on NTP: `ts` is checked against Windrow's own clock. A command the broker
+held while the site was offline is stale when it finally arrives. Baler has stopped waiting for its
+answer by then anyway.
+
+**Where revocation takes effect.** A compromised key stays valid at the device until it is rotated
+there. Baler's rotation and revocation change only what Baler signs with; the Windrow keeps accepting its
+key until it is given another. If a key leaked:
+
+1. Issue a new key in Baler (`POST /writes/keys {"site", "instance"}`). Baler stops using the old one.
+2. At the device, set `WINDROW_COMMAND_KEY` to the new key and restart Windrow. Commands signed with the
+   old key are then refused as `bad_mac`, whatever their counter and time.
+3. To cut a device off without a new key, set `WINDROW_COMMAND_KEY=revoked` there and restart it: every
+   command is refused as `no_key`. Revoke in Baler as well (`POST /writes/keys/revoke`).
+
+Until step 2 or 3, whoever holds the old key can command that device.
+
+**The Windrow Baler runs itself** is handed its key each time Baler starts it. After an admin rotates or
+revokes the key for `(<site>, baler)`, that Windrow keeps its old key until it is restarted (save its
+connector settings, or restart Baler). Its commands are refused in the meantime. On that restart Baler
+sees the saved key is no longer live and issues it a fresh one. So revoking that instance lasts only
+until its next start: to stop it, turn the BACnet connector off.
+
+**Opting out.** Windrow's `--allow-unsigned-commands` (`WINDROW_ALLOW_UNSIGNED_COMMANDS=1`) accepts
+commands without a signature. With it on, anyone who can publish on the command topic can write points.
+It is off by default and nothing here turns it on.
+
+**Not signed yet.** The compose / scale profile's senders still publish unsigned commands:
+`haystack_api.py`'s Commander, `edges.py`, and `commissioning_api.py`. A Windrow with a key refuses them.

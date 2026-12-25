@@ -41,11 +41,14 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import functools
 import json
 import math
 import os
+import re
 import threading
 import time as _time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta, timezone
 from http.server import ThreadingHTTPServer
@@ -55,14 +58,16 @@ import openhay as oh
 
 from baler import auth, gateway_auth, hisquery, mfa, timeseries, tracing, warmup
 from baler import point_write as pw
-from baler.http_handler_base import BaseAPIHandler
+from baler import sparql_terms as sq
+from baler._paths import data_path
+from baler.http_handler_base import BaseAPIHandler, gzip_pieces, maybe_gzip, wants_gzip
 from baler.remote_store import parse_term, typed_value
 from baler.scope import EVERYTHING, Scope, claims_from_header, scope_for
 from baler.timeseries import connect_pool, read_latest_many
 
 tracer = tracing.get_tracer(__name__)
 
-SPEC_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "haystack-api-openapi.yaml")
+SPEC_PATH = data_path("haystack-api-openapi.yaml")
 DEFAULT_TZ = os.environ.get("BALER_TZ") or "UTC"
 HIS_LIMIT = hisquery.MAX_LIMIT
 # read-by-filter's page size when the request names no `limit` (Baler#244):
@@ -73,6 +78,7 @@ READ_LIMIT = int(os.environ.get("BALER_READ_LIMIT") or "1000")
 HAYSTACK_NS = "urn:baler:haystack#"
 HUNIT_NS = "urn:baler:haystack-unit#"
 HTZ_NS = "urn:baler:haystack-tz#"
+HORDER_NS = "urn:baler:haystack-order#"
 DICT_NS = "urn:baler:dict:"
 XSD = "http://www.w3.org/2001/XMLSchema#"
 BRICK_NS = hisquery.BRICK_NS
@@ -104,8 +110,43 @@ OPS = [
 DEFS_OPS = {"defs", "libs", "filetypes"}
 _BRICK_LINK_TAGS = {BRICK_NS + "hasPart": "brickHasPart", BRICK_NS + "feeds": "brickFeeds"}
 _FILETYPES_SERVED = {"filetype:zinc", "filetype:json", "filetype:trio", "filetype:csv"}
-_SERVED_MIMES = ("text/zinc", "application/json", "text/trio", "text/csv", "text/plain", "*/*", "text/*", "application/*")
+_MIME_FMT = {"text/zinc": "zinc", "text/trio": "trio", "text/csv": "csv", "text/plain": "zinc", "text/*": "zinc",
+             "*/*": "zinc"}
+
+
+def negotiate(accept: str | None, flavor: str = "hayson") -> str | None:
+    """The response format for an Accept header, or None for 406 (QA C7). RFC 9110 q-values
+    (the highest wins, q=0 refuses; a tie goes to the first listed), and `application/json;v=3`
+    asks for Haystack 3's JSON (`"s:"`, `"n:"` strings), `v=4` for Hayson; a bare
+    application/json answers in the request's own JSON flavor."""
+    if not accept or not accept.strip():
+        return "zinc"
+    best = None
+    for i, part in enumerate(accept.split(",")):
+        mime, *params = (x.strip() for x in part.split(";"))
+        mime = mime.lower()
+        kv = dict(p.split("=", 1) for p in params if "=" in p)
+        try:
+            q = float(kv.get("q", "1"))
+        except ValueError:
+            q = 1.0
+        if q <= 0:
+            continue
+        if mime in ("application/json", "application/vnd.haystack+json", "application/*"):
+            v = kv.get("v", "").strip()
+            # a version Baler doesn't write is not acceptable (QA regression 9: v=9 was served as v4)
+            fmt = "json3" if v == "3" else "hayson" if v == "4" else flavor if not v else None
+        else:
+            fmt = _MIME_FMT.get(mime)
+        if fmt is not None and (best is None or q > best[0]):
+            best = (q, i, fmt)
+    return best[2] if best else None
+
+
 WRITE_OPS = {"hisWrite", "pointWrite", "invokeAction"}
+# What a request body may be (C3): anything else is 415, not a guess. No Content-Type at all is sniffed.
+_BODY_MIMES = ("text/zinc", "text/plain", "text/trio", "application/json", "application/vnd.haystack")
+MAX_REQUEST_BODY = int(os.environ.get("BALER_HAYSTACK_MAX_BODY") or 256 * 1024 * 1024)
 # Ops that return no point/equip data, so need no site scope lookup.
 _DATA_FREE_OPS = {"about", "ops", "formats", "close", "watchUnsub"} | DEFS_OPS
 
@@ -198,6 +239,10 @@ def _literal(value, datatype: str | None = None):
         return oh.Ref(uri_to_ref(rid if rid.startswith("urn:") else f"urn:equip:haystack:{rid}"))
     if dt == XSD + "anyURI":
         return oh.Uri(str(value))
+    if dt == HAYSTACK_NS + "Zinc":  # Symbol, Coord, XStr, List, Grid (ingest.Zinc)
+        return oh.from_zinc(str(value))
+    if dt == XSD + "boolean":  # Oxigraph's TSV hands back "true"/"false" text
+        return value is True or str(value).lower() in ("true", "1")
     if dt in (XSD + "date", XSD + "time", XSD + "dateTime"):
         if hasattr(value, "toPython"):
             value = value.toPython()
@@ -219,7 +264,7 @@ def _literal(value, datatype: str | None = None):
     return str(value)
 
 
-def _triples_of(store, values: str):
+def _triples_of(store, uris):
     """(subject, predicate, object, object is an IRI, object's datatype) for
     every triple of the VALUES-listed subjects, in one round trip. Against
     Oxigraph the raw JSON bindings already say what kind of term each object
@@ -230,6 +275,7 @@ def _triples_of(store, values: str):
     where the store offers it: half the bytes and half of Oxigraph's time
     for 10k points (Baler#244); the subject and predicate are always IRIs,
     so only the object needs decoding."""
+    values = sq.iris(uris)
     query = f"SELECT ?s ?p ?o WHERE {{ VALUES ?s {{ {values} }} ?s ?p ?o . }}"
     if hasattr(store, "iter_tsv"):
         for s, p, o in store.iter_tsv(query):
@@ -260,30 +306,49 @@ def _triples_of(store, values: str):
         yield str(row.s), str(row.p), row.o, is_iri, getattr(row, "dt", None)
 
 
+def _ts(conn):
+    """The history functions for this connection: `timeseries` (Postgres),
+    unless the connection brings its own, as single-node's SQLite one does
+    (baler.single.history). Same names, same signatures, same answers."""
+    return getattr(conn, "history", timeseries)
+
+
 def _history_facts(ts_conn, point_uris: list[str]):
     """(latest sample, first sample time, latest unit/label) per point with
     history, for build_records."""
-    latest = read_latest_many(ts_conn, point_uris) if ts_conn is not None and point_uris else {}
+    hist = _ts(ts_conn)
+    latest_many = read_latest_many if hist is timeseries else hist.read_latest_many
+    latest = latest_many(ts_conn, point_uris) if ts_conn is not None and point_uris else {}
     first = read_first_ts_many(ts_conn, list(latest)) if latest else {}
-    labels = timeseries.read_point_labels(ts_conn, list(latest)) if latest else {}
+    labels = hist.read_point_labels(ts_conn, list(latest)) if latest else {}
     return latest, first, labels
 
 
-def _graph_records(store, values: str) -> tuple[dict[str, dict], dict[str, list[str]], dict[str, object]]:
+NO_UNIT = TD_NS + "noUnit"  # a person said this point has no unit: none from its history rows either (a unit
+                            # tag written since, by any path, still wins)
+
+
+def _graph_records(store, uris: list[str]) -> tuple[dict[str, dict], dict[str, list[str]], dict[str, object], set[str]]:
     """build_records' graph half: every entity's stored tags, typed; plus
-    its classes and any stored siteRef."""
+    its classes, any stored siteRef, and the points said to have no unit (NO_UNIT)."""
     recs: dict[str, dict] = {}
     classes: dict[str, list[str]] = {}
     stored_site: dict[str, object] = {}  # a siteRef tag (Haystack imports), used when the graph has none
     units: dict[str, dict[str, str]] = {}
     tzs: dict[str, dict[str, str]] = {}
     dicts: dict[str, dict[str, str]] = {}  # entity -> tag -> nested Dict node
-    for s, p, o, is_iri, dt in _triples_of(store, values):
+    orders: dict[str, dict[str, list[str]]] = {}  # entity -> Ref-list tag -> stored ids in order
+    no_unit: set[str] = set()
+    for s, p, o, is_iri, dt in _triples_of(store, uris):
         rec = recs.setdefault(s, {})
-        if p.startswith(HUNIT_NS):
+        if p == NO_UNIT:
+            no_unit.add(s)
+        elif p.startswith(HUNIT_NS):
             units.setdefault(s, {})[p[len(HUNIT_NS):]] = str(o)
         elif p.startswith(HTZ_NS):
             tzs.setdefault(s, {})[p[len(HTZ_NS):]] = str(o)
+        elif p.startswith(HORDER_NS):
+            orders.setdefault(s, {})[p[len(HORDER_NS):]] = str(o).split(" ")
         elif p.startswith(HAYSTACK_NS) and is_iri and str(o).startswith(DICT_NS):
             dicts.setdefault(s, {})[p[len(HAYSTACK_NS):]] = str(o)
         elif p == HAYSTACK_NS + "hasTag":
@@ -313,13 +378,22 @@ def _graph_records(store, values: str) -> tuple[dict[str, dict], dict[str, list[
             # tags (clients ignore them), but they let a client - the UI's
             # tree - walk Site > Building > Floor > Zone and feeds through
             # this API instead of querying the graph directly.
-            rec.setdefault(_BRICK_LINK_TAGS[p], []).append(oh.Ref(uri_to_ref(str(o))))
+            links = rec.setdefault(_BRICK_LINK_TAGS[p], [])
+            ref = oh.Ref(uri_to_ref(str(o)))
+            if ref not in links:  # the same link stated twice (two writers, two graphs) is one link
+                links.append(ref)
 
     for s, by_tag in units.items():
         for tag, unit in by_tag.items():
             v = recs.get(s, {}).get(tag)
             if isinstance(v, oh.Number):
                 recs[s][tag] = oh.Number(v.val, unit)
+    for s, by_tag in orders.items():  # Ref lists back in the order they were written
+        for tag, ids in by_tag.items():
+            v = recs.get(s, {}).get(tag)
+            if isinstance(v, list):
+                rank = {_literal(i, HAYSTACK_NS + "Ref").id: n for n, i in enumerate(ids)}
+                recs[s][tag] = sorted(v, key=lambda r: rank.get(r.id, len(rank)) if isinstance(r, oh.Ref) else len(rank))
     for s, by_tag in tzs.items():  # DateTimes back in their own Haystack timezone
         for tag, name in by_tag.items():
             v = recs.get(s, {}).get(tag)
@@ -330,7 +404,7 @@ def _graph_records(store, values: str) -> tuple[dict[str, dict], dict[str, list[
         for s, by_tag in dicts.items():
             for tag, node in by_tag.items():
                 recs.setdefault(s, {})[tag] = nested.get(node, {})
-    return recs, classes, stored_site
+    return recs, classes, stored_site, no_unit
 
 
 def build_records(store, ts_conn, uris: list[str], values_only: bool = False) -> dict[str, dict]:
@@ -338,7 +412,6 @@ def build_records(store, ts_conn, uris: list[str], values_only: bool = False) ->
     plus one SQL round trip for the newest sample of every point."""
     if not uris:
         return {}
-    values = " ".join(f"<{hisquery._uri(u)}>" for u in uris)
     # The site lookup (Oxigraph) and the history lookups (Postgres) don't
     # depend on the triples: they run alongside the main query, not after it.
     side = None
@@ -347,7 +420,7 @@ def build_records(store, ts_conn, uris: list[str], values_only: bool = False) ->
         sites_f = side.submit(_site_of, store, uris)
         history_f = side.submit(_history_facts, ts_conn, [u for u in uris if _kind_of(u) == "point"])
     try:
-        recs, classes, stored_site = _graph_records(store, values)
+        recs, classes, stored_site, no_unit = _graph_records(store, [hisquery._uri(u) for u in uris])
     finally:
         if side is not None:
             side.shutdown(wait=True)
@@ -355,12 +428,25 @@ def build_records(store, ts_conn, uris: list[str], values_only: bool = False) ->
         return recs
     sites = sites_f.result()
     latest, first, labels = history_f.result()
+    # The site a record's tz comes from: its place in the graph, else a stored siteRef (an import, or a
+    # record tagged by hand), else - for a point - its equip's, either way (QA tz 12: a controller's
+    # equip placed by a siteRef tag, and its points, read in UTC while the site was New_York)
+    own_site = {u: sites.get(u) or (ref_to_uri(stored_site[u].id) if isinstance(stored_site.get(u), oh.Ref) else None)
+                for u in uris}
+    via_equip = _equip_sites(store, {ref_to_uri(r["equipRef"].id) for u, r in recs.items()
+                                     if not own_site.get(u) and isinstance(r.get("equipRef"), oh.Ref)})
+    for u in uris:
+        if not own_site.get(u) and isinstance(recs.get(u, {}).get("equipRef"), oh.Ref):
+            own_site[u] = via_equip.get(ref_to_uri(recs[u]["equipRef"].id))
+    site_tz = _site_tzs(store, {own_site[u] for u in uris if own_site.get(u) and not isinstance(recs.get(u, {}).get("tz"), str)})
     out = {}
     for uri in uris:
         if uri not in recs and uri not in latest:
             continue
         rec = recs.get(uri, {})
         kind = _kind_of(uri)
+        if kind == "equip" and "site" in rec:
+            kind = "site"  # an imported Haystack site lives under urn:equip: but is no equip
         if kind:
             rec[kind] = oh.MARKER
         rec["id"] = oh.Ref(uri_to_ref(uri), str(rec.get("dis") or hisquery._local_name(uri)))
@@ -373,10 +459,13 @@ def build_records(store, ts_conn, uris: list[str], values_only: bool = False) ->
             rec["siteRef"] = oh.Ref(uri_to_ref(sites[uri]), hisquery._local_name(sites[uri]))
         elif isinstance(stored_site.get(uri), oh.Ref):
             rec["siteRef"] = stored_site[uri]
+        elif own_site.get(uri):  # a point under an equip on a site: the point is on it too
+            rec["siteRef"] = oh.Ref(uri_to_ref(own_site[uri]))
         if uri in latest:
             ts, val = latest[uri]
             unit, label = labels.get(uri, (None, None))
-            unit = rec.get("unit") or unit
+            # a unit tag always wins; else the history's own, unless the point was said to have none
+            unit = rec.get("unit") or (None if uri in no_unit else unit)
             if label and "dis" not in rec:
                 rec["dis"] = label
             if isinstance(val, bool):
@@ -398,7 +487,18 @@ def build_records(store, ts_conn, uris: list[str], values_only: bool = False) ->
             rec["hisEnd"] = ts
             if uri in first:
                 rec["hisStart"] = first[uri]
-        rec.setdefault("tz", DEFAULT_TZ)
+        # QA C8: a record without its own tz takes its site's, so site, equip and point agree,
+        # and the history extent (hisStart, hisEnd) reads in the record's zone, not UTC. As in
+        # Haxall: `mod` stays UTC (Folio's convention), and a stored DateTime tag keeps the zone
+        # it was written in.
+        if not isinstance(rec.get("tz"), str):
+            rec["tz"] = site_tz.get(own_site.get(uri) or "", DEFAULT_TZ)
+        zone = _zone(rec["tz"])
+        if zone is not None:
+            for k in ("hisStart", "hisEnd"):
+                v = rec.get(k)
+                if isinstance(v, datetime) and v.tzinfo is not None:
+                    rec[k] = v.astimezone(zone)
         if "spec" not in rec:  # a stored spec (a Haystack 4 import) wins
             spec = best_spec(rec)
             if spec:
@@ -415,6 +515,39 @@ def best_spec(rec: dict) -> str | None:
     return hisquery.xeto_spec_for(markers, cls if isinstance(cls, str) else None)
 
 
+def _equip_sites(store, equips: set[str]) -> dict[str, str]:
+    """Each equip's site: its place in the graph, else its stored siteRef tag. For the points under
+    an equip that is on a site only by a siteRef tag, which the graph walk doesn't reach."""
+    if not equips:
+        return {}
+    out = _site_of(store, sorted(equips))
+    rest = sorted(equips - set(out))
+    if rest:
+        values = sq.iris(hisquery._uri(u) for u in rest)
+        for r in store.query(f"SELECT ?e ?s WHERE {{ VALUES ?e {{ {values} }} ?e {sq.iri(HAYSTACK_NS + 'siteRef')} ?s }}"):
+            v = _literal(str(r.s), HAYSTACK_NS + "Ref")
+            if isinstance(v, oh.Ref):
+                out[str(r.e)] = ref_to_uri(v.id)
+    return out
+
+
+def _site_tzs(store, site_uris: set[str]) -> dict[str, str]:
+    """Each site's own tz tag, for the records under it that carry none."""
+    if not site_uris:
+        return {}
+    values = sq.iris(hisquery._uri(u) for u in sorted(site_uris))
+    rows = store.query(f"SELECT ?s ?tz WHERE {{ VALUES ?s {{ {values} }} ?s {sq.iri(HAYSTACK_NS + 'tz')} ?tz }}")
+    return {str(r.s): str(r.tz) for r in rows}
+
+
+@functools.lru_cache(maxsize=256)
+def _zone(tz: str):
+    try:
+        return oh.haystack_tz(tz)
+    except Exception:  # noqa: BLE001 - an unknown tz name leaves the values as they are
+        return None
+
+
 def _site_of(store, uris: list[str]) -> dict[str, str]:
     """Each entity's Brick Site (hisquery.SITE_MEMBER), in one query."""
     if not uris:
@@ -425,24 +558,38 @@ def _site_of(store, uris: list[str]) -> dict[str, str]:
     sites = [str(r.site) for r in store.query(hisquery.PREFIXES + "SELECT DISTINCT ?site WHERE { ?site a brick:Site }")]
     if not sites:
         return {}
-    values = " ".join(f"<{hisquery._uri(u)}>" for u in uris)
-    site_values = " ".join(f"<{hisquery._uri(u)}>" for u in sites)
+    site_values = sq.iris(hisquery._uri(u) for u in sites)
+    out: dict[str, str] = {}
+    if len(uris) >= _SITE_WALK_MIN:
+        # Many entities: walk forward from the sites and keep the wanted ones. Binding both
+        # ends tests every site x entity pair: 10.6 s vs 0.3 s for 22,830 entities, and
+        # 0.67 vs 0.32 s for 1,000 (30 sites).
+        wanted = set(uris)
+        rows = store.query(hisquery.PREFIXES + f"SELECT ?e ?site WHERE {{ VALUES ?site {{ {site_values} }} "
+                           f"?site {hisquery.SITE_MEMBER} ?e }}")
+        for r in rows:
+            if str(r.e) in wanted:
+                out.setdefault(str(r.e), str(r.site))
+        return out
+    values = sq.iris(hisquery._uri(u) for u in uris)
     rows = store.query(
         hisquery.PREFIXES
         + f"SELECT ?e ?site WHERE {{ VALUES ?site {{ {site_values} }} VALUES ?e {{ {values} }} "
         f"?site {hisquery.SITE_MEMBER} ?e }}"
     )
-    out: dict[str, str] = {}
     for r in rows:
         out.setdefault(str(r.e), str(r.site))
     return out
+
+
+_SITE_WALK_MIN = 500  # entities: from here a forward walk from the sites is the cheaper query
 
 
 def read_first_ts_many(conn, point_uris: list[str]) -> dict[str, datetime]:
     """Each point's oldest sample time: one forward primary-key probe each
     (timeseries.probe_points, which also keeps it cheap on compressed
     chunks)."""
-    return {uri: row[0] for uri, row in timeseries.probe_points(conn, point_uris, "ts", [], [], newest=False).items()}
+    return {uri: row[0] for uri, row in _ts(conn).probe_points(conn, point_uris, "ts", [], [], newest=False).items()}
 
 
 # ------------------------------------------------------------ live-tag filters
@@ -481,16 +628,16 @@ def _relax(node):
     return None if left is None or right is None else hisquery.Or(left, right)
 
 
-def _graph_sets(store, node, sets: dict[int, set[str]], scope: Scope = EVERYTHING) -> None:
+def _graph_sets(store, node, sets: dict[int, set[str]], scope: Scope = EVERYTHING, strict: bool = False) -> None:
     """The SPARQL answer for each maximal graph-only subtree (path hops
     scoped like any read)."""
     if not _live(node):
-        sets[id(node)] = set(hisquery.match_entities(store, node, scope=scope))
+        sets[id(node)] = set(hisquery.match_entities(store, node, scope=scope, strict=strict))
     elif isinstance(node, hisquery.Not):
-        _graph_sets(store, node.node, sets, scope)
+        _graph_sets(store, node.node, sets, scope, strict)
     elif isinstance(node, (hisquery.And, hisquery.Or)):
-        _graph_sets(store, node.left, sets, scope)
-        _graph_sets(store, node.right, sets, scope)
+        _graph_sets(store, node.left, sets, scope, strict)
+        _graph_sets(store, node.right, sets, scope, strict)
 
 
 def _eval_live(node, uri: str, rec: dict, sets: dict[int, set[str]]) -> bool:
@@ -511,31 +658,158 @@ _CMP = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b, "<": lambda a, b: 
         "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
 
 
+def _hs_tz(dt: datetime) -> str | None:
+    """A datetime's Haystack timezone name (New_York, UTC), when it has a named zone."""
+    key = getattr(dt.tzinfo, "key", None)
+    if key:
+        return key.rsplit("/", 1)[-1]
+    return "UTC" if dt.utcoffset() == timedelta(0) else None
+
+
+def _value_kind(v):
+    """(kind, comparable value, unit or tz) of a record's value, or (None, ..) for kinds a filter
+    literal can't name (Marker, Coord, lists, dicts, NA)."""
+    if isinstance(v, oh.Number):
+        return "number", v.val, v.unit or None
+    if isinstance(v, bool):
+        return "bool", v, None
+    if isinstance(v, str):
+        return "str", v, None
+    if isinstance(v, oh.Ref):
+        return "ref", ref_to_uri(v.id), None
+    if isinstance(v, datetime):
+        return "datetime", v if v.tzinfo else v.replace(tzinfo=timezone.utc), _hs_tz(v) if v.tzinfo else "UTC"
+    if isinstance(v, date):
+        return "date", v, None
+    if isinstance(v, time):
+        return "time", v, None
+    if isinstance(v, oh.Uri):
+        return "uri", v.val, None
+    return None, None, None
+
+
+def _filter_literal(want):
+    """The same for a filter literal (hisquery's parse)."""
+    if isinstance(want, hisquery.Num):
+        return "number", want.val, want.unit or None
+    if isinstance(want, bool):
+        return "bool", want, None
+    if isinstance(want, str):
+        return "str", want, None
+    if isinstance(want, hisquery.Ref):
+        return "ref", ref_to_uri(want.id), None
+    if isinstance(want, hisquery.DateTimeLit):
+        return "datetime", datetime.fromisoformat(want.iso), want.tz
+    if isinstance(want, hisquery.DateLit):
+        return "date", date.fromisoformat(want.text), None
+    if isinstance(want, hisquery.TimeLit):
+        return "time", time.fromisoformat(want.text), None
+    if isinstance(want, hisquery.UriLit):
+        return "uri", want.text, None
+    raise hisquery.HisQueryError(f"can't compare with {want!r}")
+
+
+# Kinds a filter may order with < <= > >= (C2). Haxall also orders Bools and Refs; Baler refuses them
+# with an error, in memory and in SPARQL alike, rather than answer something nobody meant.
+ORDERED_KINDS = {"number", "str", "date", "time", "datetime", "uri"}
+
+
+def check_comparison(op: str, want) -> None:
+    """Raise HisQueryError for a comparison the engine can't evaluate, before any record is looked at:
+    an empty answer would read as 'nothing matches'."""
+    kind = _filter_literal(want)[0]
+    if op not in _CMP:
+        raise hisquery.HisQueryError(f"unknown comparison {op!r}")
+    if op not in ("==", "!=") and kind not in ORDERED_KINDS:
+        raise hisquery.HisQueryError(f"'{op}' can't order {kind}s: only ==, != compare them")
+
+
 def _cmp_live(have, op: str, want) -> bool:
-    """Haystack comparison semantics, as hisquery compiles them: never on a
-    missing tag, never across kinds, Numbers only with an identical unit."""
+    """Haystack comparison semantics (Haxall's Filter): never on a missing tag; == needs the same kind
+    and value (a Number the same unit too, a DateTime the same instant and, where both have one, the same
+    timezone); != is 'has the tag and isn't ==' ; an ordering needs the same kind (a Number the same
+    unit; DateTimes by instant), otherwise it is false. Every scalar kind: Number, Str, Bool, Ref, Date,
+    Time, DateTime, Uri."""
     if have is None or op not in _CMP:
         return False
-    if isinstance(have, oh.Number):
-        if not isinstance(want, hisquery.Num) or (have.unit or None) != (want.unit or None):
-            return False
-        return _CMP[op](have.val, want.val)
-    if isinstance(have, bool):
-        return isinstance(want, bool) and op in ("==", "!=") and _CMP[op](have, want)
-    if isinstance(have, str):
-        return isinstance(want, str) and _CMP[op](have, want)
-    return False
+    wk, wv, wx = _filter_literal(want)
+    hk, hv, hx = _value_kind(have)
+    # QA regression 7: a Date against a DateTime compares the DateTime's own date, in its own zone
+    # (`mod > 2026-12-20` answered nothing; Haxall answers false across kinds)
+    if hk == "datetime" and wk == "date":
+        hk, hv, hx = "date", hv.date(), None
+    elif hk == "date" and wk == "datetime":
+        wk, wv, wx = "date", wv.date(), None
+    same = hk == wk and (hk not in ("number", "datetime") or hx == wx or (hk == "datetime" and (hx is None or wx is None)))
+    if op == "==":
+        return same and hv == wv
+    if op == "!=":
+        return not (same and hv == wv)
+    if hk != wk or (hk == "number" and hx != wx) or hk not in ORDERED_KINDS:
+        return False
+    return _CMP[op](hv, wv)
 
 
 # --------------------------------------------------------------------------- backend
 
 
-class Backend:
-    """Haystack ops over (graph store, Postgres pool). No HTTP in here."""
+class PgAccounts:
+    """Who may call, as the scale profile decides it: the gateway has
+    already verified the JWT (requests must carry its secret), and users,
+    revoked sessions and site scope live in Postgres. Single-node passes
+    its own (baler.single.accounts), which verifies the JWT itself."""
 
-    def __init__(self, store, ts_pool, max_watches: int = 1000, max_watch_ids: int = 10_000, commander=None):
+    def __init__(self, ts_pool):
+        self.ts_pool = ts_pool
+
+    def admit(self, handler) -> bool:
+        return gateway_auth.request_came_through_gateway(handler)
+
+    def lookup(self, email: str):
+        """(user with needs_second_factor, site ids) or (None, None)."""
+        with self.ts_pool.connection() as conn:
+            user = auth.get_user_by_email(conn, email)
+            if not user:
+                return None, None
+            # SCRAM is password-only: an account with MFA on (or required by
+            # its org) can't sign in this way, or it would skip the second
+            # factor (#278). Haystack clients for those accounts use an API key.
+            user["needs_second_factor"] = mfa.login_step(conn, user["id"]) != "session"
+            return user, auth.user_site_ids(conn, user["id"])
+
+    def session(self, claims: dict | None, op: str) -> Scope | None:
+        """The caller's scope, or None when its token was ended by `close`."""
+        with self.ts_pool.connection() as conn:
+            # A token ended by `close` is refused here at once;
+            # the gateway's denylist catches up within 30s.
+            if claims and auth.is_revoked(conn, claims.get("jti")):
+                return None
+            return EVERYTHING if op in _DATA_FREE_OPS else scope_for(conn, claims)
+
+    def revoke(self, claims: dict) -> None:
+        with self.ts_pool.connection() as conn:
+            auth.revoke_session(conn, claims)
+
+    def get_user(self, user_id: str) -> dict | None:
+        with self.ts_pool.connection() as conn:
+            return auth.get_user(conn, user_id)
+
+
+class Backend:
+    """Haystack ops over (graph store, history pool). No HTTP in here."""
+
+    def __init__(self, store, ts_pool, max_watches: int = 1000, max_watch_ids: int = 10_000, commander=None,
+                 accounts=None):
         self.store = store
         self.ts_pool = ts_pool
+        self.accounts = accounts if accounts is not None else PgAccounts(ts_pool)
+        # Haystack-strict filters (hisquery._Compiler strict): tags only, as
+        # SkySpark/Haxall match them. Off in the scale profile, where read
+        # filters also match Brick classes and tag words (Brick-typed data
+        # from BACnet has no Haystack markers to match).
+        self.strict_filters = os.environ.get("BALER_HAYSTACK_STRICT_FILTERS", "") == "1"
+        # single-node sets a records.RecordIndex: reads filter in-memory records instead of SPARQL
+        self.records = None
         self.commander = commander if commander is not None else pw.Commander()
         self.watches = WatchRegistry(max_watches, max_watch_ids)
         self.boot = datetime.now(timezone.utc)
@@ -565,17 +839,27 @@ class Backend:
         if q.span_text is not None or q.rollup is not None or q.mode != "readAll":
             raise OpError("read takes a plain Haystack filter, not a hisRead/hisRollup expression")
         node = _decode_refs(q.filter)
+        if self.records is not None:
+            uris = self.records.match(node, scope)
+            if uris is not None:
+                if after is not None:
+                    uris = uris[bisect.bisect_right(uris, after):]
+                page = uris if limit is None else uris[:limit]
+                recs = self.records.get(page)
+                more = limit is not None and len(uris) > limit
+                return [recs[u] for u in page if u in recs], (page[-1] if more and page else None)
         live = _live(node)
         with tracer.start_as_current_span("haystack.read.match_entities") as span:
             if not live:
-                uris = hisquery.match_entities(self.store, node, scope=scope)
+                uris = hisquery.match_entities(self.store, node, scope=scope, strict=self.strict_filters)
             else:
                 # `his`/`curVal`/`curStatus` come from point_history, not the
                 # graph, so SPARQL alone can't decide them. Candidates from a
                 # relaxed filter, then the exact filter: graph-only parts by
                 # SPARQL set membership, live tags against the built record.
                 relaxed = _relax(node)
-                uris = hisquery.match_entities(self.store, relaxed if relaxed is not None else _ANY_ENTITY, scope=scope)
+                uris = hisquery.match_entities(self.store, relaxed if relaxed is not None else _ANY_ENTITY, scope=scope,
+                                               strict=self.strict_filters)
             span.set_attribute("matched", len(uris))
         if after is not None:
             uris = uris[bisect.bisect_right(uris, after):]
@@ -587,7 +871,7 @@ class Backend:
             more = limit is not None and len(uris) > limit
             return [recs[u] for u in page if u in recs], (page[-1] if more and page else None)
         sets: dict[int, set[str]] = {}
-        _graph_sets(self.store, node, sets, scope)
+        _graph_sets(self.store, node, sets, scope, self.strict_filters)
         out: list[dict] = []
         # Candidates in blocks, until the page is full: a selective live
         # filter (`his and curVal > 90`) reads on past one block's worth.
@@ -610,14 +894,19 @@ class Backend:
     def read_ids(self, refs: list[oh.Ref], scope: Scope = EVERYTHING) -> list[dict | None]:
         uris = [ref_to_uri(r.id) for r in refs]
         visible = hisquery.visible_uris(self.store, uris, scope)
-        with self._conn() as conn:
-            recs = build_records(self.store, conn, visible)
+        if self.records is not None:
+            recs = self.records.get(visible)
+        else:
+            with self._conn() as conn:
+                recs = build_records(self.store, conn, visible)
         return [recs.get(u) for u in uris]  # out-of-scope ids read as missing, never as "forbidden"
 
     def nav(self, nav_id: str | None, scope: Scope = EVERYTHING) -> list[dict]:
         """site -> equip -> point, like Haxall. Sites are Brick Sites; equips
         that no site reaches are listed at the root beside them."""
-        if nav_id is None:
+        if self.records is not None and (scope is EVERYTHING or not scope.sparql("s")):
+            uris = self.records.nav(None if nav_id is None else ref_to_uri(nav_id))
+        elif nav_id is None:
             rows = self.store.query(
                 hisquery.PREFIXES
                 + "SELECT DISTINCT ?s WHERE { { ?s a brick:Site } UNION { ?s ?p ?o . "
@@ -625,12 +914,12 @@ class Backend:
                 f"FILTER NOT EXISTS {{ ?site a brick:Site . ?site {hisquery.SITE_MEMBER} ?s }} }} }}"
             )
             uris = hisquery.visible_uris(self.store, sorted({str(r.s) for r in rows}), scope)
-        elif _kind_of(ref_to_uri(nav_id)) != "equip" and list(self.store.query(
-                hisquery.PREFIXES + f"SELECT ?t WHERE {{ <{hisquery._uri(ref_to_uri(nav_id))}> a brick:Site . BIND(1 AS ?t) }}")):
-            site = hisquery._uri(ref_to_uri(nav_id))
+        elif list(self.store.query(  # imported Haystack sites live under urn:equip: too
+                hisquery.PREFIXES + f"SELECT ?t WHERE {{ {sq.iri(hisquery._uri(ref_to_uri(nav_id)))} a brick:Site . BIND(1 AS ?t) }}")):
+            site = sq.iri(hisquery._uri(ref_to_uri(nav_id)))
             rows = self.store.query(
                 hisquery.PREFIXES
-                + f"SELECT DISTINCT ?e WHERE {{ <{site}> {hisquery.SITE_MEMBER} ?e . "
+                + f"SELECT DISTINCT ?e WHERE {{ {site} {hisquery.SITE_MEMBER} ?e . "
                 "FILTER(STRSTARTS(STR(?e), \"urn:equip:\")) }"
             )
             uris = hisquery.visible_uris(self.store, sorted({str(r.e) for r in rows}), scope)
@@ -638,19 +927,22 @@ class Backend:
             equip = ref_to_uri(nav_id)
             rows = self.store.query(
                 hisquery.PREFIXES
-                + f"SELECT DISTINCT ?p WHERE {{ {{ <{hisquery._uri(equip)}> brick:hasPoint ?p }}"
-                f" UNION {{ ?p brick:isPointOf <{hisquery._uri(equip)}> }} }}"
+                + f"SELECT DISTINCT ?p WHERE {{ {{ {sq.iri(hisquery._uri(equip))} brick:hasPoint ?p }}"
+                f" UNION {{ ?p brick:isPointOf {sq.iri(hisquery._uri(equip))} }} }}"
             )
             uris = hisquery.visible_uris(self.store, sorted({str(r.p) for r in rows}), scope)
-        with self._conn() as conn:
-            recs = build_records(self.store, conn, uris)
+        if self.records is not None:
+            recs = self.records.get(uris)
+        else:
+            with self._conn() as conn:
+                recs = build_records(self.store, conn, uris)
         out = []
         for u in uris:
             rec = recs.get(u)
             if rec is None:
                 continue
             if "equip" in rec or "site" in rec:
-                rec["navId"] = uri_to_ref(u)
+                rec = type(rec)({**rec, "navId": uri_to_ref(u)})  # an indexed record is shared
             out.append(rec)
         return out
 
@@ -660,8 +952,7 @@ class Backend:
         if not user_id:
             return "baler"
         try:
-            with self._conn() as conn:
-                user = auth.get_user(conn, user_id)
+            user = self.accounts.get_user(user_id)
         except Exception:  # noqa: BLE001 - a lookup failure must not block the write
             user = None
         return user["email"] if user else user_id
@@ -741,7 +1032,10 @@ class Backend:
             rows.append(row)
         return oh.Grid.from_rows(rows, cols=["level", "levelDis", "val", "valDis", "who", "expires"])
 
-    def his_read(self, ref: oh.Ref, range_text: str, scope: Scope = EVERYTHING) -> oh.Grid:
+    def his_read(self, ref: oh.Ref, range_text: str, scope: Scope = EVERYTHING, as_text: bool = False) -> oh.Grid:
+        """`as_text`: the hisRead op, which only encodes the grid; a history
+        that can (single-node) then builds the rows as text at encode time
+        and leaves `rows` empty."""
         uri = ref_to_uri(ref.id)
         if not scope.allows(uri):
             raise OpError(f"unknown rec: @{ref.id}")
@@ -752,10 +1046,26 @@ class Backend:
             raw_tz = rec.get("tz")
             tz: str = raw_tz if isinstance(raw_tz, str) else DEFAULT_TZ
             span = _resolve_range(range_text, tz)
-            history = timeseries.read_range_many(conn, [uri], span.start, span.end, HIS_LIMIT)
+            zone = oh.haystack_tz(tz)
+            unit = rec["curVal"].unit if isinstance(rec.get("curVal"), oh.Number) else None
+            unit = _canonical_unit(unit) if unit else unit  # text rows go out unconverted
+            hist = _ts(conn)
+            fast = None
+            if as_text and hasattr(hist, "his_arrays"):  # single-node: rows as text straight from the decoded arrays
+                fast = hist.his_arrays(conn, uri, span.start, span.end, HIS_LIMIT)
+            if fast is None:
+                history = hist.read_range_many(conn, [uri], span.start, span.end, HIS_LIMIT)
+        if fast is not None:
+            ts_ms, vals, truncated = fast
+            meta = {"id": rec["id"], "hisStart": span.start.astimezone(zone), "hisEnd": span.end.astimezone(zone)}
+            if truncated:
+                meta["hisLimit"] = oh.Number(HIS_LIMIT)
+            grid = oh.Grid(meta=meta, cols=[oh.Col("ts"), oh.Col("val")], rows=[])
+            # encode_grid splices the rows in, formatted for the response
+            iana = getattr(zone, "key", None) or "UTC"
+            grid._rows_text = lambda fmt: hist.his_rows_text(ts_ms, vals, tz, iana, unit, fmt)
+            return grid
         rows, truncated = history.get(uri, ([], False))
-        zone = oh.haystack_tz(tz)
-        unit = rec["curVal"].unit if isinstance(rec.get("curVal"), oh.Number) else None
         out = []
         for ts, val in rows:
             if isinstance(val, (int, float)) and not isinstance(val, bool):
@@ -789,7 +1099,7 @@ class Backend:
                     raise OpError("points do not share a timezone; pass tz in the request meta")
                 tz_name = tzs.pop()
             span = _resolve_range(range_text, tz_name)
-            history = timeseries.read_range_many(conn, uris, span.start, span.end, HIS_LIMIT)
+            history = _ts(conn).read_range_many(conn, uris, span.start, span.end, HIS_LIMIT)
         zone = oh.haystack_tz(tz_name)
         by_ts: dict[datetime, dict] = {}
         for i, u in enumerate(uris):
@@ -809,15 +1119,23 @@ class Backend:
             raise OpError(f"unknown rec: @{ref.id}")
         if _kind_of(uri) != "point":
             raise OpError(f"hisWrite target is not a point: @{ref.id}")
+        if uri.startswith("urn:point:calc/"):
+            from baler.single.calcs import written_by
+
+            raise OpError(f"hisWrite @{ref.id}: {written_by(uri)}")
         with self._conn() as conn:
             rec = build_records(self.store, conn, [uri]).get(uri, {})
             cur = rec.get("curVal")
             point_unit = rec.get("unit") or (cur.unit if isinstance(cur, oh.Number) else None)
             batch = []
+            kind = rec.get("kind") if isinstance(rec.get("kind"), str) else None
             for row in rows:
                 ts, val = row.get("ts"), row.get("val")
                 if not isinstance(ts, datetime):
                     raise OpError("hisWrite row missing ts")
+                if val is not None and not _his_kind_ok(kind, val):
+                    # As haxall does (HisWriteErr): a point's history holds its kind only
+                    raise OpError(f"hisWrite: mismatched value type: {type(val).__name__} on a {kind} point")
                 unit = val.unit if isinstance(val, oh.Number) else None
                 if unit and point_unit and unit != point_unit:
                     # As haxall does: no silent conversion, no mixed units
@@ -828,7 +1146,19 @@ class Backend:
                     val = str(val)
                 batch.append((uri, val, ts, unit))
             # one transaction (one commit) for the whole grid, not one per row
-            timeseries.write_point_values(conn, batch)
+            _ts(conn).write_point_values(conn, batch)
+
+
+def _his_kind_ok(kind: str | None, val) -> bool:
+    """Whether a hisWrite value fits the point's `kind` (Number, Bool,
+    Str); a point without a kind takes Number, Bool or Str."""
+    if kind == "Number":
+        return isinstance(val, oh.Number) or (isinstance(val, (int, float)) and not isinstance(val, bool))
+    if kind == "Bool":
+        return isinstance(val, bool)
+    if kind == "Str":
+        return isinstance(val, str)
+    return isinstance(val, (oh.Number, bool, int, float, str))
 
 
 def _iana(tz: str) -> str:
@@ -841,9 +1171,12 @@ def _resolve_range(range_text: str, tz: str) -> hisquery.Span:
     `{date},{date}`, `{dateTime},{dateTime}` and `{dateTime}` (from then until
     now). Dates are whole local days in the point's tz; the end is exclusive."""
     text = range_text.strip().strip('"')
+    if not text:  # QA C9: an empty range read as today; say so instead
+        raise OpError("range is empty: give today, yesterday, a date, date,date or dateTime,dateTime")
     if "T" in text:
+        sep = "," if "," in text else ".."  # QA C9: `a..b` as well as the spec's `a,b`
         try:
-            parts = [oh.from_zinc(p.strip()) for p in text.split(",", 1)]
+            parts = [oh.from_zinc(p.strip()) for p in text.split(sep, 1)]
         except ValueError as exc:
             raise OpError(f"range: {exc}") from exc
         if not all(isinstance(p, datetime) for p in parts):
@@ -997,12 +1330,15 @@ def dispatch(backend: Backend, op: str, req: oh.Grid, scope: Scope = EVERYTHING,
         # Like haxall: the `op` defs from the namespace (def ^op:about, doc,
         # is, lib, ...), limited to the ops this server actually serves.
         served = {f"op:{n}" for n, _ in OPS} | {"op:pointWrite"}
-        limit = row.get("limit")
+        limit = _limit(row)
         defs = oh.defs("defs", str(row["filter"]) if row.get("filter") else None)
         rows = [r for r in defs.rows if str(getattr(r.get("def"), "val", "")) in served]
-        if isinstance(limit, oh.Number):
-            rows = rows[: int(limit.val)]
-        return oh.Grid(meta=defs.meta, cols=defs.cols, rows=rows)
+        if limit is not None:
+            rows = rows[:limit]
+        # QA C7: Haystack 3's ops grid is name and summary, which 3.0 clients (and Grafana's
+        # plugin) read; Haystack 4's def columns stay beside them
+        rows = [{"name": str(r["def"].val).removeprefix("op:"), "summary": _summary(r.get("doc")), **r} for r in rows]
+        return oh.Grid(meta=defs.meta, cols=[oh.Col("name"), oh.Col("summary"), *defs.cols], rows=rows)
     if op == "formats":
         return oh.Grid.from_rows([
             {"mime": "text/zinc", "receive": oh.MARKER, "send": oh.MARKER},
@@ -1013,8 +1349,7 @@ def dispatch(backend: Backend, op: str, req: oh.Grid, scope: Scope = EVERYTHING,
     if op in DEFS_OPS:
         # The standard Haystack 4 namespace (openhay bundles the official
         # defs). Baler's own Brick/PROJ classes aren't defs.
-        limit = row.get("limit")
-        n = int(limit.val) if isinstance(limit, oh.Number) else None
+        n = _limit(row)
         try:
             full = oh.defs(op, str(row["filter"]) if row.get("filter") else None)
         except ValueError as exc:
@@ -1039,7 +1374,10 @@ def dispatch(backend: Backend, op: str, req: oh.Grid, scope: Scope = EVERYTHING,
         nav_id = row.get("navId")
         # a Str per the spec; some clients send the Ref they were handed
         nav_id = nav_id.id if isinstance(nav_id, oh.Ref) else nav_id
-        return _rows_grid(backend.nav(str(nav_id) if nav_id else None, scope))
+        rows = backend.nav(str(nav_id) if nav_id else None, scope)
+        if nav_id and not rows and not any(backend.read_ids([oh.Ref(str(nav_id))], scope)):
+            raise OpError(f"unknown rec: @{nav_id}")  # QA C9: an unknown navId read as an empty level
+        return _rows_grid(rows)
     if op == "hisRead":
         if "range" in req.meta:  # batch: meta range, one id row per point
             rng = req.meta["range"]
@@ -1050,7 +1388,8 @@ def dispatch(backend: Backend, op: str, req: oh.Grid, scope: Scope = EVERYTHING,
         rng = row.get("range")
         if rng is None:
             raise OpError("missing range")
-        return backend.his_read(_ref(row.get("id")), rng if isinstance(rng, str) else oh.to_zinc(rng), scope)
+        return backend.his_read(_ref(row.get("id")), rng if isinstance(rng, str) else oh.to_zinc(rng), scope,
+                                as_text=True)
     if op == "hisWrite":
         if "id" in req.meta:
             backend.his_write(_ref(req.meta.get("id")), req.rows, scope)
@@ -1086,25 +1425,63 @@ def dispatch(backend: Backend, op: str, req: oh.Grid, scope: Scope = EVERYTHING,
     if op == "close":
         # Haystack: close the session and invalidate its bearer token.
         if caller:
-            with backend.ts_pool.connection() as conn:
-                auth.revoke_session(conn, caller)
+            backend.accounts.revoke(caller)
         return oh.Grid()
     if op == "pointWrite":
         ref = _ref(row.get("id"))
         level = row.get("level")
+
+        def refuse(why: str):
+            # a malformed write is still a write attempt: the backend may audit it (single-node, QA writes 6)
+            hook = getattr(backend, "point_write_refused", None)
+            if hook is not None:
+                hook(ref, level, row.get("val"), why, caller)
+            return OpError(why)
+
         if not isinstance(level, oh.Number):
+            # id alone reads the array. Anything that writes (a val, null included, a who, a duration)
+            # with no level is a dropped field: Haxall 4.0.6 answers it as a read and writes nothing,
+            # so the client thinks it wrote (QA R3)
+            given = sorted({c.name for c in req.cols} & {"val", "who", "duration", "level"})
+            if given:
+                raise refuse(f"level required: pointWrite with {', '.join(given)} writes at a level (1-17); "
+                             "send id alone to read the priority array")
             return backend.point_write_array(ref, scope)
         user_sub = (caller or {}).get("sub")
         raw_who = row.get("who")
         who: str = raw_who if isinstance(raw_who, str) else backend.display_name(user_sub)
         duration = row.get("duration")
+        extra = {"caller": caller} if getattr(backend, "takes_caller", False) else {}  # single-node's guard rails
+        if level.val != int(level.val) or not 1 <= level.val <= 17:  # QA writes 7: 8.5 was read as 8
+            raise refuse(f"level is a whole number 1-17, not {oh.to_zinc(level)}")
+        # a null val relinquishes the level, as the spec says and every client does; a grid with no val
+        # column at all is a dropped field, not a relinquish
+        if not any(c.name == "val" for c in req.cols):
+            raise refuse("pointWrite needs a val column: the value to write, or null to relinquish the level")
         backend.point_write(ref, int(level.val), row.get("val"), who, user_sub, scope,
-                            duration_s=_duration_secs(duration) if duration is not None else None)
+                            duration_s=_duration_secs(duration) if duration is not None else None, **extra)
         return oh.Grid()
     if op == "invokeAction":
         # Answered (not a 404) so a client gets an error grid it can show.
         raise OpError(INVOKE_ACTION_UNSUPPORTED)
     raise OpError(f"unknown op: {op}")
+
+
+def _summary(doc) -> str:
+    """A def's doc to its first sentence, one line."""
+    text = " ".join(str(doc or "").split())
+    end = text.find(". ")
+    return text[: end + 1] if end >= 0 else text
+
+
+def _limit(row: dict) -> int | None:
+    """A request's `limit`: absent, or a whole number above zero (QA C9: `limit=abc` was ignored)."""
+    v = row.get("limit")
+    if v is None:
+        return None
+    if not isinstance(v, oh.Number) or v.val != int(v.val) or v.val < 1:
+        raise OpError(f"limit must be a whole number above zero, not {oh.to_zinc(v) if not isinstance(v, str) else repr(v)}")
+    return int(v.val)
 
 
 def _read_filter_grid(backend: Backend, row: dict, scope: Scope) -> oh.Grid:
@@ -1117,10 +1494,8 @@ def _read_filter_grid(backend: Backend, row: dict, scope: Scope) -> oh.Grid:
     servers that don't page) for the next page. A read that fits in one
     page - any read of a graph under READ_LIMIT records - has no extra meta
     and is exactly what it always was."""
-    limit_v = row.get("limit")
-    limit = int(limit_v.val) if isinstance(limit_v, oh.Number) else (READ_LIMIT or None)
-    if limit is not None and limit < 1:
-        raise OpError("limit must be a positive number")
+    default = getattr(backend, "read_limit", READ_LIMIT)  # single-node: 0, every match, as Haxall/SkySpark
+    limit = _limit(row) or default or None
     after_v = row.get("after")
     if after_v is not None and not isinstance(after_v, (oh.Ref, str)):
         raise OpError("after must be the Ref a previous page's meta handed out")
@@ -1164,6 +1539,35 @@ def encode_grid(grid: oh.Grid, fmt: str) -> str:
     native = getattr(oh, "_native", None)
     if native is None:
         return oh.encode_grid(grid, fmt)
+    rows_text = getattr(grid, "_rows_text", None)  # a hisRead whose rows are built as text (single-node)
+    pre = None
+    if rows_text is not None:
+        if fmt == "zinc" and (text := rows_text("zinc")) is not None:
+            head = native.convert(_empty_with_cols(grid), "zinc", "hayson").rstrip("\n")
+            return head + "\n" + text + "\n" if text else head + "\n"
+        pre = rows_text("json")
+    indexed = bool(grid.rows) and not any(c.meta for c in grid.cols) and all(hasattr(r, "hayson") for r in grid.rows)
+    if pre is None and indexed and fmt == "zinc":  # indexed records: their zinc cells are cached
+        names = [c.name for c in grid.cols]
+        head = native.convert(_empty_with_cols(grid), "zinc", "hayson").rstrip("\n")
+        lines = []
+        for r in grid.rows:
+            cells = r.zinc_cells()
+            lines.append(",".join([cells.get(n, "") for n in names]))
+        return head + "\n" + "\n".join(lines) + "\n"
+    if pre is None and indexed:
+        from baler.single.records import canonical_hayson
+
+        canonical_hayson(grid.rows)
+        pre = ",".join(r.hayson() for r in grid.rows)  # indexed records: their canonical Hayson is cached
+    if pre is not None:
+        names = ",".join(json.dumps({"name": c.name}, ensure_ascii=False) for c in grid.cols)
+        meta = json.dumps({"ver": "3.0", **{k: oh.to_hayson(x) for k, x in grid.meta.items()}}, ensure_ascii=False)
+        doc = '{"_kind":"grid","meta":' + meta + ',"cols":[' + names + '],"rows":[' + pre + "]}"
+        if fmt in ("json", "hayson"):
+            # rows already canonical Hayson (cached records, or hisRead rows): no re-encode
+            return doc
+        return _keeping_units(doc, fmt, native)
     cols = []
     for c in grid.cols:
         col: dict = {"name": c.name}
@@ -1172,11 +1576,129 @@ def encode_grid(grid: oh.Grid, fmt: str) -> str:
         cols.append(col)
     doc = {"_kind": "grid", "meta": {"ver": "3.0", **{k: oh.to_hayson(x) for k, x in grid.meta.items()}}, "cols": cols,
            "rows": [{k: _hayson(x) for k, x in r.items() if x is not None} for r in grid.rows]}
-    return native.convert(json.dumps(doc), fmt, "hayson")
+    return _keeping_units(json.dumps(doc, ensure_ascii=False), fmt, native)
+
+
+STREAM_ROWS = 5000  # a grid of indexed records at least this long goes out in pieces
+_STREAM_BATCH = int(os.environ.get("BALER_STREAM_BATCH") or 2000)
+
+
+def encode_grid_stream(grid: oh.Grid, fmt: str):
+    """The same text as encode_grid, as an iterator of pieces, for a long grid
+    of indexed records in zinc or Hayson: each piece is built from the records'
+    cached cells, a batch at a time, so a full read of 100k records doesn't
+    hold the whole response (and a copy of it as bytes) in memory at once.
+    None for anything else, which encode_grid sends whole."""
+    native = getattr(oh, "_native", None)
+    rows = grid.rows
+    if (native is None or fmt not in ("zinc", "json", "hayson") or len(rows) < STREAM_ROWS
+            or getattr(grid, "_rows_text", None) is not None or any(c.meta for c in grid.cols)
+            or not all(hasattr(r, "hayson") for r in rows)):
+        return None
+    return _stream_zinc(grid, native) if fmt == "zinc" else _stream_hayson(grid)
+
+
+def _stream_zinc(grid, native):
+    names = [c.name for c in grid.cols]
+    yield native.convert(_empty_with_cols(grid), "zinc", "hayson").rstrip("\n") + "\n"
+    rows = grid.rows
+    for i in range(0, len(rows), _STREAM_BATCH):
+        lines = []
+        for r in rows[i:i + _STREAM_BATCH]:
+            cells = r.zinc_cells()
+            lines.append(",".join([cells.get(n, "") for n in names]))
+        yield "\n".join(lines) + "\n"
+
+
+def _stream_hayson(grid):
+    from baler.single.records import canonical_hayson
+
+    names = ",".join(json.dumps({"name": c.name}, ensure_ascii=False) for c in grid.cols)
+    meta = json.dumps({"ver": "3.0", **{k: oh.to_hayson(x) for k, x in grid.meta.items()}}, ensure_ascii=False)
+    yield '{"_kind":"grid","meta":' + meta + ',"cols":[' + names + '],"rows":['
+    rows = grid.rows
+    for i in range(0, len(rows), _STREAM_BATCH):
+        batch = rows[i:i + _STREAM_BATCH]
+        canonical_hayson(batch)
+        yield ("," if i else "") + ",".join(r.hayson() for r in batch)
+    yield "]}"
+
+
+_UNIT_RE = re.compile(r'"unit": ?("(?:[^"\\]|\\.)*")')
+
+
+@functools.lru_cache(maxsize=1024)
+def _canonical_unit(unit: str) -> str:
+    """openhay's spelling of `unit` (fahrenheit -> °F); one it doesn't know, as given."""
+    try:
+        out = json.loads(oh._native.convert(json.dumps(
+            {"_kind": "grid", "meta": {"ver": "3.0"}, "cols": [{"name": "v"}],
+             "rows": [{"v": {"_kind": "number", "unit": unit, "val": 1.0}}]}), "hayson", "hayson"))
+        v = out["rows"][0]["v"]
+        return v.get("unit") or unit if isinstance(v, dict) else unit
+    except Exception:  # noqa: BLE001
+        return unit
+
+
+@functools.lru_cache(maxsize=1024)
+def _unit_known(unit: str) -> bool:
+    """Whether openhay's codec keeps `unit`: it drops any unit outside the
+    Haystack unit database (ft³/h, _) without a word."""
+    try:
+        oh._native.hayson_value_to_zinc(json.dumps({"_kind": "number", "unit": unit, "val": 1.0}))
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def _keeping_units(doc: str, fmt: str, native) -> str:
+    """native.convert(doc, fmt, "hayson"), except that a Number whose unit
+    openhay doesn't know keeps it (Hayson and zinc) instead of losing it.
+    Units it does know still come out canonical (fahrenheit -> °F)."""
+    out = native.convert(doc, fmt, "hayson")
+    if fmt not in ("hayson", "zinc") or '"unit"' not in doc:
+        return out
+    if all(_unit_known(json.loads(u)) for u in set(_UNIT_RE.findall(doc))):
+        return out
+    from baler.single.records import _zinc_cell
+
+    src = json.loads(doc)
+    names = [c["name"] for c in src.get("cols", [])]
+
+    def odd(v):
+        return isinstance(v, dict) and v.get("_kind") == "number" and isinstance(v.get("unit"), str) \
+            and not _unit_known(v["unit"])
+
+    if fmt == "hayson":
+        conv = json.loads(out)
+        for a, b in zip(src.get("rows", []), conv.get("rows", [])):
+            for k, v in a.items():
+                if odd(v):
+                    b[k] = v
+        return json.dumps(conv, ensure_ascii=False)
+    head = native.convert(json.dumps({**src, "rows": []}, ensure_ascii=False), "zinc", "hayson").rstrip("\n")
+    lines = [",".join("" if r.get(n) is None else _zinc_cell(json.dumps(r[n], ensure_ascii=False)) for n in names)
+             for r in src.get("rows", [])]
+    return head + "\n" + "\n".join(lines) + "\n" if lines else head + "\n"
+
+
+def _empty_with_cols(grid: oh.Grid) -> str:
+    """The grid's meta and columns, no rows, as Hayson text."""
+    names = ",".join(json.dumps({"name": c.name}, ensure_ascii=False) for c in grid.cols)
+    meta = json.dumps({"ver": "3.0", **{k: oh.to_hayson(x) for k, x in grid.meta.items()}}, ensure_ascii=False)
+    return '{"_kind":"grid","meta":' + meta + ',"cols":[' + names + '],"rows":[]}'
 
 
 def _rows_grid(rows: list[dict]) -> oh.Grid:
-    return oh.Grid.from_rows(rows) if rows else oh.Grid(cols=[oh.Col("empty")])
+    if not rows:
+        return oh.Grid(cols=[oh.Col("empty")])
+    if all(hasattr(r, "hayson") for r in rows):  # indexed records (single-node): keep them, and their cached Hayson
+        seen: dict[str, None] = {}
+        for r in rows:
+            for k in r:
+                seen.setdefault(k)
+        return oh.Grid(meta={}, cols=[oh.Col(c) for c in seen], rows=list(rows))
+    return oh.Grid.from_rows(rows)
 
 
 def _ids_grid(rows: list[dict | None]) -> oh.Grid:
@@ -1193,6 +1715,17 @@ def err_grid(msg: str) -> oh.Grid:
 # --------------------------------------------------------------------------- SCRAM
 
 
+def _hello_user(header: str) -> str | None:
+    """The username a HELLO names, so a throttled account is held at the first step."""
+    scheme, params = oh.parse_auth_header(header)
+    if scheme != "HELLO":
+        return None
+    try:
+        return oh.b64url_decode(params.get("username", "")).decode("utf-8")
+    except ValueError:
+        return None
+
+
 class ScramLogin:
     """HELLO / SCRAM against the existing users table. Handshake state lives
     in-process for two minutes; the issued authToken is a normal session JWT
@@ -1200,8 +1733,9 @@ class ScramLogin:
 
     TTL = 120.0
 
-    def __init__(self, ts_pool):
+    def __init__(self, ts_pool, accounts=None):
         self.ts_pool = ts_pool
+        self.accounts = accounts if accounts is not None else PgAccounts(ts_pool)
         self._lock = threading.Lock()
         self._hs: dict[str, dict] = {}
 
@@ -1212,17 +1746,14 @@ class ScramLogin:
             bytes.fromhex(dk_hex), bytes.fromhex(salt_hex), auth._PBKDF2_ITERATIONS)
 
     def _lookup(self, email: str):
-        with self.ts_pool.connection() as conn:
-            user = auth.get_user_by_email(conn, email)
-            if not user:
-                return None, None
-            # SCRAM is password-only: an account with MFA on (or required by
-            # its org) can't sign in this way, or it would skip the second
-            # factor (#278). Haystack clients for those accounts use an API key.
-            user["needs_second_factor"] = mfa.login_step(conn, user["id"]) != "session"
-            return user, auth.user_site_ids(conn, user["id"])
+        return self.accounts.lookup(email)
 
-    def handle(self, scheme: str, params: dict) -> tuple[int, dict, dict | None]:
+    def _failed(self, email: str, ip: str | None) -> None:
+        hook = getattr(self.accounts, "login_failed", None)
+        if hook is not None:
+            hook(email, ip, "Haystack SCRAM")
+
+    def handle(self, scheme: str, params: dict, ip: str | None = None) -> tuple[int, dict, dict | None]:
         """Returns (status, response headers, user-if-logged-in)."""
         now = _time.monotonic()
         with self._lock:
@@ -1273,9 +1804,14 @@ class ScramLogin:
             try:
                 server_final = h["state"].finish(data, h["creds"])
             except oh.AuthError:
+                self._failed(h["email"], ip)
                 return 403, {}, None
             if h["user"] is None or h["user"].get("needs_second_factor"):
+                self._failed(h["email"], ip)
                 return 403, {}, None
+            ok = getattr(self.accounts, "login_ok", None)
+            if ok is not None:
+                ok(h["email"], ip, "Haystack SCRAM")
             jwt = auth.issue_session_token(h["user"], h["sites"])
             return 200, {"Authentication-Info": f"authToken={jwt}, data={oh.b64url(server_final.encode())}"}, h["user"]
         return 401, {"WWW-Authenticate": "SCRAM hash=SHA-256"}, None
@@ -1300,8 +1836,9 @@ def make_handler(backend: Backend, login: ScramLogin | None):
             self._handle()
 
         def _send(self, status: int, body: bytes = b"", ctype: str | None = None, headers: dict | None = None):
+            body, enc = maybe_gzip(self, body, ctype)  # QA C6
             self.send_response(status)
-            for k, v in (headers or {}).items():
+            for k, v in {**(headers or {}), **enc}.items():
                 self.send_header(k, v)
             if ctype:
                 self.send_header("Content-Type", ctype)
@@ -1309,38 +1846,105 @@ def make_handler(backend: Backend, login: ScramLogin | None):
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_err(self, status: int, msg: str, headers: dict | None = None):
+            """A refusal before the op runs (401, 404, 413, 415, 429, a bad Content-Length) as an
+            error grid in the format the caller asked for (QA C9), at its HTTP status; CSV and trio,
+            which have no grid meta, and an Accept this server can't produce get the plain text."""
+            headers = {**(headers or {}), "X-Haystack-Error": _header_text(msg)}
+            accept = self.headers.get("Accept")
+            fmt = negotiate(accept)
+            if fmt in (None, "csv", "trio"):
+                self._send(status, f"{msg}\n".encode(), "text/plain; charset=utf-8", headers)
+            else:
+                self._send(status, oh.encode_grid(err_grid(msg), fmt).encode("utf-8"), f"{oh.mime(fmt)}; charset=utf-8", headers)
+
+        def _send_pieces(self, pieces, ctype: str, headers: dict, span):
+            """A long response, written as it's encoded. No Content-Length: the
+            body ends when the connection closes (Connection: close, under HTTP/1.1 too).
+            Gzipped as it goes when the caller takes gzip (QA C6)."""
+            gz = wants_gzip(self)
+            self.send_response(200)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Vary", "Accept-Encoding")
+            if gz:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            n = 0
+            for b in gzip_pieces(pieces) if gz else (p.encode("utf-8") for p in pieces):
+                n += len(b)
+                self.wfile.write(b)
+            self.close_connection = True
+            span.set_attribute("bytes", n)
+            span.set_attribute("streamed", True)
+
         def _handle(self):
             parts = [p for p in urlsplit(self.path).path.split("/") if p]
             if len(parts) not in (2, 3) or parts[0] != "api":
-                self._send(404, b"not found\n")
+                self._send_err(404, "not found: Haystack ops are at /api/<op>")
                 return
             op = parts[-1]
             with tracer.start_as_current_span(f"haystack.{op}") as span:
-                if not gateway_auth.request_came_through_gateway(self):
-                    self._send(401, b"request did not come through the gateway\n")
+                hold = getattr(backend.accounts, "hold", None)  # single-node's throttle (QA A2); nginx's elsewhere
+                if hold is not None:
+                    wait = hold(self, _hello_user(self.headers.get("Authorization", "")))
+                    if wait > 0:
+                        secs = max(1, math.ceil(wait))
+                        why = getattr(self, "held_because", "") or "too many failed attempts"
+                        self._send_err(429, f"{why}: try again in {secs} s", {"Retry-After": str(secs)})
+                        return
+                if not backend.accounts.admit(self):
+                    why = getattr(backend.accounts, "refusal", "request did not come through the gateway")
+                    # WWW-Authenticate: what a 401 must say (RFC 9110); HELLO starts Haystack's SCRAM login
+                    self._send_err(401, why, {"WWW-Authenticate": "HELLO, Bearer"} if login is not None
+                                   else {"WWW-Authenticate": "Bearer"})
                     return
                 extra = {}
                 scheme, params = oh.parse_auth_header(self.headers.get("Authorization", ""))
                 if scheme in ("HELLO", "SCRAM"):
                     if login is None:
-                        self._send(401, b"SCRAM login is disabled\n")
+                        self._send_err(401, "SCRAM login is disabled", {"WWW-Authenticate": "Bearer"})
                         return
-                    status, extra, _user = login.handle(scheme, params)
+                    ip_of = getattr(backend.accounts, "ip_of", None)
+                    status, extra, _user = login.handle(scheme, params,
+                                                        ip_of(self) if ip_of else self.client_address[0])
                     span.set_attribute("auth.step", scheme)
                     if status != 200:
                         self._send(status, b"", headers=extra)
                         return
                 if op not in {n for n, _ in OPS} | {"pointWrite", "invokeAction"}:
-                    self._send(404, f"unknown op: {op}\n".encode())
+                    self._send_err(404, f"unknown op: {op}")
                     return
-                length = int(self.headers.get("Content-Length") or 0)
-                body = self.rfile.read(length).decode("utf-8") if length else ""
+                text = (self.headers.get("Content-Length") or "0").strip()
+                if not text.isdigit():  # int("abc") dropped the connection; read(-1) waited for the client to close
+                    self._send_err(400, "Content-Length isn't a whole number of bytes")
+                    return
+                length = int(text)
+                if length > MAX_REQUEST_BODY:
+                    self.close_connection = True
+                    self._send_err(413, f"the request body is too large (at most {MAX_REQUEST_BODY // 1_000_000} MB)")
+                    return
+                raw = self.rfile.read(length) if length else b""
+                ctype = (self.headers.get("Content-Type") or "").lower().strip()
+                if self.command == "POST" and raw.strip() and ctype and not ctype.startswith(_BODY_MIMES):
+                    self._send_err(415, f"can't read a {ctype.split(';')[0]} body; send text/zinc, application/json "
+                                        "or text/trio")
+                    return
+                body = ""
                 req_fmt = None
+                req = oh.Grid()  # a body that doesn't parse leaves none: the error grid's headers still need one
                 try:
+                    try:
+                        body = raw.decode("utf-8")
+                    except UnicodeDecodeError:
+                        raise ValueError("the request body isn't UTF-8 text") from None
                     if self.command == "POST" and body.strip():
-                        ctype = (self.headers.get("Content-Type") or "").lower()
                         req_fmt = ("trio" if ctype.startswith("text/trio")
                                    else "zinc" if ctype.startswith(("text/zinc", "text/plain")) else None)
+                        if ctype.startswith(("application/json", "application/vnd.haystack")) and not body.lstrip().startswith("{"):
+                            raise ValueError("a JSON request body is a grid: {\"_kind\": \"grid\", \"meta\": ..., \"cols\": ..., \"rows\": ...}")
                         req = oh.decode_grid(body, req_fmt)
                         req_fmt = req_fmt or oh.sniff(body)
                     else:
@@ -1353,13 +1957,13 @@ def make_handler(backend: Backend, login: ScramLogin | None):
                                 row[k] = v
                         req = oh.Grid.from_rows([row]) if row else oh.Grid()
                     claims = claims_from_header(self.headers.get("Authorization"))
-                    with backend.ts_pool.connection() as conn:
-                        # A token ended by `close` is refused here at once;
-                        # the gateway's denylist catches up within 30s.
-                        if claims and auth.is_revoked(conn, claims.get("jti")):
-                            self._send(401, b"session closed\n")
-                            return
-                        caller_scope = EVERYTHING if op in _DATA_FREE_OPS else scope_for(conn, claims)
+                    caller_scope = backend.accounts.session(claims, op)
+                    if caller_scope is None:
+                        self._send_err(401, "session closed", {"WWW-Authenticate": "Bearer"})
+                        return
+                    if claims and op in WRITE_OPS:  # who and where from, for the write audit (QA writes 6)
+                        ip_of = getattr(backend.accounts, "ip_of", None)
+                        claims = {**claims, "_ip": ip_of(self) if ip_of else self.client_address[0], "_via": "haystack"}
                     grid = dispatch(backend, op, req, caller_scope, claims)
                 except OpError as exc:
                     span.set_attribute("error", str(exc))
@@ -1367,12 +1971,34 @@ def make_handler(backend: Backend, login: ScramLogin | None):
                 except ValueError as exc:
                     span.set_attribute("error", str(exc))
                     grid = err_grid(f"bad request: {exc}")
+                except Exception as exc:  # noqa: BLE001 - an error grid, not a dropped connection
+                    traceback.print_exc()
+                    span.set_attribute("error", repr(exc))
+                    grid = err_grid(f"internal error: {type(exc).__name__}: {exc}")
                 flavor = req_fmt if req_fmt in ("json3", "hayson") else "hayson"
                 accept = self.headers.get("Accept")
-                if accept and not any(m in accept.lower() for m in _SERVED_MIMES):
-                    self._send(406, f"can't produce {accept}; try text/zinc or application/json\n".encode())
+                fmt = negotiate(accept, flavor)
+                if fmt is None:
+                    self._send(406, f"can't produce {accept}; try text/zinc or application/json "
+                                    "(its v=3 or v=4)\n".encode(),
+                               "text/plain; charset=utf-8", {"X-Haystack-Error": _header_text(f"can't produce {accept}")})
                     return
-                fmt = oh.negotiate(accept, flavor)
+                if (grid.meta or {}).get("err") is not None:
+                    # QA C4: zinc and JSON carry an error grid (HTTP 200, as the Haystack spec has it). CSV and
+                    # trio have no grid meta, so the error read as an empty answer: those get an HTTP error and
+                    # the message as plain text. Every format names the error in X-Haystack-Error too.
+                    dis = str(grid.meta.get("dis") or "error")
+                    extra = {**extra, "X-Haystack-Error": _header_text(dis)}
+                    span.set_attribute("error", dis)
+                    if fmt in ("csv", "trio"):
+                        self._send(500 if dis.startswith("internal error") else 400, f"error: {dis}\n".encode(),
+                                   "text/plain; charset=utf-8", extra)
+                        return
+                pieces = encode_grid_stream(grid, fmt)
+                if pieces is not None:
+                    self._send_pieces(pieces, f"{oh.mime(fmt)}; charset=utf-8",
+                                      {**extra, **paging_headers(op, req, grid)}, span)
+                    return
                 try:
                     with tracer.start_as_current_span("haystack.encode") as enc:
                         out = encode_grid(grid, fmt).encode("utf-8")
@@ -1439,8 +2065,8 @@ def main() -> None:
         # scope_for even if auth_api hasn't started yet.
         auth.ensure_schema(conn)
         pw.ensure_schema(conn)
-    login = ScramLogin(ts_pool) if os.environ.get("BALER_JWT_SECRET") else None
     backend = Backend(RemoteStore(), ts_pool)
+    login = ScramLogin(ts_pool, backend.accounts) if os.environ.get("BALER_JWT_SECRET") else None
 
     def warm():
         hisquery.warm_caches()

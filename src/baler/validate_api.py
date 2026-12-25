@@ -8,10 +8,10 @@ shacl_validate.py / todo/shacl-validation-and-service.md).
 """
 
 import argparse
-import os
 from http.server import ThreadingHTTPServer
 
 from baler import auth, docs_ui, gateway_auth, tracing
+from baler._paths import data_path
 from baler.http_handler_base import BaseAPIHandler, respond_json
 from baler.remote_store import RemoteStore
 from baler.scope import request_scope
@@ -24,7 +24,7 @@ from baler.timeseries import connect_pool
 
 tracer = tracing.get_tracer(__name__)
 
-OPENAPI_SPEC_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "validate-api-openapi.yaml")
+OPENAPI_SPEC_PATH = data_path("validate-api-openapi.yaml")
 
 
 def make_handler(store, ts_pool=None):

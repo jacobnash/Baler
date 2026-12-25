@@ -9,7 +9,6 @@ job probes; no start/stop yet (that's Slice C).
 """
 
 import argparse
-import os
 import re
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -32,6 +31,7 @@ from baler import (
     tracing,
     warmup,
 )
+from baler._paths import data_path
 from baler.http_handler_base import BaseAPIHandler, respond_error, respond_json
 from baler.lifecycle import http as lifecycle_http
 from baler.lifecycle import routes as lifecycle_routes
@@ -41,7 +41,7 @@ from baler.timeseries import connect_pool
 
 tracer = tracing.get_tracer(__name__)
 
-OPENAPI_SPEC_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "ops-api-openapi.yaml")
+OPENAPI_SPEC_PATH = data_path("ops-api-openapi.yaml")
 
 
 _EDGE_ACTION = re.compile(r"/edges/([^/]+)/([^/]+)/actions/([a-z_]+)")

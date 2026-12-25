@@ -20,6 +20,7 @@ import re
 from rdflib import RDF, Literal, URIRef
 
 from baler import brick_vocab, schema
+from baler import sparql_terms as sq
 from baler.ingest import _tag_triples
 from baler.store import BRICK, HAYSTACK, HTZ, HUNIT
 
@@ -39,8 +40,22 @@ def ensure_schema(conn) -> None:
     schema.ensure(conn)
 
 
+# A record id goes into SPARQL below, so one with '>' or a space could reach beyond
+# its record (`~3E` in an API ref decodes to '>'): sparql_terms refuses it.
+is_iri = sq.is_iri
+
+
+def iri(uri) -> str:
+    """`uri` if it is safe between < and > in SPARQL, else ValueError."""
+    if not is_iri(uri):
+        raise ValueError(f"not a record id: {str(uri)[:80]!r}")
+    return uri
+
+
 def exists(store, uri: str) -> bool:
-    return bool(list(store.query(f"SELECT ?p WHERE {{ <{uri}> ?p ?o }} LIMIT 1")))
+    if not is_iri(uri):
+        return False
+    return bool(list(store.query(f"SELECT ?p WHERE {{ {sq.iri(uri)} ?p ?o }} LIMIT 1")))
 
 
 def _check_tag(name) -> str:
@@ -66,18 +81,41 @@ def _value_triples(uri: URIRef, tag: str, value) -> list:
 
 
 def _remove_tag_sparql(uri: str, tag: str) -> str:
-    lit = json.dumps(tag)
     return (
-        f"DELETE WHERE {{ <{uri}> <{HAYSTACK}hasTag> {lit} }} ;\n"
-        f"DELETE WHERE {{ <{uri}> <{HAYSTACK[tag]}> ?v }} ;\n"
-        f"DELETE WHERE {{ <{uri}> <{HUNIT[tag]}> ?u }} ;\n"
-        f"DELETE WHERE {{ <{uri}> <{HTZ[tag]}> ?z }}"
+        f"DELETE WHERE {{ {sq.iri(uri)} {sq.iri(HAYSTACK.hasTag)} {sq.lit(tag)} }} ;\n"
+        f"DELETE WHERE {{ {sq.iri(uri)} {sq.iri(HAYSTACK[tag])} ?v }} ;\n"
+        f"DELETE WHERE {{ {sq.iri(uri)} {sq.iri(HUNIT[tag])} ?u }} ;\n"
+        f"DELETE WHERE {{ {sq.iri(uri)} {sq.iri(HTZ[tag])} ?z }}"
     )
 
 
 def apply_edit(store, uri: str, body: dict) -> dict:
     """{dis?, brickClass?, set?: {tag: value}, remove?: [tag]} -> what changed.
-    Validates everything before writing anything."""
+    Validates everything before writing anything, then writes it as one SPARQL
+    update: a failure leaves the record exactly as it was."""
+    return apply_edits(store, [(uri, body)])[0]
+
+
+def apply_edits(store, edits) -> list[dict]:
+    """apply_edit for several records at once, all or none: every edit is
+    checked and rendered first, then the lot goes to the store as one update
+    (one request, one transaction)."""
+    plans = [_plan_edit(uri, body) for uri, body in edits]
+    if plans:
+        store.update(" ;\n".join(text for text, _ in plans))
+    return [changed for _, changed in plans]
+
+
+def check_edits(edits) -> None:
+    """apply_edits' checks, nothing written: what a dry run says is what the edit would do."""
+    for uri, body in edits:
+        _plan_edit(uri, body)
+
+
+def _plan_edit(uri: str, body: dict) -> tuple[str, dict]:
+    """(the SPARQL update for one edit, what it changes). Raises before
+    anything is written for an edit that can't be made."""
+    iri(uri)
     unknown = set(body) - {"id", "dis", "brickClass", "set", "remove"}
     if unknown:
         raise ValueError(f"unknown fields: {', '.join(sorted(unknown))}")
@@ -108,13 +146,13 @@ def apply_edit(store, uri: str, body: dict) -> dict:
     updates = [_remove_tag_sparql(uri, tag) for tag in list(sets) + removes]
     if brick_iri is not None:
         updates.append(
-            f"DELETE {{ <{uri}> <{RDF.type}> ?t }} WHERE {{ <{uri}> <{RDF.type}> ?t . "
-            f'FILTER(STRSTARTS(STR(?t), "{_BRICK_NS}")) }}'
+            f"DELETE {{ {sq.iri(uri)} a ?t }} WHERE {{ {sq.iri(uri)} a ?t . "
+            f"FILTER(STRSTARTS(STR(?t), {sq.lit(_BRICK_NS)})) }}"
         )
         new_triples.append((node, RDF.type, brick_iri))
-    store.update(" ;\n".join(updates))
-    if new_triples:
-        store.add_many(new_triples)
+    if new_triples:  # in the same update as the deletes: a value that can't be written
+        # must not leave its old tag already gone
+        updates.append(f"INSERT DATA {{ {sq.triples(new_triples)} }}")
     changed: dict = {}
     if sets:
         changed["set"] = sets
@@ -122,11 +160,12 @@ def apply_edit(store, uri: str, body: dict) -> dict:
         changed["remove"] = removes
     if brick_iri is not None:
         changed["brickClass"] = str(brick_iri)[len(_BRICK_NS):]
-    return changed
+    return " ;\n".join(updates), changed
 
 
 def delete_record(store, uri: str) -> None:
-    store.update(f"DELETE WHERE {{ <{uri}> ?p ?o }} ;\nDELETE WHERE {{ ?s ?p <{uri}> }}")
+    iri(uri)
+    store.update(f"DELETE WHERE {{ {sq.iri(uri)} ?p ?o }} ;\nDELETE WHERE {{ ?s ?p {sq.iri(uri)} }}")
 
 
 def log_edit(conn, uri: str, action: str, user_sub: str | None, user_email: str | None, detail: dict) -> None:
@@ -151,17 +190,21 @@ def new_uri(kind: str, key) -> str:
     """`equip` + `fbf/hospital-a/ahu-9` -> urn:equip:fbf/hospital-a/ahu-9.
     The key is topic-shaped, like every BACnet/MQTT record's, so site scope
     (topic prefixes) applies to hand-made records the same way."""
-    if kind not in ("equip", "point"):
-        raise ValueError("kind must be equip or point")
+    if kind not in ("site", "equip", "point"):
+        raise ValueError("kind must be site, equip or point")
     if not isinstance(key, str) or not _KEY.fullmatch(key):
         raise ValueError("key must be a path like fbf/hospital-a/ahu-9 (letters, digits, _ - . , ~ and /)")
     return f"urn:{kind}:{key}"
 
 
 def create_record(store, kind: str, uri: str, body: dict, link_to: str | None = None) -> dict:
-    """A new equip or point (Baler#24). `link_to` is, for a point, its equip
-    (required); for an equip, an optional parent it's part of. The caller
+    """A new site, equip or point (Baler#24). `link_to` is, for a point, its equip
+    (required); for an equip, an optional parent it's part of (its site, or a
+    bigger equip); a site has none. A site is a brick:Site, as import makes one. The caller
     checks scope and that neither already exists / link_to does."""
+    iri(uri)
+    if link_to is not None:
+        iri(link_to)
     tags = dict(body.get("tags") or {})
     if not isinstance(tags, dict):
         raise TypeError("tags is {tag: value}")
@@ -182,6 +225,8 @@ def create_record(store, kind: str, uri: str, body: dict, link_to: str | None = 
         if not canonical:
             raise ValueError(f"no Brick class named {body['brickClass']!r}")
         triples.append((node, RDF.type, BRICK[canonical]))
+    if kind == "site":
+        triples.append((node, RDF.type, BRICK.Site))
     if link_to and kind == "point":
         triples += [(node, BRICK.isPointOf, URIRef(link_to)), (URIRef(link_to), BRICK.hasPoint, node)]
     elif link_to:

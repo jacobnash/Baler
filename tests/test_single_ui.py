@@ -1,0 +1,184 @@
+"""Single-node Baler's browser screens (baler.single.ui): the static files
+are served from the package under /ui/ with the right types, no caching and
+no way out of the static directory. In-process server, no services."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+oh = pytest.importorskip("openhay")
+pytest.importorskip("pyoxigraph")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
+import dataset
+
+STATIC = Path(__file__).resolve().parents[1] / "src" / "baler" / "single" / "static"
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    from baler.haystack_import import import_records
+    from baler.single.app import App, make_server
+
+    app = App(tmp_path_factory.mktemp("single-ui"), graph_in_memory=True)
+    rows = [oh.from_hayson(r) for r in json.loads(json.dumps(dataset.records(dataset.SMALL)))]
+    import_records(app.store, rows, "site")
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1]
+    srv.shutdown()
+    app.close()
+
+
+def _get(port: int, path: str):
+    """Raw GET (no client-side path normalisation, so `..` reaches the server)."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("GET", path)
+    res = conn.getresponse()
+    body = res.read()
+    conn.close()
+    return res.status, {k.lower(): v for k, v in res.getheaders()}, body
+
+
+def test_root_redirects_to_ui(server):
+    status, headers, _ = _get(server, "/")
+    assert status == 302 and headers["location"] == "/ui/"
+    status, headers, _ = _get(server, "/ui")
+    assert status == 302 and headers["location"] == "/ui/"
+
+
+def test_ui_serves_index(server):
+    status, headers, body = _get(server, "/ui/")
+    assert status == 200
+    assert headers["content-type"].startswith("text/html")
+    assert headers["cache-control"] == "no-store"
+    assert body == (STATIC / "index.html").read_bytes()
+    assert b"<script src=\"app.js\">" in body
+    status, _, same = _get(server, "/ui/index.html")
+    assert status == 200 and same == body
+
+
+@pytest.mark.parametrize("name,ctype", [("app.js", "text/javascript"), ("chart.js", "text/javascript"),
+                                        ("style.css", "text/css")])
+def test_static_files_content_type(server, name, ctype):
+    status, headers, body = _get(server, f"/ui/{name}")
+    assert status == 200
+    assert headers["content-type"].startswith(ctype)
+    assert headers["cache-control"] == "no-store"
+    assert int(headers["content-length"]) == len(body) == (STATIC / name).stat().st_size
+
+
+@pytest.mark.parametrize("path", [
+    "/ui/../app.py", "/ui/..", "/ui/../../../../etc/passwd", "/ui/%2e%2e/app.py", "/ui/..%2fapp.py",
+    "/ui/static/app.js", "/ui/.hidden", "/ui/nope.js", "/ui/../ui.py", "/ui//etc/passwd",
+])
+def test_traversal_and_unknown_files_refused(server, path):
+    status, _, body = _get(server, path)
+    assert status == 404
+    assert b"import" not in body and b"root:" not in body
+
+
+def test_ui_needs_no_login_but_api_does(server):
+    assert _get(server, "/ui/app.js")[0] == 200
+    assert _get(server, "/auth/me")[0] == 401
+
+
+def test_pages_make_no_external_requests():
+    """Offline sites: no CDN, fonts or other hosts referenced by the UI."""
+    for f in STATIC.iterdir():
+        text = f.read_text()
+        assert not re.search(r"(src|href)\s*=\s*[\"'](https?:)?//", text), f.name
+        assert not re.search(r"fetch\(\s*[\"'`]https?://", text), f.name
+        assert "import " not in text or f.suffix != ".js", f.name
+
+
+def test_ui_js_uses_the_api_contract():
+    """The JS talks to the endpoints the server registers (read, not run)."""
+    js = (STATIC / "app.js").read_text()
+    for needle in ["/auth/setup", "/auth/login", "/auth/logout", "/auth/me", "/api/${op}", "\"nav\"", "\"read\"",
+                   "\"hisRead\"", "X-Baler-After", "/alarms?state=", "/ack", "\"/rules\"", "/test`",
+                   "\"/script/run\"", "\"/script/functions\"", "Authorization", "localStorage"]:
+        assert needle in js, needle
+    chart = (STATIC / "chart.js").read_text()
+    assert "function downsample" in chart and "BalerChart" in chart
+
+
+def test_big_numbers_read_as_grouped_digits_not_exponents():
+    """Acceptance (operator, 5fc632b): the Portfolio energy tile showed "5.35e+6 kWh". fmtNum (chart.js, used by
+    tiles, tables and axes) groups digits instead; only values below 0.001 keep exponent form."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    js = (STATIC / "chart.js").read_text()
+    prog = ("const window = {};\n" + js + "\nconst f = window.BalerChart.fmtNum;\n"
+            "console.log(JSON.stringify([f(5354123.4), f(3930000), f(14982.13), f(2182.4), f(0.0004), f(-1250000)]));")
+    out = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == ["5,354,123", "3,930,000", "14,982.1", "2182.4", "4.00e-4", "-1,250,000"]
+
+
+def test_dashboard_tiles_cannot_run_under_their_neighbours():
+    """Acceptance (operator, 5fc632b): the Portfolio faults table ran past its grid track and a chart canvas
+    covered it. Tiles are held to their track (min-width 0, their own horizontal scroll) and the faults and
+    alarms tiles, which carry wide tables, span two columns on wide screens, one on narrow.
+    Browser evidence: results/trustfix/portfolio-{before,after}.png on the acceptance copy."""
+    css = (STATIC / "style.css").read_text()
+    assert ".tiles > .tile { min-width: 0; overflow-x: auto; }" in css
+    wide = next(line for line in css.splitlines() if line.startswith(".tiles .tile-chart"))
+    assert ".tile-faults" in wide and ".tile-alarms" in wide and "span 2" in wide
+    narrow = next(line for line in css.splitlines() if line.startswith("@media (max-width: 760px) { .tiles"))
+    assert ".tile-faults" in narrow and "grid-column: auto" in narrow
+
+
+def test_a_viewer_is_told_why_the_action_buttons_are_missing():
+    """Acceptance (operator run, viewer rerun, 5fc632b): a viewer saw the alarm and fault pages with the
+    Acknowledge and Mute buttons silently left out. A refusal says why: a read-only note by the account name,
+    and on the alarms page, when there is something to acknowledge, that an operator or admin can.
+    Browser evidence: results/trustfix/alarms-{viewer,operator}.png (the note shows for viewer only)."""
+    page = (STATIC / "index.html").read_text()
+    js = (STATIC / "app.js").read_text()
+    assert 'id="role-note"' in page
+    assert 'note.hidden = user.role !== "viewer"' in js
+    assert "need an operator or admin account" in js
+    assert "viewer: you can't acknowledge or mute (an operator or admin can)" in js
+
+
+def test_the_point_page_says_whether_the_point_is_reporting_with_its_age():
+    """Integrator acceptance A9: a dead controller's point showed "curStatus ok" and a value with no age. The point
+    page says, above the tags, whether it is reporting (point_status), the last reading's age, and warns when not."""
+    html = (STATIC / "index.html").read_text()
+    js = (STATIC / "app.js").read_text()
+    assert 'id="point-status"' in html
+    assert "pointStatus(r);" in js and "⚠ Not reporting: " in js and "Reporting · last reading " in js
+    assert "Reporting not checked: " in js
+
+
+def test_a_csv_import_names_every_row_it_left_out_and_never_calls_an_empty_one_done():
+    """Acceptance A7: a file from another site imported as 'Nothing to change' (a success toast) with its 32 points
+    listed as cut-short problems. Rows not imported are counted by reason and each named; an import that brings
+    nothing in stays open as a dialog, not a passing toast."""
+    js = (STATIC / "tagging-ops.js").read_text()
+    assert "d.summary" in js and "not_imported" in js and "Nothing was imported." in js
+    i = js.index("async function confirmOps")
+    body = js[i:js.index("\n  }\n", i)]
+    assert body.index("Nothing was imported.") < body.index('"Nothing to change."' if '"Nothing to change."' in body else "Nothing to change.")
+
+
+def test_a_site_in_the_point_tree_counts_all_its_equipment():
+    """Acceptance: the tree showed "Demo Hospital site · 0" (it counted only equips the top of the tree listed, and
+    the demo's are under the site); now "site" until every equip on the site is counted, then "site · N equips"."""
+    js = (STATIC / "app.js").read_text()
+    i = js.index("async function loadTree")
+    body = js[i:js.index("\n  }\n", i)]
+    assert "`site · ${equips.length}`" not in body
+    assert 'readAll("equip and siteRef"' in body and "equip${k === 1 ? \"\" : \"s\"}" in body

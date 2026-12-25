@@ -1,0 +1,540 @@
+"""
+Single-node Baler's one database file (`<data>/baler.db`, SQLite in WAL
+mode): history, users, sessions, alarms, saved functions. Opened once per
+thread; `Pool.connection()` stands in for psycopg_pool's, so shared code
+that does `with pool.connection() as conn:` works unchanged.
+
+Each connection carries `history` (baler.single.history), which
+haystack_api._ts() picks over Postgres's timeseries module.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from baler.single import frozen
+
+
+def _synchronous() -> str:
+    v = os.environ.get("BALER_SYNCHRONOUS", "NORMAL").upper()
+    if v not in ("NORMAL", "FULL"):
+        raise ValueError(f"BALER_SYNCHRONOUS must be NORMAL or FULL, not {v!r}")
+    return v
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS points (
+    id INTEGER PRIMARY KEY,
+    uri TEXT NOT NULL UNIQUE,
+    first_ts INTEGER, last_ts INTEGER,
+    last_kind INTEGER, last_v REAL, last_s TEXT,
+    unit TEXT, label TEXT
+);
+-- one point's samples for one week, compressed (baler.single.chunks)
+CREATE TABLE IF NOT EXISTS chunks (
+    p INTEGER NOT NULL, c0 INTEGER NOT NULL, n INTEGER NOT NULL, t1 INTEGER NOT NULL, b BLOB NOT NULL,
+    PRIMARY KEY (p, c0)
+) WITHOUT ROWID;
+-- recent single samples, folded into chunks by compaction; newer than the
+-- chunk on any (p, ts) both hold
+CREATE TABLE IF NOT EXISTS hot (
+    p INTEGER NOT NULL, ts INTEGER NOT NULL, kind INTEGER NOT NULL, v REAL, s TEXT,
+    PRIMARY KEY (p, ts)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY, org_id TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+    role TEXT NOT NULL, display_name TEXT, created_at REAL NOT NULL, disabled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS revoked_tokens (jti TEXT PRIMARY KEY, expires_at INTEGER);
+-- who changed which user, API key, site scope or code grant: before and after, newest KEEP rows (accounts.record)
+CREATE TABLE IF NOT EXISTS access_audit (
+    id INTEGER PRIMARY KEY, ts REAL NOT NULL, actor TEXT, ip TEXT, event TEXT NOT NULL, target TEXT,
+    before TEXT, after TEXT);
+-- keys Baler signs Windrow commands with (baler.single.command_keys): one live key per (site, instance). The key is
+-- in the database file like the session-signing key (meta.jwt_secret) and source passwords; `counter`: the last one
+-- signed with it
+CREATE TABLE IF NOT EXISTS command_keys (
+    kid TEXT PRIMARY KEY, site TEXT NOT NULL, instance TEXT NOT NULL, key TEXT NOT NULL,
+    counter INTEGER NOT NULL DEFAULT 0, account TEXT, created_at REAL NOT NULL, created_by TEXT,
+    revoked_at REAL, revoked_by TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS command_keys_live ON command_keys (site, instance) WHERE revoked_at IS NULL;
+CREATE TABLE IF NOT EXISTS api_keys (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, jti TEXT NOT NULL UNIQUE,
+    created_at REAL NOT NULL, created_by TEXT, expires_at INTEGER, revoked_at REAL);
+CREATE TABLE IF NOT EXISTS rules (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, filter TEXT NOT NULL, code TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'warning', enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alarms (
+    id INTEGER PRIMARY KEY, rule_id TEXT NOT NULL, point_uri TEXT NOT NULL, message TEXT NOT NULL,
+    severity TEXT NOT NULL, opened_at REAL NOT NULL, cleared_at REAL, acked_at REAL, acked_by TEXT,
+    UNIQUE (rule_id, point_uri, opened_at)
+);
+CREATE INDEX IF NOT EXISTS alarms_open ON alarms (cleared_at, opened_at);
+-- a point's periods (calc_quality.faults, once per target per run: a full scan before, 54 ms at 435k rows)
+CREATE INDEX IF NOT EXISTS alarms_point ON alarms (point_uri, opened_at);
+CREATE TABLE IF NOT EXISTS record_edits (
+    id INTEGER PRIMARY KEY, ts REAL NOT NULL, entity_uri TEXT NOT NULL, action TEXT NOT NULL,
+    user_sub TEXT, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS record_edits_uri ON record_edits (entity_uri, ts);
+CREATE TABLE IF NOT EXISTS record_templates (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, body TEXT NOT NULL, created REAL NOT NULL, created_by TEXT
+);
+CREATE TABLE IF NOT EXISTS haystack_pull_checkpoint (point_uri TEXT PRIMARY KEY, last_pulled_ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS functions (
+    name TEXT PRIMARY KEY, code TEXT NOT NULL, doc TEXT, updated_at REAL NOT NULL, updated_by TEXT
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT NOT NULL, schedule TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL, created_by TEXT, next_run REAL,
+    last_start REAL, last_ok INTEGER, last_error TEXT, last_seconds REAL, last_summary TEXT, last_success REAL
+);
+CREATE TABLE IF NOT EXISTS job_runs (
+    id INTEGER PRIMARY KEY, job_id TEXT NOT NULL, started_at REAL NOT NULL, seconds REAL, ok INTEGER NOT NULL,
+    error TEXT, summary TEXT
+);
+CREATE INDEX IF NOT EXISTS job_runs_job ON job_runs (job_id, id);
+CREATE TABLE IF NOT EXISTS notify_targets (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, secret TEXT,
+    min_severity TEXT NOT NULL DEFAULT 'warning', delay_min INTEGER NOT NULL DEFAULT 0,
+    on_clear INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL,
+    last_at REAL, last_ok INTEGER, last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS haystack_sources (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, username TEXT NOT NULL, password TEXT NOT NULL,
+    point_filter TEXT NOT NULL, equip_filter TEXT NOT NULL, since TEXT NOT NULL, schedule TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL, next_run REAL, last_start REAL, last_ok INTEGER,
+    last_error TEXT, last_seconds REAL, last_summary TEXT
+);
+CREATE TABLE IF NOT EXISTS dashboards (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, scope TEXT NOT NULL, tiles TEXT NOT NULL, range TEXT NOT NULL,
+    created_at REAL NOT NULL, created_by TEXT, updated_at REAL NOT NULL, report_schedule TEXT, report_to TEXT,
+    next_report REAL, last_report REAL, last_report_error TEXT
+);
+CREATE TABLE IF NOT EXISTS tariffs (
+    id TEXT PRIMARY KEY, body TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS site_tariffs (site_ref TEXT PRIMARY KEY, tariff_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS weather_sites (
+    site_uri TEXT PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL, units TEXT NOT NULL,
+    managed INTEGER NOT NULL DEFAULT 1, last_sync REAL, last_ok INTEGER, last_error TEXT, last_samples INTEGER
+);
+-- calculations (calcs.py): a definition per version; what is stored, by which version; parameter overrides; runs
+CREATE TABLE IF NOT EXISTS calcs (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, shape TEXT NOT NULL, version INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL, created_by TEXT,
+    dirty_seen INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS calc_versions (
+    calc_id INTEGER NOT NULL, version INTEGER NOT NULL, definition TEXT NOT NULL, state TEXT NOT NULL,
+    saved_by TEXT, saved_at REAL NOT NULL, note TEXT, PRIMARY KEY (calc_id, version)
+);
+CREATE TABLE IF NOT EXISTS calc_spans (
+    calc_id INTEGER NOT NULL, target TEXT NOT NULL, start_ts REAL NOT NULL, end_ts REAL NOT NULL,
+    version INTEGER NOT NULL, params_hash TEXT NOT NULL, PRIMARY KEY (calc_id, target, start_ts)
+);
+-- a version's values outside the live outputs (calc_versions.py): `pending`, a saved version computed before it
+-- is accepted; `kept`, the version an accept replaced, for a rollback without recomputing
+CREATE TABLE IF NOT EXISTS calc_stage (
+    calc_id INTEGER NOT NULL, version INTEGER NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
+    created_at REAL NOT NULL, ready_at REAL, ended_at REAL, error TEXT, auto_accept INTEGER NOT NULL DEFAULT 0,
+    dirty_seen INTEGER NOT NULL DEFAULT 0, seconds REAL NOT NULL DEFAULT 0, note TEXT,
+    PRIMARY KEY (calc_id, version)
+);
+CREATE TABLE IF NOT EXISTS calc_stage_spans (
+    calc_id INTEGER NOT NULL, version INTEGER NOT NULL, target TEXT NOT NULL, start_ts REAL NOT NULL,
+    end_ts REAL NOT NULL, params_hash TEXT NOT NULL DEFAULT '', PRIMARY KEY (calc_id, version, target)
+);
+CREATE TABLE IF NOT EXISTS calc_stage_periods (
+    calc_id INTEGER NOT NULL, version INTEGER NOT NULL, point_uri TEXT NOT NULL, opened_at REAL NOT NULL,
+    cleared_at REAL, message TEXT
+);
+CREATE INDEX IF NOT EXISTS calc_stage_periods_at ON calc_stage_periods (calc_id, version, point_uri, opened_at);
+CREATE TABLE IF NOT EXISTS calc_params (
+    calc_id INTEGER NOT NULL, param TEXT NOT NULL, scope TEXT NOT NULL, scope_ref TEXT NOT NULL, value TEXT NOT NULL,
+    who TEXT, at REAL NOT NULL, reason TEXT, PRIMARY KEY (calc_id, param, scope, scope_ref)
+);
+-- every override set or cleared: before and after (JSON; null when there was none, or it was cleared)
+CREATE TABLE IF NOT EXISTS calc_params_audit (
+    id INTEGER PRIMARY KEY, ts REAL NOT NULL, calc_id INTEGER NOT NULL, param TEXT NOT NULL, scope TEXT NOT NULL,
+    scope_ref TEXT NOT NULL, before TEXT, after TEXT, who TEXT, reason TEXT, targets INTEGER
+);
+-- history written at or before a point's newest sample, or deleted: calcs recompute from there (append-only;
+-- each calc keeps the last id it has read, calcs.dirty_seen; rows every calc has read are pruned)
+-- AUTOINCREMENT: an id is never handed out twice, even after the newest rows are deleted (pruning, a staged
+-- version's rows dropped); a reused id at or below a calc's dirty_seen was never read (Dec 23)
+CREATE TABLE IF NOT EXISTS dirty_log (id INTEGER PRIMARY KEY AUTOINCREMENT, p INTEGER NOT NULL, from_ms INTEGER NOT NULL, to_ms INTEGER);
+CREATE TABLE IF NOT EXISTS calc_quality (
+    uri TEXT NOT NULL, ts INTEGER NOT NULL, cov REAL, ok INTEGER, n INTEGER, PRIMARY KEY (uri, ts)
+);
+CREATE TABLE IF NOT EXISTS calc_checks (
+    id INTEGER PRIMARY KEY, calc_id INTEGER NOT NULL, target TEXT NOT NULL, at REAL NOT NULL, auto INTEGER NOT NULL,
+    compared INTEGER NOT NULL, differences INTEGER NOT NULL, first_ms INTEGER, last_ms INTEGER, max_diff REAL,
+    repaired INTEGER NOT NULL DEFAULT 0, error TEXT
+);
+CREATE TABLE IF NOT EXISTS calc_trash (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, deleted_at REAL NOT NULL, deleted_by TEXT, reason TEXT,
+    forced TEXT, rows TEXT, purged_at REAL
+);
+-- steps a calc could not judge (calc_failed.py): an exception (kind 'error') or no data to judge (kind 'absent'),
+-- against the calc, its version (stage 1: a version computed beside the live one), target and time
+CREATE TABLE IF NOT EXISTS calc_failed (
+    id INTEGER PRIMARY KEY, calc_id INTEGER NOT NULL, version INTEGER NOT NULL, stage INTEGER NOT NULL DEFAULT 0,
+    target TEXT NOT NULL, kind TEXT NOT NULL, from_ts REAL NOT NULL, to_ts REAL NOT NULL, steps INTEGER NOT NULL,
+    error TEXT NOT NULL, first_at REAL NOT NULL, last_at REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS calc_failed_at ON calc_failed (calc_id, version, stage, target, from_ts);
+CREATE TABLE IF NOT EXISTS calc_audit (
+    id INTEGER PRIMARY KEY, ts REAL NOT NULL, calc_id INTEGER NOT NULL, action TEXT NOT NULL, who TEXT, detail TEXT
+);
+CREATE TABLE IF NOT EXISTS calc_runs (
+    id INTEGER PRIMARY KEY, calc_id INTEGER NOT NULL, version INTEGER NOT NULL, started_at REAL NOT NULL,
+    seconds REAL, targets INTEGER, rows INTEGER, ok INTEGER, error TEXT
+);
+-- each budgeted pass of the calcs engine: did it run out of time, and how many calcs it left (calc_status)
+-- a full run of a calc the engine had judged not due that found something to compute (calc_due): an engine error
+CREATE TABLE IF NOT EXISTS calc_engine_errors (
+    id INTEGER PRIMARY KEY, at REAL NOT NULL, calc_id INTEGER NOT NULL, version INTEGER, kind TEXT NOT NULL,
+    detail TEXT
+);
+CREATE TABLE IF NOT EXISTS calc_passes (
+    id INTEGER PRIMARY KEY, at REAL NOT NULL, lane TEXT NOT NULL, budget_s REAL NOT NULL, seconds REAL NOT NULL,
+    ran INTEGER NOT NULL, deferred INTEGER NOT NULL
+);
+-- a period (an alarm row) muted by an operator: not notified until `until`, then it ends on its own (mutes.py)
+CREATE TABLE IF NOT EXISTS alarm_mutes (
+    id INTEGER PRIMARY KEY, alarm_id INTEGER NOT NULL, who TEXT NOT NULL, reason TEXT NOT NULL, at REAL NOT NULL,
+    until REAL NOT NULL, ended_at REAL, ended_by TEXT
+);
+CREATE INDEX IF NOT EXISTS alarm_mutes_alarm ON alarm_mutes (alarm_id, until);
+CREATE TABLE IF NOT EXISTS notify_log (
+    alarm_id INTEGER NOT NULL, target_id TEXT NOT NULL, event TEXT NOT NULL, at REAL NOT NULL,
+    ok INTEGER NOT NULL, error TEXT, PRIMARY KEY (alarm_id, target_id, event)
+);
+-- findings (findings.py): one per equipment and rule, numbered per site, never deleted; what was judged with is
+-- in finding_snapshots and what happened in finding_events, both append-only (the triggers refuse the rest)
+CREATE TABLE IF NOT EXISTS findings (
+    id INTEGER PRIMARY KEY, site TEXT NOT NULL, number INTEGER NOT NULL, kind TEXT NOT NULL, rule_id TEXT,
+    subject TEXT NOT NULL, title TEXT NOT NULL, equip_dis TEXT, location TEXT, class TEXT NOT NULL,
+    state TEXT NOT NULL, snooze_until REAL, owner_name TEXT, owner_email TEXT, owner_phone TEXT, due_at REAL,
+    action TEXT, measure TEXT, correction TEXT, wontfix_reason TEXT, work_order TEXT,
+    first_seen REAL NOT NULL, last_seen REAL NOT NULL, occurring INTEGER NOT NULL DEFAULT 0,
+    occurrences INTEGER NOT NULL DEFAULT 0, recurrences INTEGER NOT NULL DEFAULT 0, silent INTEGER NOT NULL DEFAULT 0,
+    fixed_at REAL, fixed_by TEXT, check_state TEXT, verified_at REAL, verified_by TEXT,
+    created_at REAL NOT NULL, created_by TEXT, updated_at REAL NOT NULL, UNIQUE (site, number)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS findings_one ON findings (rule_id, subject) WHERE kind != 'manual';
+CREATE TABLE IF NOT EXISTS finding_occurrences (
+    finding_id INTEGER NOT NULL, alarm_id INTEGER NOT NULL, point_uri TEXT NOT NULL, opened_at REAL NOT NULL,
+    seen_at REAL NOT NULL, PRIMARY KEY (finding_id, alarm_id)
+);
+CREATE TABLE IF NOT EXISTS finding_events (
+    id INTEGER PRIMARY KEY, finding_id INTEGER NOT NULL, at REAL NOT NULL, who TEXT NOT NULL, who_kind TEXT NOT NULL,
+    action TEXT NOT NULL, from_state TEXT, to_state TEXT, note TEXT, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS finding_events_f ON finding_events (finding_id, at);
+-- a hand-off link to one finding: only the SHA-256 of its token is kept (findings_handoff)
+CREATE TABLE IF NOT EXISTS finding_links (
+    id INTEGER PRIMARY KEY, finding_id INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+    email TEXT, issued_by TEXT NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL, revoked_at REAL,
+    revoked_by TEXT, last_used_at REAL
+);
+-- the note one shift leaves the next, per site (findings_morning); dismissed, it stays in the site's history
+CREATE TABLE IF NOT EXISTS shift_notes (
+    id INTEGER PRIMARY KEY, site TEXT NOT NULL, text TEXT NOT NULL, who TEXT NOT NULL, at REAL NOT NULL,
+    done TEXT, dismissed_at REAL, dismissed_by TEXT
+);
+-- the firm's logo printed on the findings-log PDF (findings_pdf): one, set by an admin
+CREATE TABLE IF NOT EXISTS report_logo (
+    id INTEGER PRIMARY KEY CHECK (id = 1), png BLOB NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+    rgb BLOB NOT NULL, set_by TEXT NOT NULL, set_at REAL NOT NULL
+);
+-- each person's last look at a site's morning view: "since last shift" reads it
+CREATE TABLE IF NOT EXISTS morning_visits (
+    site TEXT NOT NULL, who TEXT NOT NULL, role TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (site, who)
+);
+CREATE TRIGGER IF NOT EXISTS findings_kept BEFORE DELETE ON findings
+    BEGIN SELECT RAISE(ABORT, 'a finding is never deleted'); END;
+CREATE TRIGGER IF NOT EXISTS finding_events_kept BEFORE DELETE ON finding_events
+    BEGIN SELECT RAISE(ABORT, 'finding history is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS finding_events_fixed BEFORE UPDATE ON finding_events
+    BEGIN SELECT RAISE(ABORT, 'finding history is append-only'); END;
+-- INSERT OR REPLACE deletes the row it conflicts with without firing a DELETE trigger: refuse it up front
+CREATE TRIGGER IF NOT EXISTS finding_events_not_replaced BEFORE INSERT ON finding_events
+    WHEN EXISTS (SELECT 1 FROM finding_events WHERE id = NEW.id)
+    BEGIN SELECT RAISE(ABORT, 'finding history is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS findings_not_replaced BEFORE INSERT ON findings
+    WHEN EXISTS (SELECT 1 FROM findings WHERE id = NEW.id OR (site = NEW.site AND number = NEW.number)
+                 OR (NEW.kind != 'manual' AND kind != 'manual' AND rule_id = NEW.rule_id AND subject = NEW.subject))
+    BEGIN SELECT RAISE(ABORT, 'a finding is never replaced'); END;
+-- what a finding is (its number, site, rule, subject, first seen, created) never changes after it is raised
+DROP TRIGGER IF EXISTS findings_identity;
+CREATE TRIGGER IF NOT EXISTS findings_identity_v2 BEFORE UPDATE OF id, site, number, kind, rule_id, subject,
+    first_seen, created_at, created_by ON findings
+    BEGIN SELECT RAISE(ABORT, 'what a finding is never changes'); END;
+""" + frozen.ddl("finding_snapshots", "finding_id")  # frozen evidence: append-only, checksummed
+
+
+def cache_kb() -> int:
+    """Each connection's SQLite page cache, in KiB: BALER_SQLITE_CACHE_MB (default 64). A connection keeps its
+    cache until it closes and the pool keeps up to Pool.MAX_IDLE of them, so a busy server can hold this
+    times 16 (and more while more are lent), however many calcs it has: measured on the rig, 44-145 MB
+    of the server's SQLite heap at 64 (results/calc-memory-scaling.md)."""
+    mb = float(os.environ.get("BALER_SQLITE_CACHE_MB") or 64)
+    return max(1024, int(mb * 1024))  # at least 1 MB
+
+
+class Db:
+    """One SQLite connection, psycopg-ish where shared code needs it."""
+
+    def __init__(self, path: str):
+        from baler.single import history
+
+        self.sql = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=30)
+        self.sql.execute("PRAGMA journal_mode=WAL")
+        # NORMAL (default): an acknowledged write survives a crash of the process, not
+        # necessarily a power cut. FULL also survives power loss, at an fsync per commit.
+        self.sql.execute(f"PRAGMA synchronous={_synchronous()}")
+        self.sql.execute("PRAGMA busy_timeout=30000")
+        self.sql.execute(f"PRAGMA cache_size=-{cache_kb()}")  # the page cache: per connection, so up to Pool.MAX_IDLE of it
+        self.history = history
+        self._point_ids: dict[str, int] = {}
+        self._depth = 0
+
+    def execute(self, sql: str, params=()):
+        return self.sql.execute(sql, params)
+
+    def executemany(self, sql: str, rows):
+        return self.sql.executemany(sql, rows)
+
+    @contextmanager
+    def transaction(self):
+        """One transaction; inside another, a savepoint (so a step can be all-or-nothing within a larger one)."""
+        if self._depth:
+            name = f"sp{self._depth}"
+            self.sql.execute(f"SAVEPOINT {name}")
+            self._depth += 1
+            try:
+                yield self
+            except BaseException:
+                self.sql.execute(f"ROLLBACK TO {name}")
+                self.sql.execute(f"RELEASE {name}")
+                raise
+            finally:
+                self._depth -= 1
+            self.sql.execute(f"RELEASE {name}")
+            return
+        self.sql.execute("BEGIN IMMEDIATE")
+        self._depth = 1
+        try:
+            yield self
+        except BaseException:
+            self.sql.execute("ROLLBACK")
+            raise
+        finally:
+            self._depth = 0
+        self.sql.execute("COMMIT")
+
+    def point_ids(self, uris, create: bool = False) -> dict[str, int]:
+        """uri -> integer point id (cached per connection; ids never change)."""
+        out, missing = {}, []
+        for u in uris:
+            pid = self._point_ids.get(u)
+            if pid is None:
+                missing.append(u)
+            else:
+                out[u] = pid
+        for i in range(0, len(missing), 500):
+            part = missing[i:i + 500]
+            if create:
+                self.sql.executemany("INSERT OR IGNORE INTO points (uri) VALUES (?)", [(u,) for u in part])
+            q = f"SELECT uri, id FROM points WHERE uri IN ({','.join('?' * len(part))})"
+            for uri, pid in self.sql.execute(q, part):
+                self._point_ids[uri] = pid
+                out[uri] = pid
+        return out
+
+
+# (table, column, declaration): ALTERed into a database made before the column existed
+COLUMNS_ADDED = [
+    # whether a fault period's inputs were valid when it was judged (OP-1): 1 or 0, written once, and why
+    # (baler.single.fault_validity); NULL until it is written
+    ("alarms", "inputs_valid", "INTEGER"),
+    ("alarms", "inputs_why", "TEXT"),
+    # a period judged on stale data whose fault goes on once its inputs are valid is split there (OP-1): the
+    # stale part closed with cleared_why 'split' (not a clear), the valid part `continues` it (fault_validity)
+    ("alarms", "cleared_why", "TEXT"),
+    ("alarms", "continues", "INTEGER"),
+    # one audit trail per calc (A10/B8): the version it concerns, before and after, and why
+    ("calc_audit", "version", "INTEGER"),
+    ("calc_audit", "before", "TEXT"),
+    ("calc_audit", "after", "TEXT"),
+    ("calc_audit", "reason", "TEXT"),
+    ("calc_failed", "tries", "INTEGER NOT NULL DEFAULT 0"),  # retries asked for a span not judged (calc_failed)
+    ("calcs", "inputs_sig", "TEXT"),  # its points and which have readings: a change retries what failed
+    # sessions issued before this (a password, role or disabled change) are no longer good (SingleAccounts.revoked)
+    ("users", "tokens_after", "REAL NOT NULL DEFAULT 0"),
+    # a one-time password an admin handed over: its sessions may only replace it (accounts.MUST_CHANGE_ALLOWED)
+    ("users", "must_change", "INTEGER NOT NULL DEFAULT 0"),
+    # the sites a viewer or operator is limited to (JSON list of site URIs); NULL: every site (baler.single.access)
+    ("users", "sites", "TEXT"),
+    # the user an API key was made for: it takes that user's sites, and stops when the user can't sign in
+    ("api_keys", "user_id", "TEXT"),
+    # saving code (calc expressions, rule code, saved functions, jobs) is its own grant for admins (item 8a)
+    ("users", "code", "INTEGER NOT NULL DEFAULT 0"),
+    ("rules", "cost_per_hour", "REAL"),  # what an hour of this fault costs (fault history, baler.single.faults)
+    ("alarms", "backfilled", "INTEGER NOT NULL DEFAULT 0"),
+    ("rules", "form", "TEXT"),  # window (code on the last hour) or frame (one expression over any period)
+    ("rules", "lookback_min", "INTEGER"),  # a frame rule's history before each moment (held, rolling windows)
+    ("rules", "pack_rule", "TEXT"),  # the rule pack entry it was switched on from (baler.single.rule_packs)
+    ("rules", "description", "TEXT"),  # from a rule replayed over history: never notified
+    ("calcs", "dirty_seen", "INTEGER NOT NULL DEFAULT 0"),  # calculations step 2: the engine's bookkeeping
+    ("calcs", "failures", "INTEGER NOT NULL DEFAULT 0"),
+    ("calcs", "last_error", "TEXT"),
+    ("dirty_log", "to_ms", "INTEGER"),
+    ("dirty_log", "mask", "INTEGER NOT NULL DEFAULT 0"),  # a sensor-health period changed (calc_quality)
+    ("calcs", "last_run_at", "REAL"),        # lanes, budget and refresh
+    ("calcs", "behind", "INTEGER NOT NULL DEFAULT 0"),
+    ("calcs", "cost", "TEXT"),
+    ("calcs", "wake", "INTEGER NOT NULL DEFAULT 0"),  # bumped with a change that makes the calc due (calc_due)
+    ("calc_runs", "catchup", "INTEGER NOT NULL DEFAULT 0"),  # a backfill: not what the calc costs a pass
+    ("alarms", "calc_id", "INTEGER"),   # rules on the engine: the periods calc whose stored period this is
+    ("alarms", "version", "INTEGER"),   # and the calc version that found it
+    ("rules", "calc_id", "INTEGER"),    # a rule moved to a periods calc: the calc runs it, the rules loop doesn't
+    # Haystack sources (sources.py): a station's own certificate accepted by an admin (SHA-256, pinned), the
+    # re-read before each point's checkpoint (s; NULL: BALER_PULL_OVERLAP_S) and the daily re-check's days
+    ("haystack_sources", "tls_pin", "TEXT"),
+    ("haystack_sources", "overlap_s", "INTEGER"),
+    ("haystack_sources", "recheck_days", "INTEGER"),
+    # frozen evidence: the finding_events row that produced each snapshot (findings.snapshots checks it). The rows
+    # stored before it have none: the migration records where they end (meta snapshot_links_from)
+    ("finding_snapshots", "event_id", "INTEGER"),
+]
+
+
+def _grant_code_to_existing_admins(sql) -> None:
+    """Once, when an install from before the code grant opens: its admins could save code, so they keep that.
+    Each one is in the access audit as granted by the upgrade; an admin can take it away under Users."""
+    rows = sql.execute("SELECT id, email FROM users WHERE role = 'admin'").fetchall()
+    sql.execute("UPDATE users SET code = 1 WHERE role = 'admin'")
+    for _uid, email in rows:
+        sql.execute("INSERT INTO access_audit (ts, actor, ip, event, target, before, after) VALUES (?,?,?,?,?,?,?)",
+                    (time.time(), "upgrade", None, "code granted", email, json.dumps({"code": False}),
+                     json.dumps({"code": True})))
+
+
+def _dirty_log_autoincrement(conn) -> None:
+    """Once, on a file from before Dec 23: dirty_log rebuilt with AUTOINCREMENT, and its sequence started past every
+    id a calc or staged version has read up to, so no later write gets an id they would pass over."""
+    def plain():
+        row = conn.sql.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'dirty_log'").fetchone()
+        return row is not None and "AUTOINCREMENT" not in row[0].upper()
+
+    if not plain():
+        return
+    with conn.transaction():
+        if not plain():  # another process opening the same file did it first
+            return
+        cols = [r[1] for r in conn.sql.execute("PRAGMA table_info(dirty_log)")]
+        conn.sql.execute("CREATE TABLE dirty_log_new (id INTEGER PRIMARY KEY AUTOINCREMENT, p INTEGER NOT NULL, "
+                         "from_ms INTEGER NOT NULL, to_ms INTEGER, mask INTEGER NOT NULL DEFAULT 0)")
+        keep = [c for c in cols if c in ("id", "p", "from_ms", "to_ms", "mask")]
+        conn.sql.execute(f"INSERT INTO dirty_log_new ({', '.join(keep)}) SELECT {', '.join(keep)} FROM dirty_log")
+        conn.sql.execute("DROP TABLE dirty_log")
+        conn.sql.execute("ALTER TABLE dirty_log_new RENAME TO dirty_log")
+        seq = conn.sql.execute(
+            "SELECT max(coalesce((SELECT max(id) FROM dirty_log), 0), coalesce((SELECT max(dirty_seen) FROM calcs), 0), "
+            "coalesce((SELECT max(dirty_seen) FROM calc_stage), 0))").fetchone()[0]
+        conn.sql.execute("DELETE FROM sqlite_sequence WHERE name = 'dirty_log'")
+        conn.sql.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('dirty_log', ?)", (seq,))
+
+
+class Pool:
+    """psycopg_pool's `connection()` shape over one SQLite file.
+
+    A connection is lent for the outermost `with` and comes back after it;
+    a nested `connection()` in the same thread gets the same one (inside a
+    transaction it must: a second connection would wait on the first's
+    write lock). At most MAX_IDLE are kept; the rest are closed on return.
+    It used to keep one connection per thread for the thread's life, closed
+    when the thread's locals were collected: a request thread per HTTP
+    request, so on free-threaded CPython (later collection) the file
+    handles ran out at 1,024 under load."""
+
+    MAX_IDLE = 16
+
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        self._local = threading.local()
+        self._idle: list[Db] = []
+        self._lock = threading.Lock()
+        self.opened = 0  # connections ever opened (tests, stats)
+        if self.path != ":memory:" and not self.path.startswith("file:"):
+            # owner only: it holds the session-signing key, source passwords and Windrow command keys
+            os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
+            for f in (self.path, self.path + "-wal", self.path + "-shm"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.chmod(f, 0o600)
+        with self.connection() as conn:
+            tables = {r[0] for r in conn.sql.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            conn.sql.executescript(SCHEMA)
+            if "findings" not in tables and "alarms" in tables:
+                # findings arrive on a database that already has alarms (OP-1): the faults stored before are
+                # history. findings.sync holds the ones still open, and once takes the recent cleared ones judged
+                # on valid inputs, "found in history when findings started"; older ones stay history
+                conn.sql.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('findings_from_alarm', "
+                                 "(SELECT coalesce(max(id), 0) FROM alarms))")
+            for table, column, decl in COLUMNS_ADDED:  # columns added after a table first shipped
+                have = {r[1] for r in conn.sql.execute(f"PRAGMA table_info({table})")}
+                if column not in have:
+                    with conn.transaction():  # the column and what comes with it, or neither
+                        if column in {r[1] for r in conn.sql.execute(f"PRAGMA table_info({table})")}:
+                            continue  # another process opening the same file added it first
+                        conn.sql.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                        if (table, column) == ("users", "code"):
+                            _grant_code_to_existing_admins(conn.sql)
+                        if (table, column) == ("finding_snapshots", "event_id"):
+                            conn.sql.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('snapshot_links_from', "
+                                             "(SELECT coalesce(max(id), 0) FROM finding_snapshots))")
+            _dirty_log_autoincrement(conn)
+
+
+    @contextmanager
+    def connection(self):
+        held = getattr(self._local, "held", None)
+        if held is not None:  # nested: the connection this thread already has
+            yield held
+            return
+        with self._lock:
+            db = self._idle.pop() if self._idle else None
+        if db is None:
+            db = Db(self.path)
+            self.opened += 1
+        self._local.held = db
+        try:
+            yield db
+        finally:
+            self._local.held = None
+            if db.sql.in_transaction:  # an exception inside an open transaction: don't lend it on
+                db.sql.rollback()
+            with self._lock:
+                keep = len(self._idle) < self.MAX_IDLE
+                if keep:
+                    self._idle.append(db)
+            if not keep:
+                db.sql.close()
+
+    def close(self) -> None:
+        with self._lock:
+            idle, self._idle = self._idle, []
+        for db in idle:
+            db.sql.close()

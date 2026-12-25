@@ -39,6 +39,7 @@ from dataclasses import dataclass
 import jwt as pyjwt
 
 from baler import schema
+from baler import sparql_terms as sq
 
 # Schema (sites.topic_prefixes): baler/migrations/, from 0001 (#194). Change
 # it with a new migration there, not here.
@@ -114,8 +115,7 @@ class Scope:
             tests = []
             for kind in _KEYED_PREFIXES:
                 for p in prefixes:
-                    full = (kind + p).replace("\\", "\\\\").replace('"', '\\"')
-                    tests.append(f'STR(?{v}) = "{full}" || STRSTARTS(STR(?{v}), "{full}/")')
+                    tests.append(f"STR(?{v}) = {sq.lit(kind + p)} || STRSTARTS(STR(?{v}), {sq.lit(kind + p + '/')})")
             return "(" + " || ".join(tests) + ")" if tests else "false"
 
         keyed = f'(STRSTARTS(STR(?{var}), "urn:point:") || STRSTARTS(STR(?{var}), "urn:equip:"))'

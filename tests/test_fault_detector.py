@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
 import pytest
+from oxi_store import make_store
 
 from baler.fault_detector import (
     RuleCache,
@@ -23,7 +24,6 @@ from baler.fault_detector import (
 from baler.faults import ensure_schema, list_faults
 from baler.ingest import ingest_tags
 from baler.mapping import classify_point
-from baler.store import Store
 from baler.timeseries import connect, write_point_value
 
 # Webhook delivery runs in its own daemon thread (it must never block
@@ -84,7 +84,7 @@ def test_rule_cache_resolves_brick_class_roster_via_sparql(tmp_path):
     """No Postgres/MQTT needed - RuleCache's brick_class roster resolution
     is pure SPARQL against whatever store it's given, same in-memory Store
     test_mapping.py already uses for classify_point."""
-    store = Store()
+    store = make_store()
     point_uri = ingest_tags(store, "test-fd:brick-roster-point", {"zone": True, "air": True, "temp": True, "sensor": True})
     classify_point(store, point_uri)  # -> Zone_Air_Temperature_Sensor
 

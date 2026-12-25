@@ -3,6 +3,7 @@ The tagging ladder's model step (#182). No services and no real model:
 every model here is a fake answering from a script.
 """
 
+from oxi_store import make_store
 from rdflib import RDF, SKOS, Literal
 
 from baler import brick_vocab, mapping_proposals, model_step
@@ -12,7 +13,7 @@ from baler.ingest import (
     link_point_to_equip,
     topic_to_point_uri,
 )
-from baler.store import BRICK, TD, Store
+from baler.store import BRICK, TD
 
 VOCAB = brick_vocab.load()
 
@@ -47,7 +48,7 @@ def _run(store, uris, model, proposals=None, stats=None):
 
 
 def test_agreement_on_re_ask_auto_accepts_and_writes_the_class():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/chiller-1/CHW-SUP-TEM-7", {"unit": "°F", "writable": True})
     model = FakeModel(reply("Chilled_Water_Supply_Temperature_Sensor", "Water_Temperature_Sensor"))
     proposals = mapping_proposals.MemoryProposals()
@@ -62,7 +63,7 @@ def test_agreement_on_re_ask_auto_accepts_and_writes_the_class():
 
 
 def test_disagreement_becomes_a_proposal_with_both_answers():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/ahu-1/SAT", {"unit": "°F"})
     model = FakeModel(reply("Supply_Air_Temperature_Sensor"), reply("Mixed_Air_Temperature_Sensor"))
     proposals = mapping_proposals.MemoryProposals()
@@ -78,7 +79,7 @@ def test_disagreement_becomes_a_proposal_with_both_answers():
 
 
 def test_brick_equivalents_count_as_agreement():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/ahu-1/DAT", {"unit": "°F"})
     model = FakeModel(reply("Discharge_Air_Temperature_Sensor"), reply("Supply_Air_Temperature_Sensor"))
 
@@ -90,7 +91,7 @@ def test_brick_equivalents_count_as_agreement():
 def test_a_class_brick_does_not_have_is_never_written():
     """#181, carried over: an invented name is dropped even when the model
     repeats it confidently."""
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/chiller-1/CHW-SUP-TEM-7", {"unit": "°F"})
     model = FakeModel(reply("Chilled_Water_Supply_Temp_Sensor", confidence=0.99))
     proposals = mapping_proposals.MemoryProposals()
@@ -105,7 +106,7 @@ def test_a_class_brick_does_not_have_is_never_written():
 
 
 def test_a_real_class_is_written_in_brick_s_spelling():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/chiller-1/CHW-SUP-TEM-7", {"unit": "°F"})
 
     [d] = _run(store, [uri], FakeModel(reply("chilled_water_supply_temperature_sensor")))
@@ -114,7 +115,7 @@ def test_a_real_class_is_written_in_brick_s_spelling():
 
 
 def test_low_stated_confidence_blocks_auto_accept_even_on_agreement():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/ahu-1/SAT", {"unit": "°F"})
 
     [d] = _run(store, [uri], FakeModel(reply("Supply_Air_Temperature_Sensor", confidence=0.2)))
@@ -123,7 +124,7 @@ def test_low_stated_confidence_blocks_auto_accept_even_on_agreement():
 
 
 def test_unit_veto_blocks_an_agreed_class():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/vav-1/ZN-RH", {"unit": "°F"})
 
     [d] = _run(store, [uri], FakeModel(reply("Zone_Air_Humidity_Sensor")))
@@ -132,7 +133,7 @@ def test_unit_veto_blocks_an_agreed_class():
 
 
 def test_value_veto_blocks_a_status_class_for_analog_values():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/pump-1/PMP-SPD", {"unit": "%"})
 
     def stats(uris):
@@ -144,7 +145,7 @@ def test_value_veto_blocks_a_status_class_for_analog_values():
 
 
 def test_one_question_per_naming_pattern():
-    store = Store()
+    store = make_store()
     uris = []
     for i in (1, 2, 3):
         uri = _point(store, f"fbf/chiller-{i}/CHW-SUP-TEM-{10 + i}", {"unit": "°F"})
@@ -161,7 +162,7 @@ def test_one_question_per_naming_pattern():
 
 
 def test_prompt_carries_the_evidence():
-    store = Store()
+    store = make_store()
     equip = ingest_equip_tags(store, "fbf/chiller-1", {})
     uri = _point(store, "fbf/chiller-1/CHW-SUP-TEM-7", {"unit": "°F", "dis": "Chilled water supply"})
     sib = _point(store, "fbf/chiller-1/KW-INP-9", {"unit": "kW"})
@@ -180,7 +181,7 @@ def test_prompt_carries_the_evidence():
 
 
 def test_no_model_still_proposes_ranked_candidates():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/vav-3/ZoneAirflow-12", {"unit": "cfm"})
     proposals = mapping_proposals.MemoryProposals()
 
@@ -192,7 +193,7 @@ def test_no_model_still_proposes_ranked_candidates():
 
 
 def test_re_running_refreshes_the_open_proposal_instead_of_duplicating():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/vav-3/ZoneAirflow-12", {"unit": "cfm"})
     proposals = mapping_proposals.MemoryProposals()
 
@@ -204,7 +205,7 @@ def test_re_running_refreshes_the_open_proposal_instead_of_duplicating():
 
 
 def test_an_auto_accept_closes_an_open_proposal():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/vav-3/ZoneAirflow-12", {"unit": "cfm"})
     proposals = mapping_proposals.MemoryProposals()
     _run(store, [uri], None, proposals)
@@ -216,7 +217,7 @@ def test_an_auto_accept_closes_an_open_proposal():
 
 
 def test_a_malformed_reply_is_no_answer_not_a_crash():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/ahu-1/SAT", {"unit": "°F"})
 
     [d] = _run(store, [uri], FakeModel({"candidates": "nope"}))
@@ -225,7 +226,7 @@ def test_a_malformed_reply_is_no_answer_not_a_crash():
 
 
 def test_equipment_candidates_use_brick_aliases():
-    store = Store()
+    store = make_store()
     equip = ingest_equip_tags(store, "fbf/vav-12", {})
     ev = model_step.gather(store, equip, "equip")
 

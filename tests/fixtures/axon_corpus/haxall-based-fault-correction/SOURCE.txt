@@ -1,0 +1,4 @@
+https://github.com/LBNL-ETA/haxall-based-fault-correction
+commit 31a71647930b6c3ed9b864e496f248e793814400
+licence License.txt
+These files were later removed from the repository's default branch (commit 2c08092, "migrating files to private repo"); this is the last public commit with both the code and License.txt.

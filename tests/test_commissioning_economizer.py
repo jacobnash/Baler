@@ -8,12 +8,13 @@ from datetime import timedelta
 
 import cx_hospital as hx
 import pytest
+from oxi_store import make_store
 from rdflib import RDF, Literal, URIRef
 
 from baler.commissioning import economizer, engine, inventory, ladder
 from baler.commissioning.history import InMemoryHistory
 from baler.scope import Scope
-from baler.store import BRICK, HAYSTACK, TD, Store
+from baler.store import BRICK, HAYSTACK, TD
 
 DAY = timedelta(hours=24)
 AHU = "urn:equip:fbf/econ/ahu-1"
@@ -28,7 +29,7 @@ def pt(name):
 
 
 def store(extra_damper=False):
-    s = Store()
+    s = make_store()
     g = s.graph
     e = URIRef(AHU)
     g.add((e, RDF.type, BRICK["Air_Handling_Unit"]))

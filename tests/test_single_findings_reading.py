@@ -1,0 +1,621 @@
+"""Findings, slice 2 (research file 15 §7): reading the record. The hand-off (an email complete on its own, a
+scoped expiring on-network link to one finding with its Fixed form), the morning view (§5 blocks 0-8, ranking,
+state words, since last shift, the shift note) and the spreadsheet findings log (cover, core columns, charts,
+not judged). Each test names what it holds."""
+
+from __future__ import annotations
+
+import email
+import email.policy
+import io
+import json
+import re
+import socketserver
+import threading
+import time
+import zipfile
+from typing import ClassVar
+
+import pytest
+
+requests = pytest.importorskip("requests")
+
+from test_single_findings import (  # noqa: F401 - fixtures
+    EQ,
+    NOW,
+    OPERATOR,
+    PW,
+    SITE,
+    D,
+    H,
+    alarm,
+    app,
+    only,
+    served,
+    uri,
+    write,
+)
+
+from baler.single import findings as fx
+from baler.single import findings_handoff as fh
+from baler.single import findings_morning as fm
+
+ADMIN = {"role": "admin", "sub": "admin-1"}
+
+
+@pytest.fixture(autouse=True)
+def _no_mail_server(monkeypatch):
+    """Whatever the shell has set, no test here reaches a real mail server: only the local sink below."""
+    for k in ("BALER_SMTP_HOST", "BALER_SMTP_PORT", "BALER_SMTP_FROM", "BALER_SMTP_TLS", "BALER_SMTP_USER",
+              "BALER_SMTP_PASSWORD"):
+        monkeypatch.delenv(k, raising=False)
+
+
+class _Smtp(socketserver.StreamRequestHandler):
+    got: ClassVar[list] = []
+
+    def handle(self):
+        w = self.wfile.write
+        w(b"220 sink\r\n")
+        data, in_data = [], False
+        for raw in self.rfile:
+            line = raw.decode().rstrip("\r\n")
+            if in_data:
+                if line == ".":
+                    _Smtp.got.append("\n".join(data))
+                    in_data = False
+                    w(b"250 ok\r\n")
+                else:
+                    data.append(line[1:] if line.startswith("..") else line)
+                continue
+            cmd = line.split(" ")[0].upper()
+            if cmd in ("EHLO", "HELO"):
+                w(b"250 sink\r\n")
+            elif cmd == "DATA":
+                in_data = True
+                w(b"354 go\r\n")
+            elif cmd == "QUIT":
+                w(b"221 bye\r\n")
+                return
+            else:
+                w(b"250 ok\r\n")
+
+
+@pytest.fixture
+def sink(monkeypatch):
+    """A local SMTP server that keeps what it is sent: no mail leaves the machine."""
+    smtp = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _Smtp)
+    threading.Thread(target=smtp.serve_forever, daemon=True).start()
+    for k, v in {"BALER_SMTP_HOST": "127.0.0.1", "BALER_SMTP_PORT": str(smtp.server_address[1]),
+                 "BALER_SMTP_FROM": "baler@example.com", "BALER_SMTP_TLS": "none"}.items():
+        monkeypatch.setenv(k, v)
+    _Smtp.got.clear()
+    yield _Smtp.got
+    smtp.shutdown()
+    smtp.server_close()
+
+
+def _wait(got, n=1):
+    for _ in range(100):
+        if len(got) >= n:
+            return
+        time.sleep(0.05)
+
+
+def _two_sites(app):  # noqa: F811 - fixtures
+    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H)
+    alarm(app, "r-hc", "zulu.ahu1.dat", NOW - 5 * H)
+    fx.sync(app, NOW)
+    return only(app, subject=EQ["alpha.ahu1"]), only(app, subject=EQ["zulu.ahu1"])
+
+
+def reporting_to_now(app):  # noqa: F811 - fixtures
+    """The served routes judge at the clock's time: keep the units reporting up to it, so a finding reads as
+    judged (one whose data stopped reads "not judged since", tested in test_single_findings)."""
+    for p in ("alpha.ahu1.dat", "alpha.ahu1.datsp", "alpha.ahu1.hv", "alpha.ahu1.cv", "zulu.ahu1.dat"):
+        write(app, p, NOW, time.time() + 600)
+
+
+# ------------------------------------------------------------------ the hand-off (§3)
+
+def test_send_assigns_and_emails_a_message_complete_on_its_own_with_the_chart_and_the_link(app, served, sink):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    reporting_to_now(app)
+    fx.edit(app, alpha["id"], {"action": "Check the heating valve actuator linkage"}, OPERATOR, now=NOW)
+    r = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
+                      json={"name": "Tom Tech", "email": "tom@acme.example", "due": "2027-01-08"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["emailed"] and out["finding"]["state"] == "assigned" and out["finding"]["owner_name"] == "Tom Tech"
+    assert out["url"].startswith(base + "/f/") and "Tom Tech" not in out["url"]
+    _wait(sink)
+    msg = email.message_from_string(sink[0], policy=email.policy.default)
+    assert msg["To"] == "tom@acme.example" and "AHU-1" in msg["Subject"] and "2027-01-08" in msg["Subject"]
+    text = msg.get_body(("plain",)).get_content()
+    for want in ("AHU-1", "Alpha Campus, room Mech 2.14", "Since 2026-12-23", "happening now",
+                 "What to check first: Check the heating valve actuator linkage", "Sent by operator@example.com",
+                 "Due: 2027-01-08 23:59", out["url"], "on the building network only"):
+        assert want in text, want
+    html = msg.get_body(("html",)).get_content()
+    assert 'src="cid:chart"' in html
+    png = [p for p in msg.walk() if p.get_content_type() == "image/png"]
+    assert len(png) == 1 and png[0]["Content-ID"] == "<chart>" and png[0].get_content()[:8] == b"\x89PNG\r\n\x1a\n"
+    # H4: the same text comes back to paste; the history says who sent it to whom
+    assert out["text"] == text.rstrip("\n")
+    sent = [e for e in fx.history(app, alpha["id"]) if e["action"] == "sent"][-1]
+    assert sent["who"] == "operator@example.com" and sent["detail"]["email"] == "tom@acme.example"
+
+
+def test_the_link_token_is_random_and_only_its_hash_is_stored(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    out = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
+                        json={"name": "Tom Tech", "email": "tom@acme.example"}).json()
+    token = out["url"].rsplit("/", 1)[1]
+    assert len(token) >= 43  # 256 bits
+    with app.pool.connection() as conn:
+        dump = "\n".join(str(r) for t in [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+                         for r in conn.execute(f'SELECT * FROM "{t}"'))
+    assert token not in dump
+    import hashlib
+
+    assert hashlib.sha256(token.encode()).hexdigest() in dump
+    listed = requests.get(f"{base}/findings/{alpha['id']}/links", headers=h["operator"]).json()
+    assert listed[0]["name"] == "Tom Tech" and token not in json.dumps(listed) and "token_hash" not in listed[0]
+    assert "error" not in out or out.get("email_error")  # email not set up here: the link and text come back
+    assert out["email_error"] and not out["emailed"]
+
+
+def test_the_link_shows_one_finding_and_its_only_write_is_the_fixed_form(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, zulu = _two_sites(app)
+    fx.act(app, zulu["id"], "ack", {}, OPERATOR, now=NOW)
+    out = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
+                        json={"name": "Tom Tech", "email": "tom@acme.example"}).json()
+    page = requests.get(out["url"])
+    assert page.status_code == 200
+    for k, v in (("Content-Security-Policy", "default-src 'none'"), ("Referrer-Policy", "no-referrer"),
+                 ("X-Frame-Options", "DENY"), ("Cache-Control", "no-store")):
+        assert v in page.headers[k]
+    t = page.text
+    assert "AHU-1" in t and "Mech 2.14" in t and "<svg" in t and 'action="/f/' in t
+    for never in ("Zulu", "AHU-2", "held(his", "per day", "cost", "<script", "r-hc"):
+        assert never not in t, never
+    g = fx.load(app, alpha["id"])
+    assert g["state"] == "assigned"  # sent made it assigned; opening is "seen", not a step back
+    # the form: only found and done count; nothing else of the record is reachable
+    r = requests.post(out["url"] + "/fixed", data={"found": "linkage slipped", "done": "re-clamped the linkage",
+                                                   "state": "verified", "class": "safety", "owner_name": "Mallory",
+                                                   "by": "Mallory"})
+    assert r.status_code == 200 and "recorded as fixed" in r.text
+    g = fx.load(app, alpha["id"])
+    assert (g["state"], g["fixed_by"], g["class"], g["owner_name"]) == ("fixed", "Tom Tech", "energy", "Tom Tech")
+    assert g["correction"]["done"] == "re-clamped the linkage"
+    ev = fx.history(app, alpha["id"])[-1]
+    assert (ev["action"], ev["who"], ev["who_kind"]) == ("reported fixed", "Tom Tech", "link")
+    again = requests.post(out["url"] + "/fixed", data={"done": "again"})
+    assert again.status_code == 409 and fx.load(app, alpha["id"])["state"] == "fixed"
+    assert fx.load(app, zulu["id"])["state"] == "acknowledged"  # the other site untouched
+
+
+def test_opening_a_new_findings_link_counts_as_seen(app):  # noqa: F811 - fixtures
+    alpha, _z = _two_sites(app)
+    token, _link = fh.issue(app, alpha["id"], "Tom Tech", None, "operator@example.com")
+    from baler.single.app import make_server
+
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        r = requests.get(f"http://127.0.0.1:{srv.server_address[1]}/f/{token}")
+    finally:
+        srv.shutdown()
+    assert r.status_code == 200
+    g = fx.load(app, alpha["id"])
+    ev = fx.history(app, alpha["id"])[-1]
+    assert g["state"] == "acknowledged" and (ev["who"], ev["note"]) == ("Tom Tech", "opened the link")
+
+
+def test_a_link_stops_working_once_withdrawn_or_expired_and_a_guess_finds_nothing(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    out = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
+                        json={"name": "Tom Tech", "email": "tom@acme.example"}).json()
+    assert requests.get(out["url"]).status_code == 200
+    lid = out["link"]["id"]
+    # expired
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE finding_links SET expires_at = ? WHERE id = ?", (time.time() - 1, lid))
+    r = requests.get(out["url"])
+    assert r.status_code == 410 and "expired" in r.text and "AHU-1" not in r.text
+    assert requests.post(out["url"] + "/fixed", data={"done": "x"}).status_code == 410
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE finding_links SET expires_at = ? WHERE id = ?", (time.time() + D, lid))
+    # withdrawn
+    r = requests.post(f"{base}/findings/{alpha['id']}/links/{lid}/revoke", headers=h["operator"], json={})
+    assert r.status_code == 200 and r.json()["revoked_by"] == "operator@example.com"
+    r = requests.get(out["url"])
+    assert r.status_code == 410 and "withdrawn" in r.text
+    assert requests.post(out["url"] + "/fixed", data={"done": "x"}).status_code == 410
+    assert fx.load(app, alpha["id"])["state"] == "assigned"
+    assert fx.history(app, alpha["id"])[-1]["action"] == "link withdrawn"
+    # a guess
+    assert requests.get(base + "/f/" + "A" * 43).status_code == 410
+    assert requests.get(base + "/f/x").status_code == 410
+
+
+def test_the_link_answers_only_on_the_building_network(app, served, monkeypatch):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    out = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
+                        json={"name": "Tom Tech", "email": "tom@acme.example"}).json()
+    monkeypatch.setenv("BALER_TRUSTED_PROXIES", "127.0.0.1")  # as behind the site's own proxy
+    r = requests.get(out["url"], headers={"X-Forwarded-For": "8.8.8.8"})
+    assert r.status_code == 403 and "building network" in r.text and "AHU-1" not in r.text
+    assert requests.post(out["url"] + "/fixed", data={"done": "x"}, headers={"X-Forwarded-For": "8.8.8.8"}).status_code == 403
+    assert requests.get(out["url"], headers={"X-Forwarded-For": "10.1.2.3"}).status_code == 200
+    assert fx.load(app, alpha["id"])["state"] == "assigned"
+    # a proxy forwarded it, and no proxy is trusted: the connecting address says nothing; refused
+    monkeypatch.delenv("BALER_TRUSTED_PROXIES")
+    r = requests.get(out["url"], headers={"X-Forwarded-For": "10.1.2.3"})
+    assert r.status_code == 403 and "AHU-1" not in r.text
+    for ip, ok in (("2001::1", False), ("198.18.0.1", False), ("10.0.0.1", True), ("192.168.1.9", True), ("172.16.4.4", True), ("127.0.0.1", True),
+                   ("fe80::1", True), ("::ffff:192.168.0.2", True), ("fd00::1", True), ("8.8.8.8", False),
+                   ("2001:4860::8888", False), ("::ffff:8.8.8.8", False), ("?", False), ("", False)):
+        assert fh.on_network(ip) is ok, ip
+
+
+def test_a_site_limited_operator_sends_and_withdraws_on_their_sites_only(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, zulu = _two_sites(app)
+    _t, zlink = fh.issue(app, zulu["id"], "Zed", None, "admin")
+    for m, p, body in (("POST", f"/findings/{zulu['id']}/send", {"name": "x", "email": "x@y.example"}),
+                       ("GET", f"/findings/{zulu['id']}/links", None),
+                       ("POST", f"/findings/{zulu['id']}/links/{zlink['id']}/revoke", {}),
+                       ("POST", f"/findings/{alpha['id']}/links/{zlink['id']}/revoke", {})):
+        r = requests.request(m, base + p, headers=h["operator"], json=body)
+        assert r.status_code == 404 and "zed" not in r.text.lower(), (p, r.text)
+    assert fh.links(app, zulu["id"])[0]["revoked_at"] is None
+    assert requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["viewer"],
+                         json={"name": "x", "email": "x@y.example"}).status_code == 403
+    r = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
+                      json={"name": "x", "email": "x@y.example\r\nBcc: all@example.com"})
+    assert r.status_code == 400
+
+
+def test_the_sender_hears_once_when_it_is_verified_or_comes_back(app, sink):  # noqa: F811 - fixtures
+    alpha, _z = _two_sites(app)
+    with app.pool.connection() as conn:
+        fx.event(conn, alpha["id"], OPERATOR, "sent", "new", "assigned", detail={"sender_email": "op@example.com"})
+    fh.tell_sender(app, alpha["id"], "recurred")
+    _wait(sink)
+    msg = email.message_from_string(sink[0], policy=email.policy.default)
+    assert msg["To"] == "op@example.com" and "came back" in msg["Subject"]
+    assert fx.history(app, alpha["id"])[-1]["action"] == "sender told"
+
+
+# ------------------------------------------------------------------ the morning view (§5)
+
+def _manual(app, equip, title, cls="equipment"):  # noqa: F811 - fixtures
+    from baler.scope import EVERYTHING
+
+    f, _ = fx.raise_finding(app, {"equip": "@" + EQ[equip], "title": title, "class": cls, "since": NOW - 2 * H},
+                            OPERATOR, EVERYTHING, now=NOW - H)
+    return f
+
+
+def test_the_top_list_is_five_safety_never_capped_ranked_with_the_reason(app):  # noqa: F811 - fixtures
+    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H, NOW - 4 * H)  # costed
+    fx.sync(app, NOW)
+    for k in range(6):
+        _manual(app, "alpha.ahu2", f"loose panel {k}")
+    s1 = _manual(app, "alpha.ahu2", "smoke damper stuck", "safety")
+    s2 = _manual(app, "alpha.ahu1", "belt guard missing", "safety")
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    # safety raised by hand is open until a person closes it: action now, never capped
+    assert {x["id"] for x in m["action_now"]} == {s1["id"], s2["id"]} and {x["chip"] for x in m["action_now"]} == {"SAFETY"}
+    top = m["top"]
+    assert len(top) == 5 and m["top_of"]["of"] == 7
+    assert top[0]["equip_dis"] == "AHU-1" and top[0]["chip"].endswith(("/day", "/day est"))  # costed before not costed
+    assert {x["chip"] for x in top[1:]} == {"no tariff"}
+    assert "safety first" in m["top_of"]["rule"]
+    # a safety finding not happening now ranks first in the list, above the cap
+    from baler.single import site_settings
+
+    site_settings.put(app, {"finding_rules": {"r-hc": {"class": "safety"}}}, "admin")
+    alarm(app, "r-hc", "alpha.ahu2.dat", NOW - 5 * H, NOW - 4 * H)
+    fx.sync(app, NOW + 60)
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW + 60, record=False)
+    assert m["top"][0]["chip"] == "SAFETY" and len(m["top"]) == 1 + 5 and m["top_of"]["safety"] == 1
+
+
+def test_every_unit_has_one_state_in_words_and_the_totals_add_up(app):  # noqa: F811 - fixtures
+    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H)
+    fx.sync(app, NOW)
+    fm.NOT_JUDGED.append(lambda app, site, now: [{"equip": EQ["alpha.ahu1"], "reason": "trend audit: 3 gaps"}]
+                         if site == SITE["alpha"] else [])
+    try:
+        m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    finally:
+        fm.NOT_JUDGED.clear()
+    words = {u["dis"]: u["words"] for u in m["units"]}
+    assert words == {"AHU-1": "Fault now", "AHU-2": "Not judged: no rule checks it"}
+    t = m["totals"]
+    assert t["units"] == 2 == sum(t[k] for k in ("fault", "healthy", "not_judged", "not_reporting", "out_of_service"))
+    # the header's parts add up to the units (the review, round 10): "reporting" overlapped them and is gone
+    assert t["healthy"] == 0 and m["health"] == {"units": 2, "judged": 1, "not_judged": 1, "not_reporting": 0,
+                                                 "never_reported": 0, "out_of_service": 0,
+                                                 "words": "1 judged, 1 not judged"}
+    assert [u["dis"] for u in m["cant_vouch"]] == ["AHU-2"]
+    # once its data stops, a unit is "not reporting", never healthy
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW + 5 * H, record=False)
+    assert {u["state"] for u in m["units"]} == {"not_reporting"} and m["totals"]["healthy"] == 0
+    assert m["units"][0]["words"].startswith("Not reporting since 2026-12-23")
+    assert [x["title"] for x in m["data_items"]] == ["Not reporting: Haystack source site"] or m["data_items"] == []
+
+
+def test_a_not_judged_source_is_shown_and_the_unit_is_never_healthy(app):  # noqa: F811 - fixtures
+    fm.NOT_JUDGED.append(lambda app, site, now: [{"equip": EQ["alpha.ahu1"], "reason": "trend audit: 3 gaps"}])
+    try:
+        m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    finally:
+        fm.NOT_JUDGED.clear()
+    ahu1 = next(u for u in m["units"] if u["dis"] == "AHU-1")
+    assert ahu1["state"] == "not_judged" and ahu1["words"] == "Not judged: trend audit: 3 gaps"
+
+
+def test_action_now_holds_safety_happening_now_and_the_rest_waits_in_the_list(app):  # noqa: F811 - fixtures
+    from baler.single import site_settings
+
+    site_settings.put(app, {"finding_rules": {"r-hc": {"class": "safety"}}}, "admin")
+    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H)
+    fx.sync(app, NOW)
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    assert [x["equip_dis"] for x in m["action_now"]] == ["AHU-1"] and m["action_now"][0]["chip"] == "SAFETY"
+    assert m["top"] == []
+
+
+def test_since_last_shift_is_the_previous_operators_visit_and_lists_what_changed(app):  # noqa: F811 - fixtures
+    a = {"role": "operator", "sub": "op-a"}
+    b = {"role": "operator", "sub": "op-b"}
+    fm.morning(app, a, SITE["alpha"], now=NOW - 10 * H)  # operator A's shift starts
+    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H)
+    fx.sync(app, NOW - 4 * H)
+    f = only(app, subject=EQ["alpha.ahu1"])
+    fx.act(app, f["id"], "ack", {}, {**OPERATOR, "who": "op-a", "sub": "op-a"}, now=NOW - 3 * H)
+    m = fm.morning(app, b, SITE["alpha"], now=NOW)
+    assert m["since"]["why"] == "the last shift" and m["since"]["at"] == NOW - 10 * H
+    assert [x["ref"] for x in m["marks"]["new"]] == ["F-1"]
+    assert [(x["who"], x["action"]) for x in m["marks"]["done_by_last_shift"]] == [("op-a", "acknowledged")]
+    # nobody before: 24 hours
+    m = fm.morning(app, a, SITE["zulu"], now=NOW)
+    assert m["since"]["why"] == "24 hours"
+
+
+def test_a_zone_off_setpoint_while_occupied_is_shown_with_the_unit_serving_it(app):  # noqa: F811 - fixtures
+    from test_single_findings import _point, _rec, oh
+
+    from baler.haystack_import import import_records
+
+    import_records(app.store, [oh.from_hayson(r) for r in [
+        _rec("alpha.vav1", equip=True, vav=True, siteRef="@alpha", ahuRef="@alpha.ahu1", dis="VAV 2-14"),
+        _point("alpha.vav1.zat", "alpha.vav1", "alpha", "°F", "zone", "air", "temp", "sensor", dis="VAV 2-14 ZAT"),
+        _point("alpha.vav1.zatsp", "alpha.vav1", "alpha", "°F", "zone", "air", "temp", "sp", dis="VAV 2-14 ZAT SP")]],
+        "site")
+    write(app, "alpha.vav1.zat", NOW - 3 * H, NOW, value=lambda t: 75.4 if t > NOW - 50 * 60 else 70.5)
+    write(app, "alpha.vav1.zatsp", NOW - 3 * H, NOW, value=lambda t: 70.0)
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    (z,) = m["zones"]
+    assert (z["zone"], z["ahu_dis"], z["temp"], z["setpoint"], z["off_by"]) == ("VAV 2-14", "AHU-1", 75.4, 70.0, 5.4)
+    assert z["occupancy"] == "occupancy not trended: taken as occupied" and "our thresholds" in z["rule"]
+    # less than 30 minutes off: not yet (a minute later: the list is worked out once a minute)
+    fm._ZONES.clear()
+    write(app, "alpha.vav1.zat", NOW - 50 * 60, NOW, value=lambda t: 75.4 if t > NOW - 20 * 60 else 70.5)
+    assert fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)["zones"] == []
+
+
+def test_overrides_list_what_baler_holds_new_ones_first(app):  # noqa: F811 - fixtures
+    with app.pool.connection() as conn:
+        conn.execute("INSERT INTO point_write_levels (point_uri, level, value, who, written_at, expires_at) VALUES "
+                     "(?, 8, '55.0', 'op@example.com', ?, NULL)", (uri("alpha.ahu1.datsp"), NOW - H))
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    (o,) = m["overrides"]
+    assert (o["dis"], o["level"], o["value"], o["who"], o["new"]) == ("AHU-1 DAT SP", 8, 55.0, "op@example.com", True)
+    assert fm.morning(app, ADMIN, SITE["zulu"], now=NOW, record=False)["overrides"] == []
+
+
+def test_op8_a_note_one_operator_leaves_the_next_one_sees_and_a_viewer_reads_only(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    app.accounts.create_user("op2@example.com", PW, "operator")
+    h2 = {"Authorization": "Bearer " + requests.post(base + "/auth/login", json={
+        "email": "op2@example.com", "password": PW}).json()["token"]}
+    alpha, _z = _two_sites(app)
+    requests.post(f"{base}/findings/{alpha['id']}/ack", headers=h["operator"], json={})
+    r = requests.post(base + "/morning/notes", headers=h["operator"],
+                      json={"site": SITE["alpha"], "text": "AHU-1 valve: Acme coming at 10"})
+    assert r.status_code == 201 and [d["action"] for d in r.json()["done"]] == ["acknowledged"]
+    m = requests.get(base + "/morning?site=" + SITE["alpha"], headers=h2).json()
+    assert [(n["text"], n["who"]) for n in m["notes"]] == [("AHU-1 valve: Acme coming at 10", "operator@example.com")]
+    assert m["can_act"] and m["since"]["who"] is None or m["since"]["who"] == "operator@example.com"
+    nid = m["notes"][0]["id"]
+    assert requests.post(f"{base}/morning/notes/{nid}/dismiss", headers=h["viewer"], json={}).status_code == 403
+    assert requests.post(f"{base}/morning/notes/{nid}/dismiss", headers=h2, json={}).status_code == 200
+    assert requests.get(base + "/morning?site=" + SITE["alpha"], headers=h2).json()["notes"] == []
+    kept = requests.get(base + "/morning/notes?site=" + SITE["alpha"], headers=h["viewer"]).json()
+    assert kept[0]["dismissed_by"] == "op2@example.com"  # it stays in the site's history
+    v = requests.get(base + "/morning?site=" + SITE["alpha"], headers=h["viewer"]).json()
+    assert not v["can_act"] and "operator or admin" in v["who_can_act"]
+    assert requests.post(base + "/morning/notes", headers=h["viewer"],
+                         json={"site": SITE["alpha"], "text": "x"}).status_code == 403
+
+
+def test_a_site_limited_user_gets_their_own_sites_morning_only(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    _two_sites(app)
+    m = requests.get(base + "/morning", headers=h["operator"]).json()
+    assert m["site"] == SITE["alpha"] and [s["dis"] for s in m["sites"]] == ["Alpha Campus"]
+    assert "zulu" not in json.dumps(m).lower()
+    for p in ("/morning?site=" + SITE["zulu"], "/morning/notes?site=" + SITE["zulu"]):
+        assert requests.get(base + p, headers=h["operator"]).status_code == 404
+    assert requests.post(base + "/morning/notes", headers=h["operator"],
+                         json={"site": SITE["zulu"], "text": "x"}).status_code == 404
+
+
+# ------------------------------------------------------------------ the findings log (§4.1, CX-9)
+
+def _sheets(data: bytes) -> dict[str, str]:
+    z = zipfile.ZipFile(io.BytesIO(data))
+    wb = z.read("xl/workbook.xml").decode()
+    names = re.findall(r'<sheet name="([^"]+)"', wb)
+    return {n: z.read(f"xl/worksheets/sheet{i}.xml").decode() for i, n in enumerate(names, 1)} | {
+        "_files": "\n".join(z.namelist()), "_all": "\n".join(z.read(n).decode("utf-8", "replace") for n in z.namelist()
+                                                              if n.endswith(".xml"))}
+
+
+def _cells(sheet_xml: str) -> list[list[str]]:
+    rows = []
+    for row in re.findall(r"<row [^>]*>(.*?)</row>", sheet_xml):
+        rows.append([re.sub(r"<[^>]+>", "", c) for c in re.findall(r"<c [^>]*>(.*?)</c>", row)])
+    return rows
+
+
+def test_cx9_the_export_has_a_cover_the_core_columns_charts_and_a_not_judged_sheet(app, served):  # noqa: F811 - fixtures
+    from baler.single import findings_export as fe
+
+    base, h = served
+    alpha, _z = _two_sites(app)
+    fx.edit(app, alpha["id"], {"owner_name": "Acme Controls", "measure": {"description": "Re-clamp valve linkage",
+            "annual_cost": 1200, "implementation_cost": 300}}, OPERATOR, now=NOW)
+    r = requests.get(base + "/findings/export.xlsx?site=" + SITE["alpha"], headers=h["operator"])
+    assert r.status_code == 200 and r.headers["Content-Type"].startswith("application/vnd.openxmlformats")
+    assert "attachment" in r.headers["Content-Disposition"] and "Alpha-Campus" in r.headers["Content-Disposition"]
+    assert "zulu" not in _sheets(r.content)["_all"].lower()
+    op = {"role": "operator", "sub": app.accounts.get_user_by_email("operator@example.com")["id"]}
+    data, name = fe.build(app, op, SITE["alpha"], "all", now=NOW)  # as of the fixture's own time
+    assert name == "findings-Alpha Campus-2026-12-23.xlsx"
+    s = _sheets(data)
+    assert [k for k in s if not k.startswith("_")] == ["Cover", "Findings log", "Charts", "Not judged", "Evidence data",
+                                                       "History"]
+    cover = dict(row[:2] for row in _cells(s["Cover"])[1:])
+    assert cover["Site"] == "Alpha Campus" and cover["Tariff"] == "no tariff" and cover["Exported by"] == "operator@example.com"
+    assert cover["Time zone"].startswith("America/Toronto") and "enabled rules" in cover["Rule library version"]
+    log = _cells(s["Findings log"])
+    head = log[0]
+    assert head == [n for n, _w in fe.COLUMNS]
+    for core in ("Number", "Date raised", "Equipment (as in the BAS)", "Location", "Severity class", "Evidence window",
+                 "Rule and version", "Assumptions, each with its source", "Data sufficiency", "Recommended correction",
+                 "Annual cost savings", "Tariff used", "Simple payback (years)", "Responsible party", "Status",
+                 "Due date", "Verification result", "Verification method", "Cost formula"):
+        assert core in head, core
+    (row,) = log[1:]
+    got = dict(zip(head, row))
+    assert got["Number"] == "F-1" and got["Equipment (as in the BAS)"] == "AHU-1"
+    assert got["Location"] == "Alpha Campus, room Mech 2.14" and got["Responsible party"] == "Acme Controls"
+    assert got["Simple payback (years)"] == "0.25" and got["Tariff used"] == "no tariff"
+    assert "(EST)" in got["Evidence window"] or "EST" in got["Evidence window"]
+    assert got["Data sufficiency"] == "judged" and got["Evidence checksum (SHA-256)"] == fx.snapshots(app, alpha["id"])[0]["checksum"]
+    assert all(c != "" for c in row), [h for h, c in zip(head, row) if c == ""]
+    assert "xl/media/image1.png" in s["_files"] and "Before: " in s["Charts"]
+    nj = _cells(s["Not judged"])
+    assert ["Alpha Campus", "AHU-2", "Not judged: no rule checks it"] == nj[1][:3]
+    assert len(_cells(s["Evidence data"])) > 50 and "F-1" in s["History"]
+    assert "zulu" not in s["_all"].lower()
+    # all sites for an unlimited user; another site's for a limited one is missing
+    every = _sheets(requests.get(base + "/findings/export.xlsx", headers=h["viewer"]).content)
+    assert "Zulu" in every["Findings log"]
+    assert requests.get(base + "/findings/export.xlsx?site=" + SITE["zulu"], headers=h["operator"]).status_code == 404
+    assert "zulu" not in _sheets(requests.get(base + "/findings/export.xlsx", headers=h["operator"]).content)["_all"].lower()
+
+
+def test_the_export_never_writes_a_formula(app):  # noqa: F811 - fixtures
+    from baler.single import findings_export as fe
+
+    sheet = fe.Sheet("x")
+    sheet.row("=HYPERLINK(\"http://evil\")", "-5 °F offset", float("nan"), 3, "&" * 40000)
+    xml = sheet.xml(False)
+    # every text cell is an inline string (never evaluated), kept as typed; a number is a number
+    assert "<f>" not in xml and 't="inlineStr"' in xml and "=HYPERLINK" in xml and ">-5 °F offset<" in xml
+    assert "<v>3</v>" in xml and "nan" in xml.lower()
+    from xml.dom import minidom
+
+    minidom.parseString(xml)  # cut before escaping: still well-formed
+
+
+def test_a_link_stops_when_the_finding_is_sent_again_or_closed_and_a_head_is_not_seen(app, served):  # noqa: F811
+    base, h = served
+    alpha, _z = _two_sites(app)
+    first = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
+                          json={"name": "Ann A", "email": "ann@a.example"}).json()
+    assert requests.head(first["url"]).status_code == 200 and fx.load(app, alpha["id"])["state"] == "assigned"
+    second = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
+                           json={"name": "Bob B", "email": "bob@b.example"}).json()
+    assert requests.get(first["url"]).status_code == 410 and requests.get(second["url"]).status_code == 200
+    fx.act(app, alpha["id"], "wontfix", {"reason": "duplicate"}, OPERATOR)
+    assert requests.get(second["url"]).status_code == 410
+    assert [x["revoked_by"] for x in fh.links(app, alpha["id"])] == ["operator@example.com", OPERATOR["who"]]
+
+
+def test_opening_a_new_finding_twice_at_once_is_seen_once(app, monkeypatch):  # noqa: F811 - fixtures
+    """Both opens read the finding as new before either writes: the interleaving is forced, not hoped for."""
+    alpha, _z = _two_sites(app)
+    token, _l = fh.issue(app, alpha["id"], "Tom Tech", None, "x")
+    from baler.single.app import make_server
+
+    both_read = threading.Barrier(2, timeout=20)
+    real = fh.by_token
+
+    def read_then_wait(*a, **k):
+        got = real(*a, **k)
+        both_read.wait()  # neither request goes on to write until both have read the state
+        return got
+
+    monkeypatch.setattr(fh, "by_token", read_then_wait)
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/f/{token}"
+    codes = []
+    try:
+        ts = [threading.Thread(target=lambda: codes.append(requests.get(url, timeout=30).status_code)) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+    finally:
+        srv.shutdown()
+    assert codes == [200, 200] and not both_read.broken
+    assert fx.load(app, alpha["id"])["state"] == "acknowledged"
+    assert [e["action"] for e in fx.history(app, alpha["id"])].count("acknowledged") == 1
+
+
+def test_the_export_of_a_site_named_outside_latin_1_downloads(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    _two_sites(app)
+    from baler.single import findings_export as fe
+
+    real = fe.build
+    fe_name = "findings-Łódź 東京-2026-12-23.xlsx"
+    try:
+        fe.build = lambda *a, **k: (real(*a, **k)[0], fe_name)
+        r = requests.get(base + "/findings/export.xlsx?site=" + SITE["alpha"], headers=h["operator"])
+    finally:
+        fe.build = real
+    cd = r.headers["Content-Disposition"]
+    assert r.status_code == 200 and 'filename="findings---d-----2026-12-23.xlsx"' in cd and "filename*=UTF-8''findings-%C5%81" in cd
+    assert zipfile.ZipFile(io.BytesIO(r.content)).testzip() is None
+
+
+def test_an_api_key_reading_the_morning_view_never_moves_the_shift_boundary(app):  # noqa: F811 - fixtures
+    """A service or monitor with an operator-role API key polls /morning between two people's visits. The next
+    person's "since last shift" still starts at the previous PERSON's visit: no change in between is hidden."""
+    a = {"role": "operator", "sub": "op-a"}
+    b = {"role": "operator", "sub": "op-b"}
+    key = {"role": "operator", "sub": "key-1", "kind": "api_key"}
+    fm.morning(app, a, SITE["alpha"], now=NOW - 10 * H)  # operator A's shift starts
+    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H)
+    fx.sync(app, NOW - 4 * H)
+    fm.morning(app, key, SITE["alpha"], now=NOW - 2 * H)  # a monitor reads the view
+    m = fm.morning(app, b, SITE["alpha"], now=NOW)
+    with app.pool.connection() as conn:
+        whos = {r[0] for r in conn.execute("SELECT who FROM morning_visits")}
+    assert whos == {"op-a", "op-b"}, whos  # the key left no visit
+    assert m["since"]["at"] == NOW - 10 * H, m["since"]  # B's window starts at A's visit, not the key's read

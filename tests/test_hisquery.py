@@ -10,10 +10,11 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
+from oxi_store import make_store
 from rdflib import OWL, RDF, RDFS, Literal, Namespace, URIRef
 
 from baler import hisquery as h
-from baler.store import BRICK, HAYSTACK, TD, Store
+from baler.store import BRICK, HAYSTACK, TD
 
 UTC = ZoneInfo("UTC")
 NOW = datetime(2026, 9, 8, 2, 30, tzinfo=UTC)  # a Tuesday
@@ -107,8 +108,8 @@ def test_and_binds_tighter_than_or_and_not_tighter_than_and():
         ("dis ==", "expected a value"),
         ("id == 5", "id must be compared to a @ref"),
         ("id < @x", "id only supports"),
-        ("equipRef > @x", "only applies to numbers and strings"),
-        ("temp > true", "only applies to numbers and strings"),
+        ("equipRef > @x", "can't order refs"),
+        ("temp > true", "can't order bools"),
         ("a $ b", "unexpected character '$'"),
     ],
 )
@@ -226,7 +227,7 @@ BYPASS = URIRef("urn:point:acme/hrahu-1/bypass")  # a class declared only by rdf
 
 @pytest.fixture
 def graph():
-    s = Store()
+    s = make_store()
     s.add_many([
         (AHU, HAYSTACK.hasTag, Literal("ahu")), (AHU, RDF.type, BRICK.Air_Handling_Unit),
         (AHU, BRICK.hasPoint, DAT), (AHU, BRICK.hasPoint, FAN),
@@ -645,7 +646,7 @@ def test_match_entities_drops_dict_nodes_and_blank_subjects_after_the_query():
     (Baler#244); match_entities does it, so the answer is unchanged."""
     from rdflib import BNode
 
-    s = Store()
+    s = make_store()
     node = URIRef("urn:baler:dict:abc")
     s.add_many([(URIRef("urn:point:a"), HAYSTACK.hasTag, Literal("point")),
                 (node, HAYSTACK.hasTag, Literal("point")),

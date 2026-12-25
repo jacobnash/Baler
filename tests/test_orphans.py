@@ -5,16 +5,17 @@ import json
 from datetime import datetime, timezone
 
 import pytest
+from oxi_store import make_store
 from rdflib import Literal, URIRef
 
 from baler import orphans
 from baler.ingest import link_point_to_equip
 from baler.scope import Scope
-from baler.store import BRICK, HAYSTACK, TD, Store
+from baler.store import BRICK, HAYSTACK, TD
 
 
 def _graph(tmp_path):
-    store = Store()
+    store = make_store()
     equip = URIRef("urn:equip:test-orph/ahu-1")
     store.add_entity(equip, BRICK.AHU)
     for uri, cls in [

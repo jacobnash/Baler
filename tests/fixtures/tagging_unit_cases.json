@@ -1,0 +1,653 @@
+{
+ "about": "The import report's unit fixes that were wrong on held-back sites e (2) and g (22) (tagging review, Dec 23): what each point's history and source unit read as, the markers it should carry, the unit wrongly offered, and the right one.",
+ "cases": [
+  {
+   "site": "e",
+   "name": "MV1",
+   "unit_raw": null,
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "cmd",
+    "fan",
+    "speed"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 1.0,
+    "max": 4.0,
+    "p05": 1.0,
+    "p95": 4.0,
+    "mean": 1.7931547619047619,
+    "std": 1.1000869229081467,
+    "distinct": 4,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "%",
+   "truth_unit": null
+  },
+  {
+   "site": "e",
+   "name": "MV2",
+   "unit_raw": null,
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "cmd",
+    "fan",
+    "speed"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 1.0,
+    "max": 4.0,
+    "p05": 1.0,
+    "p95": 4.0,
+    "mean": 1.7998511904761905,
+    "std": 1.105034464771084,
+    "distinct": 4,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "%",
+   "truth_unit": null
+  },
+  {
+   "site": "g",
+   "name": "VIT_VENT",
+   "unit_raw": null,
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "cmd",
+    "fan",
+    "speed"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 1.0,
+    "max": 4.0,
+    "p05": 1.0,
+    "p95": 4.0,
+    "mean": 1.7879464285714286,
+    "std": 1.0453143509816543,
+    "distinct": 4,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "%",
+   "truth_unit": null
+  },
+  {
+   "site": "g",
+   "name": "VIT_VENT",
+   "unit_raw": null,
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "cmd",
+    "fan",
+    "speed"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 1.0,
+    "max": 4.0,
+    "p05": 1.0,
+    "p95": 4.0,
+    "mean": 1.7931547619047619,
+    "std": 1.0502611012556153,
+    "distinct": 4,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "%",
+   "truth_unit": null
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_CONS",
+   "unit_raw": "m3/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sp"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 212.0,
+    "p05": 0.0,
+    "p95": 166.0,
+    "mean": 72.91889880952381,
+    "std": 81.35182337627425,
+    "distinct": 16,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_MES",
+   "unit_raw": "m3/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sensor"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 215.0,
+    "p05": 1.0,
+    "p95": 174.0,
+    "mean": 76.125,
+    "std": 78.82096670091447,
+    "distinct": 81,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_CONS",
+   "unit_raw": "m3/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sp"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 259.0,
+    "p05": 0.0,
+    "p95": 191.0,
+    "mean": 84.5639880952381,
+    "std": 94.40939729910794,
+    "distinct": 23,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_MES",
+   "unit_raw": "m3/hr",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sensor"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 268.0,
+    "p05": 1.0,
+    "p95": 201.0,
+    "mean": 87.4360119047619,
+    "std": 91.69766452496592,
+    "distinct": 89,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_CONS",
+   "unit_raw": "m3/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sp"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 742.0,
+    "p05": 0.0,
+    "p95": 605.0,
+    "mean": 267.8578869047619,
+    "std": 298.65305741391245,
+    "distinct": 31,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_MES",
+   "unit_raw": "m3/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sensor"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 773.0,
+    "p05": 1.0,
+    "p95": 635.0,
+    "mean": 270.7061011904762,
+    "std": 295.75928429804156,
+    "distinct": 166,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_CONS",
+   "unit_raw": "m3/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sp"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 720.0,
+    "p05": 0.0,
+    "p95": 720.0,
+    "mean": 226.22991071428572,
+    "std": 264.03444653404534,
+    "distinct": 89,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_MES",
+   "unit_raw": "m3/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sensor"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 779.0,
+    "p05": 1.0,
+    "p95": 685.8499999999999,
+    "mean": 228.84449404761904,
+    "std": 261.29117427196536,
+    "distinct": 338,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_CONS",
+   "unit_raw": "m3/hr",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sp"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 1620.0,
+    "p05": 0.0,
+    "p95": 1620.0,
+    "mean": 504.64136904761904,
+    "std": 593.0739918228561,
+    "distinct": 175,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_MES",
+   "unit_raw": "m3/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sensor"
+   ],
+   "stats": {
+    "n": 1233,
+    "min": 0.0,
+    "max": 1722.0,
+    "p05": 1.0,
+    "p95": 1527.5999999999995,
+    "mean": 508.33982157339824,
+    "std": 591.6325034616333,
+    "distinct": 437,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_CONS",
+   "unit_raw": "m³/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sp"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 209.0,
+    "p05": 0.0,
+    "p95": 155.0,
+    "mean": 68.64434523809524,
+    "std": 76.55288203448366,
+    "distinct": 17,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_MES",
+   "unit_raw": "m3/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sensor"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 196.0,
+    "p05": 1.0,
+    "p95": 163.0,
+    "mean": 71.93229166666667,
+    "std": 74.03980006025509,
+    "distinct": 71,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_CONS",
+   "unit_raw": "m3/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sp"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 371.0,
+    "p05": 0.0,
+    "p95": 313.0,
+    "mean": 137.98883928571428,
+    "std": 153.8329500215842,
+    "distinct": 20,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_MES",
+   "unit_raw": "m³/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sensor"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 390.0,
+    "p05": 1.0,
+    "p95": 328.0,
+    "mean": 140.95089285714286,
+    "std": 151.00953621862664,
+    "distinct": 107,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_CONS",
+   "unit_raw": "m3/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sp"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 302.0,
+    "p05": 0.0,
+    "p95": 248.0,
+    "mean": 109.421875,
+    "std": 121.97967054979594,
+    "distinct": 18,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "DEBIT_MES",
+   "unit_raw": "m³/h",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "air",
+    "discharge",
+    "flow",
+    "sensor"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 0.0,
+    "max": 314.0,
+    "p05": 1.0,
+    "p95": 261.0,
+    "mean": 112.93229166666667,
+    "std": 119.81434310795647,
+    "distinct": 94,
+    "integral": true,
+    "boolish": false
+   },
+   "wrong_fix": "cfm",
+   "truth_unit": "m³/h"
+  },
+  {
+   "site": "g",
+   "name": "CONS_DEP",
+   "unit_raw": "°C",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "hot",
+    "leaving",
+    "sp",
+    "temp",
+    "water"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 57.5,
+    "max": 77.6,
+    "p05": 59.715,
+    "p95": 74.7,
+    "mean": 66.80215773809525,
+    "std": 4.488016761478189,
+    "distinct": 198,
+    "integral": false,
+    "boolish": false
+   },
+   "wrong_fix": "°F",
+   "truth_unit": "°C"
+  },
+  {
+   "site": "g",
+   "name": "T_DEP",
+   "unit_raw": "°C",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "hot",
+    "leaving",
+    "sensor",
+    "temp",
+    "water"
+   ],
+   "stats": {
+    "n": 604,
+    "min": 62.1,
+    "max": 77.8,
+    "p05": 64.3,
+    "p95": 75.8,
+    "mean": 70.28344370860928,
+    "std": 3.434600538068845,
+    "distinct": 139,
+    "integral": false,
+    "boolish": false
+   },
+   "wrong_fix": "°F",
+   "truth_unit": "°C"
+  },
+  {
+   "site": "g",
+   "name": "T_RET",
+   "unit_raw": "° C",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "entering",
+    "hot",
+    "sensor",
+    "temp",
+    "water"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 47.5,
+    "max": 67.0,
+    "p05": 57.0,
+    "p95": 65.0,
+    "mean": 60.7921875,
+    "std": 2.4380795966509488,
+    "distinct": 119,
+    "integral": false,
+    "boolish": false
+   },
+   "wrong_fix": "°F",
+   "truth_unit": "°C"
+  },
+  {
+   "site": "g",
+   "name": "CONS_DEP",
+   "unit_raw": "°C",
+   "kind": "Number",
+   "enum": null,
+   "markers": [
+    "hot",
+    "leaving",
+    "sp",
+    "temp",
+    "water"
+   ],
+   "stats": {
+    "n": 1344,
+    "min": 57.5,
+    "max": 77.6,
+    "p05": 59.715,
+    "p95": 74.7,
+    "mean": 66.80215773809525,
+    "std": 4.488016761478189,
+    "distinct": 198,
+    "integral": false,
+    "boolish": false
+   },
+   "wrong_fix": "°F",
+   "truth_unit": "°C"
+  }
+ ]
+}

@@ -6,9 +6,9 @@ history. Needs live Postgres, hence integration.
 """
 
 import pytest
+from oxi_store import make_store
 
 from baler.energystar_puller import _latest_complete_period, pull_once
-from baler.store import Store
 from baler.timeseries import connect, read_latest
 
 ACCOUNT_ID = "test-account"
@@ -44,7 +44,7 @@ def test_latest_complete_period_rolls_back_a_year_in_january():
 
 @pytest.mark.integration
 def test_pull_once_ingests_one_reading_per_metric_per_property(ts_conn):
-    store = Store()
+    store = make_store()
     client = FakeEnergyStarClient(
         properties=[{"id": "111", "name": "Building A"}],
         metrics_by_property={"111": {"score": "87", "siteIntensity": "45.2"}},
@@ -59,7 +59,7 @@ def test_pull_once_ingests_one_reading_per_metric_per_property(ts_conn):
 
 @pytest.mark.integration
 def test_pull_once_requests_the_given_metrics_for_every_property(ts_conn):
-    store = Store()
+    store = make_store()
     client = FakeEnergyStarClient(
         properties=[{"id": "111", "name": "A"}, {"id": "222", "name": "B"}],
         metrics_by_property={"111": {"score": "10"}, "222": {"score": "20"}},
@@ -73,7 +73,7 @@ def test_pull_once_requests_the_given_metrics_for_every_property(ts_conn):
 
 @pytest.mark.integration
 def test_non_numeric_metric_value_still_ingests_as_text(ts_conn):
-    store = Store()
+    store = make_store()
     client = FakeEnergyStarClient(
         properties=[{"id": "111", "name": "A"}],
         metrics_by_property={"111": {"generationDate": "2026-08-01"}},

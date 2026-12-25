@@ -5,10 +5,11 @@ move) - the same SPARQL that runs against Oxigraph in the compose
 `migrate` service.
 """
 
+from oxi_store import make_store
 from rdflib import BNode, Dataset, Literal, Namespace, URIRef
 
 from baler import migrate
-from baler.store import BRICK, Store
+from baler.store import BRICK
 
 OLD_TD = Namespace("urn:timberdoodle:td#")
 OLD_HS = Namespace("urn:timberdoodle:haystack#")
@@ -33,8 +34,8 @@ def _seed(store):
 
 
 def test_rewrites_every_position_and_leaves_ids_and_literals():
-    store = Store()
-    b = _seed(store)
+    store = make_store()
+    _seed(store)
     result = migrate.migrate_graph(store)
     assert result["rewritten"] == 4
     g = store.graph
@@ -42,7 +43,8 @@ def test_rewrites_every_position_and_leaves_ids_and_literals():
     assert (P, RDF_TYPE, NEW_TD.RawPoint) in g
     assert (NEW_PROJ.Fancy_Sensor, RDF_TYPE, BRICK.Class) in g
     # bnode subject kept (not dropped by an erroring BIND), literal kept verbatim
-    assert (b, NEW_HS.dis, Literal("urn:timberdoodle:not-an-iri")) in g
+    # (a store may relabel a blank node on insert, as Oxigraph does: any blank subject will do)
+    assert any(isinstance(s, BNode) for s in g.subjects(NEW_HS.dis, Literal("urn:timberdoodle:not-an-iri")))
     assert (P, BRICK.isPointOf, URIRef("urn:equip:fbf/ahu-1")) in g
     assert not any(str(t).startswith("urn:timberdoodle:") for triple in g for t in triple
                    if isinstance(t, URIRef))
@@ -50,7 +52,7 @@ def test_rewrites_every_position_and_leaves_ids_and_literals():
 
 
 def test_idempotent():
-    store = Store()
+    store = make_store()
     _seed(store)
     migrate.migrate_graph(store)
     before = set(store.graph)

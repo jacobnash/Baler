@@ -62,6 +62,7 @@ from baler import (
     timeseries,
     tracing,
 )
+from baler import sparql_terms as sq
 from baler.faults import list_faults
 from baler.ingest import link_point_to_equip
 from baler.remote_store import RemoteStore
@@ -493,7 +494,7 @@ def _rollup_node_inputs(
     evaluated child's own computed value folded in as a synthetic
     one-point series - see _walk_rollup_tree's module docstring on why
     a rollup node needs both."""
-    leaf_uris = [str(r.p) for r in store.query(f"{_PREFIXES}SELECT ?p WHERE {{ <{node}> brick:hasPoint ?p . ?p a {leaf_class} }}")]
+    leaf_uris = [str(r.p) for r in store.query(f"{_PREFIXES}SELECT ?p WHERE {{ {sq.iri(node)} brick:hasPoint ?p . ?p a {sq.fragment(leaf_class)} }}")]
     child_series = [_read_input_series(ts_conn, fault_conn, p, window_start, now) for p in leaf_uris]
     child_uris = list(leaf_uris)
     for child in edges.get(node, []):
@@ -512,7 +513,7 @@ def _walk_rollup_tree(store, ts_conn, fault_conn, health_conn, derivation: Deriv
     fn = sandbox.compile_fn(derivation["fn_source"])
 
     edge_rows = list(store.query(
-        f"{_PREFIXES}SELECT ?parent ?child WHERE {{ <{root}> ({part_rel})* ?parent . ?parent {part_rel} ?child }}"
+        f"{_PREFIXES}SELECT ?parent ?child WHERE {{ {sq.iri(root)} ({sq.fragment(part_rel)})* ?parent . ?parent {sq.fragment(part_rel)} ?child }}"
     ))
     edges: dict[str, list[str]] = {root: []}
     for row in edge_rows:

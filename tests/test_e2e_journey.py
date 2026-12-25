@@ -92,7 +92,7 @@ def webhook_receiver():
     """Bound to 0.0.0.0, not 127.0.0.1 - fault_api/fault_detector run
     inside Docker containers, so this receiver must be reachable from the
     Docker bridge network via host.docker.internal, not just from this
-    host process. See CLAUDE.md / docs-site/pages/haxall-drop-in.mdx."""
+    host process. See CLAUDE.md."""
     received = []
 
     class Receiver(BaseHTTPRequestHandler):

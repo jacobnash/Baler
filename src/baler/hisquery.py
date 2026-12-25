@@ -71,6 +71,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from opentelemetry import context as otel_context
 
 from baler import brick_vocab, tracing
+from baler import sparql_terms as sq
+from baler._paths import data_path
 
 tracer = tracing.get_tracer(__name__)
 
@@ -515,8 +517,19 @@ class Parser:
         raise HisQueryError(f"expected a value (string, number, date, time, true/false, or @ref) but found {got!r} at position {tok.pos}")
 
 
+_STR_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
+
+
 def _unescape_string(body: str) -> str:
-    return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), body)
+    """Haystack's string escapes: \\n \\t \\r \\b \\f, \\uXXXX (a surrogate pair is one
+    character; half of one is an error), and a backslash before anything else."""
+    text = re.sub(r"\\(u[0-9A-Fa-f]{4}|.)", lambda m: chr(int(m.group(1)[1:], 16)) if len(m.group(1)) == 5
+                  else _STR_ESCAPES.get(m.group(1), m.group(1)), body)
+    if re.search("[\ud800-\udfff]", text):
+        text = text.encode("utf-16", "surrogatepass").decode("utf-16", "surrogatepass")
+        if re.search("[\ud800-\udfff]", text):
+            raise HisQueryError(f"half a surrogate pair in string {body!r}")
+    return text
 
 
 SUPPORTED_CALLS = ("hisRead(span)", "hisRollup(fold, interval)", "hisClip([span])", "hisInterpolate()",
@@ -588,13 +601,14 @@ _SCHEMA_TYPES = (
     "owl:Class", "owl:ObjectProperty", "owl:DatatypeProperty", "owl:AnnotationProperty", "owl:Ontology",
     "rdfs:Datatype", "rdfs:Class", "sh:NodeShape", "sh:PropertyShape", "brick:Tag", "brick:Quantity", "brick:Substance",
 )
+_SCHEMA_VALUES = " ".join(_SCHEMA_TYPES)
 
 
 def _in_vocabulary_namespace(iri: str) -> bool:
     return iri.startswith(_VOCABULARY_NAMESPACES)
 
 
-XETO_SPECS_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "ontology", "xeto-ph-specs.json")
+XETO_SPECS_PATH = data_path("ontology", "xeto-ph-specs.json")
 
 
 @lru_cache(maxsize=1)
@@ -724,19 +738,14 @@ _STRUCTURAL_ALIASES = {
 }
 
 
-def _sparql_string(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
-    return f'"{escaped}"'
-
-
 def _sparql_literal(value) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, Num):
-        return repr(value.val)
+        return sq.lit(value.val)
     if isinstance(value, (int, float)):
-        return repr(value)
-    return _sparql_string(str(value))
+        return sq.lit(value)
+    return sq.lit(str(value))
 
 
 def ref_to_equip_uri(ref: str) -> str:
@@ -825,8 +834,8 @@ def graph_vocab(store) -> GraphVocab:
         + f"""SELECT ?sub ?p ?obj WHERE {{
             {{ VALUES ?p {{ rdfs:subClassOf owl:equivalentClass brick:hasAssociatedTag }} ?sub ?p ?obj . }}
             UNION
-            {{ VALUES ?obj {{ {" ".join(_SCHEMA_TYPES)} }} ?sub rdf:type ?obj . BIND(rdf:type AS ?p) }}
-            FILTER(isIRI(?sub) && isIRI(?obj) && !STRSTARTS(STR(?sub), "{BRICK_NS}"))
+            {{ VALUES ?obj {{ {_SCHEMA_VALUES} }} ?sub rdf:type ?obj . BIND(rdf:type AS ?p) }}
+            FILTER(isIRI(?sub) && isIRI(?obj) && !STRSTARTS(STR(?sub), {sq.lit(BRICK_NS)}))
         }}"""
     )
     g = GraphVocab()
@@ -861,8 +870,13 @@ class _Compiler:
     `!BOUND`, and a comparison on a missing tag is unbound, i.e. false -
     Haystack's semantics for free."""
 
-    def __init__(self, graph: GraphVocab | None = None, prefix: str = "", scope=None):
+    def __init__(self, graph: GraphVocab | None = None, prefix: str = "", scope=None, strict: bool = False):
         self.n = 0
+        # strict: Haystack's own meaning of a bare name (a marker or a valued
+        # tag on the record, plus point/equip/site), as SkySpark and Haxall
+        # read it - no Brick class or tag-word expansion. The Haystack API
+        # uses it where it must answer exactly as they do (single-node).
+        self.strict = strict
         self.prefix = prefix  # keeps a path leaf's variables apart from ours
         self.graph = graph or GraphVocab()
         # baler.scope.Scope or None: every record a path hop reaches must be
@@ -916,18 +930,22 @@ class _Compiler:
         that walks rdfs:subClassOf inside the query measured 1s-50s on
         Oxigraph with the full ontology loaded."""
         c = self._var()
-        members = " ".join(f"<{iri}>" for iri in sorted(self.graph.expand(class_iris)))
+        members = sq.iris(sorted(self.graph.expand(class_iris)))
         return self._flag(f"VALUES ?{c} {{ {members} }} ?s a ?{c}")
 
     def _has(self, name: str) -> str:
         vocab = brick_vocab.load()
-        parts = [self._flag(f"?s haystack:hasTag {_sparql_string(name)}")]
+        parts = [self._flag(f"?s haystack:hasTag {sq.lit(name)}")]
         if re.fullmatch(r"[a-z][A-Za-z0-9_]*", name):
             # A tag with a value (dis:"AHU-1", curVal:72) is present too, not
             # just markers - the Haystack meaning of a bare name. Valued tags
             # live as haystack:<name> literals (ingest._write_tags).
             v = self._var()
-            parts.append(self._flag(f"?s haystack:{name} ?{v}"))
+            parts.append(self._flag(f"?s haystack:{sq.local(name)} ?{v}"))
+        if self.strict:
+            for alias in _STRUCTURAL_ALIASES.get(name, []):
+                parts.append(self._flag(alias.replace("{v}", self._var())))
+            return self._any(parts)
         if _looks_like_class(name):
             canonical = vocab.canonical_class(name)
             # Air_Handling_Unit also finds Rooftop_Unit, DOAS, ... and
@@ -982,20 +1000,20 @@ class _Compiler:
                 raise HisQueryError("id must be compared to a @ref, e.g. id == @urn:equip:fbf/ahu-1")
             if node.op not in ("==", "!="):
                 raise HisQueryError("id only supports == and !=")
-            e = f"(?s = <{_uri(node.value.id)}>)"
+            e = f"(?s = {sq.iri(_uri(node.value.id))})"
             return e if node.op == "==" else f"(!{e})"
 
         if node.op not in ("==", "!=") and isinstance(node.value, (Ref, bool)):
-            raise HisQueryError(f"'{node.op}' only applies to numbers and strings, not {type(node.value).__name__.lower()}s")
+            raise HisQueryError(f"'{node.op}' can't order {type(node.value).__name__.lower()}s: only ==, != compare them")
 
         if isinstance(node.value, Ref):
             v = self._var()
-            parts = [self._flag(f"?s haystack:{node.name} ?{v} . FILTER(STR(?{v}) = {_sparql_string(node.value.id)})")]
+            parts = [self._flag(f"?s haystack:{sq.local(node.name)} ?{v} . FILTER(STR(?{v}) = {sq.lit(node.value.id)})")]
             if node.name == "equipRef":
-                parts.append(self._flag(f"?s brick:isPointOf <{_uri(ref_to_equip_uri(node.value.id))}>"))
+                parts.append(self._flag(f"?s brick:isPointOf {sq.iri(_uri(ref_to_equip_uri(node.value.id)))}"))
             if node.name == "siteRef" and node.value.id.startswith("urn:"):
-                site = _uri(node.value.id)
-                parts.append(self._flag(f"<{site}> a brick:Site . <{site}> {SITE_MEMBER} ?s"))
+                site = sq.iri(_uri(node.value.id))
+                parts.append(self._flag(f"{site} a brick:Site . {site} {SITE_MEMBER} ?s"))
             e = self._any(parts)
             return e if node.op == "==" else f"({self._has_value(node.name)} && !{e})"
 
@@ -1014,33 +1032,33 @@ class _Compiler:
             u = self._var()
             if val.unit:
                 # the tag's own unit, or (older data) the entity's point unit
-                unit_ok = (f"(EXISTS {{ ?s hunit:{node.name} {_sparql_string(val.unit)} }} || "
-                           f"(NOT EXISTS {{ ?s hunit:{node.name} ?{u} }} && "
-                           f"EXISTS {{ ?s haystack:unit {_sparql_string(val.unit)} }}))")
+                unit_ok = (f"(EXISTS {{ ?s hunit:{sq.local(node.name)} {sq.lit(val.unit)} }} || "
+                           f"(NOT EXISTS {{ ?s hunit:{sq.local(node.name)} ?{u} }} && "
+                           f"EXISTS {{ ?s haystack:unit {sq.lit(val.unit)} }}))")
             else:
-                unit_ok = f"NOT EXISTS {{ ?s hunit:{node.name} ?{u} }}"
-            return self._flag(f"?s haystack:{node.name} ?{v} . FILTER(isNumeric(?{v}) && ?{v} {op} {val.val!r} && {unit_ok})")
+                unit_ok = f"NOT EXISTS {{ ?s hunit:{sq.local(node.name)} ?{u} }}"
+            return self._flag(f"?s haystack:{sq.local(node.name)} ?{v} . FILTER(isNumeric(?{v}) && ?{v} {op} {sq.lit(val.val)} && {unit_ok})")
         if isinstance(val, (DateLit, TimeLit)):
             dtype, shape = ("date", "^[0-9]{4}-[0-9]{2}-[0-9]{2}$") if isinstance(val, DateLit) else ("time", "^[0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?$")
             # typed xsd values, or ISO text from older imports - ISO sorts the
             # same lexically, so STR() comparison covers both
-            typed = f"(DATATYPE(?{v}) = xsd:{dtype} || (DATATYPE(?{v}) = xsd:string && REGEX(STR(?{v}), {_sparql_string(shape)})))"
-            return self._flag(f"?s haystack:{node.name} ?{v} . FILTER({typed} && STR(?{v}) {op} {_sparql_string(val.text)})")
+            typed = f"(DATATYPE(?{v}) = xsd:{dtype} || (DATATYPE(?{v}) = xsd:string && REGEX(STR(?{v}), {sq.lit(shape)})))"
+            return self._flag(f"?s haystack:{sq.local(node.name)} ?{v} . FILTER({typed} && STR(?{v}) {op} {sq.lit(val.text)})")
         if isinstance(val, bool):
-            return self._flag(f"?s haystack:{node.name} ?{v} . FILTER(DATATYPE(?{v}) = xsd:boolean && ?{v} {op} {_sparql_literal(val)})")
+            return self._flag(f"?s haystack:{sq.local(node.name)} ?{v} . FILTER(DATATYPE(?{v}) = xsd:boolean && ?{v} {op} {_sparql_literal(val)})")
         if isinstance(val, DateTimeLit):
-            cmp = f"?{v} {op} {_sparql_string(val.iso)}^^xsd:dateTime"
+            cmp = f"?{v} {op} {sq.lit(val.iso)}^^xsd:dateTime"
             tz_ok = ""
             if node.op == "==" and val.tz:
                 z = self._var()
-                tz_ok = (f" && (NOT EXISTS {{ ?s htz:{node.name} ?{z} }} || "
-                         f"EXISTS {{ ?s htz:{node.name} {_sparql_string(val.tz)} }})")
-            return self._flag(f"?s haystack:{node.name} ?{v} . FILTER(DATATYPE(?{v}) = xsd:dateTime && {cmp}{tz_ok})")
+                tz_ok = (f" && (NOT EXISTS {{ ?s htz:{sq.local(node.name)} ?{z} }} || "
+                         f"EXISTS {{ ?s htz:{sq.local(node.name)} {sq.lit(val.tz)} }})")
+            return self._flag(f"?s haystack:{sq.local(node.name)} ?{v} . FILTER(DATATYPE(?{v}) = xsd:dateTime && {cmp}{tz_ok})")
         if isinstance(val, UriLit):
             # only Uri values (stored typed xsd:anyURI), never a Str with the same text
-            return self._flag(f"?s haystack:{node.name} ?{v} . FILTER(DATATYPE(?{v}) = xsd:anyURI && STR(?{v}) {op} {_sparql_string(val.text)})")
+            return self._flag(f"?s haystack:{sq.local(node.name)} ?{v} . FILTER(DATATYPE(?{v}) = xsd:anyURI && STR(?{v}) {op} {sq.lit(val.text)})")
         # strings
-        return self._flag(f"?s haystack:{node.name} ?{v} . FILTER(DATATYPE(?{v}) = xsd:string && STR(?{v}) {op} {_sparql_literal(val)})")
+        return self._flag(f"?s haystack:{sq.local(node.name)} ?{v} . FILTER(DATATYPE(?{v}) = xsd:string && STR(?{v}) {op} {_sparql_literal(val)})")
 
     def _has_value(self, name: str) -> str:
         # Haystack's `!=` needs the tag present, in any form Baler recognizes
@@ -1061,10 +1079,10 @@ class _Compiler:
         # failing, and an unbound end would then join every leaf flag.
         ref_like = f'REGEX(STR(?{r}), "^[A-Za-z0-9_:.~/-]+$")'
         alts = [
-            (f'{{ ?{a} haystack:{name} ?{r} . FILTER({ref_like} && STRSTARTS(STR(?{r}), "urn:"))'
+            (f'{{ ?{a} haystack:{sq.local(name)} ?{r} . FILTER({ref_like} && STRSTARTS(STR(?{r}), "urn:"))'
              f' BIND(IRI(STR(?{r})) AS ?{b}) FILTER(BOUND(?{b})) }}'),
             (
-                f'{{ ?{a} haystack:{name} ?{r} . FILTER({ref_like} && !STRSTARTS(STR(?{r}), "urn:"))'
+                f'{{ ?{a} haystack:{sq.local(name)} ?{r} . FILTER({ref_like} && !STRSTARTS(STR(?{r}), "urn:"))'
                 f' BIND(IRI(CONCAT("urn:equip:haystack:", STR(?{r}))) AS ?{b}) FILTER(BOUND(?{b})) }}'
             ),
         ]
@@ -1093,19 +1111,19 @@ class _Compiler:
             dt = self._var()
             start, size = (1, 10) if node.leaf.name == "date" else (12, 8)
             op = _SPARQL_OPS[node.leaf.op]
-            return self._flag(f"?s haystack:{node.hops[0]} ?{dt} . FILTER(DATATYPE(?{dt}) = xsd:dateTime && "
-                              f"SUBSTR(STR(?{dt}), {start}, {size}) {op} {_sparql_string(node.leaf.value.text)})")
+            return self._flag(f"?s haystack:{sq.local(node.hops[0])} ?{dt} . FILTER(DATATYPE(?{dt}) = xsd:dateTime && "
+                              f"SUBSTR(STR(?{dt}), {start}, {size}) {op} {sq.lit(node.leaf.value.text)})")
         if len(node.hops) == 1 and isinstance(node.leaf, (Cmp, Has)) and node.leaf.name == "tz":
             # ts->tz: a DateTime's Haystack timezone name, kept next to it
             z = self._var()
             if isinstance(node.leaf, Has):
-                return self._flag(f"?s htz:{node.hops[0]} ?{z}")
+                return self._flag(f"?s htz:{sq.local(node.hops[0])} ?{z}")
             if not isinstance(node.leaf.value, str):
                 return "false"
             op = _SPARQL_OPS[node.leaf.op]
-            return self._flag(f"?s htz:{node.hops[0]} ?{z} . FILTER(STR(?{z}) {op} {_sparql_string(node.leaf.value)})")
+            return self._flag(f"?s htz:{sq.local(node.hops[0])} ?{z} . FILTER(STR(?{z}) {op} {sq.lit(node.leaf.value)})")
         end = self._var()
-        inner = _Compiler(self.graph, prefix=f"{end}_")
+        inner = _Compiler(self.graph, prefix=f"{end}_", strict=self.strict)
         rebind = lambda text: re.sub(r"\?s\b", f"?{end}", text)
         body = rebind(inner.expr(node.leaf))
         hops, cur = [], "s"
@@ -1128,10 +1146,17 @@ class _Compiler:
         return self._flag(walk + leaf + f" FILTER(BOUND(?{end}) && {test})")
 
 
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+
+
 def _uri(text: str) -> str:
-    if any(c in text for c in "<> \"{}|\\^`"):
+    # A bare Haystack id (`@nope`, `@AHU-1`) is no absolute IRI, and Oxigraph refuses the
+    # query outright (QA C5: "internal error: SyntaxError ... expected IRI"). It resolves the
+    # way ingest files a bare id (ref_to_equip_uri), so an unknown one is simply not found.
+    uri = text if _SCHEME.match(text) else ref_to_equip_uri(text)
+    if not sq.is_iri(uri):
         raise HisQueryError(f"invalid characters in ref {text!r}")
-    return text
+    return uri
 
 
 _BOUND = re.compile(r"BOUND\(\?\w+\)")
@@ -1168,7 +1193,7 @@ def _any_flag(expr: str) -> bool:
 DICT_NS = "urn:baler:dict:"
 
 
-def compile_filter(node, graph: GraphVocab | None = None, scope=None) -> str:
+def compile_filter(node, graph: GraphVocab | None = None, scope=None, strict: bool = False) -> str:
     """One SELECT over every subject in the graph. Each leaf test of the
     filter is a subject-set (see _Compiler), left-joined once; the whole
     boolean expression is one FILTER over those flags, so and/or/not
@@ -1181,8 +1206,11 @@ def compile_filter(node, graph: GraphVocab | None = None, scope=None) -> str:
     match_entities, which drops them after the fact (each ?s is judged
     independently, so the result is identical and the query stays a plain
     scan instead of a per-candidate NOT EXISTS)."""
-    compiler = _Compiler(graph, scope=scope)
-    body = leaf_logic = compiler.expr(node)
+    compiler = _Compiler(graph, scope=scope, strict=strict)
+    try:
+        body = leaf_logic = compiler.expr(node)
+    except sq.SparqlTermError as exc:  # a value no query can hold: the filter's fault, a 400
+        raise HisQueryError(str(exc)) from exc
     visible = scope.sparql("s") if scope is not None else None
     if visible:  # the caller's scope, in the query itself (Baler#16)
         body = f"({body}) && ({visible})"
@@ -1353,8 +1381,11 @@ def _date_span(text: str, today: date) -> tuple[date, date]:
             return date(today.year, 1, 1), date(today.year, 12, 31)
         case "lastYear":
             return date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)
-        case "pastYear":
-            return today - timedelta(days=365), today
+        case "pastYear":  # Haxall's DateSpan.pastYear: this date a year ago (28 Feb for 29 Feb) through today
+            try:
+                return today.replace(year=today.year - 1), today
+            except ValueError:
+                return today.replace(year=today.year - 1, day=28), today
     raise HisQueryError(
         f"unknown span {text!r}; use one of {', '.join(sorted(_NAMED_SPANS))}, "
         "a date (2026-09-03), a month (2026-09), a year (2026), or a range (2026-09-01..2026-09-07)"
@@ -1421,7 +1452,7 @@ def _infer_kind(rows) -> str | None:
     return None
 
 
-def match_entities(store, node, graph: GraphVocab | None = None, scope=None) -> list[str]:
+def match_entities(store, node, graph: GraphVocab | None = None, scope=None, strict: bool = False) -> list[str]:
     """Every entity the filter selects. Ontology-level subjects - Brick's
     own vocabulary when it's loaded, an extension's class/tag declarations
     - are dropped here (see _VOCABULARY_NAMESPACES / GraphVocab.is_schema):
@@ -1429,7 +1460,7 @@ def match_entities(store, node, graph: GraphVocab | None = None, scope=None) -> 
     after the fact is the same result as excluding them as candidates,
     minus a per-candidate NOT EXISTS that cost ~0.4s per query."""
     graph = graph if graph is not None else graph_vocab(store)
-    query = compile_filter(node, graph, scope)
+    query = compile_filter(node, graph, scope, strict=strict)
     if hasattr(store, "iter_tsv"):  # TSV terms: an IRI is `<...>`, a blank node `_:b`, a literal `"..."`
         found = (t[1:-1] for t in (row[0] for row in store.iter_tsv(query)) if t[:1] == "<")
     else:  # rdflib terms
@@ -1443,8 +1474,7 @@ def visible_uris(store, uris: list[str], scope) -> list[str]:
     expr = scope.sparql("s") if scope is not None else None
     if not expr or not uris:
         return list(uris)
-    values = " ".join(f"<{_uri(u)}>" for u in uris)
-    rows = store.query(f"SELECT ?s WHERE {{ VALUES ?s {{ {values} }} FILTER({expr}) }}")
+    rows = store.query(f"SELECT ?s WHERE {{ VALUES ?s {{ {sq.iris(_uri(u) for u in uris)} }} FILTER({scope.sparql('s')}) }}")
     seen = {str(r.s) for r in rows}
     return [u for u in uris if u in seen]
 
@@ -1457,7 +1487,7 @@ def expand_to_points(store, entity_uris: list[str]) -> list[str]:
     if not entity_uris:
         return []
     points = {uri for uri in entity_uris if uri.startswith("urn:point:")}
-    values = " ".join(f"<{_uri(u)}>" for u in entity_uris)
+    values = sq.iris(_uri(u) for u in entity_uris)
     query = (
         PREFIXES
         + f"""SELECT DISTINCT ?point WHERE {{
@@ -1507,19 +1537,19 @@ def _describe_rows(store, query: str):
 def describe_points(store, point_uris: list[str]) -> dict[str, dict]:
     if not point_uris:
         return {}
-    values = " ".join(f"<{_uri(u)}>" for u in point_uris)
+    values = sq.iris(_uri(u) for u in point_uris)
     # Plain triples, gathered here. (One GROUP BY row per point over seven
     # OPTIONALs multiplied every point's tags by its types before
     # GROUP_CONCAT folded them back up: ~0.3 s of Oxigraph time for 800
     # points, a third of a whole readAll(equip).hisRead(today), Baler#107.)
-    preds = " ".join(f"<{p}>" for p in _DESCRIBE_PREDICATES)
+    preds = sq.iris(_DESCRIBE_PREDICATES)
     query = (
         PREFIXES
         + f"""SELECT ?point ?p ?o ?e WHERE {{
             VALUES ?point {{ {values} }}
             {{ VALUES ?p {{ {preds} }} ?point ?p ?o }}
             UNION
-            {{ ?point brick:isPointOf ?e . ?e haystack:dis ?o . BIND(<{_EQUIP_DIS}> AS ?p) }}
+            {{ ?point brick:isPointOf ?e . ?e haystack:dis ?o . BIND({sq.iri(_EQUIP_DIS)} AS ?p) }}
         }}"""
     )
     found: dict[str, dict] = {}

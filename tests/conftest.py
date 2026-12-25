@@ -52,6 +52,24 @@ def _site_ids(conn) -> set[str] | None:
 
 
 @pytest.fixture(autouse=True)
+def _close_consoles_a_test_left_open():
+    """A test's app that is never closed (a fixture that failed in setup, a test without close) would keep its
+    console's warm worker processes until the pytest worker exits: a full suite piled up dozens of them, gigabytes.
+    After each test (its own fixtures torn down first), close every console it made. A closed console still runs
+    scripts, with no warm pool, so an app a module fixture shares keeps working."""
+    try:
+        from baler.single import script
+    except Exception:  # noqa: BLE001 - the single-node extra not installed: nothing to close
+        yield
+        return
+    before = set(map(id, script.CONSOLES))
+    yield
+    for c in list(script.CONSOLES):
+        if id(c) not in before and not c.closed:
+            c.close()
+
+
+@pytest.fixture(autouse=True)
 def _no_leaked_site_prefixes(request):
     if request.node.get_closest_marker("integration") is None:
         yield

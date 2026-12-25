@@ -11,11 +11,13 @@ and Baler classifies the same already-tagged points/equipment
 through its own Brick mapping, for comparison, with no change to the
 target system.
 
-This is the opposite direction from [Haxall Drop-In](/haxall-drop-in):
-that page installs a Fantom extension *into* Haxall so it pushes history
-to Baler. This is pull-mode — Baler reaches out to a remote
-Haystack server on its own poll loop, nothing is installed on the other
-side.
+This is how Baler runs alongside an existing system: pull-mode, Baler
+reaches out to the remote Haystack server on its own poll loop, and nothing
+is installed on the other side (no pod, no extension, no change to a
+SkySpark licence's terms). A site runs both for as long as it likes, checks
+Baler's copy against the source, then switches. What this can't do: keep the
+SkySpark UI running on top of Baler's store. They run side by side, and the
+site moves over.
 
 ## Enabling it: Ops → Sources (recommended)
 

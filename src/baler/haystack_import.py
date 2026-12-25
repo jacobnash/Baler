@@ -31,14 +31,17 @@ from datetime import time as dtime
 from pathlib import Path
 
 import openhay as oh
+from rdflib import RDF, Literal
 
 from baler import mapping, tracing
 from baler.ingest import (
+    Zinc,
     ingest_haystack_equip_tags,
     ingest_reading,
     ingest_tags,
     link_equip_ref,
 )
+from baler.store import BRICK
 
 tracer = tracing.get_tracer(__name__)
 
@@ -77,8 +80,12 @@ def _typed(v):
     takes the plain shape the puller uses."""
     if isinstance(v, (oh.Number, oh.Ref, oh.Uri, date, dtime)):  # datetime is a date
         return v
+    if v is True:  # Bool true, not a Marker (plain() maps both to True; ingest writes True as hasTag)
+        return Literal(True)
     if isinstance(v, list) and v and all(isinstance(x, oh.Ref) for x in v):
         return v
+    if isinstance(v, (oh.Symbol, oh.Coord, oh.XStr, oh.Grid, list)):  # no RDF counterpart: zinc text
+        return Zinc(oh.to_zinc(v))
     if isinstance(v, dict):  # a nested Dict keeps its values typed too (Baler#10)
         return {k: t for k, x in v.items() if (t := _typed(x)) is not None}
     return plain(v)
@@ -100,8 +107,20 @@ def _namespaced(row: dict, source_id: str) -> dict:
     return out
 
 
+# Baler's own link tags (haystack_api._BRICK_LINK_TAGS): computed from graph links, which the
+# import rebuilds from siteRef/equipRef. Imported as tags too, a Baler source's would show twice.
+_COMPUTED_LINK_TAGS = frozenset({"brickHasPart", "brickFeeds"})
+
+
 def _row(rec: dict) -> dict:
-    return {k: p for k, v in rec.items() if (p := _typed(v)) is not None}
+    return {k: p for k, v in rec.items() if not _computed(k, v) and (p := _typed(v)) is not None}
+
+
+def _computed(tag: str, v) -> bool:
+    """Tags the importing side works out for itself: link lists, and a `spec` Ref to a
+    library spec (ph::AhuEquip), which haystack_api.best_spec derives from the tags. A
+    spec stored as a Ref would be read back as a record id."""
+    return tag in _COMPUTED_LINK_TAGS or (tag == "spec" and isinstance(v, oh.Ref) and "::" in v.id)
 
 
 def is_history(grid: oh.Grid) -> bool:
@@ -114,12 +133,29 @@ def import_records(store, rows: list[dict], source_id: str) -> dict[str, int]:
     counts = {"equip": 0, "point": 0, "skipped": 0}
     equip_rules = mapping.load_rules(str(EQUIP_RULES_PATH))
     with tracer.start_as_current_span("haystack_import.records") as span:
+        sites: dict[str, object] = {}  # namespaced site id -> its URI
+        on_site: list[tuple[object, str]] = []  # (equip URI, namespaced siteRef id)
         for rec in rows:
             if not isinstance(rec.get("id"), oh.Ref) or not ("equip" in rec or "site" in rec):
                 continue
-            uri = ingest_haystack_equip_tags(store, f"{source_id}:{rec['id'].id}", _namespaced(_row(rec), source_id))
-            mapping.classify_point(store, uri, rules=equip_rules)
+            row = _namespaced(_row(rec), source_id)
+            uri = ingest_haystack_equip_tags(store, f"{source_id}:{rec['id'].id}", row)
             counts["equip"] += 1
+            if "site" in rec:
+                # a site is a brick:Site, what nav's root and site scoping look for; the equip
+                # rules have no site rule and filed it as td:UnmappedPoint
+                store.add_relationship(uri, RDF.type, BRICK.Site)
+                sites[f"{source_id}:{rec['id'].id}"] = uri
+                continue
+            mapping.classify_point(store, uri, rules=equip_rules)
+            if isinstance(row.get("siteRef"), oh.Ref):
+                on_site.append((uri, row["siteRef"].id))
+        # An equip's siteRef as a graph edge, as equipRef becomes hasPoint: what nav and the
+        # site scoping walk. Without it every imported equip sat at the nav root beside the
+        # sites (282 rows where Haxall gives 3).
+        for uri, site_id in on_site:
+            if site_id in sites:
+                store.add_relationship(sites[site_id], BRICK.hasPart, uri)
         for rec in rows:
             if not isinstance(rec.get("id"), oh.Ref):
                 counts["skipped"] += 1

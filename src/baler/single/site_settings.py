@@ -1,0 +1,198 @@
+"""Site-wide settings a person changes at run time (QA B3), stored in `site_settings`, each change audited.
+
+    GET /settings        every setting with its value, default and what it does (any signed-in role)
+    PATCH /settings      {key: value, ..., reason?} (admin); each change is a row in settings_audit
+    GET /settings/audit  who changed what, before and after (admin)
+
+reason_required: for which actions a person must give a reason. The default is on for accepting a calc
+version, rolling one back and deleting a calc, which change or remove what was computed. It is off for
+rejecting a version and for setting or clearing a parameter override, which are routine tuning; a site can
+turn those on too.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+
+REASON_ACTIONS = ("accept", "rollback", "delete", "reject", "override", "restore", "switch")
+DEFAULTS = {"reason_required": {"accept": True, "rollback": True, "delete": True, "reject": False, "override": False,
+                                "restore": False, "switch": False},
+            "display_units": "IP", "tag_suggestions": False, "code_confinement": "warn",
+            # findings (findings.py). The numbers are ours, not from a standard: each is printed where it is used
+            "findings": {"clear_days": 7, "clear_coverage": 0.8, "confirmer_must_differ": False,
+                         "comfort_off_by_f": 2.0, "comfort_minutes": 30, "not_reporting_minutes": 120,
+                         "link_days": 14, "new_since_days": 30},
+            "finding_rules": {}}
+FINDING_LIMITS = {"clear_days": (1, 90), "clear_coverage": (0.1, 1.0), "comfort_off_by_f": (0.5, 20.0),
+                  "comfort_minutes": (5, 240), "not_reporting_minutes": (5, 10080), "link_days": (1, 30),
+                  "new_since_days": (1, 3650)}
+FINDING_CLASSES = ("safety", "comfort", "energy", "equipment", "data")
+DOCS = {"reason_required": "for which calc actions a reason must be given: " + ", ".join(REASON_ACTIONS),
+        "display_units": "the unit system KPIs are shown in, SI or IP (°C, m² or °F, ft²); a request's units= "
+                         "and area_unit= choose for itself",
+        "tag_suggestions": "the tagging workbench's suggestions (experimental, off by default): on, it offers "
+                           "equipment, links and point tags worked out from names, each previewed and applied only "
+                           "by a person; off, the workbench is the same as without the engine",
+        "code_confinement": "what to do when a layer that confines calc, rule, job and tile code (namespace, "
+                            "Landlock, environment scrub, private temp dir, audit hook) is unavailable on this node "
+                            "(see /health): warn (run, and log which are missing) or refuse (refuse code non-admins "
+                            "start, saying which are missing; admins still run). The default comes from "
+                            "BALER_CODE_CONFINEMENT, else warn. Not a security boundary either way",
+        "findings": "how findings are judged here, every number ours (not from a standard): clear_days and "
+                    "clear_coverage, how long and how completely a fixed fault must stay clear (on the day types it "
+                    "happened on) before \"verified\" is proposed; confirmer_must_differ, whether the person who "
+                    "confirms \"verified\" must differ from the one who reported it fixed; comfort_off_by_f and "
+                    "comfort_minutes, a zone that far from its setpoint that long while occupied is \"comfort "
+                    "likely\"; not_reporting_minutes, no reading for that long is \"not reporting\"; link_days, how "
+                    "long a hand-off link works; new_since_days, how far back a fault opens a finding",
+        "finding_rules": "per rule id: {clear_days, clear_coverage, class}, overriding findings for that rule's "
+                         "findings (class: " + ", ".join(FINDING_CLASSES) + ")"}
+CONFINEMENT = ("warn", "refuse")
+FROM_ENV = ("code_confinement",)  # whose default an environment variable may set: setting it is always recorded
+
+
+def default(key: str):
+    """A setting's value while it has never been set. code_confinement's comes from BALER_CODE_CONFINEMENT when
+    that is set; a value other than warn or refuse is taken as refuse (a typo shouldn't open the door)."""
+    if key == "code_confinement":
+        env = os.environ.get("BALER_CODE_CONFINEMENT", "").strip().lower()
+        if env:
+            return env if env in CONFINEMENT else "refuse"
+    return DEFAULTS[key]
+
+
+class SettingError(ValueError):
+    pass
+
+
+def ensure(conn) -> None:
+    conn.execute("CREATE TABLE IF NOT EXISTS site_settings (k TEXT PRIMARY KEY, v TEXT NOT NULL, who TEXT, at REAL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS settings_audit (id INTEGER PRIMARY KEY, ts REAL NOT NULL, k TEXT NOT NULL, "
+                 "before TEXT, after TEXT, who TEXT, reason TEXT)")
+
+
+def get(app, key: str):
+    with app.pool.connection() as conn:
+        ensure(conn)
+        row = conn.execute("SELECT v FROM site_settings WHERE k = ?", (key,)).fetchone()
+    if row is None:
+        return default(key)
+    v = json.loads(row[0])
+    return {**DEFAULTS[key], **v} if isinstance(DEFAULTS[key], dict) else v
+
+
+def _check(key: str, value):
+    if key not in DEFAULTS:
+        raise SettingError(f"no setting {key!r}: there are {', '.join(sorted(DEFAULTS))}")
+    if key == "reason_required" and (not isinstance(value, dict) or set(value) - set(REASON_ACTIONS)
+                                     or not all(isinstance(x, bool) for x in value.values())):
+            raise SettingError("reason_required is {action: true or false} for " + ", ".join(REASON_ACTIONS))
+    if key == "tag_suggestions" and not isinstance(value, bool):
+        raise SettingError("tag_suggestions is true or false")
+    if key == "code_confinement" and value not in CONFINEMENT:
+        raise SettingError("code_confinement is warn or refuse")
+    if key == "findings":
+        if not isinstance(value, dict) or set(value) - set(DEFAULTS["findings"]):
+            raise SettingError("findings is {" + ", ".join(DEFAULTS["findings"]) + "}")
+        for k, v in value.items():
+            if k == "confirmer_must_differ":
+                if not isinstance(v, bool):
+                    raise SettingError("findings.confirmer_must_differ is true or false")
+            elif isinstance(v, bool) or not isinstance(v, (int, float)) or not FINDING_LIMITS[k][0] <= v <= FINDING_LIMITS[k][1]:
+                raise SettingError(f"findings.{k} is a number from {FINDING_LIMITS[k][0]} to {FINDING_LIMITS[k][1]}")
+    if key == "finding_rules":
+        if not isinstance(value, dict) or len(value) > 1000:
+            raise SettingError("finding_rules is {rule id: {clear_days?, clear_coverage?, class?}}")
+        for rid, v in value.items():
+            if v is None:
+                continue  # back to the site's defaults
+            if not isinstance(v, dict) or set(v) - {"clear_days", "clear_coverage", "class"}:
+                raise SettingError(f"finding_rules.{rid} is {{clear_days?, clear_coverage?, class?}}")
+            if "class" in v and v["class"] not in FINDING_CLASSES:
+                raise SettingError("class is one of " + ", ".join(FINDING_CLASSES))
+            for k in ("clear_days", "clear_coverage"):
+                if k in v and (isinstance(v[k], bool) or not isinstance(v[k], (int, float))
+                               or not FINDING_LIMITS[k][0] <= v[k] <= FINDING_LIMITS[k][1]):
+                    raise SettingError(f"finding_rules.{rid}.{k} is a number from {FINDING_LIMITS[k][0]} to "
+                                       f"{FINDING_LIMITS[k][1]}")
+    if key == "display_units" and value not in ("SI", "IP"):
+        raise SettingError("display_units is SI or IP")
+    return value
+
+
+def put(app, changes: dict, who: str, reason: str | None = None) -> dict:
+    changes = {k: _check(k, v) for k, v in changes.items()}
+    with app.pool.connection() as conn, conn.transaction():
+        ensure(conn)
+        for k, v in changes.items():
+            row = conn.execute("SELECT v FROM site_settings WHERE k = ?", (k,)).fetchone()
+            stored = json.loads(row[0]) if row else None
+            now = default(k) if stored is None else ({**DEFAULTS[k], **stored} if isinstance(stored, dict) else stored)
+            before = stored and now  # None while it has never been set: the default
+            after = {**now, **v} if isinstance(v, dict) else v
+            if now == after and not (stored is None and k in FROM_ENV):  # a choice, not the environment's default
+                continue
+            conn.execute("INSERT OR REPLACE INTO site_settings (k, v, who, at) VALUES (?, ?, ?, ?)",
+                         (k, json.dumps(after), who, time.time()))
+            conn.execute("INSERT INTO settings_audit (ts, k, before, after, who, reason) VALUES (?, ?, ?, ?, ?, ?)",
+                         (time.time(), k, None if before is None else json.dumps(before), json.dumps(after), who,
+                          reason))
+    return listing(app)
+
+
+def listing(app) -> list[dict]:
+    return [{"key": k, "value": get(app, k), "default": default(k), "doc": DOCS[k]} for k in DEFAULTS]
+
+
+def audit(app, limit: int = 200) -> list[dict]:
+    with app.pool.connection() as conn:
+        ensure(conn)
+        rows = conn.execute("SELECT ts, k, before, after, who, reason FROM settings_audit ORDER BY id DESC LIMIT ?",
+                            (limit,)).fetchall()
+    return [{"ts": t, "key": k, "before": json.loads(b) if b else None, "after": json.loads(a), "who": w, "reason": r}
+            for t, k, b, a, w, r in rows]
+
+
+def require_reason(app, action: str, reason) -> str | None:
+    """The reason, stripped; raises SettingError when this site requires one for `action` and none was given."""
+    if reason is not None and not isinstance(reason, str):
+        raise SettingError("reason is text, up to 500 characters")
+    why = (reason or "").strip()
+    if len(why) > 500:
+        raise SettingError("reason is text, up to 500 characters")
+    if not why and get(app, "reason_required").get(action):
+        raise SettingError(f"this site requires a reason to {action}: send reason (setting reason_required)")
+    return why or None
+
+
+def register(app) -> None:
+    from baler.single.app import json_body, require, send_json
+
+    @app.route("GET", "/settings")
+    def read(h, app, path, query, body):
+        if require(h, app, "viewer"):
+            send_json(h, 200, listing(app))
+
+    @app.route("GET", "/settings/audit")
+    def read_audit(h, app, path, query, body):
+        if require(h, app, "admin"):
+            send_json(h, 200, audit(app))
+
+    @app.route("PATCH", "/settings")
+    def write(h, app, path, query, body):
+        claims = require(h, app, "admin")
+        if not claims:
+            return
+        req = json_body(h)
+        if not isinstance(req, dict) or not req:
+            send_json(h, 400, {"error": "send {setting: value, ..., reason?}"})
+            return
+        why = req.pop("reason", None)
+        from baler.single.edit import _who as who_is  # a key by its name, never its id
+        who = who_is(app, claims) or claims["sub"]
+        try:
+            send_json(h, 200, put(app, req, who, why))
+        except SettingError as exc:
+            send_json(h, 400, {"error": str(exc)})

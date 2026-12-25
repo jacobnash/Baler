@@ -1,0 +1,3 @@
+https://github.com/skyforge-labs/skyforge-mcp
+commit 2d49838e450ff90bad2bf39dc635919a595d8872
+licence LICENSE

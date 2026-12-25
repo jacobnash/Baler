@@ -19,11 +19,9 @@ wire envelope both `mqtt_listener.py` and `POST /ingest` consume.
   rules work, and the gotchas that aren't obvious from the code.
 - **[Webhooks](/webhooks)** — delivery semantics, signing, retries, and
   the one security caveat you need to know before registering one.
-- **[Haxall Drop-In](/haxall-drop-in)** — how Baler becomes the
-  actual history backend behind a real Haxall project, proven live.
-- **[Haystack Puller](/haystack-puller)** — the opposite direction: an
-  opt-in daemon that pulls points, equipment, and history from a remote
-  Haystack/Haxall/SkySpark server.
+- **[Haystack Puller](/haystack-puller)** — how Baler runs alongside a
+  Haxall or SkySpark system: it pulls points, equipment and history over the
+  Haystack API, with nothing installed on the other side.
 - **[Adding a Data Source](/adding-a-data-source)** — which repo a new
   source belongs in, and the pattern to follow either way.
 - **[Weather Stations](/weather-stations)** — "add your own" local weather

@@ -10,8 +10,9 @@ from datetime import datetime, timezone
 
 from rdflib import OWL, RDF, XSD, Literal, URIRef
 
+from baler import sparql_terms as sq
 from baler import timeseries, tracing
-from baler.store import BRICK, DICT_NS, HAYSTACK, HTZ, HUNIT, TD
+from baler.store import BRICK, DICT_NS, HAYSTACK, HORDER, HTZ, HUNIT, TD
 
 tracer = tracing.get_tracer(__name__)
 
@@ -55,7 +56,10 @@ def ingest_reading(store, ts_conn, topic: str, value, ts: float | None = None, q
             _known_points.add(point_uri)
 
         with tracer.start_as_current_span("ingest.timeseries_write"):
-            timeseries.write_point_value(ts_conn, str(point_uri), value, dt, quality=quality)
+            if hasattr(ts_conn, "history"):  # single-node's SQLite (baler.single.history)
+                ts_conn.history.write_point_values(ts_conn, [(str(point_uri), value, dt, None, None, quality)])
+            else:
+                timeseries.write_point_value(ts_conn, str(point_uri), value, dt, quality=quality)
 
         return point_uri
 
@@ -92,6 +96,8 @@ def ingest_readings(store, ts_conn, readings, then=None) -> int:
                                 for t in ((uri, RDF.type, TD.RawPoint), (uri, TD.sourceTopic, Literal(topic)))])
             _known_points.update(new)
         with tracer.start_as_current_span("ingest.timeseries_write"):
+            if hasattr(ts_conn, "history"):  # single-node's SQLite (baler.single.history)
+                return ts_conn.history.write_point_values(ts_conn, rows, then=then)
             return timeseries.write_point_values(ts_conn, rows, then=then)
 
 
@@ -130,6 +136,13 @@ def _dict_triples(subject, tags: dict, out: list) -> None:
             out.extend((subject, p, o) for p, o in _tag_triples(tag, value))
 
 
+class Zinc(str):
+    """A Haystack value with no RDF counterpart (Symbol, Coord, XStr, a List
+    that isn't all Refs, a Grid), as its zinc text: stored as a
+    HAYSTACK.Zinc-typed literal and decoded back to the same value on read
+    (haystack_api._literal)."""
+
+
 def _hay_type(value) -> str | None:
     """'Number'/'Ref' for openhay values (haystack_import passes them through
     typed), without importing openhay here - it's an optional extra."""
@@ -149,6 +162,8 @@ def _tag_triples(tag: str, value):
       - other lists: JSON text (rdflib would otherwise store Python repr,
         which isn't valid JSON), as before
     Plain JSON values (MQTT tags, haystack_puller) keep their old shape."""
+    if isinstance(value, Zinc):
+        return [(HAYSTACK[tag], Literal(str(value), datatype=HAYSTACK.Zinc))]
     kind = _hay_type(value)
     if kind == "Number":
         out = [(HAYSTACK[tag], Literal(float(value.val)))]
@@ -158,7 +173,10 @@ def _tag_triples(tag: str, value):
     if kind == "Ref":
         return [(HAYSTACK[tag], Literal(value.id, datatype=HAYSTACK.Ref))]
     if isinstance(value, list) and value and all(_hay_type(v) == "Ref" for v in value):
-        return [(HAYSTACK[tag], Literal(v.id, datatype=HAYSTACK.Ref)) for v in value]
+        out = [(HAYSTACK[tag], Literal(v.id, datatype=HAYSTACK.Ref)) for v in value]
+        if len(value) > 1:
+            out.append((HORDER[tag], Literal(" ".join(v.id for v in value))))
+        return out
     if kind == "Uri":  # typed, so filters can tell a Uri from a Str (`uri == `...``)
         return [(HAYSTACK[tag], Literal(str(value.val), datatype=XSD.anyURI))]
     if kind is not None:  # Symbol, XStr, Coord: their text
@@ -244,7 +262,7 @@ def link_equip_ref(store, point_uri: URIRef) -> URIRef | None:
         span.set_attribute("point_uri", str(point_uri))
         rows = list(store.query(f"""
             PREFIX haystack: <urn:baler:haystack#>
-            SELECT ?ref WHERE {{ <{point_uri}> haystack:equipRef ?ref }}
+            SELECT ?ref WHERE {{ {sq.iri(point_uri)} haystack:equipRef ?ref }}
         """))
         if not rows:
             span.set_attribute("outcome", "no_equip_ref")
@@ -255,7 +273,7 @@ def link_equip_ref(store, point_uri: URIRef) -> URIRef | None:
         # Store/RemoteStore's query() only exposes SELECT-shaped row
         # iteration (no ASK support) - a cheap SELECT LIMIT 1 does the same
         # existence check identically on both.
-        found = list(store.query(f"SELECT ?p WHERE {{ <{equip_uri}> ?p ?o }} LIMIT 1"))
+        found = list(store.query(f"SELECT ?p WHERE {{ {sq.iri(equip_uri)} ?p ?o }} LIMIT 1"))
         if not found:
             span.set_attribute("outcome", "equip_not_yet_ingested")
             return None
@@ -292,7 +310,7 @@ def points_of_equip(store, uri: URIRef) -> list[str]:
         PREFIX brick: <https://brickschema.org/schema/Brick#>
         PREFIX owl: <http://www.w3.org/2002/07/owl#>
         SELECT DISTINCT ?point WHERE {{
-            <{uri}> owl:sameAs* ?equiv .
+            {sq.iri(uri)} owl:sameAs* ?equiv .
             ?equiv brick:hasPoint ?point .
         }}
     """)

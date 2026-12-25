@@ -26,7 +26,6 @@ import base64
 import hashlib
 import json
 import logging
-import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -39,6 +38,7 @@ import psycopg
 from opentelemetry import context as otel_context
 
 from baler import docs_ui, gateway_auth, hisquery, timeseries, tracing, warmup
+from baler._paths import data_path
 from baler.commissioning import (
     active,
     agent,
@@ -88,7 +88,7 @@ from baler.timeseries import GATEWAY_STATEMENT_TIMEOUT, connect_pool
 
 tracer = tracing.get_tracer(__name__)
 
-OPENAPI_SPEC_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "commissioning-api-openapi.yaml")
+OPENAPI_SPEC_PATH = data_path("commissioning-api-openapi.yaml")
 PORT = 8009
 RUN_STATEMENT_TIMEOUT = "10min"
 

@@ -31,6 +31,7 @@ from baler import (
     password_reset,
     tracing,
 )
+from baler._paths import data_path
 from baler.http_handler_base import BaseAPIHandler
 from baler.http_handler_base import respond_error as _respond_error
 from baler.http_handler_base import respond_json as _respond_json
@@ -38,7 +39,7 @@ from baler.timeseries import connect_pool
 
 tracer = tracing.get_tracer(__name__)
 
-OPENAPI_SPEC_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "auth-api-openapi.yaml")
+OPENAPI_SPEC_PATH = data_path("auth-api-openapi.yaml")
 
 
 def make_handler(ts_pool, broker=None):

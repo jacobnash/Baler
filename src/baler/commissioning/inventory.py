@@ -16,6 +16,7 @@ a Brick tool and to a SkySpark user.
 from __future__ import annotations
 
 from baler import hisquery
+from baler import sparql_terms as sq
 from baler.scope import Scope, entity_key
 
 BRICK_NS = "https://brickschema.org/schema/Brick#"
@@ -54,7 +55,7 @@ def _equip_point_pairs(store, equip_ok=lambda uri: True) -> list[tuple[str, str 
     if not equips:
         return []
     linked: set[tuple[str, str | None]] = set()
-    values = " ".join(f"<{hisquery._uri(e)}>" for e in equips)
+    values = sq.iris(hisquery._uri(e) for e in equips)
     query = hisquery.PREFIXES + f"SELECT ?equip ?point WHERE {{ VALUES ?equip {{ {values} }} ?equip brick:hasPoint ?point }}"
     if hasattr(store, "iter_tsv"):
         linked = {(row[0][1:-1], row[1][1:-1]) for row in store.iter_tsv(query) if row[1][:1] == "<"}
@@ -94,7 +95,7 @@ def build(store, scopes: list[Scope]) -> list[dict]:
     if not points_of:
         return []
 
-    values = " ".join(f"<{hisquery._uri(u)}>" for u in points_of)
+    values = sq.iris(hisquery._uri(u) for u in points_of)
     meta = {}
     for row in store.query(
         hisquery.PREFIXES

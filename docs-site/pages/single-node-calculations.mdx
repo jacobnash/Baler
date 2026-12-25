@@ -1,0 +1,330 @@
+---
+title: Calculations (single-node)
+---
+
+A **calc** is a saved definition that single-node Baler keeps computed: you say what it runs on, which
+points it reads and the expression, and the engine works it out over the history already stored, then
+keeps it up to date every minute as new readings arrive. Its results are stored, so dashboards, charts,
+rules and Haystack clients read them like any other data.
+
+Calcs live in **Calculations** in the UI. The area has four views: **Computed points**, **KPIs**,
+**Rules and faults** and the **Library**. They share one editor. Admins create and change calcs;
+operators read parameters and diffs and mute faults; viewers read the results but not the expressions.
+
+## The three shapes
+
+Every calc has one of three shapes. They differ only in what is stored.
+
+| shape | the expression gives, for each target | stored as | read by |
+|---|---|---|---|
+| `series` | a time series | the history of an output point (`point his computed`) | charts, hisRead, rules, KPIs, Haystack clients |
+| `periods` | true (or a message) at each moment the target is in fault | fault periods: open and close times, with a cost | Alarms, fault history and cost |
+| `kpi` | one value per site-local day | a daily value per target, rolled up to the site and the portfolio | the KPIs view, dashboard tiles, ranking |
+
+A **target** is what the calc runs on: every equip or site that matches its `targets` filter (or one
+record, `id==@...`). Each target gets its own output.
+
+## Writing a calc
+
+A calc names its targets, its inputs, an expression and, for a series, how often it computes:
+
+- **inputs**: each is a name the expression uses and a filter that finds that point on the target
+  (as rules' `sib()` does). An input can also be one point for every target (`@ref`), another calc's
+  output for the same target (`calc:<id>`), every matching point (`{"all": filter}`), or the site's
+  kWh per whole day as the Energy page counts it (`{"energy": "daily"}`).
+- **expr**: one pandas expression, or a few lines of assignments ending with `result = ...`. Each named
+  line shows as a step in Explain.
+- **interval** and **fold**: the inputs are resampled to the interval (`15min`, `1h`, `1day`, ...)
+  with the fold (`mean`, `sum`, `max`, `min`, `last`) before the expression runs. With `fold: expr` the
+  expression gets the inputs as stored and does its own folding.
+- **unit**: the output's unit, checked against what the expression gives (below).
+- **precision**: decimals the output is rounded to. Left out, it is the finest of the inputs'.
+
+Before saving, **Test** runs the expression over a few days of one target and stores nothing.
+
+### A series: VAV airflow as % of setpoint
+
+```json
+{"name": "VAV airflow, % of setpoint", "shape": "series", "targets": "vav and equip",
+ "inputs": {"flow": {"filter": "discharge and air and flow and sensor", "unit": "cfm"},
+            "sp":   {"filter": "discharge and air and flow and sp", "unit": "cfm"}},
+ "expr": "flow / sp.where(sp > 0) * 100", "interval": "15min", "fold": "mean", "unit": "%"}
+```
+
+### A periods calc (a rule): discharge air off setpoint
+
+A periods calc reads its targets' points as `his`, with the rule helpers (`sib`, `held`, ...) that
+rules have. It is true where the point is in fault:
+
+```json
+{"name": "AHU discharge air off setpoint", "shape": "periods",
+ "targets": "discharge and air and temp and sensor and equipRef->ahu",
+ "expr": "held((his - sib('discharge and air and temp and sp')).abs().gt(5), 30)",
+ "severity": "warning", "cost_per_hour": 1.5}
+```
+
+The rule packs on the Alarms tab are periods calcs of this kind.
+
+### A KPI: daily kWh per meter
+
+```json
+{"name": "Meter kWh a day", "shape": "kpi", "targets": "elec and meter and equip",
+ "inputs": {"e": {"filter": "elec and energy and sensor", "unit": "kWh"}},
+ "expr": "result = e.diff().clip(lower=0).resample('1D').sum()", "fold": "expr", "unit": "kWh",
+ "kpi": {"rollup": "sum", "better": "lower"}}
+```
+
+A KPI is always one value per site-local day. The days follow each site's own time zone, including
+the days the clocks change.
+
+### Units
+
+Units are checked when the calc binds to each target, using the points' `unit` tags.
+
+- An input can say the unit the expression wants (`"unit": "cfm"`). A point in another unit of the
+  same kind is converted: L/s to cfm, °C to °F, kW to W. A point in a unit of another kind, or with no
+  unit, is refused for that target, with the reason ("flow: VAV-2 Flow is in %, not convertible to cfm").
+  The target is left out, and the calc lists it.
+- The engine works the unit through the expression. A difference of two temperatures is a temperature
+  difference (Δ°F). Two temperatures can't be added unless the sum is divided, as in a mean. A declared
+  unit that disagrees with what the expression gives is refused at save.
+- A sum of absolute temperatures (fold or roll-up `sum` of °F) is refused: it means nothing.
+
+## When the inputs change
+
+- A late reading, an import or an edit to an input recomputes the outputs it can affect, and everything
+  downstream of them. How far that reaches is worked out from the expression (a rolling window, a daily
+  fold, a running total). The editor says it in words: "A late reading recomputes its own bucket, and
+  the rest of its day in the site's zone."
+- A calc owns its output points. A hand write to one is refused, naming the calc.
+- After five failures in a row a calc switches itself off. Its state says why, in words, in its list,
+  on its output point and on the KPI marks: "not computed since 08:47 UTC: ZeroDivisionError ...".
+
+## Which calcs run each pass
+
+A pass runs only the calcs with something to do. The check is a handful of queries for the whole pass,
+not one per calc. A calc runs when:
+
+- it has a new reading in any input, or a reading from a calc it reads;
+- a late or out-of-order reading, a backfill or a delete lands in history it has already computed;
+- a parameter or override changed, a version was saved, accepted or rolled back, or it was switched on;
+- an input or target was tagged in or out (its binding changed);
+- someone asked to judge a span again;
+- a KPI that leaves the day in progress out passes a quarter hour, so the day is stored when it ends
+  even if no new reading comes;
+- it was left behind or failed last pass, or the node has just started (every calc runs once).
+
+Rules (periods calcs) are judged every pass, so silence and stale data need no new reading. An expression
+that reads the clock (`now`, `today`) runs every pass too.
+
+Every calc that was skipped is still computed again from scratch over its last hour, once an hour, and
+compared with what is stored. A difference is repaired, recorded as an engine error, and shown with the
+node's capacity on the Calculations and Jobs pages, and in `/health`.
+
+Skipping is off by default for now: every calc runs every pass, as before. `BALER_CALC_SKIP=1` turns it
+on. It becomes the default once a simulated day on the demo and on the test rig stores identical values
+with it on and off, and the rule-period comparisons match with it on.
+
+## Versions and staging
+
+Every save is a version, with who saved it, when and a note.
+
+- A calc with nothing stored yet takes the new version at once.
+- A calc with stored outputs gets the new version as **pending**. The engine computes it beside the live
+  one, into staging, over the whole range already stored. The live values don't change meanwhile, and
+  the calc's page shows how far the staging has got.
+- When it is ready, the **diff** shows what accepting would change. For a series, per target: how many
+  samples move, the median and largest change, and a chart of old against new for the target that moved
+  most. For periods: faults added, removed and changed, in hours and cost. For a KPI: old and new per site
+  and day, with the totals.
+- **Accept** swaps the staged values in, target by target, so a reader never sees half of each. **Reject**
+  drops the staging. Each asks for a reason.
+- **Rollback** makes an earlier version current. The values a version replaced are kept for 7 days
+  (`BALER_CALC_KEEP_DAYS`), and a rollback within that is a swap; after it, the old version is computed
+  again.
+- A pending version left more than 14 days (`BALER_CALC_PENDING_DAYS`) expires: "expired, not applied".
+- A second change while one is pending is refused until the first is accepted or rejected, unless you
+  ask to replace it.
+
+## Parameters
+
+A calc can declare parameters that its expression uses by name: a type (number, bool, text, duration),
+a unit, a default, a range and a line of documentation.
+
+```json
+"params": {"open_above": {"type": "number", "unit": "%", "default": 5, "min": 0, "max": 100,
+                          "doc": "the valve counts as open above this"}}
+```
+
+A parameter can be overridden for the whole portfolio, a site, an equip type (a marker such as `ahu`)
+or one equip. The most specific wins: equip, then equip type, then site, then portfolio, then the
+default. Each override needs a reason and is audited. The calc's page has a table of the value each
+target uses and where it came from ("site Hospital, set by jacob, Dec 22: night setback").
+
+Changing an override is a version too, but only the targets whose value changed are recomputed.
+
+## Explain and coverage
+
+**Explain** opens from a computed sample, a fault period or a KPI mark. For that target and moment it
+shows:
+
+- the calc, its version and its expression;
+- the parameters used and where each came from;
+- which point was bound to each input name, so a wrongly bound point is easy to see;
+- each input's raw readings, and its values after resampling, unit conversion and masking;
+- each named step of the expression, and the result;
+- the coverage, and any input spans masked by a sensor fault, with the fault.
+
+Viewers see Explain without the expression and parameters.
+
+## Data quality
+
+- **Coverage**: for each output sample and KPI day, the share of the bucket each input actually covered,
+  judged by that input's usual reporting interval. A sample under the calc's `min_coverage` (0.9 unless
+  set) is still stored, but marked partial.
+- **Masking**: an input inside a sensor-health fault (flatlined, not reporting, out of range) is treated
+  as missing for that span, not as zero. It shows in Explain and counts against coverage.
+  `quality.mask_faulted: false` turns this off for a calc.
+- **The partial-day rule** for KPIs (`quality.partial`):
+  - `exclude` (the default): a partial day is left out of roll-ups, and counted;
+  - `include`: it is taken as it is;
+  - `prorate`: a summed KPI's partial day is scaled up by its coverage.
+
+  The day in progress is always partial, and a day cut by a site's first or last data is too. A site's
+  day counts only when every equip that should report it has a value the rule lets in. Every KPI answer
+  says how many days were left out, and why.
+
+## KPIs
+
+A KPI is every `kpi` output with one name. Each target's daily values roll up:
+
+- **equip to site to portfolio**, by the KPI's `rollup`: `sum`, `mean`, `area_mean` (weighted by each
+  site's `area` tag), `worst` (by `better`: lower or higher) or `latest`.
+- **normalised** by area (kWh/ft²), by heating or cooling degree days from each site's weather station
+  (base 65 °F unless set: kWh/CDD65°F), or by a parameter. The normaliser goes into the unit shown.
+- **in the display unit system** (a setting, SI or IP). Units that convert are converted; a member whose
+  unit doesn't is refused, with the reason, and left out. Currencies are never added together: a total
+  lists each currency.
+- **ranked**: sites by the KPI over a period, with coverage, and each site against the same dates last
+  year or the trailing 12 months.
+
+### Goals
+
+A KPI can have a **goal** with a band and a direction (`better: lower`). At or better than the goal is
+**within**; up to the band worse, **near**; past it, **outside**. The goal is kept as two parameters,
+so a site can have its own goal like any override, and changing it recomputes nothing. A goal is judged
+in the KPI's own unit, whatever unit the page shows.
+
+### The two marks
+
+Each site of a KPI gets two separate answers:
+
+- **Data status**: is there a number to trust?
+  - ✕ **failed**: its calc errors, is switched off or was deleted, every day in range was left out, or
+    every member was refused;
+  - ◐ **uncertain**: partial or prorated days, a member refused, part not computed, or catching up with
+    days already counted;
+  - ● **good**: computed on full data;
+  - ○ **waiting**: not run yet, or nothing counted yet while it catches up.
+- **Goal result**: **within**, **near** or **outside**, given only when the data status is good or
+  uncertain. A failed or waiting site has no goal result, and neither does the portfolio while any site is
+  failed or waiting.
+
+So "the calc is failing" and "the site is over its goal" are never the same mark. Each mark opens
+Explain for that site's last whole day. The roll-up says both axes in words, for example "1 of 4 sites
+not computed (1 failed); of the 3 computed (1 of them uncertain), 1 outside goal, 1 near, 1 within".
+
+## Mute
+
+An operator can mute one fault period from the Alarms tab, with a reason and an end time at most 30
+days ahead.
+
+- While muted the fault isn't notified, and fault history marks it muted.
+- A mute ends on its own at its end time, across a restart too. If the fault is still open, it notifies
+  once more.
+- Muting again while muted renews the mute with the new reason.
+- Every mute, renewal and end is in the write audit beside the writes to the same point: who, when,
+  why and until when. The Alarms view lists the muted faults with who muted each and until when.
+
+## The library
+
+**Calculations → Library** lists starter calcs, written as ordinary calcs so they can be read, copied
+and changed like any other. Each says what it is, its shape and unit, the points it needs on each
+target, and how many targets it fits on this node.
+
+| calc | shape | unit | runs on | needs |
+|---|---|---|---|---|
+| VAV airflow, % of setpoint | series | % | VAVs | discharge air flow sensor and setpoint |
+| AHU air ΔT across the coils | series | Δ°F | AHUs | mixed and discharge air temp sensors |
+| Chilled water ΔT | series | Δ°F | chillers | entering and leaving chilled water temp sensors |
+| Chilled water tons | series | tonref | chillers | chilled water flow sensor, and the two temps |
+| AHU fan run hours a day | series | hr | AHUs | supply fan run status |
+| AHU heating valve openings a day | series | count | AHUs | heating valve command |
+| Chiller and boiler starts a day | series | count | chillers and boilers | run status |
+| AHU economizer free-cooling hours a day | series | hr | AHUs | fan run status, outside air damper command |
+| Zone comfort, % of occupied time in band | series | % | VAVs | zone temp, its setpoint, occupied status |
+| Meter kWh a day | kpi | kWh | electric meters | energy register |
+| Meter peak kW a day | kpi | kW | electric meters | demand |
+| Energy use intensity | kpi | kWh/ft² | sites | a site meter, the site's area tag |
+| kWh per cooling degree day | kpi | kWh/CDD65°F | sites | a site meter, a weather station |
+
+- Daily figures are on the site's local day. Run hours are time-weighted: each reading's state counts
+  until the next reading, for at most an hour, so a 1-minute trend and a 15-minute one give the same
+  hours. The cap cuts both ways: a gap in the data counts as running for at most its first hour, and a
+  change-of-value trend that stays silent for more than an hour while on undercounts (give the point a
+  heartbeat, or copy the calc and change the cap). A missing reading starts no cycle.
+- Meter kWh and peak kW leave out submeters (`submeterOf`), so a site's sum doesn't count them twice.
+- Read Energy use intensity over a year (`pastYear`) for the annual EUI.
+- **Fits** says how many targets have every point the calc needs, in a unit that converts: "fits 20
+  equips here", "fits no equips here; needs chilled water flow sensor", or "needs discharge air flow
+  sensor in cfm or a unit that converts to it" when the point is there in a unit of another kind. A calc that fits nothing
+  can't be added. One that fits some targets is added for those, and the ones left out are listed with
+  the reason.
+- **Add** (admins) saves it as a new calc, which backfills over the history its points have on the
+  engine's next pass, as any new calc does, and opens it in the editor. A calc already added says so
+  and offers Open.
+
+### What each calc assumes, and what it does when a point is missing
+
+**A target without a needed point** (or with it in a unit of another kind) is not bound: the calc
+doesn't run for it, and the Library and the calc's binding list it with what it needs. "Fits" counts
+only targets with **every** point the calc needs. Nothing is guessed in place of a missing point.
+
+**A needed point that is there but has no reading** for a time (a gap, a masked span) is treated as
+said below for each calc: never as zero and never as "off".
+
+| calc | assumes about the building | a reading missing |
+|---|---|---|
+| VAV airflow, % of setpoint | flow and setpoint in the same kind of unit (converted); a setpoint of 0 means the box is off | a quarter with either reading missing, or the setpoint at 0, has no value |
+| AHU air ΔT | the mixed air sensor is before the coils and the discharge sensor after them; sign: **positive while cooling**, negative while heating; with the fan off the two read the same air, so expect a small offset, not 0 | no value for that quarter |
+| Chilled water ΔT | "entering" is the chiller's return (warm) water and "leaving" its supply; sign: return − supply, positive while it cools | no value for that quarter |
+| Chilled water tons | flow is chilled water through this chiller, in gpm or a flow unit that converts; water at about 500 BTU/h per gpm·°F (plain water: glycol reads high); 12,000 BTU/h a ton | no value for that quarter |
+| Fan run hours a day | the run status is 1 (or any value over 0.5) while the fan runs; the status is the fan's own proof, not its command | each reading counts until the next for at most an hour; a gap longer than that counts as unknown, not off |
+| Heating valve openings a day | the command is 0–100 % open; it counts as open above `open_above` (5 %) | a missing reading starts no opening |
+| Starts a day | the run status is 1 while it runs; one start = off to on | a missing reading starts nothing; a run already on at midnight isn't counted as a start |
+| Economizer hours a day | the outside air damper command is 0–100 % with a minimum position below `min_open` (25 %; set it above your minimum); a quarter counts when the fan ran most of it with the damper past `min_open` | each input is held for up to an hour of quarters; a quarter with either unknown isn't counted |
+| Zone comfort | the setpoint is the active one (it follows setback); occupied status is 1 while occupied; band ±2 °F (`band`) | a quarter with no zone or setpoint reading isn't counted either way; a day with no occupied time has no value |
+| Meter kWh a day | the point is an energy register that only rises (a fall is a reset, not negative use); submeters are tagged `submeterOf` | the day's kWh is the rise between the readings there are; a gap's energy lands on the day of the next reading |
+| Meter peak kW a day | demand in kW; submeters tagged | the highest reading there is; a day with none has no value |
+| Energy use intensity | the site's area tag is its gross floor area (m² converted to ft²); its meters as the Energy page counts them | days without whole data are left out, as for any KPI (see Data quality) |
+| kWh per cooling degree day | the site's weather station is near it; base 65 °F | a day with no weather reading has no CDD; a period with no CDD has no value |
+
+The API: `GET /calcs/library` (any signed-in user; viewers get no expressions) and
+`POST /calcs/library/<key>` (admins). Fault hours and fault cost per site and day aren't in the library
+yet: a KPI can't read a rule's fault periods. They are on the Alarms tab and the dashboard's faults tile.
+
+## Limits
+
+- **How many calcs one node keeps up with**: the node's calc limit: see the operating notes.
+- When the node can't keep up, the Calculations area says so once, in words ("Calculations are N behind
+  because this node is full"), instead of every calc showing late. Each calc keeps its place and catches
+  up as passes allow.
+- An expression runs in the console's worker process with the same CPU, memory and time limits as the
+  console. A calc that goes over its limit is tried once more after the others; over it again, it is
+  switched off and says so.
+- Calcs can feed each other, but not in a circle: a save that would make a cycle is refused, naming the
+  path.
+- A KPI can't take a periods calc (a rule) as an input yet, so fault hours per KPI aren't available.
+- Per operating hour isn't offered as a KPI normaliser: no site holds its operating hours.
+- Measured (engine level, on the test machine): a year of a computed 15-minute point reads in about
+  2 ms, and storing results instead of computing them on read made reads 2 to 6 times faster.

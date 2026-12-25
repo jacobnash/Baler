@@ -1,0 +1,603 @@
+// Calculations (calculations design, item 3 and step 6): one area with three views (Computed points, KPIs, Rules
+// and faults) that share one editor. The editor creates and edits a calc, tests it (POST /calcs/test), shows its
+// versions, the diff and accept/reject/rollback, its parameters and effective values, Explain, and its runs.
+// A calc that is failing, switched off, suspect, slow or behind says so in words, here and where its output shows.
+// Roles: admins change calcs and parameters; operators see parameters and diffs; viewers read outputs, not
+// expressions (the API leaves them out too). Every text goes in through h(): no innerHTML with data.
+(function () {
+  "use strict";
+  const UI = window.BalerUI;
+  const { h, api, notify, uiDialog, fmtEpoch, plural } = UI;
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => [...document.querySelectorAll(sel)];
+  const C = { view: "series", calcs: [], gen: {}, inited: false };
+  const latest = (k) => { const g = (C.gen[k] = (C.gen[k] || 0) + 1); return () => C.gen[k] === g; };
+  const admin = () => UI.role() === "admin";
+  const editor = () => ["admin", "operator"].includes(UI.role());
+  const put = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
+  const SHAPE = { series: "Computed points", kpi: "KPIs", periods: "Rules and faults" };
+  const INTRO = {
+    series: "Points computed from other points by an expression, one per target, kept up to date and stored. A failing calc says so here and on its points.",
+    kpi: "One value per site and day, rolled up across sites. Each site has a data status (failed, uncertain, good or waiting; click it for its Explain) and, with a figure worth judging, a goal result (within, near, outside).",
+    periods: "Rules: when the code is true, a fault period opens. Alarms and fault history stay on the Alarms tab, where an operator can mute a fault.",
+    library: "Starter calcs, written as ordinary calcs: each says what it needs and how many equips or sites here it fits. Added, it backfills over the history its points have, and can be read, copied and changed like any other.",
+  };
+  const stateBadge = (st) => h("span", { class: `calc-state state-${st.state}`, title: st.says }, st.state);
+
+  // ------------------------------------------------------------ the area
+  async function enter(arg) {
+    if (!C.inited) {
+      C.inited = true;
+      $("#calc-new").addEventListener("click", () => openEditor(null, SHAPE[C.view] ? C.view : "series"));
+      $("#calc-refresh").addEventListener("click", () => load());
+    }
+    $("#calc-new").hidden = !admin();
+    const [first, qs] = (arg || "").split("?");
+    if (first === "explain") {  // #calcs/explain?calc=&target=&at= (a KPI's mark), or &period=
+      const q = new URLSearchParams(qs || "");
+      let c = null;
+      try { ({ data: c } = await api("GET", `/calcs/${encodeURIComponent(q.get("calc"))}`)); } catch { /* Explain says why */ }
+      C.view = c ? c.shape : "kpi";
+      showViewTabs();
+      $("#calc-editor").hidden = true;
+      await load();
+      explain(Number(q.get("calc")), { target: q.get("target"), at: q.get("at"), period: q.get("period"), day: q.get("day") });
+      return;
+    }
+    C.view = SHAPE[first] || first === "library" ? first : "series";
+    showViewTabs();
+    $("#calc-editor").hidden = true;
+    $("#calc-explain").hidden = true;
+    await load();
+  }
+  function showViewTabs() {
+    $$("#calc-views a").forEach((a) => a.classList.toggle("active", a.dataset.cview === C.view));
+    $("#calc-intro").textContent = INTRO[C.view];
+  }
+  async function capacity(el) {
+    let cap;
+    try { ({ data: cap } = await api("GET", "/calcs/capacity")); } catch { return; }
+    el.hidden = !cap.full && !cap.engine_errors;
+    el.textContent = cap.says || "";
+  }
+  async function load() {
+    const ok = latest("list");
+    capacity($("#calc-capacity"));
+    let all;
+    try { ({ data: all } = await api("GET", "/calcs")); } catch (e) { if (ok()) put($("#calc-list"), h("p", { class: "error" }, e.message)); return; }
+    if (!ok()) return;
+    C.calcs = all;
+    if (C.view === "library") { put($("#calc-extra")); library($("#calc-list")); return; }
+    const mine = all.filter((c) => c.shape === C.view);
+    const problems = mine.filter((c) => !["ok", "slow"].includes(c.status.state));
+    put($("#calc-list"),
+      problems.length ? h("p", { class: "warn", id: "calc-problems" }, `${plural(problems.length, "calc")} not computing as they should: see each one's state below.`) : null,
+      mine.length ? h("table", { class: "grid calc-list" },
+        h("thead", {}, h("tr", {}, ["Calc", "Targets", "Unit", "State", "Version", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, mine.map((c) => h("tr", { "data-calc": c.id, "data-name": c.name },
+          h("td", {}, h("b", {}, c.name), c.definition.description ? h("div", { class: "small muted" }, c.definition.description) : null),
+          h("td", { class: "mono small" }, c.definition.targets),
+          h("td", {}, c.definition.unit || ""),
+          h("td", {}, stateBadge(c.status), " ", h("span", { class: "small calc-says" }, c.status.says),
+            c.lag && c.status.state === "ok" ? h("div", { class: "small muted" }, c.lag.says) : null),
+          h("td", {}, `v${c.version}`, c.versions.some((v) => v.state === "pending") ? h("span", { class: "warn small" }, " · pending") : null),
+          h("td", {}, h("button", { type: "button", class: "calc-open", onclick: () => openEditor(c) }, admin() ? "Open" : "View"))))))
+        : h("p", { class: "muted" }, `No ${SHAPE[C.view].toLowerCase()} yet.`));
+    const extra = $("#calc-extra");
+    put(extra);
+    if (C.view === "kpi") kpiMarks(extra);
+    if (C.view === "series") untracked(extra);
+    if (C.view === "periods") legacyRules(extra);
+  }
+  // KPIs by site on two axes: the data status (is there a trustworthy figure?) and the goal result (shown only
+  // with one), each filtered and sorted apart; each KPI's roll-up says both in a sentence.
+  async function kpiMarks(box) {
+    const ok = latest("kpis");
+    const sel = (id, opts, key, dflt) => {
+      const el = h("select", { id }, opts.map(([v, t]) => h("option", { value: v }, t)));
+      el.value = C[key] || dflt;
+      el.onchange = () => { C[key] = el.value; kpiMarks(box); };
+      return el;
+    };
+    const range = sel("calc-kpi-range", ["pastWeek", "pastMonth", "thisMonth", "lastMonth", "pastYear"].map((r) => [r, r]), "kpiRange", "pastWeek");
+    const fData = sel("calc-kpi-data", [["", "any"], ...["failed", "uncertain", "good", "waiting"].map((x) => [x, x])], "kpiData", "");
+    const fGoal = sel("calc-kpi-goal", [["", "any"], ["outside", "outside"], ["near", "near"], ["within", "within"], ["none", "no goal result"]], "kpiGoal", "");
+    const sort = sel("calc-kpi-sort", [["site", "site"], ["data", "data status"], ["goal", "goal result"]], "kpiSort", "site");
+    let k;
+    try { ({ data: k } = await api("GET", `/kpis?range=${encodeURIComponent(range.value)}`)); } catch (e) { if (ok()) put(box, h("p", { class: "error" }, e.message)); return; }
+    if (!ok()) return;
+    const rank = (list, v) => { const i = list.indexOf(v); return i < 0 ? list.length : i; };
+    const by = {
+      site: (a, b) => (a.dis || "").localeCompare(b.dis || ""),
+      data: (a, b) => rank(UI.DATA_ORDER, a.data_status) - rank(UI.DATA_ORDER, b.data_status) || by.site(a, b),
+      goal: (a, b) => rank(UI.GOAL_ORDER, a.goal_result) - rank(UI.GOAL_ORDER, b.goal_result) || by.site(a, b),
+    };
+    const keep = (m) => (!fData.value || m.data_status === fData.value)
+      && (!fGoal.value || (fGoal.value === "none" ? !m.goal_result : m.goal_result === fGoal.value));
+    const cols = ["Site", "Value", "Data", "Goal", "Why"];
+    const kpiRows = (x) => {
+      if (x.error) return [h("tr", { class: "kpi-head" }, h("td", { colspan: cols.length, class: "error" }, `${x.kpi}: ${x.error}`))];
+      const sites = x.site_marks.filter(keep).sort(by[sort.value] || by.site);
+      return [h("tr", { class: "kpi-head", "data-kpi": x.kpi }, h("td", { colspan: cols.length },
+        h("strong", {}, x.kpi), " · ", x.portfolio.value == null ? "–" : `${x.portfolio.value} ${x.value_unit || ""}`,
+        x.excluded_days ? ` · ${plural(x.excluded_days, "partial day")} left out` : "",
+        h("div", { class: "small rollup-says" }, x.portfolio.says || ""))),
+      ...sites.map((m) => h("tr", { "data-kpi": x.kpi, "data-site": m.dis || "", "data-status": m.data_status || "", "data-goal": m.goal_result || "" },
+        h("td", {}, m.dis || ""),
+        h("td", { class: `num${m.goal_result ? ` value-${m.goal_result}` : ""}` }, m.value == null ? "–" : String(m.value)),
+        h("td", {}, UI.dataMark(m)), h("td", { class: "goal-cell" }, UI.siteGoal(m)),
+        h("td", { class: "small mark-why" }, h("div", { class: "data-why" }, m.data_says || ""),
+          m.goal_result ? h("div", { class: "goal-why muted" }, m.goal_says || "") : null)))];
+    };
+    put(box, h("div", { class: "row" }, h("h2", { class: "sub grow" }, "KPIs by site"), h("label", {}, "Range ", range),
+      h("label", {}, " Data ", fData), h("label", {}, " Goal ", fGoal), h("label", {}, " Sort by ", sort)),
+    h("p", { class: "small muted" }, "Data: is there a trustworthy figure (✕ failed, ◐ uncertain, ● good, ○ waiting)? Click it for Explain. ",
+      "Goal: within, near or outside, shown only for a good or uncertain figure."),
+    k.kpis.length ? h("table", { class: "grid kpi-marks" },
+      h("thead", {}, h("tr", {}, cols.map((x) => h("th", {}, x)))),
+      h("tbody", {}, k.kpis.flatMap(kpiRows)))
+      : h("p", { class: "muted small" }, "No KPI has values yet: a KPI calc shows here once it has computed a day."));
+  }
+  // the library (step 7): each template, what it needs, how many targets here it fits; an admin adds one
+  async function library(box) {
+    const ok = latest("library");
+    let lib;
+    try { ({ data: lib } = await api("GET", "/calcs/library")); } catch (e) { if (ok()) put(box, h("p", { class: "error" }, e.message)); return; }
+    if (!ok() || C.view !== "library") return;  // another view was opened meanwhile
+    const needs = (t) => Object.entries(t.needs || {}).map(([k, v]) => {
+      const u = (t.inputs[k] || {}).unit;
+      return `${v}${u && !v.includes(`(${u})`) ? ` (${u})` : ""}`;
+    }).join("; ");
+    const action = (t) => {
+      if (t.installed != null) {
+        const c = C.calcs.find((x) => x.id === t.installed);
+        return h("button", { type: "button", class: "lib-open", onclick: () => c && openEditor(c) }, admin() ? "Open" : "View");
+      }
+      if (!admin()) return null;
+      return h("button", { type: "button", class: "lib-add primary", disabled: !t.fit.fits, title: t.fit.fits ? "" : t.fit.says, onclick: (ev) => addFromLibrary(t, ev.currentTarget) }, "Add");
+    };
+    put(box, h("table", { class: "grid calc-list", id: "calc-library" },
+      h("thead", {}, h("tr", {}, ["Calc", "Shape", "Unit", "Needs, on each target", "Fits here", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, lib.map((t) => h("tr", { "data-key": t.key, "data-name": t.name },
+        h("td", {}, h("b", {}, t.name), h("div", { class: "small muted" }, t.description)),
+        h("td", { class: "mono" }, t.shape),
+        h("td", {}, t.unit_shown),
+        h("td", { class: "small" }, h("span", { class: "mono" }, t.targets), ": ", needs(t)),
+        h("td", { class: `small lib-fits ${t.fit.fits ? "" : "warn"}` }, t.fit.says,
+          t.fit.fits && t.fit.left_out.length ? h("details", {}, h("summary", {}, `${t.fit.left_out.length} left out`),
+            h("ul", {}, t.fit.left_out.map((x) => h("li", {}, `${x.dis}: ${x.problems.join("; ")}`)))) : null,
+          t.installed != null ? h("div", { class: "okc lib-installed" }, `added: calc ${t.installed}`) : null),
+        h("td", {}, action(t)))))));
+  }
+  async function addFromLibrary(t, btn) {
+    let r;
+    btn.disabled = true;  // one add per click: a second would be refused as already installed, or race it
+    try { ({ data: r } = await api("POST", `/calcs/library/${encodeURIComponent(t.key)}`, {})); } catch (e) { notify(e.message); btn.disabled = false; return; }
+    notify(r.says, "done");
+    await load();
+    openEditor(r.calc);
+  }
+  async function untracked(box) {
+    let u;
+    try { ({ data: u } = await api("GET", "/calcs/untracked")); } catch { return; }
+    if (!u.length) return;
+    put(box, h("h2", { class: "sub" }, "Untracked computed points"),
+      h("p", { class: "muted small" }, "Written once by a script (derive_once, or derive before calcs): they don't follow their inputs. Make a calc for one with New calc."),
+      h("table", { class: "grid small" }, h("tbody", {}, u.map((p) => h("tr", {}, h("td", {}, p.dis || p.id),
+        h("td", {}, p.snapshot ? "snapshot" : "derived"), h("td", {}, p.last_ts ? `last written ${new Date(p.last_ts).toLocaleString()}` : ""))))));
+  }
+  async function legacyRules(box) {
+    let rs;
+    try { ({ data: rs } = await api("GET", "/rules")); } catch { return; }
+    const left = (Array.isArray(rs) ? rs : []).filter((r) => !r.calc_id);
+    put(box, h("p", { class: "small" }, "Alarms, fault history and muting are on the ", h("a", { href: "#alarms" }, "Alarms tab"), "."),
+      left.length ? [h("h2", { class: "sub" }, "Rules not yet on the engine"),
+        h("p", { class: "muted small" }, "Edited on the Alarms tab until they are moved to calcs (POST /rules/to-calcs)."),
+        h("ul", { class: "small" }, left.map((r) => h("li", {}, r.name, r.enabled ? "" : " (disabled)")))] : null);
+  }
+
+  // ------------------------------------------------------------ the one editor
+  // inputs as lines "name = filter" (or @ref, or calc:<id>; anything else as its JSON)
+  function inputsText(ins) {
+    return Object.entries(ins || {}).map(([k, v]) => {
+      const keys = Object.keys(v || {});
+      if (keys.length === 1 && keys[0] === "filter") return `${k} = ${v.filter}`;
+      if (keys.length === 1 && keys[0] === "ref") return `${k} = @${String(v.ref).replace(/^@/, "")}`;
+      if (keys.length === 1 && keys[0] === "calc") return `${k} = calc:${v.calc}`;
+      return `${k} = ${JSON.stringify(v)}`;
+    }).join("\n");
+  }
+  function parseInputs(text) {
+    const out = {};
+    for (const line of text.split("\n").map((x) => x.trim()).filter(Boolean)) {
+      const i = line.indexOf("=");
+      if (i < 1) throw new Error(`inputs: "${line}" is not name = filter`);
+      const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+      out[k] = v.startsWith("{") ? JSON.parse(v) : v;
+    }
+    return out;
+  }
+  function field(label, el, hint) { return h("label", { class: hint ? "" : "" }, label, el, hint ? h("span", { class: "muted small" }, hint) : null); }
+
+  function openEditor(c, shape) {
+    const box = $("#calc-editor");
+    box.hidden = false;
+    $("#calc-explain").hidden = true;
+    const d = c ? c.definition : { shape: shape || "series", name: "", targets: "", inputs: {}, expr: "", params: {} };
+    const sh = d.shape;
+    const head = h("div", { class: "row wrap" }, h("h2", { class: "sub grow", id: "calc-editor-title" }, c ? `${c.name} (calc ${c.id})` : `New ${sh === "kpi" ? "KPI" : sh === "periods" ? "rule" : "computed point"}`),
+      h("button", { type: "button", onclick: () => { box.hidden = true; } }, "Close"));
+    const status = c ? h("p", { class: "calc-status-line" }, stateBadge(c.status), " ", h("span", { class: "calc-says" }, c.status.says),
+      c.lag ? h("span", { class: "small muted" }, ` · ${c.lag.says}`) : null,
+      admin() && c.status.state === "off" ? [" ", h("button", { type: "button", id: "calc-switch-on", onclick: () => switchOn(c) }, "Switch on")] : null) : null;
+    if (!admin()) {
+      // viewers and operators: outputs, state and versions; the expression and parameters only to whom may see them
+      put(box, head, status,
+        h("p", { class: "small" }, `Targets: `, h("span", { class: "mono" }, d.targets), d.unit ? ` · unit ${d.unit}` : "",
+          d.interval ? ` · every ${d.interval}` : ""),
+        d.expr != null ? h("pre", { class: "mono small", id: "calc-expr-ro" }, d.expr)
+          : h("p", { class: "muted small", id: "calc-expr-hidden" }, "The expression and parameters are hidden from viewers: viewers read outputs, not expressions."),
+        panels(c));
+      return;
+    }
+    const f = {
+      name: h("input", { name: "name", value: d.name || "", required: true }),
+      description: h("input", { name: "description", value: d.description || "" }),
+      shape: h("select", { name: "shape", disabled: !!c }, Object.keys(SHAPE).map((s) => h("option", { value: s, selected: s === sh }, { series: "series (a computed point)", kpi: "kpi (a value a day)", periods: "periods (a rule)" }[s]))),
+      targets: h("input", { name: "targets", class: "mono", value: d.targets || "", placeholder: sh === "periods" ? "points the rule reads, e.g. discharge and air and temp" : "vav and equip, or id==@an-equip" }),
+      inputs: h("textarea", { name: "inputs", class: "mono code short", rows: 3, placeholder: "flow = discharge and air and flow and sensor\nsp = discharge and air and flow and sp" }),
+      expr: h("textarea", { name: "expr", class: "mono code", rows: 5, spellcheck: "false", placeholder: "flow / sp * 100" }),
+      interval: h("select", { name: "interval" }, ["", "1min", "5min", "15min", "30min", "1h", "1day"].map((x) => h("option", { value: x, selected: (d.interval || "") === x }, x || "as the inputs come"))),
+      fold: h("select", { name: "fold" }, ["", "mean", "sum", "max", "min", "last", "expr"].map((x) => h("option", { value: x, selected: (d.fold || "") === x }, x === "expr" ? "expr (the expression folds)" : x || "(none)"))),
+      unit: h("input", { name: "unit", value: d.unit || "", style: "width:7em" }),
+      precision: h("input", { name: "precision", type: "number", min: 0, max: 6, value: d.precision ?? "", style: "width:5em" }),
+      params: h("textarea", { name: "params", class: "mono code short", rows: 2, placeholder: '{"min_ratio": {"type": "number", "unit": "%", "default": 50}}' }),
+      rollup: h("select", { name: "rollup" }, ["sum", "mean", "area_mean", "worst", "latest"].map((x) => h("option", { selected: ((d.kpi || {}).rollup || "sum") === x }, x))),
+      better: h("select", { name: "better" }, ["lower", "higher"].map((x) => h("option", { selected: ((d.kpi || {}).better || "lower") === x }, x))),
+      goal: h("input", { name: "goal", type: "number", step: "any", value: ((d.params || {}).goal || {}).default ?? ((d.kpi || {}).goal || {}).value ?? "", style: "width:7em" }),
+      band: h("input", { name: "band", type: "number", step: "any", value: ((d.params || {}).goal_band || {}).default ?? ((d.kpi || {}).goal || {}).band ?? "", style: "width:6em" }),
+      partial: h("select", { name: "partial" }, ["exclude", "include", "prorate"].map((x) => h("option", { selected: ((d.quality || {}).partial || "exclude") === x }, x))),
+      note: h("input", { name: "note", placeholder: "what changed and why (kept with the version)" }),
+      days: h("select", { name: "days" }, [["1", "last day"], ["7", "last 7 days"]].map(([v, t]) => h("option", { value: v }, t))),
+    };
+    f.inputs.value = inputsText(d.inputs);
+    f.expr.value = d.expr || "";
+    const ownParams = Object.fromEntries(Object.entries(d.params || {}).filter(([k]) => !["goal", "goal_band"].includes(k)));
+    f.params.value = Object.keys(ownParams).length ? JSON.stringify(ownParams) : "";
+    const msg = h("div", { class: "small", id: "calc-msg", role: "status" });
+    const out = h("div", { id: "calc-test-out" });
+    const isKpi = sh === "kpi", isRule = sh === "periods";
+    function body() {
+      const b = { ...d, name: f.name.value.trim(), description: f.description.value.trim(), targets: f.targets.value.trim(),
+        expr: f.expr.value, shape: f.shape.value };
+      if (c) b.id = c.id;
+      if (f.shape.value !== "periods") b.inputs = parseInputs(f.inputs.value);
+      for (const k of ["interval", "fold"]) { if (f[k].value) b[k] = f[k].value; else delete b[k]; }
+      if (f.unit.value.trim()) b.unit = f.unit.value.trim(); else delete b.unit;
+      if (f.precision.value !== "") b.precision = Number(f.precision.value); else delete b.precision;
+      const ps = f.params.value.trim() ? JSON.parse(f.params.value) : {};
+      if (f.shape.value === "kpi") {
+        b.kpi = { ...(d.kpi || {}), rollup: f.rollup.value, better: f.better.value };
+        delete b.kpi.goal;
+        delete b.fold;
+        b.fold = f.fold.value || "sum";
+        if (f.goal.value !== "") b.kpi.goal = { value: Number(f.goal.value), ...(f.band.value !== "" ? { band: Number(f.band.value) } : {}) };
+        b.quality = { ...(d.quality || {}), partial: f.partial.value };
+      }
+      b.params = ps;  // a KPI's goal goes in as kpi.goal; the server keeps it as the goal parameters
+      delete b.health;
+      if (f.note.value.trim()) b.note = f.note.value.trim();
+      return b;
+    }
+    async function test() {
+      put(out, h("p", { class: "muted small" }, "trying it…"));
+      let b;
+      try { b = body(); } catch (e) { put(out, h("p", { class: "error" }, e.message)); return; }
+      try {
+        const { data: r } = await api("POST", "/calcs/test", { ...b, days: Number(f.days.value) });
+        showTest(out, r);
+      } catch (e) { put(out, h("p", { class: "error", id: "calc-test-error" }, e.message)); }
+    }
+    async function save(extra = {}) {
+      let b;
+      try { b = body(); } catch (e) { put(msg, h("span", { class: "error" }, e.message)); return; }
+      put(msg, "saving…");
+      try {
+        const { data: r } = await api("POST", "/calcs", { ...b, ...extra });
+        put(msg, h("span", { class: "okc", id: "calc-saved" }, r.state === "unchanged" ? "Nothing changed: no new version."
+          : r.state === "pending" ? `Saved as version ${r.version}, pending: it is computed beside the live one; accept it under Versions when its diff is right.`
+            : `Saved: calc ${r.id}, version ${r.version}. It computes on the next pass.`), r.note ? h("span", { class: "muted" }, ` ${r.note}`) : null);
+        const { data: fresh } = await api("GET", `/calcs/${r.id}`);
+        await load();
+        openEditor(fresh);
+        $("#calc-msg").replaceWith(msg);
+      } catch (e) {
+        const tried = e.data && e.data.tried;
+        const pend = e.data && e.data.pending;
+        put(msg, h("span", { class: "error", id: "calc-save-error" }, e.message),
+          tried ? [" ", h("button", { type: "button", id: "calc-save-anyway", onclick: async () => {
+            const got = await uiDialog({ title: "Save over a failed sample", text: "It waits to be accepted (a new calc is saved switched off). Why is the code right?", fields: [{ name: "reason", label: "Reason" }], ok: "Save anyway" });
+            if (got && got.reason.trim()) save({ override: true, reason: got.reason.trim() });
+          } }, "Save anyway…")] : null,
+          pend ? [" ", h("button", { type: "button", id: "calc-replace", onclick: () => save({ replace: true }) }, "Replace the pending version")] : null);
+      }
+    }
+    put(box, head, status, h("form", { id: "calc-form", onsubmit: (ev) => { ev.preventDefault(); save(); } },
+      h("div", { class: "row wrap" }, h("label", { class: "grow" }, "Name ", f.name), h("label", {}, "Shape ", f.shape)),
+      field("Description ", f.description),
+      field(isRule ? "Points it reads (filter) " : "Targets: one output per match (a filter; one equip: id==@its-id) ", f.targets),
+      isRule ? null : field("Inputs, one a line: name = filter relative to the target, @ref, or calc:<id> ", f.inputs),
+      field(isRule ? "Code (Python; true opens a fault) " : "Expression (pandas; several lines end with result = …) ", f.expr),
+      h("div", { class: "row wrap" }, isRule ? null : [h("label", {}, "Interval ", f.interval), h("label", {}, "Fold ", f.fold)],
+        h("label", {}, "Unit ", f.unit), isRule ? null : h("label", {}, "Decimals ", f.precision)),
+      isKpi ? h("div", { class: "row wrap" }, h("label", {}, "Roll-up ", f.rollup), h("label", {}, "Better ", f.better),
+        h("label", {}, "Goal ", f.goal), h("label", {}, "± band ", f.band), h("label", {}, "Partial days ", f.partial)) : null,
+      field("Parameters (JSON) ", f.params),
+      field("Note ", f.note),
+      h("div", { class: "row wrap" },
+        h("button", { type: "button", id: "calc-test", onclick: test }, "Test"), h("label", {}, "over ", f.days),
+        h("button", { type: "submit", class: "primary", id: "calc-save" }, c ? "Save a new version" : "Save"),
+        msg),
+      out),
+    panels(c));
+    box.scrollIntoView({ block: "start" });
+  }
+  function showTest(el, r) {
+    if (r.shape === "periods") {
+      put(el, h("p", { class: r.ok ? "okc" : "error", id: r.ok ? "calc-test-ok" : "calc-test-error" }, r.ok ? r.says : r.error));
+      return;
+    }
+    if (!r.ok) {
+      put(el, h("p", { class: "error", id: "calc-test-error" }, `Tried on ${r.dis || r.target || "?"}: ${r.error}`),
+        (r.left_out || []).length ? h("p", { class: "small muted" }, `Left out: ${r.left_out.map((x) => `${x.dis || x.target}: ${x.why.join("; ")}`).join(" · ")}`) : null);
+      return;
+    }
+    const last = r.v.length ? r.v[r.v.length - 1] : null;
+    const chart = h("div", { class: "chart", id: "calc-test-chart", style: "height:220px" });
+    put(el, h("p", { class: "okc small", id: "calc-test-ok" }, `${plural(r.values, "value")} on ${r.dis} (${r.start} to ${r.end}), the last ${last == null ? "empty" : last} ${r.unit || ""}; `,
+      `fits ${plural(r.targets, "target")}${(r.left_out || []).length ? `, ${r.left_out.length} left out` : ""}. Nothing is stored.`), chart);
+    window.BalerChart.draw(chart, [{ name: `${r.dis} (test)`, unit: r.unit || "", t: Float64Array.from(r.t), v: Float64Array.from(r.v, (x) => (x == null ? NaN : x)) }], {});
+  }
+  async function switchOn(c) {
+    const got = await uiDialog({ title: `Switch on ${c.name}`, fields: [{ name: "reason", label: "Why (the site may require a reason)" }], ok: "Switch on" });
+    if (!got) return;
+    try { await api("POST", `/calcs/${c.id}/switch`, { on: true, reason: got.reason }); } catch (e) { notify(e.message); return; }
+    await load();
+    openEditor((await api("GET", `/calcs/${c.id}`)).data);
+  }
+
+  // the panels under the editor: versions, parameters, Explain, runs
+  function panels(c) {
+    if (!c) return null;
+    const v = h("div", { class: "calc-panel", id: "calc-versions" }), p = h("div", { class: "calc-panel", id: "calc-params" }),
+      x = h("div", { class: "calc-panel", id: "calc-explain-form" }), r = h("div", { class: "calc-panel", id: "calc-runs" });
+    versions(c, v);
+    if (editor()) params(c, p);
+    explainForm(c, x);
+    runs(c, r);
+    return [v, p, x, r];
+  }
+  async function reasonFor(what) {
+    const got = await uiDialog({ title: what, text: "The reason goes in the calc's audit (some sites require one).", fields: [{ name: "reason", label: "Reason" }], ok: what.split(" ")[0] });
+    return got === null ? null : got.reason.trim();
+  }
+  async function versions(c, el) {
+    let vs;
+    try { ({ data: vs } = await api("GET", `/calcs/${c.id}/versions`)); } catch (e) { put(el, h("p", { class: "error" }, e.message)); return; }
+    const act = (ver, what, label, extra = {}) => h("button", { type: "button", class: `v-${what}`, "data-version": ver.version, onclick: async () => {
+      const why = await reasonFor(`${label} version ${ver.version}`);
+      if (why === null) return;
+      try {
+        const { data: res } = await api("POST", `/calcs/${c.id}/versions/${ver.version}/${what}`, { reason: why || undefined, ...extra });
+        notify(`${label}: ${res.how || res.says || res.state || "done"}`, "done");
+      } catch (e) { notify(e.message); }
+      await load();
+      openEditor((await api("GET", `/calcs/${c.id}`)).data);
+    } }, label);
+    const diffBox = h("div", { id: "calc-diff" });
+    put(el, h("h3", {}, "Versions"), h("table", { class: "grid small", id: "calc-versions-table" },
+      h("thead", {}, h("tr", {}, ["Version", "State", "Saved", "Note", "Computed", ""].map((t) => h("th", {}, t)))),
+      h("tbody", {}, vs.slice().reverse().map((ver) => h("tr", { "data-version": ver.version, "data-state": ver.state },
+        h("td", {}, `v${ver.version}`), h("td", {}, ver.state), h("td", {}, `${fmtEpoch(ver.saved_at)} by ${ver.saved_by || "?"}`),
+        h("td", {}, ver.note || ""), h("td", { class: "small" }, ver.progress ? ver.progress.says : ver.stage ? ver.stage.state : ""),
+        h("td", {}, ver.state === "pending" && editor() ? h("button", { type: "button", class: "v-diff", onclick: () => diff(c, ver.version, diffBox) }, "Diff") : null,
+          ver.state === "pending" && admin() ? [" ", act(ver, "accept", "Accept"), " ", act(ver, "reject", "Reject")] : null,
+          ver.state === "superseded" && admin() ? act(ver, "rollback", "Roll back to") : null))))),
+    diffBox);
+  }
+  async function diff(c, ver, el) {
+    let d;
+    try { ({ data: d } = await api("GET", `/calcs/${c.id}/diff?version=${ver}`)); } catch (e) { put(el, h("p", { class: "error" }, e.message)); return; }
+    const nj = d.not_judged || {};
+    const lines = d.shape === "periods"
+      ? [`Version ${d.version} against ${d.from_version}: adds ${d.added ?? "?"}, removes ${d.removed ?? "?"}, changes ${d.changed ?? "?"} periods.`]
+      : [`Version ${d.version} against ${d.from_version}: ${d.targets_changed} of ${d.targets} targets change, ${d.samples_changed} values move by more than ${d.tolerance}.`];
+    if (d.shape === "kpi" && d.totals) lines.push(`Days changed: ${d.days_changed}; total ${d.totals.old} → ${d.totals.new}.`);
+    if (nj.errors) lines.push(`${nj.errors} steps not computed: ${nj.message || ""}`);
+    const chart = d.chart ? h("div", { class: "chart", style: "height:200px", id: "calc-diff-chart" }) : null;
+    put(el, h("div", { class: "card", id: "calc-diff-card" }, lines.map((l) => h("p", { class: "small" }, l)),
+      (d.rows || []).length ? h("table", { class: "grid small" }, h("thead", {}, h("tr", {}, ["Target", "Changed", "Median change", "Largest"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, d.rows.slice(0, 50).map((r) => h("tr", {}, h("td", {}, r.dis), h("td", { class: "num" }, String(r.changed)),
+          h("td", { class: "num" }, String(r.median_change)), h("td", { class: "num" }, String(r.largest_change)))))) : null,
+      chart ? [h("p", { class: "small muted" }, `Old against new on ${d.chart.dis}, the target that changed most:`), chart] : null));
+    if (chart) window.BalerChart.draw(chart, [
+      { name: "live", unit: "", t: Float64Array.from(d.chart.t), v: Float64Array.from(d.chart.old, (x) => (x == null ? NaN : x)) },
+      { name: `version ${d.version}`, unit: "", t: Float64Array.from(d.chart.t), v: Float64Array.from(d.chart.new, (x) => (x == null ? NaN : x)) }], {});
+  }
+  async function params(c, el) {
+    let t;
+    try { ({ data: t } = await api("GET", `/calcs/${c.id}/params`)); } catch (e) { put(el, h("p", { class: "muted small" }, e.message)); return; }
+    const names = t.params.map((p) => p.name);
+    if (!names.length) { put(el, h("h3", {}, "Parameters"), h("p", { class: "muted small" }, "This calc declares no parameters.")); return; }
+    const form = admin() ? (() => {
+      const param = h("select", { name: "param" }, names.map((n) => h("option", {}, n)));
+      const scope = h("select", { name: "scope" }, ["equip", "equipType", "site", "portfolio"].map((s) => h("option", {}, s)));
+      const ref = h("input", { name: "ref", placeholder: "the equip or site id (e.g. @ahu-1), or a marker for equip type", class: "mono" });
+      const value = h("input", { name: "value", style: "width:8em" });
+      const reason = h("input", { name: "reason", placeholder: "why" });
+      const m = h("span", { class: "small" });
+      return h("form", { class: "row wrap", id: "calc-param-form", onsubmit: async (ev) => {
+        ev.preventDefault();
+        const p = t.params.find((x) => x.name === param.value) || {};
+        const val = p.type === "number" ? Number(value.value) : p.type === "bool" ? value.value === "true" : value.value;
+        try {
+          await api("POST", `/calcs/${c.id}/params`, { param: param.value, scope: scope.value, ref: scope.value === "portfolio" ? null : ref.value.replace(/^@/, ""), value: val, reason: reason.value });
+          params(c, el);
+        } catch (e) { m.textContent = e.message; }
+      } }, h("label", {}, "Set ", param), h("label", {}, "for ", scope), ref, h("label", {}, "to ", value), reason,
+        h("button", { type: "submit" }, "Set override"), m);
+    })() : null;
+    put(el, h("h3", {}, "Parameters and their effective values"),
+      h("table", { class: "grid small", id: "calc-effective" },
+        h("thead", {}, h("tr", {}, ["Target", ...names].map((x) => h("th", {}, x)))),
+        h("tbody", {}, t.rows.map((r) => h("tr", { "data-target": r.target }, h("td", {}, r.dis),
+          names.map((n) => { const v = r.values[n] || {}; return h("td", { title: v.source || "" }, `${v.value ?? "–"}`, h("div", { class: "muted small" }, v.source || "")); }))))),
+      form);
+  }
+  async function runs(c, el) {
+    let rs;
+    try { ({ data: rs } = await api("GET", `/calcs/${c.id}/runs`)); } catch { return; }
+    put(el, h("details", { id: "calc-runs-details" }, h("summary", {}, `Runs (last ${rs.length})`),
+      h("table", { class: "grid small" }, h("tbody", {}, rs.slice(0, 20).map((r) => h("tr", { class: r.ok ? "" : "fails" },
+        h("td", {}, fmtEpoch(r.started_at)), h("td", {}, `v${r.version}`), h("td", { class: "num" }, `${r.seconds} s`),
+        h("td", { class: "num" }, `${r.rows ?? 0} rows`), h("td", { class: r.ok ? "" : "error" }, r.ok ? (r.catchup ? "ok (catching up)" : "ok") : r.error)))))));
+  }
+
+  // ------------------------------------------------------------ Explain
+  function explainForm(c, el) {
+    if (c.shape === "periods") {
+      const pid = h("input", { name: "period", placeholder: "a period's id (alarm id)", style: "width:12em" });
+      put(el, h("h3", {}, "Explain"), h("form", { class: "row wrap", onsubmit: (ev) => { ev.preventDefault(); explain(c.id, { period: pid.value }); } },
+        pid, h("button", { type: "submit" }, "Explain this period")));
+      return;
+    }
+    const target = h("input", { name: "target", placeholder: "target id (blank: the first)", class: "mono" });
+    const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const at = h("input", { name: "at", type: "datetime-local", value: now });
+    put(el, h("h3", {}, "Explain"), h("form", { class: "row wrap", id: "calc-explain-ask", onsubmit: (ev) => {
+      ev.preventDefault(); explain(c.id, { target: target.value.replace(/^@/, ""), at: String(new Date(at.value).getTime()) });
+    } }, target, h("label", {}, c.shape === "kpi" ? "the day of " : "at ", at), h("button", { type: "submit" }, "Explain")));
+  }
+  const at = (pairs, ms) => { let v = null; for (const [t, x] of pairs || []) { if (t <= ms) v = x; else break; } return v; };
+  async function explain(cid, q) {
+    const box = $("#calc-explain");
+    box.hidden = false;
+    put(box, h("p", { class: "muted" }, "explaining…"));
+    const qs = new URLSearchParams();
+    if (q.period) qs.set("period", q.period); else { if (q.target) qs.set("target", q.target); qs.set("at", q.at); }
+    let e;
+    try { ({ data: e } = await api("GET", `/calcs/${cid}/explain?${qs}`)); } catch (err) { put(box, h("h2", { class: "sub" }, "Explain"), h("p", { class: "error", id: "explain-error" }, err.message)); return; }
+    const c = e.calc;
+    const close = h("button", { type: "button", onclick: () => { box.hidden = true; } }, "Close");
+    const headline = h("div", { class: "row wrap" }, h("h2", { class: "sub grow", id: "explain-title" },
+      `Explain: ${c.name} (calc ${c.id}, version ${c.version})${e.dis ? ` on ${e.dis}` : ""}${q.day ? `, day ${q.day}` : ""}`), close);
+    if (e.period) {
+      put(box, headline, c.expr != null ? h("pre", { class: "mono small" }, c.expr) : null,
+        h("p", {}, `Period ${e.period.id}: ${e.period.start} to ${e.period.end || "open"} (${e.period.hours} h): ${e.period.message || ""}`),
+        h("p", { class: "small muted" }, `${e.readings.count} readings of ${e.period.point}; ${e.note}`));
+      box.scrollIntoView({ block: "start" });
+      return;
+    }
+    if (e.problems) { put(box, headline, h("p", { class: "error" }, `Not bound: ${e.problems.join("; ")}`)); return; }
+    const ms = e.result ? e.result.at_ms : Number(q.at);
+    const series = [...Object.entries(e.used || {}).map(([k, v]) => [k, "input, as used", v]),
+      ...Object.entries(e.steps || {}).map(([k, v]) => [k, "step", v])].filter(([, , v]) => Array.isArray(v));
+    const chart = h("div", { class: "chart", id: "explain-chart", style: "height:220px" });
+    put(box, headline,
+      c.expr != null ? h("pre", { class: "mono small", id: "explain-expr" }, c.expr) : h("p", { class: "muted small" }, "(the expression is hidden from viewers)"),
+      h("p", { class: "small" }, `Span ${e.span.start} to ${e.span.end} (${e.tz}); inputs read from ${e.read_from}.`),
+      e.error ? h("p", { class: "error", id: "explain-failed" }, `It fails here: ${e.error}`) : null,
+      e.result ? h("p", { id: "explain-result" }, h("b", {}, `Result at ${e.result.at}: ${e.result.value}`)) : null,
+      h("table", { class: "grid small", id: "explain-bound" }, h("thead", {}, h("tr", {}, ["Input", "Bound to"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, Object.entries(e.bound || {}).map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "mono" }, Array.isArray(v) ? v.join(", ") : String(v ?? "")))))),
+      e.params && Object.keys(e.params).length ? h("table", { class: "grid small", id: "explain-params" },
+        h("thead", {}, h("tr", {}, ["Parameter", "Value", "From"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, Object.entries(e.params).map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", {}, String(v.value)), h("td", { class: "small" }, String(v.source ?? "default")))))) : null,
+      series.length ? h("table", { class: "grid small", id: "explain-moment" }, h("thead", {}, h("tr", {}, ["Name", "What", "At the moment asked"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, series.map(([k, what, v]) => h("tr", {}, h("td", {}, k), h("td", {}, what), h("td", { class: "num" }, String(at(v, ms) ?? "–")))))) : null,
+      e.quality ? h("p", { class: "small", id: "explain-coverage" }, `Coverage ${e.quality.coverage ?? "–"}`) : null,
+      (e.masked || []).length ? h("p", { class: "small" }, `Masked: ${e.masked.map((m) => `${m.point} ${m.start}–${m.end || "open"} (${m.fault})`).join("; ")}`) : null,
+      series.length ? chart : null);
+    if (series.length) window.BalerChart.draw(chart, series.map(([k, , v]) => ({ name: k, unit: "", t: Float64Array.from(v, (p) => p[0]), v: Float64Array.from(v, (p) => (p[1] == null ? NaN : p[1])) })), {});
+    box.scrollIntoView({ block: "start" });
+  }
+
+  // ------------------------------------------------------------ on a point: the calc that computes it
+  async function pointStatus(r, el) {
+    const id = typeof r.calcId === "object" ? r.calcId.val : r.calcId;
+    let c;
+    try { ({ data: c } = await api("GET", `/calcs/${id}`)); } catch { return; }
+    const bad = !["ok", "slow"].includes(c.status.state);
+    put(el, h("p", { class: bad ? "warn point-calc-state" : "muted point-calc-state" }, `Computed by `, h("a", { href: `#calcs/${c.shape}` }, c.name),
+      ` (calc ${c.id}): `, stateBadge(c.status), " ", c.status.says));
+  }
+
+  // ------------------------------------------------------------ the simple case (design H): from an equip
+  async function simple(equip, panel) {
+    const eqId = String(equip.id && equip.id.val ? equip.id.val : equip.id).replace(/^@/, "");
+    const eqDis = equip.dis || eqId;
+    let pts;
+    try { ({ rows: pts } = await (async () => { const { data } = await api("GET", `/api/read?filter=${encodeURIComponent(`point and his and equipRef==@${eqId}`)}`); return data; })()); }
+    catch (e) { notify(e.message); return; }
+    pts = (pts || []).filter((p) => !p.computed);
+    // short names from dis, less the equip's name: "AHU-1 flow" → flow
+    const used = new Set();
+    const named = pts.map((p) => {
+      const ref = String(p.id.val);
+      const pd = String(p.dis || ref);
+      let cut = 0;  // the equip's name, or the part of it the point's name starts with ("S1.M" and "S1.KWH": "S1.")
+      if (pd.startsWith(eqDis)) cut = eqDis.length;
+      else for (let i = 0; i < Math.min(pd.length, eqDis.length) && pd[i] === eqDis[i]; i++) if (" .-_/".includes(pd[i])) cut = i + 1;
+      let n = pd.slice(cut).trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "p";
+      if (/^[0-9]/.test(n)) n = "p_" + n;
+      let k = n, i = 2;
+      while (used.has(k)) k = `${n}_${i++}`;
+      used.add(k);
+      return { name: k, ref, rec: p };
+    });
+    const name = h("input", { name: "name", id: "simple-name", placeholder: "airflow ratio", required: true });
+    const expr = h("input", { name: "expr", id: "simple-expr", class: "mono", placeholder: named.length > 1 ? `${named[0].name} / ${named[1].name} * 100` : "" });
+    const unit = h("input", { name: "unit", id: "simple-unit", style: "width:6em", placeholder: "%" });
+    const out = h("div", { id: "simple-out" });
+    const msg = h("div", { class: "small", id: "simple-msg" });
+    const inputsOf = (text) => Object.fromEntries(named.filter((x) => new RegExp(`\\b${x.name}\\b`).test(text)).map((x) => [x.name, "@" + x.ref]));
+    const def = () => ({ name: name.value.trim(), shape: "series", targets: `id==@${eqId}`, inputs: inputsOf(expr.value), expr: expr.value.trim(),
+      ...(unit.value.trim() ? { unit: unit.value.trim() } : {}) });
+    const preview = async () => {
+      put(out, h("p", { class: "muted small" }, "computing 7 days…"));
+      try { const { data: r } = await api("POST", "/calcs/test", { ...def(), name: def().name || "preview", days: 7 }); showTest(out, r); }
+      catch (e) { put(out, h("p", { class: "error", id: "calc-test-error" }, e.message)); }
+    };
+    const save = async () => {
+      try {
+        const { data: r } = await api("POST", "/calcs", def());
+        put(msg, h("span", { class: "okc", id: "simple-saved" }, `Saved as calc ${r.id}: it backfills on the next pass. `),
+          h("a", { href: "#calcs/series" }, "See it in Calculations"));
+        similar(r.id);
+      } catch (e) { put(msg, h("span", { class: "error" }, e.message)); }
+    };
+    // "use on every similar equip": the equip's markers as the targets, each input as its point's markers
+    const markers = (rec) => Object.keys(rec).filter((k) => rec[k] && rec[k]._kind === "marker" && !["his", "point", "equip", "cur", "writable", "computed"].includes(k));
+    async function similar(cid) {
+      const tf = markers(equip).concat("equip").join(" and ");
+      const ins = Object.fromEntries(Object.keys(inputsOf(expr.value)).map((k) => [k, markers(named.find((x) => x.name === k).rec).join(" and ")]));
+      let fits = "?";
+      try { const { data: b } = await api("POST", "/calcs/bind", { ...def(), id: cid, targets: tf, inputs: ins }); fits = (b.bound || []).filter((x) => !(x.problems || []).length).length; } catch { /* said below */ }
+      msg.append(h("div", { class: "small", id: "simple-similar" }, `Use on every similar equip: targets `, h("span", { class: "mono" }, tf), ` fits ${fits} equips here. `,
+        h("button", { type: "button", id: "simple-similar-go", onclick: async () => {
+          try {
+            const { data: r } = await api("POST", "/calcs", { ...def(), id: cid, targets: tf, inputs: ins, note: "used on every similar equip" });
+            notify(`Calc ${cid} now runs on every similar equip (version ${r.version}${r.state === "pending" ? ", pending: accept it in Calculations" : ""})`, "done");
+          } catch (e) { notify(e.message); }
+        } }, "Make it a calc for all of them")));
+    }
+    put(panel, h("div", { class: "card", id: "simple-card" }, h("h3", {}, `New computed point on ${eqDis}`),
+      h("p", { class: "small muted" }, "Points here: ", named.flatMap((x, i) => [i ? ", " : "", h("code", {}, x.name)])),
+      h("div", { class: "row wrap" }, h("label", { class: "grow" }, "Name", name), h("label", { class: "grow" }, "Expression", expr), h("label", {}, "Unit", unit)),
+      h("div", { class: "row" }, h("button", { type: "button", id: "simple-preview", onclick: preview }, "Preview 7 days"),
+        h("button", { type: "button", class: "primary", id: "simple-save", onclick: save }, "Save"), msg),
+      out));
+  }
+
+  window.BalerCalcs = { enter, pointStatus, simple, capacity, explain };
+})();

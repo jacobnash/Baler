@@ -17,7 +17,6 @@ over the live graph can't:
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -25,8 +24,9 @@ from rdflib import RDF, RDFS, Graph, Namespace, URIRef
 from rdflib.collection import Collection
 
 from baler import brick_vocab, hisquery
+from baler._paths import data_path
 
-DEFAULT_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "..", "ontology", "cx-expected-points.ttl")
+DEFAULT_PATH = data_path("ontology", "cx-expected-points.ttl")
 
 SH = Namespace("http://www.w3.org/ns/shacl#")
 BRICK_NS = "https://brickschema.org/schema/Brick#"

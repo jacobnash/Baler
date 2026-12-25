@@ -76,6 +76,19 @@ never had a Haystack `ahu` tag. Tag paths (`point and equipRef->ahu`,
 `equipRef->siteRef->dis == "HQ"`), units (`area > 1000ft²` matches only `ft²`, with no
 conversion), date, time and Uri literals, and `^symbol` terms all work.
 
+Two comparisons answer differently from Haxall, which returns false for both, so the result
+would be empty for no visible reason:
+
+- **A Date against a DateTime** compares the DateTime's own date, in its own timezone.
+  `mod > 2026-12-20` matches records modified on the 21st or later, local time, and
+  `mod == 2026-12-20` matches that whole day. A DateTime literal against a Date value works the
+  same way, using the literal's date in its zone.
+- **A Number in a unit the tag never holds** is an error grid that names the units it does hold.
+  For example, `area > 100` or `area > 100kg` when every `area` is in ft². When some records
+  hold the literal's unit, those are compared and the rest don't match, as in Haxall. This
+  check runs on single-node; on the scale profile's SPARQL engine, the comparison is still
+  just false.
+
 ## Who sees what
 
 Reads are scoped to the caller's sites once sites own data. See
@@ -213,9 +226,14 @@ controller's own logic until it's released.
 - **Timed overrides:** a level-8 write with a `duration` (`30min`, `2h`) is relinquished
   automatically when it runs out; without one it stays until released, as in Haxall. The array's
   `expires` column shows the time left.
-- **Reading the array:** `pointWrite` without a `level` returns the 17-level array of what Baler
+- **Reading the array:** `pointWrite` with only an `id` returns the 17-level array of what Baler
   has commanded (`level`, `levelDis`, `val`, `valDis`, `who`, `expires`, as Haxall returns it).
   The controller's own array can also hold other writers' levels.
+- **A write needs both `level` and `val`.** A request with a `val` (null included), `who` or
+  `duration` but no `level` is an error, "level required", and nothing is written. Haxall 4.0.6
+  answers the same request with the array, as a read, and writes nothing; a client then believes
+  it wrote. A `level` with no `val` column is an error too, where Haxall relinquishes the level:
+  send `val` as null to relinquish. Each refused write is in the write audit.
 - **Units:** a Number's unit is not converted. Send the value in the point's own unit.
 - **Roles:** writing needs the `operator` role. Haystack clients POST pointWrite for reads too, so
   reading the array also needs `operator`.

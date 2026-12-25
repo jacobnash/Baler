@@ -44,7 +44,9 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-DEFAULT_ONTOLOGY_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "ontology", "Brick-only.ttl")
+from baler._paths import data_path
+
+DEFAULT_ONTOLOGY_PATH = data_path("ontology", "Brick-only.ttl")
 
 # Haystack marker spellings for the Brick tag words they mean. Only the
 # ones where the two vocabularies genuinely differ - `zone`, `air`,

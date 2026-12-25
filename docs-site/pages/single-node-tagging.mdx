@@ -1,0 +1,137 @@
+---
+title: Tagging workbench (single-node)
+---
+
+The **Tagging** page turns points as a connector brings them into equipment and Haystack 4 tag sets.
+Every change is previewed first, applied as one change set, and can be undone. Operators and admins can
+change tags. Everyone else can only look.
+
+The page has two kinds of part. Most of it works the same whether or not you take a suggestion. The
+suggestions themselves are **experimental**, and they are a separate part of the code:
+
+| Part | Modules | Page |
+|---|---|---|
+| Needs no guess | `tagbase`, `tagvocab`, `tagchanges`, `tagcheck`, `tagwork` | `tagging.js` |
+| Suggestions (experimental) | `tagging` (the engine), `tagsuggest` (its routes) | `tagging-suggest.js` |
+
+Without the engine, `/tagging/workbench` and `/tagging/equip` answer 404, and the page shows no
+Suggestions card. Everything else reads the model as it is tagged. The validator still reports an
+untagged point, a point with no function and equipment of no known kind. It doesn't offer a one-click
+fix for these, because that fix would need an answer to "what is it?".
+
+## Parts that don't depend on suggestions
+
+- **Pick list.** The point kinds come from the prototypes in the vendored Haystack 4 defs
+  (`ontology/haystack4-protos.json`, AFL 3.0 / BSD; see `ontology/README.md`). The list also holds the
+  point kinds the rule packs use. Each entry is in plain words, with its markers and the Brick class
+  that Baler's mapping rules give it. `GET /tagging/picklist?q=...&type=...` returns the list.
+- **Validation in plain words.** `GET /tagging/validate` lists what is wrong or missing, worst first.
+  Examples are an untagged point, a point with no function (sensor, cmd or sp), an equipment with no
+  type, or a VAV with no AHU. Each finding says, in words, what a rule pack can't do because of it.
+  A finding offers a one-click fix only when that fix doesn't depend on a guess, or when the suggestion
+  behind it is sure (see below).
+- **Bulk apply by pattern.** `POST /tagging/pattern` takes a name pattern and tags, and
+  `POST /tagging/like` means "like this one": give the equipment to change in `to`. Without `to`, the
+  engine's look-alikes are used, which needs the engine. The preview lists every point the change would touch
+  before anything is written.
+- **Change sets, undo and audit.** Five operations write: `tags`, `equip`, `move`, `site` and `drop`.
+  Each one goes through `POST /tagging/preview` and then `POST /tagging/apply`. `POST /tagging/undo`
+  reverses a change set. `GET /tagging/changes` is the audit list, with who made each change and when
+  (UTC). `GET /tagging/export` writes a session's change sets to a file. `POST /tagging/reapply` reads such
+  a file back in. It is a dry run unless asked otherwise, and it skips operations that are already
+  true.
+- **Import report.** `GET /tagging/import-report` shows, for each source (the connector a point came
+  through), what arrived, what is wrong with it and the fixes on offer. A fix keeps the original: the
+  `srcUnit`, the `srcKind` and the history as stored.
+- **Identification fields from connectors.** A new point keeps the source's own words, written once.
+  These are `navName`, `srcPath`, `srcDevice`, `srcUnit` and `srcKind`. Drivers that can describe a
+  point also add `srcDescription`, `srcObject` and `enum`: OPC UA (DisplayName, BrowseName,
+  Description, EngineeringUnits and state names) and oBIX (displayName, `is`, unit and the range's
+  state names). An operator's later fix goes on `unit` or `kind`. The `src*` fields stay as
+  the source gave them.
+
+## Suggestions (experimental)
+
+The engine (`baler.single.tagging`) reads names, descriptions, units, value types, devices, paths and
+history.
+It suggests equipment groups and types, equipment links (a VAV to its AHU) and point tags. Each
+suggestion comes with its reasons and a confidence.
+
+Confidence is calibrated, so a suggestion knows when it doesn't know. The engine lowers it when:
+
+- the name has words the vocabulary doesn't know;
+- the unit doesn't fit the quantity, such as a "pressure" reading in °F;
+- the point's equipment is itself uncertain;
+- a controller's points name several pieces of equipment.
+
+Only a suggestion with confidence of at least `SHOW_AT` (0.70) is shown as a suggestion. Below that
+threshold the page **asks** instead. A question shows the evidence: the name, the description, the
+unit, the value type, the value range and the states. It lists the candidates alphabetically, with
+none chosen. For a controller that holds several equipment, one candidate is "split it into N by
+name". The validator also offers no one-click fix for an answer the engine isn't sure of.
+
+On the development data, shown suggestions were right at least 9 times in 10 on every site (unseen sites below). How many
+suggestions a site gets depends on its naming. A site with English, equipment-first names gets most of
+its points suggested. A site named in another language, or with every equipment under one controller,
+is mostly questions. That is the intended result: the page asks rather than guessing wrong.
+
+### Off by default
+
+Suggestions are **off** on a new node. An admin turns them on in the node settings
+(`PATCH /settings {"tag_suggestions": true, "reason": "..."}`), and the change is recorded in the
+settings audit with who, when and why. With them off, the Suggestions card isn't shown and the
+workbench behaves exactly as on a node without the engine: the same validator findings and the same
+import report, with no one-click answer that depends on a guess.
+
+### How a suggestion is applied
+
+Nothing is applied by the engine. A person opens a group's **Preview**, which lists the changes
+before and after, and applies that one group. There is no "apply everything" button.
+
+- For point and data groups, single items can be unticked first. The group is then recorded as
+  *applied in part*.
+- **Not this** turns a group down. It isn't offered again while it stays the same.
+- Each accepted suggestion goes through the same change set, undo and audit as any other change. The
+  change set records that it came from a suggestion, which one, its confidence, and how many of its
+  changes were applied.
+
+### The site guard
+
+Before suggesting anything, the engine looks at each site as a whole. It turns suggestions off for a
+site when fewer than 60 % of the words in its point names are in its vocabulary, or when 5 % or more
+of its points have letters or short words from another language. The vocabulary is English only. On
+such a site every decision becomes a question, and the card says why, in numbers.
+
+### How the suggestions were measured
+
+The engine was tuned on development sites and four bench sites (a-d), and then run **once** on
+sites it had never seen. Sites e, f and g were made in naming styles not used before; sites h and i
+were generated later, by a separate process that never saw the engine. Each first run is the
+result. There is no averaged headline.
+
+| Site | Naming | Guard | Point suggestions shown, right | Equipment kinds shown, right |
+|---|---|---|---|---|
+| e | English, ordinal names (Honeywell WEBs-AX) | before the guard: on | 29, 27 right | 4, 4 right |
+| f | English (ALC WebCTRL) | on | 203, 188 right | 28, 28 right |
+| g | French (Schneider EBO) | before the guard: on | 29, **1** right | 6, 0 right |
+| h | Swedish (AFF/BSAB codes) | off | 0 (without the guard: 16, none right) | 0 |
+| i | English (Metasys) | on | 270, 237 right | 37, 29 right |
+
+- On the unseen English sites about 9 in 10 point suggestions were right (f 0.93, i 0.88), and about
+  8 in 10 equipment kinds on the largest of them (i 0.78).
+- **Equipment is the weak spot.** Whether a group of points is one piece of equipment, and of what
+  kind, was right far less often than the point tags. On i, 28 of 45 pieces of equipment were formed
+  right.
+- The guard was added after g. Its bars were set on sites a-d only and then scored once on h and i.
+  After that run, the guard's word lists were edited (a review found "aux", "Los" and "Des" counted as
+  foreign); h and i were **not** scored again.
+- The guard also stops some readable English sites. Site e, cryptic ordinal names, has only 15 % of
+  its name words in the vocabulary. It would be off, although 27 of its 29 shown suggestions were
+  right.
+
+### The node's own count
+
+The only precision figure that comes from real sites is what people do with the suggestions. Each
+suggestion shown is logged once, and its outcome is kept: accepted as offered, applied in part,
+turned down, or not decided. An admin sees the totals on the Suggestions card and at
+`GET /tagging/suggestions/stats`.
