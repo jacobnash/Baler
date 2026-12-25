@@ -392,6 +392,28 @@ def test_since_last_shift_is_the_previous_operators_visit_and_lists_what_changed
     assert m["since"]["why"] == "24 hours"
 
 
+def test_since_last_shift_names_each_finding_in_one_group_and_keeps_a_real_clear(app):  # noqa: F811 - fixtures
+    """#386: first recorded in the period is New (its words say whether it is on now, and when it cleared);
+    Cleared is for a finding the last shift already had. Never both."""
+    a = {"role": "operator", "sub": "op-a"}
+    b = {"role": "operator", "sub": "op-b"}
+    known = alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 30 * H)  # the last shift already had this one
+    fx.sync(app, NOW - 29 * H)
+    fm.morning(app, a, SITE["alpha"], now=NOW - 10 * H)  # operator A's shift starts
+    fresh = alarm(app, "r-hc", "alpha.ahu2.dat", NOW - 5 * H)  # appears in the shift ...
+    fx.sync(app, NOW - 4 * H)
+    with app.pool.connection() as conn:  # ... and both clear in it
+        conn.execute("UPDATE alarms SET cleared_at = ? WHERE id IN (?, ?)", (NOW - 2 * H, known, fresh))
+    fx.sync(app, NOW - 1 * H)
+    old, new = only(app, subject=EQ["alpha.ahu1"]), only(app, subject=EQ["alpha.ahu2"])
+    assert not old["occurring"] and not new["occurring"]
+    marks = fm.morning(app, b, SITE["alpha"], now=NOW)["marks"]
+    assert [x["id"] for x in marks["new"]] == [new["id"]], marks
+    assert [x["id"] for x in marks["cleared"]] == [old["id"]], marks
+    row = marks["new"][0]  # the real clear is still said, on the one row
+    assert row["state_word"] == "Fault, not now" and row["cleared_local"] == new["last_seen_local"], row
+
+
 def test_a_zone_off_setpoint_while_occupied_is_shown_with_the_unit_serving_it(app):  # noqa: F811 - fixtures
     from test_single_findings import _point, _rec, oh
 
