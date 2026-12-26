@@ -156,11 +156,14 @@ def _apply(conn, uri: str, pid: int, samples: dict[int, tuple] | None = None, de
     elif w is None:
         raise Unattributed(f"{uri}: a write of stored readings under no writer: run it under history.writer(kind, "
                            "actor) (a request sets its caller's; a loop, its own: 'rule <id>', 'calc <id>', ...)")
+    own = conn.execute("SELECT uri, last_ts FROM points WHERE id = ?", (pid,)).fetchone()
+    if own is None or own[0] != uri:  # never another point's history, whatever the caller remembered (#425)
+        raise Misdirected(f"{uri}: point id {pid} is " + ("no point's" if own is None else f"{own[0]}'s") +
+                          ": nothing was written")
     restated: list[tuple[int, object, object]] = []
     new = 0
     if samples:
-        last = conn.execute("SELECT last_ts FROM points WHERE id = ?", (pid,)).fetchone()
-        last = last[0] if last else None
+        last = own[1]
         older = [ms for ms in samples if last is not None and ms <= last]
         if older and replace is None:
             ts, vals = read_arrays(conn, uri, min(older), max(older) + 1)
@@ -313,6 +316,10 @@ def own(actor: str):
         yield
 
 
+class Misdirected(RuntimeError):
+    """A change to stored readings addressed to a point id that is not (or no longer) the uri's: refused."""
+
+
 class Unattributed(RuntimeError):
     """A write of stored readings under no writer at all (review 4 of c20b640, M1: default-deny): nobody would
     answer for a restatement. The engine's own outputs (a calc's, staged or live) are the only writes that need none."""
@@ -411,11 +418,14 @@ def compact(conn, min_rows: int = 1) -> int:
 
 
 def delete_point_history(conn, uri: str) -> None:
-    ids = conn.point_ids([uri])
-    if uri in ids:
-        with conn.transaction():
-            _apply(conn, uri, ids[uri], drop=True)
-        _changed([uri])
+    if uri not in conn.point_ids([uri]):
+        return
+    with conn.transaction():
+        pid = conn.point_ids([uri]).get(uri)  # again, inside: a point dropped meanwhile has nothing to delete
+        if pid is None:
+            return
+        _apply(conn, uri, pid, drop=True)
+    _changed([uri])
 
 
 def drop_staged(conn, ids: dict[str, int]) -> None:
@@ -433,11 +443,11 @@ def _delete_all(conn, pid: int) -> None:
 
 def delete_point_value(conn, uri: str, ms: int) -> bool:
     """Remove the one sample at `ms`. Returns whether there was one. Through _apply (the one writer)."""
-    ids = conn.point_ids([uri])
-    if uri not in ids:
+    if uri not in conn.point_ids([uri]):
         return False
     with conn.transaction():
-        found = _apply(conn, uri, ids[uri], delete=(ms, ms + 1)) > 0
+        pid = conn.point_ids([uri]).get(uri)  # again, inside: a point dropped meanwhile has nothing to delete
+        found = pid is not None and _apply(conn, uri, pid, delete=(ms, ms + 1)) > 0
     if found:
         _changed([uri])
     return found
@@ -479,12 +489,11 @@ def _delete_range(conn, pid: int, start_ms: int, end_ms: int) -> int:
 
 def delete_point_range(conn, uri: str, start_ms: int, end_ms: int) -> int:
     """Remove the samples in [start_ms, end_ms). Returns how many there were."""
-    ids = conn.point_ids([uri])
-    if uri not in ids:
+    if uri not in conn.point_ids([uri]):
         return 0
-    pid = ids[uri]
     with conn.transaction():
-        n = _apply(conn, uri, pid, delete=(start_ms, end_ms))
+        pid = conn.point_ids([uri]).get(uri)  # again, inside: a point dropped meanwhile has nothing to delete
+        n = 0 if pid is None else _apply(conn, uri, pid, delete=(start_ms, end_ms))
     if n:
         _changed([uri])
     return n

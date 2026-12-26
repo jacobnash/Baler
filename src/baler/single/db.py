@@ -32,13 +32,21 @@ def _synchronous() -> str:
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+-- AUTOINCREMENT: an id is never handed out twice. A staged calc version's points are deleted (calc_versions._drop)
+-- while chunks, hot and dirty_log are keyed by the id: a reused id would put one point's readings under another (#425)
 CREATE TABLE IF NOT EXISTS points (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     uri TEXT NOT NULL UNIQUE,
     first_ts INTEGER, last_ts INTEGER,
     last_kind INTEGER, last_v REAL, last_s TEXT,
     unit TEXT, label TEXT
 );
+-- a point row deleted, or given another id or uri: the uri -> id each connection remembers is out of date
+-- (Db.point_ids reads this count before it trusts what it remembers)
+CREATE TRIGGER IF NOT EXISTS points_gone AFTER DELETE ON points
+    BEGIN INSERT INTO meta (k, v) VALUES ('points_gen', 1) ON CONFLICT (k) DO UPDATE SET v = v + 1; END;
+CREATE TRIGGER IF NOT EXISTS points_moved AFTER UPDATE OF id, uri ON points
+    BEGIN INSERT INTO meta (k, v) VALUES ('points_gen', 1) ON CONFLICT (k) DO UPDATE SET v = v + 1; END;
 -- one point's samples for one week, compressed (baler.single.chunks)
 CREATE TABLE IF NOT EXISTS chunks (
     p INTEGER NOT NULL, c0 INTEGER NOT NULL, n INTEGER NOT NULL, t1 INTEGER NOT NULL, b BLOB NOT NULL,
@@ -343,6 +351,7 @@ class Db:
         self.sql.execute(f"PRAGMA cache_size=-{cache_kb()}")  # the page cache: per connection, so up to Pool.MAX_IDLE of it
         self.history = history
         self._point_ids: dict[str, int] = {}
+        self._points_gen = None  # meta.points_gen when _point_ids was last known good (point_ids)
         self._depth = 0
 
     def execute(self, sql: str, params=()):
@@ -361,26 +370,46 @@ class Db:
             try:
                 yield self
             except BaseException:
-                self.sql.execute(f"ROLLBACK TO {name}")
-                self.sql.execute(f"RELEASE {name}")
+                self._point_ids.clear()  # a point made inside was never made: forgotten first, whatever follows
+                if self.sql.in_transaction:  # not when SQLite rolled it all back itself (disk full, I/O error)
+                    self.sql.execute(f"ROLLBACK TO {name}")
+                    self.sql.execute(f"RELEASE {name}")
                 raise
             finally:
                 self._depth -= 1
-            self.sql.execute(f"RELEASE {name}")
+            self._release(f"RELEASE {name}")
             return
         self.sql.execute("BEGIN IMMEDIATE")
         self._depth = 1
         try:
             yield self
         except BaseException:
-            self.sql.execute("ROLLBACK")
+            self._point_ids.clear()  # a point made inside was never made: forgotten first, whatever follows
+            if self.sql.in_transaction:  # SQLite may have rolled it back itself (disk full, I/O error): the error
+                self.sql.execute("ROLLBACK")  # that did it is the one raised, never "no transaction is active"
             raise
         finally:
             self._depth = 0
-        self.sql.execute("COMMIT")
+        self._release("COMMIT")
+
+    def _release(self, sql: str) -> None:
+        """COMMIT or RELEASE: one that fails leaves nothing made inside remembered (#425)."""
+        try:
+            self.sql.execute(sql)
+        except BaseException:
+            self._point_ids.clear()
+            raise
 
     def point_ids(self, uris, create: bool = False) -> dict[str, int]:
-        """uri -> integer point id (cached per connection; ids never change)."""
+        """uri -> integer point id, remembered per connection for as long as no point row has been deleted or
+        renamed by anyone (meta.points_gen, counted by the points_gone and points_moved triggers; read before the
+        ids are, so what is remembered is never newer than the count it is held against) and nothing this
+        connection did was rolled back. A uri whose point is gone is looked up again: absent, or made again under
+        a new id with `create`, never the id it had (#425)."""
+        gen = self.sql.execute("SELECT v FROM meta WHERE k = 'points_gen'").fetchone()
+        if gen != self._points_gen:
+            self._point_ids.clear()
+            self._points_gen = gen
         out, missing = {}, []
         for u in uris:
             pid = self._point_ids.get(u)
@@ -477,6 +506,109 @@ def _grant_code_to_existing_admins(sql) -> None:
         sql.execute("INSERT INTO access_audit (ts, actor, ip, event, target, before, after) VALUES (?,?,?,?,?,?,?)",
                     (time.time(), "upgrade", None, "code granted", email, json.dumps({"code": False}),
                      json.dumps({"code": True})))
+
+
+# a CREATE statement's tokens: a comment, a string, a quoted name, a word, or one other character
+_SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?(?:\*/|\Z)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|\w+|\S""", re.DOTALL)
+
+
+def _create_table_parts(sql: str, column: str) -> tuple[tuple[int, int], int, bool] | None:
+    """Read from a CREATE TABLE statement's own text, by its tokens (never a search of the text: a comment, a
+    default or a name may hold any words): where the table's name is (start, end), where AUTOINCREMENT belongs
+    in `column`'s definition (after its PRIMARY KEY, its ASC and its ON CONFLICT clause), and whether it is
+    already there. None when `column` has no PRIMARY KEY in its own definition (a table constraint has no
+    AUTOINCREMENT)."""
+    toks = [(m.group(), m.start(), m.end()) for m in _SQL_TOKEN.finditer(sql) if not m.group().startswith(("--", "/*"))]
+    toks += [("", len(sql), len(sql))] * 4  # looking ahead never runs off the end
+    words = [t[0].upper() for t in toks]
+    if "(" not in words[1:]:
+        return None
+    i = words.index("(", 1)
+    name = (toks[i - 1][1], toks[i - 1][2])
+    want, depth, first = column.lower(), 1, True  # first: the next token starts a column or a table constraint
+    j = i + 1
+    while depth and j < len(toks) - 4:
+        t = toks[j][0]
+        mine = depth == 1 and first and (t[1:-1] if t[0] in "\"`[" else t).lower() == want
+        first = depth == 1 and t == ","
+        depth += (t == "(") - (t == ")")
+        j += 1
+        while mine and depth and not (depth == 1 and toks[j][0] == ","):  # this column's definition, to its comma
+            if depth == 1 and words[j] == "PRIMARY" and words[j + 1] == "KEY":
+                j += 1
+                if words[j + 1] in ("ASC", "DESC"):
+                    j += 1
+                if words[j + 1] == "ON" and words[j + 2] == "CONFLICT":
+                    j += 3
+                return name, toks[j][2], words[j + 1] == "AUTOINCREMENT"
+            depth += (toks[j][0] == "(") - (toks[j][0] == ")")
+            j += 1
+        if mine:
+            return None
+    return None
+
+
+def _autoincrement(conn, table: str, held: list[str]) -> None:
+    """Once, on a file from before `table` had AUTOINCREMENT: the table rebuilt with it, in one transaction (a crash
+    leaves the file as it was, or done), every column, row, constraint, index and trigger kept, and its sequence
+    started past the largest id the table or any of `held` holds (`held`: a SELECT of one number for each other
+    place an id of this table is stored), so no new row takes an id that still means an old one. Whether it is
+    done is read from the table's own definition (_create_table_parts). What it cannot carry over (a view, or
+    another table's trigger, that reads the table) stops it with the file unchanged."""
+    def plan():
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()
+        if row is None:
+            return None
+        key = [r for r in conn.execute(f'PRAGMA table_info("{table}")') if r[5]]
+        parts = _create_table_parts(row[0], key[0][1]) if len(key) == 1 and key[0][2].upper() == "INTEGER" else None
+        if parts is None:
+            raise RuntimeError(f"{table}: cannot make its ids never reused: no column of it is declared INTEGER "
+                               f"PRIMARY KEY in the column's own definition. Nothing was changed. It is:\n{row[0]}")
+        return None if parts[2] else (row[0], *parts[:2])
+
+    if plan() is None:
+        return
+    with conn.transaction():
+        got = plan()
+        if got is None:  # another process opening the same file did it first
+            return
+        sql, (n0, n1), at = got
+        new = f"{table}__autoincrement"
+        if conn.execute("PRAGMA foreign_keys").fetchone()[0]:
+            raise RuntimeError(f"{table}: cannot rebuild it with foreign keys enforced on this connection (dropping "
+                               "the old table would delete through them). Nothing was changed")
+        try:
+            kept = conn.execute("SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') "
+                                "AND sql IS NOT NULL ORDER BY type, name", (table,)).fetchall()
+            cols = ", ".join(f'"{r[1]}"' for r in conn.execute(f'PRAGMA table_info("{table}")'))
+            rows = conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
+            assert n1 <= at
+            conn.execute(sql[:n0] + f'"{new}"' + sql[n1:at] + " AUTOINCREMENT" + sql[at:])
+            conn.execute(f'INSERT INTO "{new}" ({cols}) SELECT {cols} FROM "{table}"')
+            conn.execute(f'DROP TABLE "{table}"')
+            conn.execute(f'ALTER TABLE "{new}" RENAME TO "{table}"')  # refuses while a view or trigger reads the table
+            for (ddl,) in kept:
+                conn.execute(ddl)
+            seq = max(conn.execute(q).fetchone()[0] or 0 for q in [f'SELECT max(rowid) FROM "{table}"', *held])
+            wrote = conn.execute("SELECT count(*) FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()[0]
+            if conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0] != rows or wrote != (1 if rows else 0) \
+                    or plan() is not None:  # SQLite itself keeps a sequence for it: it is AUTOINCREMENT
+                raise sqlite3.DatabaseError("the rebuilt table is not what was asked for")
+            conn.execute("DELETE FROM sqlite_sequence WHERE name = ?", (table,))
+            conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, seq))
+        except sqlite3.Error as exc:
+            raise RuntimeError(f"{table}: could not be rebuilt so that its ids are never reused ({exc}). Nothing was "
+                               "changed. If a view or another table's trigger reads it, drop that, start Baler, "
+                               "and create it again") from exc
+
+
+def _points_autoincrement(conn) -> None:
+    """Once, on a file from before #425: `points` rebuilt with AUTOINCREMENT (_autoincrement), its sequence started
+    past every point id stored anywhere: points itself, and chunks, hot and dirty_log, which are keyed by it (the
+    only places a point id is kept: everything else names a point by its uri). History is not read through or
+    rewritten: the largest p of chunks and hot is the end of their primary key."""
+    _autoincrement(conn, "points", ["SELECT max(p) FROM chunks", "SELECT max(p) FROM hot", "SELECT max(p) FROM dirty_log",
+                                    "SELECT seq FROM sqlite_sequence WHERE name = 'points'"])
 
 
 def _dirty_log_autoincrement(conn) -> None:
@@ -682,6 +814,7 @@ class Pool:
         with self.connection() as conn:
             tables = {r[0] for r in conn.sql.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             conn.sql.executescript(SCHEMA)
+            _points_autoincrement(conn)
             if "findings" not in tables and "alarms" in tables:
                 # findings arrive on a database that already has alarms (OP-1): the faults stored before are
                 # history. findings.sync holds the ones still open, and once takes the recent cleared ones judged
@@ -719,10 +852,14 @@ class Pool:
         self._local.held = db
         try:
             yield db
+        except BaseException:
+            db._point_ids.clear()  # what it made may have been rolled back, by SQLite itself if not by us (#425)
+            raise
         finally:
             self._local.held = None
             if db.sql.in_transaction:  # an exception inside an open transaction: don't lend it on
                 db.sql.rollback()
+                db._point_ids.clear()
             with self._lock:
                 keep = len(self._idle) < self.MAX_IDLE
                 if keep:
