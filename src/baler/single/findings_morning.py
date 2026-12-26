@@ -15,10 +15,12 @@ with no chart. In order:
                     where it does; top_of.left_out counts what the cap left out, by group, and the page says it
     6 came back     recurred, fixed and waiting for data, ready to confirm, overdue
     7 can't vouch   units not reporting or not judged, with the reason in words; the data items
-    8 totals        fault, healthy, not judged, not reporting, out of service: they add up to the unit count
+    8 totals        fault, fault earlier (not now), open finding (raised by hand), healthy, not judged, not
+                    reporting, out of service: they add up to the unit count
 
-Every unit carries exactly one state in words (§5.3). "Not judged" and "not reporting" are never counted as
-healthy. A unit no enabled rule checks is "not judged: no rule checks it".
+Every unit carries exactly one state in words (§5.3), from THE one definition (unit_health.units, #403): healthy
+only if every rule that applies to it ran inside its window and found nothing. "Not judged" and "not reporting"
+are never counted as healthy. A unit no enabled rule checks is "not judged: no rule checks it".
 
 NOT_JUDGED holds further sources of "not judged" (unit, reason): the trend audit adds its own. Empty is fine.
 
@@ -50,8 +52,7 @@ RANKED = (
 # attention()'s answers, in the order they rank: a fault happening now is above every finding raised by hand
 GROUP = {"now": 0, "by_hand": 1, "not_judged": 2, "not_now": 3}
 STOPPED_RULES = ("ahu_fan_mismatch", "chiller_mismatch")
-NOT_JUDGED: list = []  # callables (app, site uri, now) -> [{"equip": uri, "reason": "..."}]
-_COVER: dict = {}
+NOT_JUDGED: list = []  # callables (app, site uri, now) -> [{"equip": uri, "reason": "...", "code": a unit_health.REASONS code}]
 
 
 def _ago(secs: float) -> str:
@@ -62,50 +63,72 @@ def _ago(secs: float) -> str:
     return f"{secs / 86400:.0f} d"
 
 
-def covered(app) -> set[str]:
-    """Equipment some enabled rule or fault calc looks at (its points match the filter); cached per graph and
-    rule set."""
-    from baler import haystack_api as ha
-    from baler.single import calc_quality
+def _units_of(app, pm: dict, targets) -> list[tuple]:
+    """(equip URI, site URI) of each target of a calc: a point with history through the point map, any other point
+    by its own equipRef and siteRef, an equipment target as itself (its siteRef). Targets it can't place: none."""
+    import openhay as oh
 
-    with app.pool.connection() as conn:
-        # a data-health rule (stale, flat, out of range) checks the sensor, not the unit: it doesn't make it judged
-        flts = [f for f, pack in conn.execute("SELECT filter, pack_rule FROM rules WHERE enabled = 1 AND calc_id IS NULL")
-                if pack not in calc_quality.HEALTH]
-        for (d,) in conn.execute("SELECT v.definition FROM calcs c JOIN calc_versions v ON v.calc_id = c.id AND "
-                                 "v.version = c.version WHERE c.shape = 'periods' AND c.enabled = 1"):
-            flts.append(json.loads(d).get("targets"))
-    key = (id(app.store), app.store.generation, tuple(sorted(f for f in flts if f)))
-    if _COVER.get("k") == key:
-        return _COVER["v"]
-    pm = fx._point_map(app)
-    out = set()
-    for flt in {f for f in flts if f}:
+    from baler import haystack_api as ha
+
+    out, rest = [], []
+    for t in targets:
+        (out.append(pm[t]) if t in pm else rest.append(t))
+    if rest:
         try:
-            for r in app.backend.read_filter(flt, None):
-                u = ha.ref_to_uri(r["id"].id)
-                e = (pm.get(u) or (None,))[0]
-                out.add(e or u)
-        except Exception:  # a filter that can't be read covers nothing (said in the log)
-            log.warning("morning: rule filter %r not readable", flt, exc_info=True)
-            continue
-    _COVER.update(k=key, v=out)
+            recs = app.backend.read_ids([oh.Ref(ha.uri_to_ref(t)) for t in rest])
+        except Exception:  # noqa: BLE001 - unplaced: the caller falls back to every unit of the site
+            recs = []
+        for t, r in zip(rest, recs):
+            if not r:
+                continue
+            site = getattr(r.get("siteRef"), "id", None)
+            site = ha.ref_to_uri(site) if site else None
+            if "equip" in r:
+                out.append((t, site))
+            elif getattr(r.get("equipRef"), "id", None):
+                out.append((ha.ref_to_uri(r["equipRef"].id), site))
     return out
 
 
+def _site_units(app, site: str) -> list[str]:
+    from baler import haystack_api as ha
+
+    try:
+        return [ha.ref_to_uri(r["id"].id) for r in app.backend.read_filter(
+            f"equip and siteRef=={_hq.ref(ha.uri_to_ref(site))}", None)]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _calc_not_judged(app, site: str, now: float) -> list[dict]:
-    """Points a fault calc could not judge in the last day (calc_failed): "not judged: the rule raised"."""
+    """Points a fault calc could not judge in the last day (calc_failed): "not judged: the rule raised". A record of
+    the whole run ("*": every target) is each of the calc's targets as unit_health reads them (the one definition,
+    #403): points by the point map or their own equipRef, equipment as itself; when those can't be told, or place
+    no unit at all, every unit of the site (review LOW-1)."""
+    from baler.single import unit_health
+
     pm = fx._point_map(app)
     with app.pool.connection() as conn:
-        rows = conn.execute("SELECT f.target, c.name, f.kind, f.error FROM calc_failed f JOIN calcs c ON c.id = f.calc_id "
-                            "AND c.version = f.version WHERE f.stage = 0 AND f.to_ts > ? AND c.shape = 'periods'",
-                            (now - 86400,)).fetchall()
-    out = []
-    for target, name, kind, err in rows:
-        e, s = pm.get(target, (None, None))
-        if s == site:
-            why = "no data to judge" if kind == "absent" else "the rule could not run"
-            out.append({"equip": e or target, "reason": f"{name}: {why}"})
+        rows = conn.execute("SELECT f.target, c.name, f.kind, f.error, c.id FROM calc_failed f JOIN calcs c ON "
+                            "c.id = f.calc_id AND c.version = f.version WHERE f.stage = 0 AND f.to_ts > ? AND "
+                            "c.shape = 'periods'", (now - 86400,)).fetchall()
+    every = None
+    if any(t == "*" for t, *_x in rows):
+        every = {r.calc_id: r.targets for r in unit_health.rules(app, now) if r.calc_id is not None}
+    out, seen = [], set()
+    for target, name, kind, err, cid in rows:
+        why = "no data to judge" if kind == "absent" else "the rule could not run"
+        if target == "*":
+            got = every.get(cid)
+            hits = _units_of(app, pm, got) if got is not None else []
+            if not hits:  # maps to no unit at all (targets unknown, none, or none placed): every unit of the site
+                hits = [(e, site) for e in _site_units(app, site)] or [(None, site)]
+        else:
+            hits = [pm.get(target, (None, None))]
+        for e, s in hits:
+            if s == site and (target != "*" or (e, name, why) not in seen):  # a unit once for a whole-run record
+                seen.add((e, name, why))
+                out.append({"equip": e or target, "reason": f"{name}: {why}", "code": "time_not_judged"})
     return out
 
 
@@ -115,7 +138,7 @@ def not_judged(app, site: str, now: float) -> list[dict]:
         try:
             out += list(src(app, site, now) or [])
         except Exception as exc:  # noqa: BLE001 - one source failing is said, never read as "judged"
-            out.append({"equip": None, "reason": f"a not-judged source failed: {exc}"})
+            out.append({"equip": None, "reason": f"a not-judged source failed: {exc}", "code": "other_source"})
     return out
 
 
@@ -130,70 +153,10 @@ def _cutoff(app, site: str, me: str, now: float) -> dict:
 
 
 def _equip_states(app, site: str, findings: list[dict], rep: dict, now: float, tz: str) -> list[dict]:
-    """§5.3: one state in words for every unit of the site."""
-    from baler import haystack_api as ha
+    """§5.3: one state in words for every unit of the site, from THE one definition (unit_health.units)."""
+    from baler.single import unit_health
 
-    try:
-        equips = app.backend.read_filter(f"equip and siteRef=={_hq.ref(ha.uri_to_ref(site))}", None)
-    except Exception:  # noqa: BLE001
-        equips = []
-    pts: dict[str, list[str]] = {}
-    for u, (e, s) in rep["map"].items():
-        if e and s == site:
-            pts.setdefault(e, []).append(u)
-    cov = covered(app)
-    nj: dict[str, list[str]] = {}
-    for x in not_judged(app, site, now):
-        if x.get("equip"):
-            nj.setdefault(x["equip"], []).append(x["reason"])
-    open_by, by_hand = {}, {}
-    for f in findings:
-        if f["kind"] == "manual" and f["state"] not in fx.CLOSED:
-            # raised by hand: no rule judges it, so it never changes the unit's judged state (OP-6); the unit's
-            # words name it after its own state
-            by_hand.setdefault(f["subject"], []).append((f["ref"], fx.WORDS[f["state"]].lower()))
-        elif f["kind"] != "data" and f["state"] not in fx.CLOSED and f["subject"].startswith("urn:"):
-            open_by.setdefault(f["subject"], []).append(f)
-    out = []
-    for r in equips:
-        e = ha.ref_to_uri(r["id"].id)
-        mine = pts.get(e, [])
-        stale = [u for u in mine if u in rep["stale"]]
-        last = max((rep["last"].get(u) or 0 for u in mine), default=0) or None
-        if "outOfService" in r:
-            st, why = "out_of_service", "Out of service"
-        elif not mine:
-            st, why = "not_judged", "Not judged: it has no trended points"
-        elif len(stale) == len(mine):
-            st = "not_reporting"
-            why = (f"Not reporting since {fx.local(last, tz)}" if last else "Not reporting: no readings stored")
-        elif open_by.get(e):
-            # judgeable() (through public()), both verdicts: "Fault now" when one of its findings may say it (marked
-            # partial when it is); data that stopped means "not now" is not known
-            on = sorted((f for f in open_by[e] if f["judgeable"].get("on")), key=lambda f: not f["judgeable"]["ok"])
-            denied = [f for f in open_by[e] if not f["judgeable"]["ok"]]
-            if on:
-                j = on[0]["judgeable"]
-                st, why = "fault", j.get("persists") or j["fault_now"]
-            elif denied:  # never "not now"
-                word = "Fixed finding" if all(f["state"] == "fixed" for f in denied) else "Open finding"
-                st, why = "not_judged", f"{word}, " + denied[0]["judgeable"]["words"]
-            else:
-                st, why = "fault", "Fault, not now" + (  # cleared before findings arrived (fx.HISTORY)
-                    f" ({fx.HISTORY})" if all(f.get("from_history") for f in open_by[e]) else "")
-        elif stale:
-            st, why = "not_judged", f"Not judged: {len(stale)} of its {len(mine)} points not reporting"
-        elif e in nj:
-            st, why = "not_judged", "Not judged: " + nj[e][0]
-        elif e not in cov:
-            st, why = "not_judged", "Not judged: no rule checks it"
-        else:
-            st, why = "healthy", "Healthy"
-        if by_hand.get(e):
-            why += " · raised by hand: " + ", ".join(f"{r} ({w}; no rule judges it)" for r, w in by_hand[e])
-        out.append({"equip": e, "dis": str(r.get("dis") or e), "state": st, "words": why, "last": last,
-                    "went_quiet": bool(st == "not_reporting" and last), "by_hand": [r for r, _w in by_hand.get(e, [])]})
-    return sorted(out, key=lambda x: x["dis"].lower())
+    return unit_health.units(app, site, findings, rep, now, tz)
 
 
 def not_judged_rows(app, site: str, sc, now: float) -> list[dict]:
@@ -205,10 +168,11 @@ def not_judged_rows(app, site: str, sc, now: float) -> list[dict]:
     out = []
     for u in _equip_states(app, site, every, rep, now, tz):
         if u["state"] in ("not_judged", "not_reporting"):
-            out.append({"what": u["dis"], "reason": u["words"],
+            out.append({"what": u["dis"], "reason": u["words"], "codes": [x["code"] for x in u["reasons"]],
                         "since": fx.local(u["last"], tz) or "no readings stored"})
     for x in not_judged(app, site, now):
-        out.append({"what": x.get("equip") or "the site", "reason": x["reason"], "since": "in the last 24 hours"})
+        out.append({"what": x.get("equip") or "the site", "reason": x["reason"],
+                    "codes": [x.get("code") or "other_source"], "since": "in the last 24 hours"})
     return out
 
 
@@ -359,7 +323,7 @@ def _item(f: dict, chip: str | None, now: float, cutoff: float) -> dict:
 
 
 def morning(app, claims: dict, site: str | None = None, now: float | None = None, record: bool = True) -> dict:
-    from baler.single import access
+    from baler.single import access, unit_health
 
     now = now or time.time()
     sc = access.scope(app, claims)
@@ -435,9 +399,13 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
     data_items = [_item(f, "DATA", now, cutoff) for f in every if f["kind"] == "data" and f["occurring"]
                   and f["state"] not in fx.CLOSED]
     cant = [u for u in units if u["state"] in ("not_reporting", "not_judged")]
-    totals = {k: sum(1 for u in units if u["state"] == k) for k in ("fault", "healthy", "not_judged", "not_reporting",
-                                                                    "out_of_service")}
+    totals = {k: sum(1 for u in units if u["state"] == k) for k in unit_health.STATES}
     totals["units"] = len(units)
+    # the census by reason: how many units not judged (or not reporting) each unit_health.REASONS code covers
+    not_judged_by = {}
+    for u in units:
+        for code in dict.fromkeys(x["code"] for x in u["reasons"]):
+            not_judged_by[code] = not_judged_by.get(code, 0) + 1
     marks = _since(app, every, units, cutoff, me["who"], tz)
     with app.pool.connection() as conn:
         notes = [{"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tz), "done": json.loads(d) if d else []}
@@ -457,7 +425,7 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
         "overrides": _overrides(app, uri, rep, cutoff, now, tz), "top": top,
         "top_of": {"shown": len(top), "of": pool_n, "safety": len(safety), "cap": CAP, "left_out": left_out,
                    "rule": RANKED},
-        "came_back": came_back, "cant_vouch": cant, "data_items": data_items, "totals": totals, "units": units,
+        "came_back": came_back, "cant_vouch": cant, "not_judged_by": not_judged_by, "data_items": data_items, "totals": totals, "units": units,
         # Today is the BUILDING: the data and connection items are one System line at the top, never building
         # faults or units (they are the findings of kind data: the list's "system" filter)
         "system": {"count": len(data_items), "link": f"#findings/system?site={quote(uri, safe='')}",
@@ -479,7 +447,8 @@ def health(units: list[dict]) -> dict:
     count (a unit not reporting is neither judged nor not judged: its own part, and one that never sent a reading
     is "never reported"). words: the parts in words, the empty ones left out (judged always said)."""
     def part(u):
-        if u["state"] in ("fault", "healthy"):
+        # every rule that applies ran (or a fault was found, or a person raised one): judged
+        if u["state"] in ("fault", "fault_earlier", "open_finding", "healthy"):
             return "judged"
         if u["state"] == "not_reporting" and not u["last"]:
             return "never_reported"

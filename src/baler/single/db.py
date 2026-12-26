@@ -223,6 +223,15 @@ CREATE TABLE IF NOT EXISTS calc_failed (
     error TEXT NOT NULL, first_at REAL NOT NULL, last_at REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS calc_failed_at ON calc_failed (calc_id, version, stage, target, from_ts);
+-- every rule's run history (unit_health.record_run, #403): spans of runs with one outcome, a run every so often
+-- (its `window`: how long one run vouches for). target '*': the rule's run as a whole (error NULL: clean); a point or
+-- equipment URI: a span of runs that could not check that target (error: why). data = 1: time the calcs engine
+-- found it could not judge (calc_failed: a step that raised), the time itself. What a fix's clear days are judged by
+CREATE TABLE IF NOT EXISTS rule_runs (
+    key TEXT NOT NULL, target TEXT NOT NULL, start REAL NOT NULL, end REAL NOT NULL, error TEXT,
+    window REAL NOT NULL, data INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS rule_runs_at ON rule_runs (key, target, start);
 -- the targets a calc could not check (calc_unchecked.py, #404): a point or equipment URI, or '*' for a run that failed
 -- as a whole (every target); read only through calc_unchecked.unchecked_targets
 CREATE TABLE IF NOT EXISTS calc_unchecked (
@@ -482,6 +491,10 @@ COLUMNS_ADDED = [
     ("alarms", "calc_id", "INTEGER"),   # rules on the engine: the periods calc whose stored period this is
     ("alarms", "version", "INTEGER"),   # and the calc version that found it
     ("rules", "calc_id", "INTEGER"),    # a rule moved to a periods calc: the calc runs it, the rules loop doesn't
+    # the rules loop's record of each rule's last run (unit_health: a unit is judged only by a rule that ran)
+    ("rules", "last_run_at", "REAL"),
+    ("rules", "last_error", "TEXT"),
+    ("rule_runs", "data", "INTEGER NOT NULL DEFAULT 0"),  # a database the first rule_runs (71e2105) made
     # rule_packs.upgrade_installed: when a pack rule was brought up to the pack's code (once), and when a person
     # last changed its code (the rules_code_edited trigger): a deliberate edit back to an old form is theirs
     ("rules", "pack_upgraded_at", "REAL"),
@@ -642,7 +655,8 @@ def _dirty_log_autoincrement(conn) -> None:
 # writes is either here or in META_NOT_ALARM_IDS (tests/test_single_alarm_ids.py checks the code against both)
 ALARM_ID_META = ("findings_alarm_seen", "findings_from_alarm")
 META_NOT_ALARM_IDS = ("jwt_secret", "snapshot_links_from", "findings_rescan_judged", "findings_history_taken",
-                      "points_gen")
+                      "system_alarms_notify_from",  # a time (#416 upgrade watermark), not an alarm id
+                      "points_gen")  # a count of point deletions and renames (#425), not an alarm id
 
 
 def _masked(sql: str, names: bool = False, keywords: bool = False) -> str:
@@ -822,6 +836,10 @@ class Pool:
                 # on valid inputs, "found in history when findings started"; older ones stay history
                 conn.sql.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('findings_from_alarm', "
                                  "(SELECT coalesce(max(id), 0) FROM alarms))")
+            # #416: a system alarm (a connector, a process: notify.owed) always notifies, from the first start with
+            # this change: one that cleared before it is history, never sent on upgrade; one still open is sent once
+            conn.sql.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('system_alarms_notify_from', ?)",
+                             (str(time.time()),))
             for table, column, decl in COLUMNS_ADDED:  # columns added after a table first shipped
                 have = {r[1] for r in conn.sql.execute(f"PRAGMA table_info({table})")}
                 if column not in have:

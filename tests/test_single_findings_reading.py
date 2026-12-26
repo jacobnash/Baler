@@ -31,6 +31,7 @@ from test_single_findings import (  # noqa: F401 - fixtures
     alarm,
     app,
     only,
+    rules_ran,
     served,
     uri,
     write,
@@ -398,6 +399,8 @@ def _faults(app, rows, at, classes=None):  # noqa: F811 - fixtures
         for rid in {r[0] for r in rows}:
             conn.execute("INSERT OR IGNORE INTO rules (id, name, filter, code, created_at) VALUES (?,?,?,?,0)",
                          (rid, f"Rule {rid}", "point", "his.gt(70)"))
+    # each rule's run history, as the rules loop leaves it (#403: a finding is judged only by a rule that ran)
+    rules_ran(app)
     if classes:
         site_settings.put(app, {"finding_rules": {k: {"class": v} for k, v in classes.items()}}, "admin")
     for rid, point, opened, cleared in rows:
@@ -957,3 +960,25 @@ def test_an_api_key_reading_the_morning_view_never_moves_the_shift_boundary(app)
         whos = {r[0] for r in conn.execute("SELECT who FROM morning_visits")}
     assert whos == {"op-a", "op-b"}, whos  # the key left no visit
     assert m["since"]["at"] == NOW - 10 * H, m["since"]  # B's window starts at A's visit, not the key's read
+
+
+def test_a_stored_open_fault_whose_rule_has_no_recorded_run_reads_not_judged_on_today(app):  # noqa: F811 - fixtures
+    """#403 integration: one wording for a stored fault its rule can't judge now, whatever the cause (data
+    stopped, or the rule failed, never ran or is stale): it starts "Not judged", is never on, and ranks with the
+    not judged, as Today's ranking and census key on it."""
+    _faults(app, [(r, p, NOW - (9 - k) * H, None) for k, (r, p) in enumerate(ON5[:2])] + [
+        ("c-nr", "alpha.ahu1.hv", NOW - 3 * H, None)], NOW, {"c-nr": "comfort"})
+    with app.pool.connection() as conn:  # this one rule never ran (its run history gone)
+        conn.execute("DELETE FROM rule_runs WHERE key = 'c-nr'")
+    fx.sync(app, NOW)
+    from baler.scope import EVERYTHING
+
+    [f] = [g for g in fx.listing(app, EVERYTHING, state="all", now=NOW) if g["rule_id"] == "c-nr"]
+    j = f["judgeable"]
+    assert f["occurring"] and not j["ok"] and not j.get("on"), j
+    assert f["state_word"].startswith("Not judged") and "Rule c-nr" in f["state_word"], f["state_word"]
+    assert fm.attention(f) == "not_judged"
+    m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
+    row = next(x for x in m["top"] if x["id"] == f["id"])
+    assert row["state_word"].startswith("Not judged"), row
+    assert [x["state_word"] for x in m["top"]][:2] == ["Fault now"] * 2 and m["top"][2]["id"] == f["id"]

@@ -150,7 +150,7 @@ def test_not_judged_and_doubtful_are_said_and_the_pdf_is_provisional_while_figur
     texts, _ = _pdf(fp.render(app, m))
     assert all(t.startswith("PROVISIONAL") for t in texts)  # the stamp on every page, not only the cover
     nj = next(t for t in texts if t.startswith("PROVISIONAL") and "Not judged Every unit and rule" in t)
-    for _site, what, reason, _since in m["not_judged"]:
+    for _site, what, reason, _since, *_code in m["not_judged"]:
         assert _flat(what) in _flat(nj) and _flat(reason) in _flat(nj)
     # the spreadsheet's cover says the same
     cover = dict(r[:2] for r in _cells(_sheets(fe.xlsx(m))["Cover"])[1:])

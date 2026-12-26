@@ -54,6 +54,35 @@ def judge(conn, rule: dict | None, rule_id: str, point: str, opened: float, limi
     return 0, f"judged on stale data: its point had not reported for {round(age / 60)} min when it began"
 
 
+def system_targets(app, conn, uris) -> set[str]:
+    """The ones of `uris` that are about the system itself (#416): neither a point nor equipment (nor a site), told by
+    what each is: a points row (a point, its history kept or deleted), or a record in the graph tagged point, equip
+    or site, is the building's; anything else (a connector, a gateway, a device, a process, the server: no record,
+    or a record that is none of those) is the system's. Never by whether it has stored history. An alarm on one has
+    no readings to be valid or stale on: its inputs_valid flag says nothing about it, and it always notifies
+    (notify.owed)."""
+    import openhay as oh
+
+    from baler import haystack_api as ha
+
+    uris = list(dict.fromkeys(uris))
+    building: set[str] = set()
+    for i in range(0, len(uris), 500):
+        part = uris[i:i + 500]
+        building |= {u for (u,) in conn.execute(f"SELECT uri FROM points WHERE uri IN ({','.join('?' * len(part))})",
+                                                part)}
+    rest = [u for u in uris if u not in building]
+    if rest:
+        try:
+            recs = app.backend.read_ids([oh.Ref(ha.uri_to_ref(u)) for u in rest])
+        except Exception:  # noqa: BLE001 - can't tell what it is: the building's (the validity check stands)
+            return set()
+        for u, rec in zip(rest, recs):
+            if rec and any(k in rec for k in ("point", "equip", "site")):
+                building.add(u)
+    return {u for u in uris if u not in building}
+
+
 def stamp(app, conn, where: str, args: tuple = (), limit: int | None = None) -> int:
     """Write the flag on the alarm rows matching `where` that have none yet. Returns how many."""
     from baler.single import findings as fx

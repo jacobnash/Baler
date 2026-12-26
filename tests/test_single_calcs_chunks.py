@@ -209,8 +209,10 @@ def test_a_chunk_that_fails_leaves_only_its_points_not_judged_and_listed_until_a
     assert cu is not None, "baler.single.calc_unchecked: the targets a calc could not check"
     got = cu.unchecked_targets(app, c)
     assert [row[0] for row in got] == sorted(uri(i) for i in (4, 5, 6, 7)), got  # p4-p7: the chunk that failed
-    for row in got:  # read by position (#403's unit_health): target, at, reason, then the time not judged
+    for row in got:  # read by position (#403's unit_health): target, at, reason, the time not judged, then whether
+        # the latest run itself could not check it
         assert isinstance(row[1], float) and "bad reading" in row[2] and row[3] and row[3][0][1] > row[3][0][0]
+        assert row[4] is True, row
     flag.unlink()
     for k in (3, 4):
         write_pass(app, k, {**{i: 72.0 for i in range(12)}, 6: 76.0, 9: 76.0})
@@ -255,18 +257,29 @@ def test_a_worker_that_dies_on_one_point_leaves_that_point_not_judged_and_the_ru
     assert r["error"] is None and g["enabled"] is True and g["health"]["state"] == "degraded", (r["error"], g["health"])
     cu = _unchecked_module()
     assert cu is not None
-    [(target, _at, why, _spans)] = cu.unchecked_targets(app, c)
-    assert target == uri(5) and "ended" in why, why
+    [(target, _at, why, _spans, now)] = cu.unchecked_targets(app, c)
+    assert target == uri(5) and "ended" in why and now is True, why
     still = {u: e for u, _a, e in _faults(app, c)}
     assert still[uri(5)] is None and still[uri(6)] is None and still[uri(9)] is None and still[uri(1)] is not None
 
 
 def _judged_views(app):
+    import time
+
     from baler.single import faults
 
     js = {j["point_uri"]: (j["judged"], j["reason"]) for j in alarms.judgement(app)}
-    eqs = {e["equip"].rsplit(":", 1)[-1]: e for e in faults.judgement(app, []
-                                                                       )["equips"] if e["equip"]}  # by "s1.e"
+    # faults.judgement reads unit_health's rules as of the wall clock (#403: a stale rule judges nothing): these
+    # passes run at the test's own times, so their runs are made current there while it reads, then put back
+    with app.pool.connection() as conn:
+        was = conn.execute("SELECT id, last_run_at FROM calcs").fetchall()
+        conn.execute("UPDATE calcs SET last_run_at = ? WHERE last_run_at IS NOT NULL", (time.time() - 30,))
+    try:
+        eqs = {e["equip"].rsplit(":", 1)[-1]: e for e in faults.judgement(app, []
+                                                                           )["equips"] if e["equip"]}  # by "s1.e"
+    finally:
+        with app.pool.connection() as conn:
+            conn.executemany("UPDATE calcs SET last_run_at = ? WHERE id = ?", [(t, i) for i, t in was])
     return js, eqs
 
 
@@ -472,7 +485,7 @@ def test_a_run_that_fails_as_a_whole_lists_every_target_until_a_run_succeeds(app
 # --------------------------------------------------------------------------------------------- the reader
 
 def test_the_reader_never_raises_and_lists_by_position(app, tmp_path, monkeypatch):
-    """#403's unit_health reads (target, at, reason[, spans]) by position, and the reader must never raise: a
+    """#403's unit_health reads (target, at, reason, spans, now) by position, and the reader must never raise: a
     calc whose targets filter no longer parses gives one entry for every target ("*"); a calc switched off, or
     rows of an older version, say nothing."""
     cu = _unchecked_module()
@@ -482,11 +495,20 @@ def test_the_reader_never_raises_and_lists_by_position(app, tmp_path, monkeypatc
     calc_engine.tick(app, ms(0))
     with app.pool.connection() as conn, conn.transaction():
         cu.settle(conn, c, 1, {uri(5): "boom"})
-    [(t, at, why, spans)] = cu.unchecked_targets(app, c)
-    assert (t, why, spans) == (uri(5), "boom", ()) and isinstance(at, float)
+    [(t, at, why, spans, now)] = cu.unchecked_targets(app, c)
+    assert (t, why, spans, now) == (uri(5), "boom", (), True) and isinstance(at, float)
+    # time of another target an earlier run could not judge, which the latest run did check: listed, not "now"
+    from baler.single import calc_failed
+
+    with app.pool.connection() as conn, conn.transaction():
+        calc_failed.record(conn, c, 1, False, uri(3), calc_failed.ERROR, 100.0, 200.0, 1, "earlier boom")
+    got = {row[0]: row for row in cu.unchecked_targets(app, c)}
+    assert got[uri(3)][3] == ((100.0, 200.0),) and got[uri(3)][4] is False, got
+    assert got[uri(5)][4] is True, got
     with app.pool.connection() as conn, conn.transaction():
         cu.settle(conn, c, 1, {cu.ALL: "whole boom"})
     assert [row[0] for row in cu.unchecked_targets(app, c)] == sorted(uri(i) for i in range(12))
+    assert all(row[4] is True for row in cu.unchecked_targets(app, c))  # the "*" row: the latest run, every target
     # the calc's targets filter broken under it: one entry for every target, not an exception
     import json
 
@@ -495,8 +517,8 @@ def test_the_reader_never_raises_and_lists_by_position(app, tmp_path, monkeypatc
                             "AND v.version = c.version WHERE c.id = ?", (c,)).fetchone()
         conn.execute("UPDATE calc_versions SET definition = ? WHERE calc_id = ? AND version = ?",
                      (json.dumps({**json.loads(d), "targets": "temp and and )("}), c, v))
-    [(t, _at, why, _spans)] = cu.unchecked_targets(app, c)
-    assert t == cu.ALL and "can't be read" in why, why
+    [(t, _at, why, _spans, now)] = cu.unchecked_targets(app, c)
+    assert t == cu.ALL and "can't be read" in why and now is True, why
     with app.pool.connection() as conn:
         conn.execute("UPDATE calc_versions SET definition = ? WHERE calc_id = ? AND version = ?", (d, c, v))
         conn.execute("UPDATE calcs SET enabled = 0 WHERE id = ?", (c,))

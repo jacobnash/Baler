@@ -1736,13 +1736,30 @@ def rules(app, enabled_only: bool = False) -> list[dict]:
             | {"enabled": bool(r[5]), "form": r[8] or "window"} for r in rows]
 
 
-def evaluate_all(app) -> dict:
+def record_run(app, rule_id: str, at: float, error: str | None) -> None:
+    """The rules loop's record of one rule's run: when, and its error (None: it ran clean). A unit is judged only
+    by a rule that ran, inside its window (unit_health), so a rule the loop can't run is never read as clean."""
+    from baler.single import unit_health
+
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE rules SET last_run_at = ?, last_error = ? WHERE id = ?",
+                     (at, str(error)[:2000] if error else None, rule_id))
+        unit_health.record_run(conn, rule_id, at, str(error) if error else None)  # its run history: clear days
+
+
+def evaluate_all(app, now: float | None = None) -> dict:
     out = {}
     for rule in rules(app, enabled_only=True):
         if rule.get("calc_id"):  # moved to a periods calc: the calculations engine judges it (calc_periods)
             continue
-        res = evaluate(app, rule)
-        out[rule["id"]] = apply(app, rule, res["matches"], judged=res) if res["ok"] else {"error": res.get("error")}
+        at = now or time.time()
+        try:
+            res = evaluate(app, rule)
+            out[rule["id"]] = apply(app, rule, res["matches"], judged=res) if res["ok"] else {"error": res.get("error")}
+        except Exception as exc:
+            record_run(app, rule["id"], at, f"{type(exc).__name__}: {exc}")
+            raise
+        record_run(app, rule["id"], at, None if res["ok"] else res.get("error") or "the rule failed")
     return out
 
 
@@ -1951,17 +1968,24 @@ def register(app) -> None:
         if not found:
             send_json(h, 404, {"error": "no such rule"})
             return
-        res = evaluate(app, found[0])
-        if res["ok"]:
-            from baler import haystack_api as ha
-
-            matches = res["matches"]
-            if parts[2] == "run":
-                res["applied"] = apply(app, found[0], matches, judged=res)
-            res.pop("ids", None)
-            res["matches"] = [{"point_ref": k, "point_dis": k, "message": v if isinstance(v, str) else found[0]["name"]}
-                              for k, v in matches.items()]
-            del ha
+        at = time.time()
+        recording = parts[2] == "run" and not found[0].get("calc_id")
+        try:
+            res = evaluate(app, found[0])
+            if res["ok"]:
+                matches = res["matches"]
+                if parts[2] == "run":
+                    res["applied"] = apply(app, found[0], matches, judged=res)
+                res.pop("ids", None)
+                res["matches"] = [{"point_ref": k, "point_dis": k,
+                                   "message": v if isinstance(v, str) else found[0]["name"]} for k, v in matches.items()]
+        except Exception as exc:
+            # as evaluate_all: the run is recorded after apply, with its error; a failed apply never reads clean
+            if recording:
+                record_run(app, found[0]["id"], at, f"{type(exc).__name__}: {exc}")
+            raise
+        if recording:
+            record_run(app, found[0]["id"], at, None if res["ok"] else res.get("error") or "the rule failed")
         send_json(h, 200, res)
 
     def _over_history(h, app, parts):

@@ -13,9 +13,12 @@ For a point with history:
 - an open "Sensor not reporting" alarm on it: curStatus "stale", curErr
   "not reporting since <its last reading, in the site's zone>" (the findings'
   words);
+- the rule is on and covers the point, but could not check it as of now (it failed, didn't run, or last ran longer
+  ago than its window: unit_health, the one reader of a rule's run, #403): "unknown", "not judged: <the rule>:
+  <why>";
 - the rule is on and covers the point, and its last word on it was "not judged" (rule_judgement: its chunk or
   worker failed, #404 review r2 H2): "unknown", saying why;
-- the rule is on and covers the point: "ok" (judged, and reporting);
+- the rule is on, covers the point and checked it: "ok" (judged, and reporting);
 - otherwise "unknown", saying no reporting check covers it, with its last
   reading: a point nothing judges is not called healthy.
 
@@ -54,33 +57,37 @@ class Overlay:
         self._on = False
         self._stale: set[str] = set()
         self._covered: set[str] = set()
+        self._missed: dict[str, tuple] = {}
+        self._busy = threading.local()
         self._unjudged: dict[str, str] = {}
 
     def _refresh(self) -> None:
         now = time.monotonic()
         if now - self._at < TTL:
             return
+        if getattr(self._busy, "on", False):
+            return  # a read the refresh itself makes (a rule's filter): the records' URIs, not their status, matter
         with self._lock:
             if now - self._at < TTL:
                 return
-            from baler import haystack_api as ha
-            from baler import hisquery
+            from baler.single import unit_health
 
-            with self.app.pool.connection() as conn:  # every enabled copy of the rule (a site's own, a narrowed one)
-                rules = conn.execute("SELECT id, filter FROM rules WHERE pack_rule = ? AND enabled = 1 ORDER BY id",
-                                     (RULE,)).fetchall()
-                stale = {row[0] for r in rules for row in conn.execute(
-                    "SELECT DISTINCT point_uri FROM alarms WHERE rule_id = ? AND cleared_at IS NULL", (r[0],))}
-                unjudged = {u: why for r in rules for u, why in conn.execute(
-                    "SELECT point_uri, reason FROM rule_judgement WHERE rule_id = ? AND judged = 0", (r[0],))}
-            covered: set[str] = set()
-            for r in rules:
-                try:  # as stored, never through this overlay: its own refresh can't wait on itself
-                    covered |= set(self.app.backend.records.match(
-                        ha._decode_refs(hisquery.parse_query(r[1]).filter), live=False) or [])
-                except Exception:  # noqa: BLE001, S110 - a filter the index can't read: nothing it covers is judged
-                    pass
-            self._on, self._stale, self._covered, self._unjudged, self._at = bool(rules), stale, covered, unjudged, now
+            # every copy of the rule (a site's own, a narrowed one, one moved to a calc), and what each could not
+            # check as of now: the one reader (unit_health), never this module's own reading of a rule's run
+            self._busy.on = True
+            try:
+                on, covered, missed = unit_health.reporting_check(self.app, time.time(), RULE)
+                keys = [r.key for r in unit_health.rules(self.app, time.time()) if r.pack_rule == RULE and not r.off]
+            finally:
+                self._busy.on = False
+            with self.app.pool.connection() as conn:
+                stale = {row[0] for k in keys for row in conn.execute(
+                    "SELECT DISTINCT point_uri FROM alarms WHERE rule_id = ? AND cleared_at IS NULL", (k,))}
+                # each copy's last word on each point (#404 review r2 H2): one it ran but did not judge is not "ok"
+                unjudged = {u: why for k in keys for u, why in conn.execute(
+                    "SELECT point_uri, reason FROM rule_judgement WHERE rule_id = ? AND judged = 0", (k,))}
+            self._on, self._stale, self._covered, self._missed, self._unjudged, self._at = (
+                on, stale, covered, missed, unjudged, now)
 
     def status(self, uri: str, rec: dict) -> tuple[str, str | None]:
         """(curStatus, curErr or None) for a point record with history."""
@@ -90,6 +97,12 @@ class Overlay:
         when = local(ts, rec.get("tz") if isinstance(rec.get("tz"), str) else None)
         if uri in self._stale:
             return "stale", f"not reporting since {when}" if when else "not reporting"
+        miss = self._missed.get(uri) or self._missed.get("*")
+        if self._on and miss:  # the rule covers it but could not check it as of now: not judged, never "ok"
+            name, why, since = miss  # its time in the point's site zone, as its last reading is said
+            since = local(since, rec.get("tz") if isinstance(rec.get("tz"), str) else None)
+            words = f"{name}: {why}" + (f", since {since}" if since else "")
+            return "unknown", f"no reporting check: not judged: {words}" + (f"; last reading {when}" if when else "")
         if self._on and uri in self._covered and uri in self._unjudged:  # covered, but not judged: not "ok"
             why = f"the Sensor not reporting rule did not judge it: {self._unjudged[uri] or 'not judged'}"
             return "unknown", why + (f"; last reading {when}" if when else "")

@@ -71,6 +71,21 @@ def alarm(app, rule, point, opened, cleared=None, backfilled=0):
                                                                     backfilled)).fetchone()[0]
 
 
+def rules_ran(app, start=NOW - 60 * D, end=NOW + 30 * D):
+    """The rules loop's run history (#403: a unit, a finding and a fix's clear days are judged only by a rule that
+    ran, as of the time judged): each of its rules ran clean every minute from `start` to `end`, the span of these
+    tests' own times, as the loop records it (one span of runs in rule_runs). A database without a run history (no
+    rule_runs: before #403's second round) gets the last run at `end` instead."""
+    with app.pool.connection() as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'rule_runs'").fetchone():
+            conn.execute("UPDATE rules SET last_run_at = ?, last_error = NULL WHERE calc_id IS NULL", (end,))
+            return
+        ids = [rid for (rid,) in conn.execute("SELECT id FROM rules WHERE calc_id IS NULL")]
+        conn.executemany("DELETE FROM rule_runs WHERE key = ? AND target = '*'", [(rid,) for rid in ids])
+        conn.executemany("INSERT INTO rule_runs (key, target, start, end, error, window) VALUES (?, '*', ?, ?, NULL, 900)",
+                         [(rid, start, end) for rid in ids])
+
+
 @pytest.fixture
 def app(tmp_path):
     from baler.haystack_import import import_records
@@ -84,6 +99,7 @@ def app(tmp_path):
                                          RULE["cost_per_hour"]))
         conn.execute("INSERT INTO rules (id, name, filter, code, created_at, pack_rule) VALUES "
                      "('r-stale', 'Sensor not reporting', 'point', 'stale(60)', 0, 'sensor_stale')")
+    rules_ran(a)
     for p in ("alpha.ahu1.dat", "alpha.ahu1.datsp", "alpha.ahu1.hv", "alpha.ahu1.cv", "alpha.ahu2.dat", "zulu.ahu1.dat"):
         write(a, p, NOW - 3 * D, NOW)
     yield a

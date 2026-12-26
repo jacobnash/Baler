@@ -11,7 +11,18 @@ import pytest
 oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 
-from test_single_findings import NOW, RULE, SITE, D, H, _point, _rec, uri, write
+from test_single_findings import (
+    NOW,
+    RULE,
+    SITE,
+    D,
+    H,
+    _point,
+    _rec,
+    rules_ran,
+    uri,
+    write,
+)
 
 from baler.single import findings as fx
 from baler.single import findings_morning as fm
@@ -51,6 +62,7 @@ def _build(tmp_path, counts: dict[str, int]):
                      (RULE["id"], RULE["name"], RULE["filter"], RULE["code"], RULE["pack_rule"]))
         conn.execute("INSERT INTO rules (id, name, filter, code, created_at, pack_rule) VALUES "
                      "('r-stale', 'Sensor not reporting', 'point', 'stale(60)', 0, 'sensor_stale')")
+    rules_ran(a)
     for p, kind in points.items():
         if kind == "never":
             continue

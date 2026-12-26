@@ -11,7 +11,7 @@ import pytest
 oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 
-from test_single_findings import NOW, RECS, RULE, SITE, D, H, uri, write
+from test_single_findings import NOW, RECS, RULE, SITE, D, H, rules_ran, uri, write
 
 from baler.single import findings as fx
 from baler.single import findings_morning as fm
@@ -61,6 +61,7 @@ def arrived(tmp_path, monkeypatch):
                                          RULE["cost_per_hour"]))
         conn.execute("INSERT INTO rules (id, name, filter, code, created_at) VALUES "
                      "('r-two', 'Discharge air too warm', 'discharge and air and temp', 'his.gt(70)', 0)")
+    rules_ran(a)
     for p in ("alpha.ahu1.dat", "alpha.ahu1.hv", "alpha.ahu1.cv", "alpha.ahu2.dat", "zulu.ahu1.dat"):
         write(a, p, NOW - 3 * D, NOW)
     old = _target(a, "ops hook", NOW - 3 * D)  # notified each period live, when it happened
@@ -131,7 +132,8 @@ def test_findings_arriving_take_the_recent_cleared_valid_faults_with_their_real_
     # Today and since last shift: found in history, not "Fault now"
     m = fm.morning(app, ADMIN, SITE["alpha"], NOW, record=False)
     unit = next(u for u in m["units"] if u["equip"] == AHU2)
-    assert unit["words"] == f"Fault, not now ({fx.HISTORY})"
+    # #403 rule 9: a fault not happening now is its own part of the census, in its own words, never "fault"
+    assert unit["state"] == "fault_earlier" and unit["words"] == f"Fault earlier, not now ({fx.HISTORY})", unit
     new = {r["id"]: r for r in m["marks"]["new"]}
     for f in (a1, a2):
         assert new[f["id"]]["from_history"] == fx.HISTORY and "Fault now" not in new[f["id"]]["state_word"]
@@ -180,6 +182,7 @@ def test_a_database_findings_arrived_on_empty_takes_no_history(tmp_path):
             conn.execute("INSERT INTO rules (id, name, filter, code, created_at, pack_rule) VALUES "
                          "(?,?,?,?,0,?)", (RULE["id"], RULE["name"], RULE["filter"], RULE["code"], RULE["pack_rule"]))
             _period(conn, "r-hc", "alpha.ahu2.dat", NOW - 10 * H, NOW - 9 * H)
+        rules_ran(a)  # (#403: judged only by a rule that ran)
         write(a, "alpha.ahu2.dat", NOW - D, NOW)
         fx.sync(a, NOW)
         f = _rule_findings(a, NOW)[("r-hc", AHU2)]  # stored after findings arrived: the normal path, not the back-fill
