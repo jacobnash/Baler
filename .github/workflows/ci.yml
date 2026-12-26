@@ -78,6 +78,9 @@ jobs:
       # BASELINE.md. Fix or scoped-noqa-with-reason new findings; don't
       # loosen the gate.
       - run: ruff check src/ tests/
+      # No tracked file may publish how SkySpark did in our own runs;
+      # naming SkySpark is fine. Rule in the script.
+      - run: python scripts/ci/check_no_skyspark_results.py
       - run: mypy src/baler && mypy src/baler_fn  # separately: one run over both trips a duplicate-module error in vendor_constrain
       # Clone-detection is reporting-only (PLAN.md Guardrails) - alerts on
       # new duplication without blocking; baseline is ~3.7% Python
