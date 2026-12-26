@@ -350,7 +350,7 @@ def render(app, m: dict) -> bytes:
     doc.para("Every unit and rule that could not be judged, with the reason and what is missing.", 8.5, gap=6)
     if not m["not_judged"]:
         doc.para("Nothing: every unit reporting and checked by a rule at the time of export.", 9)
-    for site, what, reason, since in m["not_judged"]:
+    for site, what, reason, since, *_code in m["not_judged"]:
         doc.pair(f"{what}", f"{reason} (since {since}){'; ' + site if len(m['chosen']) > 1 else ''}")
     if m["cut"]:
         doc.para(f"Stopped at {findings_export.MAX_FINDINGS:,} findings: export one site or one state at a time for "

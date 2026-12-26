@@ -15,8 +15,9 @@
 
 `unchecked_targets` is the only reader (#403's unit_health reads its rows by position). It lists a target while the
 calc's last run could not check it (this table) **or any of the target's time is still not judged** (calc_failed: a
-span of the live version that raised, recorded against the target or against every target), with that time; a
-target it doesn't list is judged over everything the calc has reached. It never raises.
+span of the live version that raised, recorded against the target or against every target), with that time, and
+says which (its 5th field: the last run could not check it); a target it doesn't list is judged over everything the
+calc has reached. It never raises.
 """
 
 from __future__ import annotations
@@ -45,11 +46,13 @@ def sweep(conn) -> None:
                  "AND c.enabled = 1 AND c.version = calc_unchecked.version)")
 
 
-def unchecked_targets(app, calc_id: int) -> list[tuple[str, float, str, tuple[tuple[float, float], ...]]]:
-    """(target URI, at, reason, spans) for every target calc `calc_id` has not checked, by target: `at` when it
+def unchecked_targets(app, calc_id: int) -> list[tuple[str, float, str, tuple[tuple[float, float], ...], bool]]:
+    """(target URI, at, reason, spans, now) for every target calc `calc_id` has not checked, by target: `at` when it
     first could not (epoch seconds), `reason` the latest error, `spans` the target's time still not judged
-    ((from, to) epoch seconds, in order; empty when only the last run failed and no time is recorded for it).
-    Read by position: target, at, reason, then spans.
+    ((from, to) epoch seconds, in order; empty when only the last run failed and no time is recorded for it), `now`
+    whether the calc's latest run itself could not check it (its row in this table, or the "*" row: the table
+    records exactly that), False when only time of it from earlier runs is still not judged (calc_failed).
+    Read by position: target, at, reason, spans, then now (#403 integrate, review HIGH-1).
 
     Each of the calc's targets when a run failed as a whole or a span of every target is not judged, only the
     targets concerned otherwise; a target no longer among the calc's is left out. [] when all are checked, and
@@ -63,17 +66,17 @@ def unchecked_targets(app, calc_id: int) -> list[tuple[str, float, str, tuple[tu
             live = conn.execute("SELECT version, enabled FROM calcs WHERE id = ?", (calc_id,)).fetchone()
             if live is None or not live[1]:
                 return []
-            rows = {t: [at, why, []] for t, at, why in conn.execute(
+            rows = {t: [at, why, [], True] for t, at, why in conn.execute(
                 "SELECT target, at, reason FROM calc_unchecked WHERE calc_id = ? AND version = ?", (calc_id, live[0]))}
             for t, x, y, why, first in conn.execute(
                     "SELECT target, from_ts, to_ts, error, first_at FROM calc_failed WHERE calc_id = ? AND version = ? "
                     "AND stage = 0 AND kind = ? ORDER BY from_ts", (calc_id, live[0], calc_failed.ERROR)):
-                r = rows.setdefault(t, [first, why, []])
+                r = rows.setdefault(t, [first, why, [], False])
                 r[0] = min(r[0], first)
                 r[2].append((x, y))
     except Exception as exc:  # noqa: BLE001 - a reader for pages: what it can't read is said, not raised
         return [(ALL, time.time(), (f"every target: what this calc has not checked can't be read "
-                                   f"({type(exc).__name__}: {exc})"), ())]
+                                   f"({type(exc).__name__}: {exc})"), (), True)]
     if not rows:
         return []
     whole = rows.pop(ALL, None)
@@ -84,13 +87,14 @@ def unchecked_targets(app, calc_id: int) -> list[tuple[str, float, str, tuple[tu
         names = set(calc_engine.inputs_of(app, calc_id, d).get(ALL) or ()) if d["shape"] == "periods" else \
             set(calc_engine.inputs_of(app, calc_id, d))
     except Exception as exc:  # noqa: BLE001 - the filter no longer parses, or the calc can't be bound
-        at, why, spans = whole or min(rows.values(), key=lambda r: r[0])
+        at, why, spans, _cur = whole or min(rows.values(), key=lambda r: r[0])
         return [(ALL, float(at), f"every target: the calc's targets can't be read ({type(exc).__name__}: {exc}); {why}",
-                 tuple(spans))]
+                 tuple(spans), True)]
     out = {t: r for t, r in rows.items() if t in names}
     if whole is not None:
         for t in names:
-            r = out.setdefault(t, [whole[0], whole[1], []])
+            r = out.setdefault(t, [whole[0], whole[1], [], whole[3]])
             r[0] = min(r[0], whole[0])
             r[2] = sorted({*r[2], *whole[2]})
-    return sorted((t, float(at), str(why), tuple(spans)) for t, (at, why, spans) in out.items())
+            r[3] = r[3] or whole[3]
+    return sorted((t, float(at), str(why), tuple(spans), bool(cur)) for t, (at, why, spans, cur) in out.items())

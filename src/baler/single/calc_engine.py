@@ -1672,7 +1672,11 @@ def tick(app, now_ms: int | None = None, only: int | None = None, lane: str | No
             if version is not None and not demoted:
                 done = not r["behind"]
                 calc_unchecked.settle(conn, cid, version[0], bad, None if done and d["shape"] != "periods" else ())
-                if done and not bad:
+                # the "*" row goes only after a run that judged its newest moment and found none of its targets
+                # unchecked there: not one whose newest step raised for all (calc_periods.run wrote the row), nor a
+                # periods pass with nothing new to judge (it judged no newest moment) (#403 integrate, delta review)
+                if done and not bad and not r.get("whole_unchecked") and not (
+                        d["shape"] == "periods" and r.get("idle")):
                     calc_unchecked.settle(conn, cid, version[0], {}, (calc_unchecked.ALL,))
             if demoted:
                 err = None
@@ -1687,6 +1691,10 @@ def tick(app, now_ms: int | None = None, only: int | None = None, lane: str | No
                                before={"enabled": True}, after={"enabled": False}, reason=err[:500])
             else:
                 conn.execute("UPDATE calcs SET failures = 0, last_error = NULL WHERE id = ?", (cid,))
+        if d["shape"] == "periods":  # its run history (unit_health): what a fix's clear days are judged by
+            from baler.single import unit_health
+
+            unit_health.record_calc_run(app, cid, d, now_s, err, bool(r["behind"]), since=t0)
         if skipping:
             calc_due.ran(app, cid, d, {**r, "error": err}, now_s, before.get(cid))
         out.append({"id": cid, **r, "error": err, "seconds": secs})

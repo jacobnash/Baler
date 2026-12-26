@@ -206,11 +206,23 @@ def provisional(m: dict) -> list[str]:
     if part:
         why.append(f"{len(part)} finding{'s are' if len(part) != 1 else ' is'} a fault now judged on part of "
                    f"{'their' if len(part) != 1 else 'its'} points: {', '.join(part[:10])}{', ...' if len(part) > 10 else ''}")
-    gaps = [f["ref"] for f in rows if not f["judgeable"]["ok"] and not f["judgeable"].get("on")]
-    if gaps:
-        why.append(f"{len(gaps)} open finding{'s are' if len(gaps) != 1 else ' is'} not judged now: their points "
-                   f"stopped reporting ({', '.join(gaps[:10])}{', ...' if len(gaps) > 10 else ''}), so whether the "
-                   "fault is still on is not known")
+    # open ones only (a closed finding not judged now is on the Not judged sheet, not counted as open), by why: the
+    # unit_health code judgeable() gives (its rule could not check it, or its data can't be judged), never a guess
+    from baler.single import unit_health
+
+    gaps: dict[str, list[str]] = {}
+    for f in rows:
+        if f["state"] in fx.OPEN and not f["judgeable"]["ok"] and not f["judgeable"].get("on"):
+            code = f["judgeable"].get("code") or "finding_not_judged"
+            gaps.setdefault("rule" if code in unit_health.RULE_CODES else code, []).append(f["ref"])
+    for key, refs in gaps.items():
+        one = len(refs) == 1
+        cause = ("its rule could not check it" if one else "their rule could not check them") if key == "rule" else (
+            "its points stopped reporting" if one else "their points stopped reporting") \
+            if key == "finding_not_judged" else unit_health.CAUSE.get(key, key)
+        why.append(f"{len(refs)} open finding{' is' if one else 's are'} not judged now: {cause} "
+                   f"({', '.join(refs[:10])}{', ...' if len(refs) > 10 else ''}), so whether the fault is still on "
+                   "is not known")
     waiting = [f["ref"] for f in rows if f["state"] == "fixed"]
     if waiting:
         why.append(f"{len(waiting)} fix{'es' if len(waiting) != 1 else ''} not yet verified "
@@ -364,7 +376,7 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
     not_judged = []
     for s in chosen:
         for x in findings_morning.not_judged_rows(app, s["uri"], sc, now):
-            not_judged.append((s["dis"], x["what"], x["reason"], x["since"]))
+            not_judged.append((s["dis"], x["what"], x["reason"], x["since"], ", ".join(x["codes"])))
     dis = {s["uri"]: s["dis"] for s in chosen}
     for f in listed:
         if not f["judgeable"]["ok"] and not f["judgeable"].get("on"):  # judgeable(), through public(): not judged now
@@ -372,9 +384,11 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
             not_judged.append((dis.get(f["site"], ""), f"{f['ref']} {f['title']}",
                                f["judgeable"]["words"] + (f"; {f['judgeable']['clock']}"
                                                           if f["state"] == "fixed" else ""),
-                               f["judgeable"]["since_local"] or "no readings stored"))
+                               f["judgeable"]["since_local"] or "no readings stored",
+                               f["judgeable"].get("code") or "finding_not_judged"))
         if (f.get("judged") or "").startswith("not judged"):
-            not_judged.append((dis.get(f["site"], ""), f"{f['ref']} {f['title']}", f["judged"], f["first_seen_local"]))
+            not_judged.append((dis.get(f["site"], ""), f"{f['ref']} {f['title']}", f["judged"], f["first_seen_local"],
+                               "finding_not_judged"))
     with app.pool.connection() as conn:
         rules_sig = hashlib.sha256("".join(sorted(f"{i}:{c}" for i, c in conn.execute(
             "SELECT id, code FROM rules WHERE enabled = 1"))).encode()).hexdigest()[:12]
@@ -488,13 +502,14 @@ def xlsx(m: dict) -> bytes:
         log.row(f"stopped at {MAX_FINDINGS:,} findings: export one site or one state at a time for the rest", bold=True)
     if ev_rows >= MAX_EVIDENCE_ROWS:
         evid.row(f"stopped at {MAX_EVIDENCE_ROWS:,} rows: export one site at a time for the rest", bold=True)
-    nj = Sheet("Not judged", [28, 34, 70, 22])
-    nj.row("Site", "Unit, rule or finding", "Reason and what is missing", "Since", bold=True)
+    nj = Sheet("Not judged", [28, 34, 70, 22, 30])
+    nj.row("Site", "Unit, rule or finding", "Reason and what is missing", "Since", "Code (unit_health.REASONS)",
+           bold=True)
     for x in m["not_judged"]:
         nj.row(*x)
     if len(nj.rows) == 1:
         nj.row("all", "nothing", "every unit reporting and checked by a rule at the time of export",
-               fx.local(m["now"], m["tz"]))
+               fx.local(m["now"], m["tz"]), "")
     cover = Sheet("Cover", [30, 90])
     cover.row("Findings log" + (" (PROVISIONAL)" if m["provisional"] else ""), bold=True)
     for k, v in m["cover"]:

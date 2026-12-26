@@ -189,7 +189,21 @@ def owed(app, now: float | None = None) -> list[tuple[dict, str, dict]]:
     # After a split its valid part is a building fault from its first valid evaluation: a new open, from then. One
     # not judged yet (inputs_valid NULL) is not notifiable either, until it is stamped: every writer stamps at
     # insert, and fault_validity.stamp_pending covers any that didn't
-    every = [a for a in al.list_alarms(app, "all") if a["opened_at"] >= oldest and a["inputs_valid"] == 1]
+    # An alarm about the system itself (#416: a connector, a gateway, a device, a process, the server: its target is
+    # neither a point nor equipment, fault_validity.system_targets) has no readings to be valid or stale on: it
+    # always notifies, once when it opens and once when it clears (the log's key), however often its message
+    # changes. From when this started (meta system_alarms_notify_from, db.Pool): one that cleared before is
+    # history, never sent on upgrade; one still open then is sent once
+    from baler import haystack_api as ha
+
+    every = [a for a in al.list_alarms(app, "all") if a["opened_at"] >= oldest]
+    with app.pool.connection() as conn:
+        system = fault_validity.system_targets(app, conn, [ha.ref_to_uri(a["point_ref"]) for a in every
+                                                           if a["inputs_valid"] != 1])
+        since = float((conn.execute("SELECT v FROM meta WHERE k = 'system_alarms_notify_from'").fetchone()
+                       or ["0"])[0])
+    every = [a for a in every if a["inputs_valid"] == 1 or (
+        ha.ref_to_uri(a["point_ref"]) in system and (a["cleared_at"] is None or a["cleared_at"] >= since))]
     if not every:
         return []
     with app.pool.connection() as conn:

@@ -469,6 +469,8 @@
       h("tr", {}, h("td", {}, a.severity), h("td", {}, a.point), h("td", {}, a.message), h("td", {}, a.acked ? "acked" : "")))))
       : h("p", { class: "muted small" }, "No open alarms."));
     }
+    // open alarms and fault hours count only what rules found: the units in scope no rule judged now, said (#403)
+    if (d.units_not_judged && d.units_not_judged.words) body.push(h("p", { class: "small warn not-judged" }, h("b", {}, "NOT JUDGED"), ": ", d.units_not_judged.words));
     return h("section", { class: `card tile tile-${t.type}`, "data-tile": i }, h("h3", {}, tileTitle(t)), body);
   }
   function drawTileChart(d, i) {
