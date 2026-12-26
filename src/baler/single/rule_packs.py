@@ -454,7 +454,7 @@ WORKING_UNITS = {"temperature": "°F", "temperature differential": "Δ°F", "pre
 # rows), every column or the whole time at once (axis=, a reduction not over a window, .T, indexing), and no
 # statement but a plain assignment.
 _PP_NAMES = frozenset({"raw", "his"})
-_PP_OWN_CALLS = frozenset({"silent"})  # (not stale(): it is judged at rows of the frame, true only between readings)
+_PP_OWN_CALLS = frozenset({"silent"})  # (not stale(): no pack rule uses it, so it is not shown to qualify)
 _PP_ELEMENTWISE = frozenset({"lt", "gt", "le", "ge", "ne", "eq", "abs", "notna", "isna", "notnull", "isnull",
                              "fillna", "astype", "round", "clip"})
 _PP_WINDOW = frozenset({"max", "min", "count", "std", "mean", "sum", "median", "var"})

@@ -53,6 +53,7 @@ if len(points):
 else:
     his = pd.DataFrame()
 latest = his.ffill().iloc[-1] if len(his) else pd.Series(dtype=float)
+_his_read_ = his  # (#424) the window as read, whatever the code does to `his`
 window_start = pd.Timestamp({start!r})
 NOT_JUDGED = {{}}  # {{point id: why}}: a window rule's points it could not judge (rule_library's _on, _all_hour, _has)
 {code}
@@ -62,8 +63,11 @@ _r = {result_expr}
 if isinstance(_r, pd.DataFrame):
     _r = _r.iloc[:, 0]
 _r = dict(_r) if not isinstance(_r, dict) else _r
+# (#424) a point with no reading in the window is not judged, never "no fault", unless the rule found a fault on it
+_nj_ = {{**{{str(p): "no reading in the window" for p in (points["id"] if len(points) else [])
+            if p not in _his_read_ or not _his_read_[p].notna().any()}}, **(globals().get("NOT_JUDGED") or {{}})}}
 {{"matches": {{str(k): (v if isinstance(v, str) else bool(v) if v is not None and v == v else False) for k, v in _r.items()}},
- "not_judged": {{str(k): str(v) for k, v in (globals().get("NOT_JUDGED") or {{}}).items()}},
+ "not_judged": {{str(k): str(v) for k, v in _nj_.items()}},
  "ids": [str(i) for i in (points["id"] if len(points) else [])]}}
 """
 
@@ -165,6 +169,7 @@ while _m < _end:
     while _t < _m2:
         _steps += 1
         his = _slice(_ids, _t - _win, _t)
+        _his_read_ = his  # (#424) the window as read, whatever the code does to `his`
         window_start = _t - _win
         latest = his.ffill().iloc[-1] if len(his) else pd.Series(dtype=float)
         NOT_JUDGED = {}
@@ -198,6 +203,10 @@ for _p, (_a, _msg) in _open.items():
     _out.append([_p, _a, _end.timestamp(), _msg])
 # the last step's word on each point (G6): what the rule could not judge then, and why
 _nj = {str(k): {"reason": str(v), "share": None, "now": True} for k, v in (globals().get("NOT_JUDGED") or {}).items()}
+if _steps and "_his_read_" in globals():  # (#424) a point with no reading in the last window: not judged, unless in fault
+    for _p in _ids:
+        if str(_p) not in _open and str(_p) not in _nj and (_p not in _his_read_ or not _his_read_[_p].notna().any()):
+            _nj[str(_p)] = {"reason": "no reading in the window", "share": None, "now": True}
 {"intervals": _out, "still_matching": sorted(_open), "steps": _steps, "points": len(_ids), "errors": _errors,
  "first_error": _first_error, "not_judged": _bad, "not_judged_points": _nj, "ids": [str(i) for i in _ids],
  "reads": sorted(_READS | {str(i) for i in _ids}), "vsets": [], "seconds": round(_time.perf_counter() - _t0, 2)}
@@ -601,11 +610,28 @@ def _own_reporting(cols):
         if p in _PEND and not _PEND[p]:
             del _PEND[p]
 def stale(minutes):
-    "true where a point has no stored sample in the last `minutes`"
+    "true where a point has no stored sample in the last `minutes`, counted from its last reading however old. Judged at every reading, the frame's end and, replayed, every step. A point never read is not judged"
+    # #424: it was a rolling window over the frame's rows, so a point with no reading in the frame (alone in it, or
+    # every point of it quiet) was never stale, and live it was judged at the last row of any point, not now
+    global _AT_STEPS
     _own_reporting(raw.columns)
-    if not len(raw.index):
+    if not len(raw.columns):
         return raw.astype(bool)
-    return raw.notna().astype(float).rolling(f"{int(minutes)}min").max().lt(1)
+    idx = raw.index.union(pd.DatetimeIndex([B]))
+    step = globals().get("STEP_S")
+    if globals().get("MODE") != "live" and step:  # silence has no readings to judge at: judge every step too
+        _AT_STEPS = True
+        idx = idx.union(pd.date_range(pd.Timestamp(A).ceil(f"{int(step)}s"), B, freq=f"{int(step)}s"))
+    sec = _secs(idx)
+    own = raw.notna().reindex(index=idx, fill_value=False).values
+    last = np.where(own, sec[:, None], np.nan)
+    prior = _input(list(raw.columns), last=True)  # each point's last reading before the frame, however old
+    for j, c in enumerate(raw.columns):
+        if prior.get(c) is not None and len(idx) and np.isnan(last[0, j]):
+            last[0, j] = prior[c].timestamp()
+    last = pd.DataFrame(last, index=idx, columns=raw.columns).ffill().values
+    with np.errstate(invalid="ignore"):
+        return pd.DataFrame((sec[:, None] - last) >= float(minutes) * 60, index=idx, columns=raw.columns)
 def silent(minutes=None, factor=None, q=None):
     "true where a point's own reading is no longer valid (baler.single.validity, the one definition: by default no reading for @@VALIDITY@@). Its floor and factor are this rule's (its parameters, else the site's `validity` setting); `minutes` sets the floor, either way (silent(30): 30 minutes), `factor` the multiple; `q` is unused. A point with one reading (its rate unknown) is not judged, never silent. Judged at every reading, the frame's end and, replayed, every step. Nothing ever read: live, silent; replayed, not judged (it may not have existed yet)"
     # round 6 (orchestrator): it estimated a rhythm of its own (factor x the 95th percentile of gaps, at least
