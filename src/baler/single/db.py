@@ -641,7 +641,8 @@ def _dirty_log_autoincrement(conn) -> None:
 # id findings started from). A new alarm id at or below one of them would never be read. Every meta key the code
 # writes is either here or in META_NOT_ALARM_IDS (tests/test_single_alarm_ids.py checks the code against both)
 ALARM_ID_META = ("findings_alarm_seen", "findings_from_alarm")
-META_NOT_ALARM_IDS = ("jwt_secret", "snapshot_links_from", "findings_rescan_judged", "findings_history_taken")
+META_NOT_ALARM_IDS = ("jwt_secret", "snapshot_links_from", "findings_rescan_judged", "findings_history_taken",
+                      "points_gen")
 
 
 def _masked(sql: str, names: bool = False, keywords: bool = False) -> str:
