@@ -232,7 +232,8 @@
       name = "today"; args = "";
     }
     showView(name);
-    ({ today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter() })[name](args);
+    const enter = { today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter() };
+    if (Object.hasOwn(enter, name)) enter[name](args);  // name is one of `views` already: never an inherited property
   }
   window.addEventListener("hashchange", route);
 
@@ -2582,7 +2583,7 @@
   // #alarms/evidence?rule=&equip=&range= (from a dashboard's faults tile): fault history over that range, that fault's evidence
   async function openEvidence(q) {
     const sel = $("#faults-range"), rng = q.get("range") || "pastWeek";
-    if (![...sel.options].some((o) => o.value === rng)) sel.append(h("option", { value: rng }, rng.replace("..", " to ")));
+    if (![...sel.options].some((o) => o.value === rng)) sel.append(h("option", { value: rng }, rng.replaceAll("..", " to ")));
     sel.value = rng;
     await loadFaults();
     const row = $$("#faults-list tr[data-fault]").find((tr) => tr.dataset.fault === `${q.get("rule")}|${q.get("equip")}`);

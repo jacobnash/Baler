@@ -9,8 +9,23 @@ on:
   pull_request:
 
 jobs:
-  unit:
+  # The unit suite in four shards (tests/conftest.py, BALER_SHARD: whole files
+  # per shard), each with the runner's cores: the suite is CPU-bound and one
+  # job took about 26 minutes. `unit` below is the one check that says all four
+  # passed.
+  unit-shard:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      BALER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      # One maths thread per process: the sandbox runners each started a pool
+      # sized to the machine, which cost CPU and bought nothing.
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,7 +58,18 @@ jobs:
       - run: pytest -m "not integration" -n auto
       # Mapping eval (#180): rules only, no model key, a few seconds. Prints
       # the score to the log and fails on a regression against the baseline.
-      - run: python -m baler.mapping_eval --check
+      - if: matrix.shard == 1
+        run: python -m baler.mapping_eval --check
+
+  unit:
+    needs: unit-shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every unit shard passed
+        env:
+          RESULT: ${{ needs.unit-shard.result }}
+        run: test "$RESULT" = success
 
   # The static checks and the live LLM check, split out of `unit` so they run
   # beside its pytest instead of after it (~35 s off what was, once the

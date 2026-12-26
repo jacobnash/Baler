@@ -105,7 +105,8 @@ def test_the_renewed_certificate_is_served_without_a_restart(tmp_path, monkeypat
 
     def served() -> str:
         ctx = ssl.create_default_context()
-        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2  # the build's default already; said, not assumed
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # a self-signed certificate: its fingerprint is checked
         with socket.create_connection(("127.0.0.1", server.server_address[1])) as s, \
                 ctx.wrap_socket(s, server_hostname="localhost") as ss:
             import hashlib
@@ -136,6 +137,50 @@ def test_plain_http_on_a_second_port_redirects_to_https(tmp_path):
         assert r.status_code == 308 and r.headers["Location"] == "https://baler.example:8443/auth/login"
     finally:
         red.shutdown()
+
+
+def test_the_redirect_takes_only_a_host_from_the_host_header(tmp_path):
+    """Code scanning #69: a Host header folded over two lines reached
+    Location with its line break, so the client's request could add a
+    header of its choosing to the answer. Anything that isn't a host
+    (and port) now redirects to the server's own address."""
+    red = tls.redirect_server("127.0.0.1", 0, 8443)
+    threading.Thread(target=red.serve_forever, daemon=True).start()
+
+    def raw(host_lines: bytes) -> bytes:
+        with socket.create_connection(red.server_address, timeout=5) as s:
+            s.sendall(b"GET /ui/ HTTP/1.1\r\n" + host_lines + b"\r\n")
+            out = b""
+            while chunk := s.recv(65536):
+                out += chunk
+        return out.split(b"\r\n\r\n", 1)[0]
+    try:
+        head = raw(b"Host: baler.example\r\n Set-Cookie: a=b\r\n")
+        assert b"Set-Cookie" not in head and b"\r\nLocation: https://127.0.0.1:8443/ui/\r\n" in head, head
+        head = raw(b"Host: baler.example/x?y\r\n")
+        assert b"\r\nLocation: https://127.0.0.1:8443/ui/\r\n" in head, head
+        head = raw(b"Host: [::1]:80\r\n")
+        assert b"\r\nLocation: https://[::1]:8443/ui/\r\n" in head, head
+    finally:
+        red.shutdown()
+
+
+def test_a_header_value_with_a_line_break_is_refused_not_sent(tmp_path):
+    """Code scanning #67: every header the app sends goes through one
+    send_header; a value with CR or LF raises there (a 400, or the
+    connection closed) instead of becoming a second header."""
+    from baler.single.app import App, make_server
+
+    app = App(tmp_path, graph_in_memory=True)
+    server = make_server(app, "127.0.0.1", 0)
+    try:
+        handler = object.__new__(server.RequestHandlerClass)
+        for value in ("a\r\nSet-Cookie: x=y", "a\nb", "a\rb"):
+            with pytest.raises(ValueError, match="line break"):
+                handler.send_header("X-Test", value)
+    finally:
+        server.server_close()
+        app.close()
 
 
 def test_the_tls_route_is_for_admins_and_says_when_the_server_is_plain(tmp_path):
