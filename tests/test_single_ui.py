@@ -211,3 +211,38 @@ def test_a_range_that_runs_to_now_says_its_last_day_is_in_progress():
     body = js[js.index("  function period(r) {"):js.index("  }", js.index("  function period(r) {"))]
     assert 'r.partial ? ", to now: the last day in progress" : ""' in body
     assert body.count("${now})") == 3, body  # one zone, several zones each with its own days, several sharing them
+
+
+def test_state_colours_hold_up_for_colour_blind_users():
+    """A state never rests on colour alone: under simulated protanopia, deuteranopia and tritanopia (Machado 2009)
+    the main state hues stay apart, in light and in dark, and each state on Today's census and each severity has
+    its own glyph. Before: ok/stale 8 and warn/high 5 apart (CIE76); a difference under about 12 is hard to see."""
+    import itertools
+    import re
+    css = (STATIC / "style.css").read_text()
+    sims = {"protan": [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+            "deutan": [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]],
+            "tritan": [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]]}
+
+    def f(t):
+        return t ** (1 / 3) if t > .008856 else 7.787 * t + 16 / 116
+
+    def lab(hexc, m):
+        r, g, b = (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4
+                   for c in (int(hexc[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+        r, g, b = (min(1, max(0, m[k][0] * r + m[k][1] * g + m[k][2] * b)) for k in range(3))
+        x, y, z = ((.4124 * r + .3576 * g + .1805 * b) / .9505, .2126 * r + .7152 * g + .0722 * b,
+                   (.0193 * r + .1192 * g + .9505 * b) / 1.089)
+        return 116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z))
+
+    states = ("ok", "warn", "fault", "njudged", "nreport")
+    light, dark = css.split("@media (prefers-color-scheme: dark)")[:2]
+    for mode, block in (("light", light), ("dark", dark.split("}\n}")[0])):
+        cols = {s: re.search(rf"--{s}: (#[0-9A-Fa-f]{{6}});", block).group(1) for s in states}
+        for kind, m in sims.items():
+            for a, b in itertools.combinations(states, 2):
+                d = sum((p - q) ** 2 for p, q in zip(lab(cols[a], m), lab(cols[b], m))) ** .5
+                assert d >= 15, f"{mode} {kind}: {a} {cols[a]} and {b} {cols[b]} are only {d:.0f} apart"
+    for cls in ("mv-fault", "mv-fault_earlier", "mv-open_finding", "mv-healthy", "mv-not_judged", "mv-not_reporting",
+                "sev-critical", "sev-high", "sev-medium", "sev-low"):
+        assert re.search(rf"\.{cls} \{{[^}}]*--g: \"", css), f".{cls} has no glyph"

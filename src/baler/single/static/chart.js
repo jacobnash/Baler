@@ -13,7 +13,8 @@
 // the nearest value of every series at that time.
 (function () {
   "use strict";
-  const COLORS = ["#1f9e93", "#d9534f", "#e39a1f", "#5a7fa8", "#9467bd", "#8c564b", "#e377c2", "#3fae6b", "#7f7f7f", "#bcbd22"];  // teal first: the theme series colour; each reads on paper and on charcoal
+  // Okabe-Ito, the colour-blind-safe set, less its yellow and black (neither reads on both paper and charcoal)
+  const COLORS = ["#009E73", "#D55E00", "#0072B2", "#E69F00", "#CC79A7", "#56B4E9"];
   const AXIS_W = 50, PAD_T = 10, PAD_B = 24;
   const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
   const T_STEPS = [MIN, 5 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR,

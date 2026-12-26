@@ -1,7 +1,10 @@
 /* single-node Baler UI: plain, fast, phone-friendly. */
 /* Theme: one token set in two modes (design: "Baler - Theme Directions"). Light is Paper (warm paper,
    teal ink); dark is Control-room (warm charcoal, signal amber). The mode follows the system setting. A state
-   always has the same hue in both: not judged is hueless grey, not reporting cold steel, stale faded warm. */
+   always has the same hue in both: not judged is hueless grey, not reporting cold steel, stale faded warm.
+   Colour never stands alone: the state hues are spread in lightness as well as hue, so they stay apart under
+   protanopia, deuteranopia and tritanopia (tests/test_single_ui.py measures it), and every state also carries
+   its own glyph (--g) and its word. */
 :root {
   --f-sans: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
   --f-mono: "SF Mono", "Geist Mono", "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
@@ -9,8 +12,8 @@
   --border-subtle: #E7E4DB; --border: #DAD6CB; --border-strong: #C5C0B2;
   --text: #1C1A15; --text-muted: #6B6659; --text-faint: #97927F;
   --accent: #0B5C56; --accent-hover: #0D6E66; --accent-fg: #FFFFFF;
-  --ok: #1A9E5E; --warn: #B9770E; --fault: #D33A3F; --njudged: #78756C; --nreport: #5A748C; --stale: #9A8347;
-  --high: #C2570C; --series: #0B5C56;
+  --ok: #1B9069; --warn: #AF7B0A; --fault: #840806; --njudged: #41403D; --nreport: #335383; --stale: #5B4F31;
+  --high: #9F4409; --series: #0B5C56;
   /* the names the rules below were written with */
   --bg: var(--bg-base); --fg: var(--text); --muted: var(--text-muted); --panel: var(--bg-panel);
   --crit: var(--fault); --med: var(--warn); --low: var(--nreport);
@@ -23,8 +26,8 @@
     --border-subtle: rgba(255,255,255,.06); --border: rgba(255,255,255,.11); --border-strong: rgba(255,255,255,.17);
     --text: #ECEAE3; --text-muted: #A8A49A; --text-faint: #6F6B61;
     --accent: #F5A524; --accent-hover: #F7B74D; --accent-fg: #1a1917;
-    --ok: #3DD68C; --warn: #F5B544; --fault: #F2565B; --njudged: #8C8A82; --nreport: #6E8BA3; --stale: #B8A06A;
-    --high: #F08A3C; --series: #2AA79B;
+    --ok: #91E9DF; --warn: #F3D46D; --fault: #F94316; --njudged: #959288; --nreport: #4F8DBF; --stale: #C7C2A6;
+    --high: #F49A6C; --series: #2AA79B;
   }
 }
 * { box-sizing: border-box; }
@@ -123,11 +126,12 @@ pre { background: var(--panel); border: 1px solid var(--border); border-radius: 
 .sev { display: inline-block; padding: 0 .4rem; border-radius: 5px; font-size: .8em; font-weight: 600; text-transform: uppercase;
   letter-spacing: .03em; color: var(--c, var(--muted)); background: color-mix(in oklab, var(--c, var(--muted)) 16%, transparent); }
 .alarm { border-left-color: var(--c, var(--muted)); }
-.sev-critical { --c: var(--crit); }
-.sev-high { --c: var(--high); }
-.sev-medium { --c: var(--med); }
-.sev-low { --c: var(--low); }
-.sev-info { --c: var(--muted); }
+.sev::before, .calc-state::before { content: var(--g, none); margin-right: .3em; font-size: .85em; }
+.sev-critical { --c: var(--crit); --g: "◆"; }
+.sev-high { --c: var(--high); --g: "▲"; }
+.sev-medium { --c: var(--med); --g: "△"; }
+.sev-low { --c: var(--low); --g: "▽"; }
+.sev-info { --c: var(--muted); --g: "·"; }
 .rule { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .3rem 0; border-bottom: 1px solid var(--border); }
 .rule .body { flex: 1; min-width: 12rem; }
 .fn-list .fn { padding: .3rem; border-bottom: 1px solid var(--border); cursor: pointer; display: flex; gap: .3rem; align-items: flex-start; }
@@ -154,7 +158,10 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* fault history timeline */
 .faults td.tl { width: 40%; min-width: 160px; }
 .timeline { position: relative; height: 12px; background: var(--border); border-radius: 3px; overflow: hidden; }
-.timeline .seg { position: absolute; top: 0; bottom: 0; background: var(--c, var(--high)); }
+/* severity is the bar's height as well as its colour */
+.timeline .seg { position: absolute; top: 2px; bottom: 2px; background: var(--c, var(--high)); }
+.timeline .seg.sev-critical { top: 0; bottom: 0; }
+.timeline .seg.sev-low, .timeline .seg.sev-info { top: 4px; bottom: 4px; }
 .grid tr.total td { font-weight: 600; border-top: 2px solid var(--border); }
 
 /* rule packs, first run */
@@ -229,9 +236,9 @@ tr.pick:hover td { background: var(--bg-hover); }
 .subtabs a { padding: .25rem .6rem; border-radius: 4px; color: inherit; text-decoration: none; border: 1px solid var(--border); }
 .subtabs a.active { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 .calc-state { display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 12px; font-weight: 600; }
-.state-ok { background: color-mix(in oklab, var(--ok) 16%, transparent); color: var(--ok); }
-.state-slow, .state-degraded, .state-behind, .state-waiting, .state-suspect { background: color-mix(in oklab, var(--warn) 16%, transparent); color: var(--warn); }
-.state-failing, .state-off, .state-gone { background: color-mix(in oklab, var(--fault) 16%, transparent); color: var(--fault); }
+.state-ok { --g: "●"; background: color-mix(in oklab, var(--ok) 16%, transparent); color: var(--ok); }
+.state-slow, .state-degraded, .state-behind, .state-waiting, .state-suspect { --g: "▲"; background: color-mix(in oklab, var(--warn) 16%, transparent); color: var(--warn); }
+.state-failing, .state-off, .state-gone { --g: "◆"; background: color-mix(in oklab, var(--fault) 16%, transparent); color: var(--fault); }
 .calc-says { white-space: pre-wrap; }
 /* a KPI site's data status: neutral greys and blue-grey, never the goal's red/amber/green; the shape and the word
    carry it (✕ failed, ◐ uncertain, ● good, ○ waiting) */
@@ -292,9 +299,12 @@ ol.mv-list { counter-reset: mv; }
   border-radius: 4px; padding: .5rem .75rem; color: var(--muted); font-size: 12px; }
 .mv-total b { display: block; font-size: 26px; font-weight: 600; letter-spacing: -.02em; line-height: 1.1; color: var(--fg);
   font-variant-numeric: tabular-nums; }
+.mv-total b::after { content: var(--g, none); font-size: 13px; color: var(--c); margin-left: .4em; vertical-align: middle; }
 .mv-totals > .muted { align-self: center; }
-.mv-fault { --c: var(--fault); } .mv-fault_earlier { --c: var(--stale); } .mv-open_finding { --c: var(--warn); }
-.mv-healthy { --c: var(--ok); } .mv-not_judged { --c: var(--njudged); } .mv-not_reporting { --c: var(--nreport); }
+.mv-fault { --c: var(--fault); --g: "◆"; } .mv-fault_earlier { --c: var(--stale); --g: "◷"; }
+.mv-open_finding { --c: var(--warn); --g: "▲"; } .mv-healthy { --c: var(--ok); --g: "●"; }
+.mv-not_judged { --c: var(--njudged); --g: "○"; } .mv-not_reporting { --c: var(--nreport); --g: "⊘"; }
+.mv-out_of_service { --g: "–"; }
 .chip { font-size: .72em; font-weight: 600; padding: .05rem .45rem; border-radius: 9px; border: 1px solid var(--border); white-space: nowrap; }
 .chip-safety, .chip-alarm { background: color-mix(in oklab, var(--fault) 16%, transparent); color: var(--fault); border-color: color-mix(in oklab, var(--fault) 45%, transparent); }
 .chip-comfort { background: color-mix(in oklab, var(--warn) 16%, transparent); color: var(--warn); border-color: color-mix(in oklab, var(--warn) 45%, transparent); }
