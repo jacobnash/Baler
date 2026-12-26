@@ -476,3 +476,21 @@ def test_importing_baler_fn_does_not_import_requests():
     code = "import sys, baler_fn; baler_fn.parse_manifest; print('requests' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+@pytest.mark.parametrize("version, ok", [
+    ("1", True), ("0.1.0", True), ("1.0.0rc1", True), ("2026.12.24", True), ("1.0.0-beta.2", True), ("1.0+local.7", True),
+    ("1a.b", True), ("v1.0", False), ("1.", False), ("1..0", False), ("1.0-", False), ("1.0 0", False), ("1.-0", False),
+    ("0" * 49 + "!", False),  # the near miss that used to backtrack for hours
+])
+def test_package_version_shape_is_checked_in_linear_time(version, ok):
+    import time
+
+    t0 = time.monotonic()
+    text = VALID.replace('version = "1.0.0"', f'version = "{version}"')
+    if ok:
+        assert baler_fn.parse_manifest(text).version == version
+    else:
+        with pytest.raises(baler_fn.ManifestError, match="package.version"):
+            baler_fn.parse_manifest(text)
+    assert time.monotonic() - t0 < 5.0

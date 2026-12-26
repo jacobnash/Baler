@@ -43,12 +43,83 @@ import warnings
 
 import pytest
 
+# --- who writes the graph in a test ------------------------------------------
+#
+# A single-node App's graph refuses a write by no caller and no named machine path (baler.single.write_guard).
+# A test's own code (its setup, and the functions it calls directly) is one more machine path, "test"; a
+# request a test sends is its caller's, as in production, and a thread the app starts names its own path.
+try:
+    from baler.single import write_guard as _write_guard
+
+    _write_guard.MACHINES.setdefault("test", "a test's own setup and the functions it calls directly")
+    _write_guard.CTX.set(_write_guard.Writer("test"))
+except ImportError:
+    pass
+else:
+    # A thread a test starts itself is the test's too (a new thread starts with no context); one the app starts
+    # (from src/) is not: it names its own machine path, as in production (test_single_write_guard checks each).
+    import contextvars as _cv
+    import sys as _sys
+    import threading as _th
+    from pathlib import Path as _Path
+
+    _TESTS = str(_Path(__file__).resolve().parent)
+    _init, _run = _th.Thread.__init__, _th.Thread.run
+
+    def _thread_init(self, *a, **k):
+        _init(self, *a, **k)
+        f = _sys._getframe(1)
+        while f is not None and f.f_code.co_filename.endswith("threading.py"):
+            f = f.f_back  # a Thread subclass's own __init__
+        self._baler_ctx = _cv.copy_context() if f is not None and f.f_code.co_filename.startswith(_TESTS) else None
+
+    def _thread_run(self):
+        ctx = getattr(self, "_baler_ctx", None)
+        return ctx.run(_run, self) if ctx is not None else _run(self)
+
+    _th.Thread.__init__, _th.Thread.run = _thread_init, _thread_run
+
 
 def _site_ids(conn) -> set[str] | None:
     try:
         return {r[0] for r in conn.execute("SELECT id FROM sites").fetchall()}
     except Exception:  # noqa: BLE001 - no sites table yet, or no DB: nothing to guard
         return None
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _a_tests_own_writes_are_its_setup():
+    """A write of stored readings under no writer is refused (history.Unattributed, review 4 of c20b640, M1). A
+    test's own setup (history.write_point_values in the test, a tick it drives) writes in the test's thread as
+    "test setup", an engine writer: no policy, no audit (for the whole session, so a module's fixture's setup too).
+    A request's thread, and a loop's, start without it, as in production; a test of what runs under no writer sets
+    WRITER to None itself."""
+    try:
+        from baler.single import history
+    except Exception:  # noqa: BLE001 - the single-node extra not installed: nothing to name
+        yield
+        return
+    tok = history.WRITER.set({"kind": "engine", "admin": False, "actor": "test setup", "ip": None})
+    yield
+    history.WRITER.reset(tok)
+
+
+@pytest.fixture(autouse=True)
+def _close_consoles_a_test_left_open():
+    """A test's app that is never closed (a fixture that failed in setup, a test without close) would keep its
+    console's warm worker processes until the pytest worker exits: a full suite piled up dozens of them, gigabytes.
+    After each test (its own fixtures torn down first), close every console it made. A closed console still runs
+    scripts, with no warm pool, so an app a module fixture shares keeps working."""
+    try:
+        from baler.single import script
+    except Exception:  # noqa: BLE001 - the single-node extra not installed: nothing to close
+        yield
+        return
+    before = set(map(id, script.CONSOLES))
+    yield
+    for c in list(script.CONSOLES):
+        if id(c) not in before and not c.closed:
+            c.close()
 
 
 @pytest.fixture(autouse=True)

@@ -9,10 +9,11 @@ import json
 import typing
 
 import pytest
+from oxi_store import make_store
 from rdflib import RDF, URIRef
 
 from baler.mqtt_listener import make_on_connect, make_on_message
-from baler.store import BRICK, PROJ, TD, Store
+from baler.store import BRICK, PROJ, TD
 
 
 class FakeClient:
@@ -116,7 +117,7 @@ def _listener(store):
 
 def test_edge_point_and_equip_tags_are_classified_on_arrival():
     """#82: tags over MQTT used to wait for a manual autotag run."""
-    store = Store()
+    store = make_store()
     on_message = _listener(store)
     on_message(None, None, _Msg("fbf/home/weather/equip/tags", _envelope(json.dumps(
         {"tags": {"weatherStation": True, "dis": "Pi weather"}, "points": ["temp"]}))))
@@ -130,7 +131,7 @@ def test_edge_point_and_equip_tags_are_classified_on_arrival():
 
 
 def test_no_markers_means_no_class_and_no_fallback_guess():
-    store = Store()
+    store = make_store()
     on_message = _listener(store)
     on_message(None, None, _Msg("fbf/home/bacnet/equip/tags", _envelope(json.dumps({"tags": {}, "points": ["x"]}))))
     on_message(None, None, _Msg("fbf/home/bacnet/x/tags", _envelope(json.dumps({"zone": True}))))
@@ -139,7 +140,7 @@ def test_no_markers_means_no_class_and_no_fallback_guess():
 
 
 def test_a_class_set_by_hand_is_kept_but_an_autotag_fallback_is_replaced():
-    store = Store()
+    store = make_store()
     hand, guessed = "urn:point:fbf/home/a/zone_temp", "urn:point:fbf/home/b/zone_temp"
     store.add_entity(URIRef(hand), BRICK.Temperature_Sensor)
     store.add_entity(URIRef(guessed), PROJ.Zone_Air_Temperature_Sensor_Variant)

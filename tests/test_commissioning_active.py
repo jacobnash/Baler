@@ -11,13 +11,14 @@ import pytest
 import requests
 import test_commissioning_openapi as api
 from conftest import assert_matches_schema, load_spec
+from oxi_store import make_store
 from rdflib import RDF, Literal, URIRef
 
 from baler.commissioning import active, db, inventory
 from baler.commissioning.history import InMemoryHistory
 from baler.commissioning_api import OPENAPI_SPEC_PATH
 from baler.scope import Scope
-from baler.store import BRICK, HAYSTACK, TD, Store
+from baler.store import BRICK, HAYSTACK, TD
 
 T0 = datetime(2026, 11, 6, 12, 0, tzinfo=timezone.utc)
 AHU = "urn:equip:fbf/a/ahu-7"
@@ -27,7 +28,7 @@ SAT = "urn:point:fbf/a/ahu-7/sat"
 
 
 def store():
-    s = Store()
+    s = make_store()
     g = s.graph
     e = URIRef(AHU)
     g.add((e, RDF.type, BRICK["Air_Handling_Unit"]))

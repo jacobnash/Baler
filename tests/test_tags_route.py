@@ -110,25 +110,28 @@ def test_tags_reposting_with_completing_tags_reclassifies_not_double_types(gw, l
     (POSTing twice never un-asserts the first POST's tags), so the only way
     a second POST legitimately changes the outcome is when the added tags
     complete a *more specific* match than before - here, fallback (missing
-    "temp") -> direct (all 4 tags present). Previously (bare classify_point)
-    the stale PROJ fallback type would still be asserted alongside the new
-    direct Brick type; reclassify must leave only the second."""
+    the location marker "zone") -> direct (all 4 tags present). Previously
+    (bare classify_point) the stale PROJ fallback type would still be
+    asserted alongside the new direct Brick type; reclassify must leave only
+    the second. The fallback lacks a location marker, not the quantity: a
+    fallback never crosses quantity or point function (QA C10, mapping.
+    DEFINING_TAGS), so zone/air/sensor without temp is a miss."""
     topic = f"test-tags:reclassify:{int(time.time())}"
-    first = gw.post(f"{live_server}/tags", json={"point": topic, "tags": {"zone": True, "air": True, "sensor": True}})
+    first = gw.post(f"{live_server}/tags", json={"point": topic, "tags": {"air": True, "temp": True, "sp": True}})
     assert first.json()["outcome"] == "fallback"
-    assert first.json()["brickClass"] == "Zone_Air_Temperature_Sensor"
+    assert first.json()["brickClass"] == "Zone_Air_Temperature_Setpoint"
 
-    second = gw.post(f"{live_server}/tags", json={"point": topic, "tags": {"temp": True}})  # completes the direct match
+    second = gw.post(f"{live_server}/tags", json={"point": topic, "tags": {"zone": True}})  # completes the direct match
     assert second.status_code == 200
-    assert second.json() == {"point": f"urn:point:{topic}", "outcome": "direct", "brickClass": "Zone_Air_Temperature_Sensor"}
+    assert second.json() == {"point": f"urn:point:{topic}", "outcome": "direct", "brickClass": "Zone_Air_Temperature_Setpoint"}
 
     store = RemoteStore()
     rows = store.query(f"""
         PREFIX brick: <https://brickschema.org/schema/Brick#>
         SELECT ?type WHERE {{ <urn:point:{topic}> a ?type }}
     """)
-    ontology_types = {r.type for r in rows if "brickschema.org" in r.type or "baler:proj" in r.type}
-    assert ontology_types == {"https://brickschema.org/schema/Brick#Zone_Air_Temperature_Sensor"}
+    ontology_types = {r.type for r in rows if str(r.type).startswith("https://brickschema.org/") or "baler:proj" in r.type}
+    assert ontology_types == {"https://brickschema.org/schema/Brick#Zone_Air_Temperature_Setpoint"}
 
 
 @pytest.mark.integration

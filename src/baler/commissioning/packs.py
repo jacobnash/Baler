@@ -63,6 +63,7 @@ import os
 import re
 from datetime import datetime
 
+from baler._paths import data_path
 from baler.commissioning import procedures
 from baler.commissioning import templates as tpl
 
@@ -80,7 +81,7 @@ _CLASS = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}")
 _SLUG = re.compile(r"[a-z][a-z0-9_]{0,59}")
 # Structure-only packs Baler ships (#208): citations and blank values, never
 # a standard's text or numbers.
-LIBRARY_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "..", "packs")
+LIBRARY_DIR = data_path("packs")
 
 # The quantities rows are written in, with the unit a value is entered in
 # and the point classes that usually evidence them. Units are the ones the

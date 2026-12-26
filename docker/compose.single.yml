@@ -1,0 +1,27 @@
+# Single-node Baler with all five code-confinement layers (docs: single-node-scripting, "Running the image").
+#
+#   docker build -f docker/single.Dockerfile -t baler-single .
+#   docker compose -f docker/compose.single.yml up -d
+#   open http://127.0.0.1:8080/  (first run asks for the admin account)
+#
+# The seccomp profile is Docker's default plus one rule, unshare(CLONE_NEWUSER|CLONE_NEWNET) and nothing
+# else (docker/seccomp/README.md). Without it the sandbox's network namespace is refused: under
+# code_confinement=refuse viewers' and operators' code (energy, KPI peak, dashboards) gets 403, and under
+# warn it runs with four layers of five.
+name: baler-single
+services:
+  baler:
+    image: baler-single
+    pull_policy: never  # built here (above); there is no baler-single to pull
+    security_opt:
+      - "seccomp=./seccomp/baler.json"
+    # environment:
+    #   BALER_CODE_CONFINEMENT: refuse   # non-admins' code runs only with every layer active
+    ports:
+      - "127.0.0.1:${BALER_HOST_PORT:-8080}:8080"
+    volumes:
+      - baler-data:/data
+    restart: unless-stopped
+
+volumes:
+  baler-data:

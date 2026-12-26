@@ -4,11 +4,12 @@ import pytest
 
 oh = pytest.importorskip("openhay")
 
+from oxi_store import make_store
 from rdflib import RDF
 
 from baler import haystack_import as hi
 from baler.ingest import haystack_ref_to_equip_uri, topic_to_point_uri
-from baler.store import BRICK, HAYSTACK, TD, Store
+from baler.store import BRICK, HAYSTACK, TD
 
 RECORDS = '''ver:"3.0"
 id,dis,site,equip,ahu,point,sensor,discharge,air,temp,sp,writable,his,kind,unit,tz,siteRef,equipRef,curVal
@@ -38,7 +39,7 @@ class FakeConn:
 
 @pytest.fixture
 def store():
-    return Store()
+    return make_store()
 
 
 def test_records_land_through_the_puller_path(store, tmp_path):

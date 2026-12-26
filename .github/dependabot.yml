@@ -19,7 +19,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: npm
-    directories: ["/docs-site", "/tools/live-check", "/e2e-haxall"]
+    directories: ["/docs-site", "/tools/live-check"]
     schedule: { interval: weekly, day: monday }
     open-pull-requests-limit: 5
     groups:

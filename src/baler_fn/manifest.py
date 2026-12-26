@@ -30,7 +30,11 @@ MANIFEST_VERSION = 1
 ENTRY_POINT_GROUP = "baler.functions"
 
 _NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$")
-_VERSION = re.compile(r"^[0-9]+(?:\.[0-9]+)*(?:[.+-]?[A-Za-z0-9]+)*$")
+# Starts with a digit; then letters and digits, with single `.`, `+` or `-`
+# separators inside. Written so each character has one way to match (the
+# earlier spelling let a run of digits split between three repeats, which
+# backtracks exponentially on a near miss).
+_VERSION = re.compile(r"^[0-9][A-Za-z0-9]*(?:[.+-][A-Za-z0-9]+)*$")
 _TAG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _HTTPS = re.compile(r"^https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~%/+@:=-]*)?$")
 _GIT_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")

@@ -1,0 +1,3 @@
+https://github.com/NatLabRockies/psychrometricsExt
+commit d1147ed2d31dcaa83f94ddde9d65f7cad8031b66
+licence LICENSE.md

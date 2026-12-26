@@ -1,0 +1,192 @@
+// Users (admins): who may sign in, with what role, and what they may reach. Every change here ends that
+// user's earlier sessions (the server's doing, not the page's). Built with h() only: nothing a user typed, or the
+// server sent, goes into innerHTML.
+(function () {
+  "use strict";
+  const UI = window.BalerUI;
+  const { h, api, notify, askConfirm, uiDialog } = UI;
+  const $ = (sel) => document.querySelector(sel);
+  const gen = {};
+  const latest = (k) => { const g = (gen[k] = (gen[k] || 0) + 1); return () => gen[k] === g; };
+  const when = (s) => (s ? new Date(s * 1000).toLocaleString() : "");
+  const ROLES = ["viewer", "operator", "admin", "device"];
+  let SITES = [];  // every site: [{id, uri, dis}]
+
+  async function loadSites() {
+    try {
+      const { data } = await api("GET", "/api/read?filter=site");
+      // a ref id escapes what a ref can't hold as ~XX (Haystack ids); the user's sites are the plain URIs
+      const uriOf = (id) => decodeURIComponent(id.replace(/~([0-9A-Fa-f]{2})/g, "%$1"));
+      SITES = (data.rows || []).map((r) => ({ id: r.id.val, uri: uriOf(r.id.val), dis: r.dis || r.id.dis || r.id.val }))
+        .sort((a, b) => a.dis.localeCompare(b.dis));
+    } catch { SITES = []; }
+  }
+  const siteName = (uri) => (SITES.find((x) => x.uri === uri || x.id === uri) || {}).dis || uri;
+  const limitable = (u) => u.role === "viewer" || u.role === "operator";
+  function sitesText(u) {
+    if (!limitable(u)) return u.role === "admin" ? "every site (admin)" : "";
+    return u.sites ? u.sites.map(siteName).join(", ") : "every site";
+  }
+
+  // a one-time password, shown once, with a plain way to copy it
+  function showOnce(email, pw) {
+    const box = h("input", { class: "mono", readonly: true, value: pw, "data-once": "1" });
+    uiDialog({ title: `One-time password for ${email}`, ok: "Done", cancel: null,
+      body: h("div", {}, h("p", { class: "small" }, "Give it to them yourself. It is not shown again; at their next sign-in they must choose their own."), box) });
+    box.select();
+  }
+
+  async function load() {
+    const ok = latest("users");
+    const list = $("#user-list");
+    let users;
+    try { ({ data: users } = await api("GET", "/auth/users")); } catch (e) { if (ok()) list.replaceChildren(h("p", { class: "error small" }, e.message)); return; }
+    if (!ok()) return;
+    const me = (UI.me && UI.me()) || {};
+    const rows = users.map((u) => h("tr", { "data-user": u.email },
+      h("td", {}, u.email, u.id === me.id ? h("span", { class: "muted small" }, " (you)") : null),
+      h("td", {}, u.display_name || ""),
+      h("td", {}, roleSelect(u)),
+      h("td", {}, u.disabled ? "disabled" : u.must_change ? "must choose a password" : "active"),
+      h("td", { class: "small", "data-sites-of": u.email }, sitesText(u),
+        limitable(u) ? [" ", h("button", { type: "button", class: "link small", "data-act": "sites", onclick: () => pickSites(u) }, "change")] : null),
+      h("td", { class: "small" }, u.role === "admin" ? h("label", { title: "may save calc expressions, rule code, saved functions and jobs" },
+        h("input", { type: "checkbox", "data-code-of": u.email, checked: !!u.code,
+          onchange: (ev) => grantCode(u, ev.target) }), " may save code") : ""),
+      h("td", { class: "small" }, when(u.created_at)),
+      h("td", { class: "row" },
+        h("button", { type: "button", "data-act": "toggle", onclick: () => change(u, { disabled: !u.disabled }) }, u.disabled ? "Enable" : "Disable"),
+        h("button", { type: "button", "data-act": "password", onclick: () => resetPassword(u) }, "Reset password"),
+        h("button", { type: "button", class: "danger", "data-act": "delete", onclick: () => remove(u) }, "Delete"))));
+    list.replaceChildren(h("table", { class: "grid", id: "users-table" },
+      h("thead", {}, h("tr", {}, ["Email", "Name", "Role", "State", "Sites", "Code", "Created", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, rows)));
+    if ($("#user-audit-box").open) loadAudit();
+  }
+
+  function roleSelect(u) {
+    const sel = h("select", { "data-role-of": u.email, onchange: () => change(u, { role: sel.value }, () => { sel.value = u.role; }) },
+      ...ROLES.map((r) => h("option", { value: r, selected: r === u.role }, r)));
+    return sel;
+  }
+
+  async function change(u, body, undo) {
+    gen.users = (gen.users || 0) + 1;
+    try {
+      await api("PATCH", `/auth/users/${encodeURIComponent(u.id)}`, body);
+      notify(`Changed ${u.email}: their earlier sessions have ended.`, "done");
+    } catch (e) { notify(e.message); if (undo) undo(); }
+    load();
+  }
+
+  // saving code is its own grant: asked, because it is audited and signs them out
+  async function grantCode(u, box) {
+    const on = box.checked;
+    const sure = await askConfirm(on ? `Let ${u.email} save calc expressions, rule code, saved functions and jobs? It goes in the audit, and signs them out.`
+      : `Stop ${u.email} saving code? It goes in the audit, and signs them out.`, on ? "Grant" : "Take away");
+    if (!sure) { box.checked = !on; return; }
+    change(u, { code: on }, () => { box.checked = !on; });
+  }
+
+  // which sites a viewer or operator may reach: none ticked means every site
+  async function pickSites(u) {
+    const boxes = SITES.map((s) => h("input", { type: "checkbox", value: s.uri, "data-site": s.dis, checked: !!(u.sites && u.sites.includes(s.uri)) }));
+    const body = h("div", {}, h("p", { class: "small" }, "Tick the sites they may see and change. None ticked: every site, as before. Any change signs them out."),
+      ...SITES.map((s, i) => h("label", { class: "row" }, boxes[i], " ", s.dis)));
+    if ((await uiDialog({ title: `Sites for ${u.email}`, body, ok: "Save" })) === null) return;
+    const chosen = boxes.filter((b) => b.checked).map((b) => b.value);
+    change(u, { sites: chosen.length ? chosen : null });
+  }
+
+  async function resetPassword(u) {
+    const got = await uiDialog({ title: `Reset the password of ${u.email}`,
+      text: "Leave it empty for a one-time password they must replace at their next sign-in. Their sessions end either way.",
+      fields: [{ name: "password", label: "New password (at least 12 characters, or empty)", value: "" }], ok: "Reset" });
+    if (!got) return;
+    try {
+      const { data } = await api("POST", `/auth/users/${encodeURIComponent(u.id)}/password`, got.password ? { password: got.password } : {});
+      if (data.one_time_password) showOnce(u.email, data.one_time_password);
+      else notify(`New password set for ${u.email}.`, "done");
+    } catch (e) { notify(e.message); }
+    load();
+  }
+
+  async function remove(u) {
+    if (!(await askConfirm(`Delete ${u.email}? They are signed out at once and can't sign in again.`, "Delete"))) return;
+    try { await api("DELETE", `/auth/users/${encodeURIComponent(u.id)}`); } catch (e) { notify(e.message); }
+    load();
+  }
+
+  function wireForm() {
+    const f = $("#user-form");
+    if (!f || f.dataset.wired) return;
+    f.dataset.wired = "1";
+    f.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      $("#user-msg").textContent = "";
+      const body = { email: f.email.value.trim(), role: f.role.value };
+      if (f.display_name.value.trim()) body.display_name = f.display_name.value.trim();
+      if (f.password.value) body.password = f.password.value;
+      const site = f.site && f.site.value;
+      if (site && (body.role === "viewer" || body.role === "operator")) body.sites = [site];
+      try {
+        const { data } = await api("POST", "/auth/users", body);
+        f.reset();
+        if (data.one_time_password) showOnce(data.email, data.one_time_password);
+        else notify(`Added ${data.email}.`, "done");
+      } catch (e) { $("#user-msg").textContent = e.message; }
+      load();
+    });
+  }
+
+  // a session opened with a one-time password: choose a new one before anything else
+  function mustChange(done) {
+    const f = $("#password-form");
+    f.reset();
+    $("#password-msg").textContent = "";
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (f.new.value !== f.confirm.value) { $("#password-msg").textContent = "The new passwords don't match."; return; }
+      try {
+        const { data } = await api("POST", "/auth/password", { current: f.current.value, new: f.new.value });
+        f.reset();
+        done(data);
+      } catch (e) { $("#password-msg").textContent = e.message; }
+    };
+  }
+
+  // the audit (GET /auth/changes, /auth/audit): newest first, loaded when opened
+  // a before or after, in words: ids, timestamps and the email (the "Of" column) left out
+  const NOISE = new Set(["id", "org_id", "created_at", "created_by", "email", "user_id"]);
+  const shown = (v) => (v == null ? "" : Object.entries(v).filter(([k]) => !NOISE.has(k))
+    .map(([k, x]) => `${k}: ${Array.isArray(x) ? x.map(siteName).join(", ") || "none" : x === null ? (k === "sites" ? "every site" : "none") : x}`).join("; "));
+  async function loadAudit() {
+    const ok = latest("audit");
+    let changes, signins;
+    try {
+      [changes, signins] = (await Promise.all([api("GET", "/auth/changes?limit=100"), api("GET", "/auth/audit?limit=100")])).map((x) => x.data);
+    } catch (e) { if (ok()) $("#user-changes").replaceChildren(h("p", { class: "error small" }, e.message)); return; }
+    if (!ok()) return;
+    $("#user-changes").replaceChildren(changes.length ? h("table", { class: "grid small", id: "user-changes-rows" },
+      h("thead", {}, h("tr", {}, ["When", "Who", "From", "What", "Of", "Before", "After"].map((x) => h("th", {}, x)))),
+      h("tbody", {}, changes.map((c) => h("tr", {}, h("td", {}, when(c.ts)), h("td", {}, c.actor || ""), h("td", {}, c.ip || ""),
+        h("td", {}, c.event), h("td", {}, c.target || ""), h("td", {}, shown(c.before)), h("td", {}, shown(c.after))))))
+      : h("p", { class: "muted small" }, "No changes yet."));
+    $("#user-signins").replaceChildren(h("table", { class: "grid small", id: "user-signin-rows" },
+      h("thead", {}, h("tr", {}, ["When", "What", "Who", "From", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, signins.map((a) => h("tr", {}, h("td", {}, when(a.ts)), h("td", {}, a.event), h("td", {}, a.who || ""),
+        h("td", {}, a.ip || ""), h("td", {}, a.detail || ""))))));
+  }
+
+  async function enter() {
+    wireForm();
+    await loadSites();
+    const sel = $("#user-form").site;
+    sel.replaceChildren(h("option", { value: "" }, "every site"), ...SITES.map((s) => h("option", { value: s.uri }, s.dis)));
+    const box = $("#user-audit-box");
+    if (!box.dataset.wired) { box.dataset.wired = "1"; box.addEventListener("toggle", () => { if (box.open) loadAudit(); }); }
+    load();
+  }
+
+  window.BalerUsers = { enter, mustChange, sites: () => SITES, loadSites };
+})();

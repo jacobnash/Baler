@@ -44,6 +44,7 @@ from typing import Any, Protocol
 from rdflib import SKOS, Literal, URIRef
 
 from baler import brick_vocab, tracing
+from baler import sparql_terms as sq
 from baler.store import BRICK, TD
 
 tracer = tracing.get_tracer(__name__)
@@ -127,7 +128,7 @@ _HAY = "urn:baler:haystack#"
 def gather(store, uri: URIRef, kind: str, stats: Callable[[list[str]], dict] | None = None) -> Evidence:
     """Everything the graph knows about one entity that could tell a person
     (or a model) what it is."""
-    rows = store.query(f"SELECT ?p ?o WHERE {{ <{uri}> ?p ?o }}")
+    rows = store.query(f"SELECT ?p ?o WHERE {{ {sq.iri(uri)} ?p ?o }}")
     markers: list[str] = []
     values: dict[str, str] = {}
     label = ""
@@ -152,11 +153,11 @@ def _siblings(store, uri: URIRef, kind: str) -> list[dict]:
     """A point's fellow points on its equip; an equip's own points."""
     if kind == "point":
         q = f"""SELECT ?s ?topic ?type WHERE {{
-            ?e <{BRICK.hasPoint}> <{uri}> . ?e <{BRICK.hasPoint}> ?s . FILTER(?s != <{uri}>)
+            ?e {sq.iri(BRICK.hasPoint)} {sq.iri(uri)} . ?e {sq.iri(BRICK.hasPoint)} ?s . FILTER(?s != {sq.iri(uri)})
             OPTIONAL {{ ?s <{TD.sourceTopic}> ?topic }} OPTIONAL {{ ?s a ?type }} }}"""
     else:
         q = f"""SELECT ?s ?topic ?type WHERE {{
-            <{uri}> <{BRICK.hasPoint}> ?s
+            {sq.iri(uri)} {sq.iri(BRICK.hasPoint)} ?s
             OPTIONAL {{ ?s <{TD.sourceTopic}> ?topic }} OPTIONAL {{ ?s a ?type }} }}"""
     found: dict[str, dict] = {}
     for r in store.query(q):

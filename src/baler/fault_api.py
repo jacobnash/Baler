@@ -17,6 +17,7 @@ from typing import cast
 from urllib.parse import parse_qs, urlparse
 
 from baler import auth, docs_ui, gateway_auth, json_store, tracing
+from baler._paths import data_path
 from baler.faults import (
     DEFAULT_PAGE,
     ack_fault,
@@ -37,7 +38,7 @@ from baler.webhooks import validate_url
 
 tracer = tracing.get_tracer(__name__)
 
-OPENAPI_SPEC_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "fault-api-openapi.yaml")
+OPENAPI_SPEC_PATH = data_path("fault-api-openapi.yaml")
 
 _ACK_RE = re.compile(r"^/faults/(\d+)/ack$")
 _SNOOZE_RE = re.compile(r"^/faults/(\d+)/snooze$")

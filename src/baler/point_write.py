@@ -41,7 +41,12 @@ RESULT_TIMEOUT_SECONDS = 10.0
 
 
 class CommandError(RuntimeError):
-    """The site refused the write, or never answered."""
+    """The site refused the write, or never answered. `invalid`: the site said the command itself
+    was wrong (a malformed schedule), so the caller's request is at fault, not the site."""
+
+    def __init__(self, msg: str = "", invalid: bool = False):
+        super().__init__(msg)
+        self.invalid = invalid
 
 
 def ensure_schema(conn) -> None:
@@ -94,15 +99,18 @@ class Commander:
     how Baler knows which edge nodes exist and whether they're up."""
 
     def __init__(self, client_factory=None, host: str | None = None, port: int | None = None,
-                 timeout: float = RESULT_TIMEOUT_SECONDS, ttl: float = COMMAND_TTL_SECONDS):
+                 timeout: float = RESULT_TIMEOUT_SECONDS, ttl: float = COMMAND_TTL_SECONDS, signer=None):
         self._factory = client_factory
+        # signs each command (baler.command_sign) - single-node's command_keys.CommandKeys: `sign(site, instance,
+        # topic, command)` and a `lock` held through the publish, so counters go out in order. None: unsigned
+        self.signer = signer
         self._host = host or os.environ.get("MQTT_HOST", "localhost")
         self._port = port or int(os.environ.get("MQTT_PORT", "1883"))
         self.timeout = timeout
         self.ttl = ttl
         self._client = None
         self._lock = threading.Lock()
-        self._pending: dict[str, tuple[threading.Event, dict]] = {}
+        self._pending: dict[str, tuple[threading.Event, dict, tuple[str, str]]] = {}
         self._status: dict[tuple[str, str], dict] = {}
 
     def _on_message(self, client, userdata, msg) -> None:
@@ -117,9 +125,12 @@ class Commander:
             elif isinstance(outcome, dict):
                 self._status[(parts[1], parts[2])] = {**outcome, "received_at": time.time()}
             return
-        # request_id is the correlation id; older Windrows only echo `id`.
+        if len(parts) != 4 or parts[3] != "result" or not isinstance(outcome, dict):
+            return
+        # request_id is the correlation id; older Windrows only echo `id`. Only the instance the command went to
+        # answers it: another site's device publishing on its own result topic with a copied id is ignored.
         waiter = self._pending.get(str(outcome.get("request_id"))) or self._pending.get(str(outcome.get("id")))
-        if waiter:
+        if waiter and waiter[2] == (parts[1], parts[2]):
             waiter[1].update(outcome)
             waiter[0].set()
 
@@ -157,19 +168,25 @@ class Commander:
         command_id = uuid.uuid4().hex
         event = threading.Event()
         outcome: dict = {}
-        self._pending[command_id] = (event, outcome)
+        self._pending[command_id] = (event, outcome, (site, instance))
         wait = self.timeout if timeout is None else timeout
+        topic = f"cmd/{site}/{instance}/{suffix or action.replace('_', '-')}"
+        # A targeted action's `id` names the device/connection, so the
+        # correlation id travels as request_id; an action without a
+        # target also carries it as `id` for Windrows that predate
+        # request_id (point writes on a not-yet-updated site).
+        payload = {"id": command_id, **(body or {}), "action": action, "request_id": command_id,
+                   "expires_at": time.time() + self.ttl}
         try:
-            client.publish(
-                f"cmd/{site}/{instance}/{suffix or action.replace('_', '-')}",
-                # A targeted action's `id` names the device/connection, so the
-                # correlation id travels as request_id; an action without a
-                # target also carries it as `id` for Windrows that predate
-                # request_id (point writes on a not-yet-updated site).
-                json.dumps({"id": command_id, **(body or {}), "action": action, "request_id": command_id,
-                            "expires_at": time.time() + self.ttl}),
-                qos=1,
-            )
+            if self.signer is None:
+                client.publish(topic, json.dumps(payload), qos=1)
+            else:
+                with self.signer.lock:
+                    try:
+                        signed = self.signer.sign(site, instance, topic, payload)
+                    except (RuntimeError, ValueError) as exc:  # no key for that instance: nothing is sent
+                        raise CommandError(str(exc)) from None
+                    client.publish(topic, json.dumps(signed), qos=1)
             if not event.wait(wait):
                 raise CommandError(
                     f"site {site}/{instance} didn't answer within {wait:.0f}s; if it is offline the "
@@ -178,7 +195,8 @@ class Commander:
         finally:
             self._pending.pop(command_id, None)
         if not outcome.get("ok"):
-            raise CommandError(f"site refused {action}: {outcome.get('error', 'unknown error')}")
+            raise CommandError(f"site refused {action}: {outcome.get('error', 'unknown error')}",
+                               invalid=bool(outcome.get("invalid")))
         return outcome.get("result")
 
     def point_write(self, site: str, instance: str, topic: str, value, priority: int) -> dict:
@@ -188,4 +206,4 @@ class Commander:
             return result if isinstance(result, dict) else {}
         except CommandError as exc:
             msg = str(exc).replace("site refused point_write:", "site refused the write:")
-            raise CommandError(msg.replace("didn't answer", "didn't confirm")) from None
+            raise CommandError(msg.replace("didn't answer", "didn't confirm"), invalid=exc.invalid) from None

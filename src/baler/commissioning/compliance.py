@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
+from baler import sparql_terms as sq
 from baler.commissioning import db, packs, procedures
 
 log = logging.getLogger(__name__)
@@ -82,7 +83,7 @@ def point_classes(store, uris: list[str]) -> dict[str, set[str]]:
     """Each point's Brick classes, from the graph."""
     if not uris or store is None:
         return {}
-    values = " ".join(f"<{u}>" for u in uris)
+    values = sq.iris(uris)
     out: dict[str, set[str]] = {u: set() for u in uris}
     for row in store.query(f"SELECT ?p ?c WHERE {{ VALUES ?p {{ {values} }} ?p a ?c }}"):
         c = str(row.c)

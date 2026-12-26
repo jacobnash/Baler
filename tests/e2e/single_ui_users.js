@@ -1,0 +1,96 @@
+// Users and per-site access, in a real browser (tests/test_single_ui_users.py), item 8a:
+// an admin adds a viewer limited to one site (with a one-time password), that viewer signs in,
+// chooses their own password and is shown that site only; a viewer can't open Users.
+const { chromium } = require("playwright");
+const crypto = require("crypto");
+const BASE = process.env.BASE;
+const SHOTS = process.env.SHOTS || "";
+const PASS = process.env.PASS;  // the admin's and the unlimited viewer's
+const T = 60000;
+
+function check(cond, what) { if (!cond) throw new Error("check failed: " + what); console.log("ok", what); }
+
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
+  const errs = [];
+  p.on("pageerror", (e) => errs.push("pageerror " + e));
+  p.on("console", (m) => { if (m.type() === "error" && !/status of 40[34]/.test(m.text())) errs.push(m.text()); });
+  p.on("dialog", (d) => { errs.push(`native ${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
+  const shot = async (name) => { if (SHOTS) await p.screenshot({ path: `${SHOTS}/users-${name}.png`, fullPage: true }); };
+  async function signIn(email, pw, landing = "#view-today:not([hidden])") {
+    if (await p.isVisible("#logout")) await p.click("#logout");
+    await p.waitForSelector("#view-login:not([hidden])", { timeout: T });
+    await p.fill("#login-form [name=email]", email);
+    await p.fill("#login-form [name=password]", pw);
+    await p.click("#login-submit");
+    await p.waitForSelector(landing, { timeout: T });
+  }
+  async function siteNames() {
+    await p.click("a[data-tab=points]");
+    await p.waitForSelector("#tree > ul > li", { timeout: T });
+    return p.$$eval("#tree > ul > li > .node", (l) => l.map((n) => n.textContent.trim()));
+  }
+
+  await p.goto(BASE + "/ui/", { timeout: T });
+
+  // 1. the admin adds a viewer limited to Alpha Campus, with a one-time password
+  await signIn("admin@example.com", PASS);
+  check((await siteNames()).join("|").includes("Zulu Campus"), "the admin sees every site, Zulu included");
+  check(await p.isVisible("a[data-tab=users]"), "the admin is shown the Users tab");
+  await p.click("a[data-tab=users]");
+  await p.waitForSelector("#users-table", { timeout: T });
+  await p.fill("#user-form [name=email]", "scoped@example.com");
+  await p.selectOption("#user-form [name=role]", "viewer");
+  await p.waitForSelector("#user-form [name=site] option:has-text('Alpha Campus')", { state: "attached", timeout: T });
+  await p.selectOption("#user-form [name=site]", { label: "Alpha Campus" });
+  await p.click("#user-add");
+  await p.waitForSelector("#ui-dialog input[data-once]", { timeout: T });
+  const once = await p.inputValue("#ui-dialog input[data-once]");
+  check(once.length >= 16, "a one-time password is shown once");
+  await p.click("#ui-dialog-ok");
+  const row = p.locator('#users-table tr[data-user="scoped@example.com"]');
+  await row.waitFor({ timeout: T });
+  check((await row.locator("[data-sites-of]").textContent()).includes("Alpha Campus")
+        && !(await row.locator("[data-sites-of]").textContent()).includes("Zulu"), "the new user's row says Alpha Campus only");
+  await p.click("#user-audit-box summary");
+  await p.waitForSelector("#user-changes-rows", { timeout: T });
+  check((await p.textContent("#user-changes-rows")).includes("scoped@example.com"), "the audit shows the user was created");
+  check(!(await p.textContent("#user-changes-rows")).includes(once), "the audit never shows the one-time password");
+  await shot("1-admin-added-scoped-viewer");
+
+  // 2. that user signs in, replaces the one-time password, and is shown Alpha only
+  await signIn("scoped@example.com", once, "#view-password:not([hidden])");
+  check(await p.isVisible("#password-form"), "a one-time password must be replaced first");
+  const mine = crypto.randomBytes(12).toString("base64url");
+  await p.fill("#password-form [name=current]", once);
+  await p.fill("#password-form [name=new]", mine);
+  await p.fill("#password-form [name=confirm]", mine);
+  await p.click("#password-submit");
+  await p.waitForSelector("#view-today:not([hidden])", { timeout: T });  // a sign-in lands on Today
+  const sites = await siteNames();
+  check(sites.length === 1 && sites[0].includes("Alpha Campus"), `the limited user is shown Alpha only (${sites.join(", ")})`);
+  check(!(await p.innerText("body")).includes("Zulu")
+        && !(await p.$$eval("#view-users option, #user-list, #user-changes", (l) => l.map((n) => n.textContent).join(""))).includes("Zulu"),
+        "nothing on the page names Zulu, nor what the admin's session left in the Users view");
+  check(!(await p.isVisible("a[data-tab=users]")), "a limited viewer isn't shown Users");
+  await shot("2-scoped-viewer-sees-alpha");
+  const zulu = await p.evaluate(async () => (await fetch("/api/read?filter=site", { headers: {
+    Accept: "application/json", Authorization: "Bearer " + localStorage.getItem("baler.token") } })).text());
+  check(zulu.includes("Alpha") && !zulu.includes("Zulu"), "Haystack read of sites answers Alpha only");
+
+  // 3. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API
+  await signIn("viewer@example.com", PASS);
+  check((await siteNames()).length === 2, "an unlimited viewer is shown both sites");
+  check(!(await p.isVisible("a[data-tab=users]")), "a viewer isn't shown the Users tab");
+  await p.evaluate(() => { location.hash = "users"; });
+  await p.waitForTimeout(500);
+  check(!(await p.isVisible("#view-users")), "a viewer typing #users is sent elsewhere");
+  const code = await p.evaluate(async () => (await fetch("/auth/users", { headers: {
+    Authorization: "Bearer " + localStorage.getItem("baler.token") } })).status);
+  check(code === 403, "the server refuses a viewer /auth/users (403)");
+  await shot("3-viewer-no-users");
+
+  check(errs.length === 0, "no page errors: " + errs.join(" | "));
+  await b.close();
+})().catch((e) => { console.error(e); process.exit(1); });

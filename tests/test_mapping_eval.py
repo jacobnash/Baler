@@ -174,7 +174,9 @@ def test_a_model_answer_that_is_not_a_brick_class_goes_to_review(vocab):
     report = mapping_eval.evaluate(_tiny_corpus(), model=mapping_eval.Simulated("inventing"), vocab=vocab)
     by_label = {r.uri.rsplit("/", 1)[1]: r for r in report.points}
     assert (by_label["CHWS"].step, by_label["CHWS"].predicted) == ("review", None)  # "Chws_Sensor"
-    assert by_label["CHWS"].outcome == "fallback"  # keeps its PROJ class
+    # a bare `temp sensor` (no `air`) is no air temperature sensor's variant: unmapped, not a
+    # PROJ class under one (QA C10: the fallback may not cross substance or quantity)
+    assert by_label["CHWS"].outcome == "miss"
 
 
 @needs_windrow

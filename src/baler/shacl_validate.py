@@ -7,12 +7,13 @@ class name exists" (which is all test_mapping.py checks today). See
 todo/shacl-validation-and-service.md for the full design rationale.
 """
 
-import os
 
 from pyshacl import validate as pyshacl_validate
 from rdflib import RDF, Graph, Namespace
 
-DEFAULT_SHAPES_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "ontology", "Brick-only.ttl")
+from baler._paths import data_path
+
+DEFAULT_SHAPES_PATH = data_path("ontology", "Brick-only.ttl")
 SH = Namespace("http://www.w3.org/ns/shacl#")
 
 _shapes_cache: Graph | None = None

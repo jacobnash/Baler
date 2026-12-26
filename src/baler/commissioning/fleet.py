@@ -51,6 +51,7 @@ import traceback
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
+from baler import sparql_terms as sq
 from baler.commissioning import active, db, procedures, test_library
 
 log = logging.getLogger(__name__)
@@ -89,12 +90,12 @@ def systems_of(store, equip_uris: list[str]) -> dict[str, str]:
     out = {u: NO_SYSTEM for u in equip_uris}
     if not equip_uris:
         return out
-    values = " ".join(f"<{u}>" for u in equip_uris if not any(c in u for c in "<> \"{}|\\^`"))
+    values = sq.iris(u for u in equip_uris if sq.is_iri(u))
     rows = store.query(f"SELECT ?e ?up WHERE {{ VALUES ?e {{ {values} }} {{ ?up <{BRICK}feeds> ?e }}"
                        f" UNION {{ ?e <{BRICK}isFedBy> ?up }} }}")
     found: dict[str, list[str]] = {}
     for r in rows:
-        found.setdefault(str(r[0]), []).append(str(r[1]))
+        found.setdefault(str(r.e), []).append(str(r.up))  # by name: RemoteStore rows have no positions
     for e, ups in found.items():
         out[e] = min(ups)
     return out

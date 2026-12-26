@@ -24,6 +24,8 @@ import time
 from datetime import datetime, timezone
 
 from baler import ingest, mapping, tracing
+from baler import sparql_terms as sq
+from baler._paths import data_path
 from baler.openmeteo_client import OpenMeteoClient
 from baler.remote_store import RemoteStore
 from baler.store import HAYSTACK
@@ -31,7 +33,7 @@ from baler.timeseries import connect
 
 tracer = tracing.get_tracer(__name__)
 
-EQUIP_RULES_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "rules", "haystack_equip_to_brick.yaml")
+EQUIP_RULES_PATH = data_path("rules", "haystack_equip_to_brick.yaml")
 
 # Open-Meteo variable name -> the same weather-station marker tags
 # docs-site/pages/weather-stations.mdx documents for a local device -
@@ -81,7 +83,7 @@ def pull_once(client: OpenMeteoClient, store, ts_conn, station_id: str, variable
             if unit:
                 # replace, not add: switching metric <-> imperial must not
                 # leave the point with two units (#53)
-                store.update(f"DELETE WHERE {{ <{ingest.topic_to_point_uri(topic)}> <{HAYSTACK}unit> ?u }}")
+                store.update(f"DELETE WHERE {{ {sq.iri(ingest.topic_to_point_uri(topic))} {sq.iri(HAYSTACK.unit)} ?u }}")
                 tags = {**tags, "unit": unit}
             point_uri = ingest.ingest_tags(store, topic, tags)
             ingest.link_point_to_equip(store, point_uri, equip_uri)
@@ -109,11 +111,11 @@ def main() -> None:
     client = OpenMeteoClient(args.latitude, args.longitude, args.units)
 
     if args.once:
-        print(f"pulling {args.station_id!r} @ ({args.latitude}, {args.longitude}) once")
+        print(f"pulling {args.station_id!r} once")
         print(pull_once(client, store, ts_conn, args.station_id, DEFAULT_VARIABLE_TAGS))
         return
 
-    print(f"pulling {args.station_id!r} @ ({args.latitude}, {args.longitude}) every {args.tick_seconds}s")
+    print(f"pulling {args.station_id!r} every {args.tick_seconds}s")
     while True:
         try:
             counts = pull_once(client, store, ts_conn, args.station_id, DEFAULT_VARIABLE_TAGS)

@@ -7,6 +7,7 @@ import json
 import uuid
 
 import pytest
+from oxi_store import make_store
 from rdflib import RDF, SKOS, Literal, URIRef
 
 from baler import brick_vocab, mapping_proposals, mapping_review, model_step
@@ -62,7 +63,7 @@ def test_the_queue_is_scoped_to_the_callers_sites():
 
 
 def _graph_with(uris):
-    store = Store()
+    store = make_store()
     for uri in uris:
         u = URIRef(uri)
         ingest_tags(store, uri.removeprefix("urn:point:"), {"unit": "cfm"})
@@ -200,7 +201,7 @@ def test_site_visit_without_a_cx_project_still_records_the_answer():
 
 
 def test_summary_counts_points_by_who_classified_them():
-    store = Store()
+    store = make_store()
     pts = {name: URIRef(f"urn:point:fbf/x/{name}") for name in ("rule", "model", "site", "person", "proposed", "escalated", "bare")}
     for u in pts.values():
         store.add_entity(u, TD.RawPoint)
@@ -219,7 +220,7 @@ def test_summary_counts_points_by_who_classified_them():
 
 
 def test_a_saved_site_rule_classifies_later_points_without_a_model():
-    store = Store()
+    store = make_store()
     uri = ingest_tags(store, "fbf/vav-9/ZoneAirflow-77", {"unit": "cfm"})
     store.add_many([(uri, TD.sourceTopic, Literal("fbf/vav-9/ZoneAirflow-77"))])
 
@@ -237,7 +238,7 @@ def test_a_saved_site_rule_classifies_later_points_without_a_model():
 
 
 def test_a_site_rule_still_respects_the_veto():
-    store = Store()
+    store = make_store()
     uri = ingest_tags(store, "fbf/vav-9/ZoneAirflow-77", {"unit": "°F"})
     store.add_many([(uri, TD.sourceTopic, Literal("fbf/vav-9/ZoneAirflow-77"))])
     [d] = model_step.run(store, [(uri, "point")], None, vocab=VOCAB,

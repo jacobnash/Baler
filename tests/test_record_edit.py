@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import pytest
+from oxi_store import make_store
 from rdflib import RDF, Literal, URIRef
 
 from baler import record_edit
 from baler.ingest import ingest_tags
-from baler.store import BRICK, HAYSTACK, HUNIT, Store
+from baler.store import BRICK, HAYSTACK, HUNIT
 
 P = "fbf/ahu-1/sat"
 
 
 def _store():
-    s = Store()
+    s = make_store()
     uri = str(ingest_tags(s, P, {"temp": True, "sensor": True, "dis": "SAT", "max": 90}))
     s.graph.add((URIRef(uri), RDF.type, BRICK.Temperature_Sensor))
     return s, uri
@@ -67,7 +68,7 @@ def test_delete_removes_record_and_links_to_it():
 
 
 def test_create_equip_and_point():
-    store = Store()
+    store = make_store()
     site = "urn:location:site-a"
     store.graph.add((URIRef(site), RDF.type, BRICK.Site))
     eq = record_edit.new_uri("equip", "fbf/a/ahu-9")
@@ -89,7 +90,7 @@ def test_create_equip_and_point():
     ("equip", "a/e", {"dis": "x", "tags": {"equipRef": "y"}}, None, "isn't hand-editable"),
 ])
 def test_create_rejects_bad_input(kind, key, body, link, msg):
-    store = Store()
+    store = make_store()
     with pytest.raises((ValueError, TypeError), match=msg):
         record_edit.create_record(store, kind, record_edit.new_uri(kind, key), body, link)
     assert len(store.graph) == 0

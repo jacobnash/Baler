@@ -24,6 +24,7 @@ from baler import (
     tracing,
     warmup,
 )
+from baler._paths import data_path
 from baler.http_handler_base import BaseAPIHandler, respond_json_streamed
 from baler.http_handler_base import respond_error as _respond_error
 from baler.http_handler_base import respond_json as _respond_json
@@ -47,7 +48,7 @@ from baler.timeseries import (
 
 tracer = tracing.get_tracer(__name__)
 
-OPENAPI_SPEC_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "openapi.yaml")
+OPENAPI_SPEC_PATH = data_path("openapi.yaml")
 
 # read_range() takes inclusive bounds, not an optional span - "whole
 # history" (IHisExt.read's span==null case) is just the widest span this

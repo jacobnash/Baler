@@ -4,6 +4,8 @@ ontology (Brick, Haystack, DBO) it's loaded with - that's a load-time choice,
 not a schema baked into this code. See docs/ontology-agnostic-storage.md.
 """
 
+import threading
+
 from rdflib import RDF, Graph, Namespace, URIRef
 
 BRICK = Namespace("https://brickschema.org/schema/Brick#")
@@ -32,6 +34,10 @@ HUNIT = Namespace("urn:baler:haystack-unit#")
 # A DateTime tag's Haystack timezone name (`New_York`): xsd:dateTime keeps
 # the offset only, and `ts->tz == "New_York"` needs the name (Baler#9).
 HTZ = Namespace("urn:baler:haystack-tz#")
+# The order of a Ref-list tag: <entity> HORDER:<tag> "id1 id2 ...". The Refs
+# themselves are one triple each (so filters and `->` see every one) and a
+# triple store keeps no order.
+HORDER = Namespace("urn:baler:haystack-order#")
 # A nested Dict tag value is a node of its own, content-addressed so the
 # same value written twice is the same triples (Baler#10).
 DICT_NS = "urn:baler:dict:"
@@ -40,6 +46,12 @@ DICT_NS = "urn:baler:dict:"
 # Brick equivalent - mapping.py falls back to this (subClassOf the nearest
 # Brick ancestor) rather than dropping the extra information on the floor.
 PROJ = Namespace("urn:baler:proj#")
+
+
+# rdflib's SPARQL parser (pyparsing) is not thread-safe: two threads parsing at
+# once fail with "Expected SelectQuery" (build_records runs its side queries in
+# a thread pool). The in-memory Store is the tests' graph, so one lock is fine.
+_PARSE = threading.Lock()
 
 
 class Store:
@@ -79,10 +91,12 @@ class Store:
         self.graph.add((computed_point, PROV.wasDerivedFrom, source_point))
 
     def query(self, sparql: str):
-        return self.graph.query(sparql)
+        with _PARSE:
+            return self.graph.query(sparql)
 
     def update(self, sparql: str) -> None:
-        self.graph.update(sparql)
+        with _PARSE:
+            self.graph.update(sparql)
 
     def __len__(self) -> int:
         return len(self.graph)

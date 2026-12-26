@@ -1,0 +1,337 @@
+---
+title: Python scripting (single-node)
+---
+
+Single-node Baler's console (**Console** in the UI, or `POST /script/run`) runs Python against live
+data and shows the result as a grid, and as a chart when the result is a time series. It is what an
+Axon user types into SkySpark's Tools app. Results are [pandas](https://pandas.pydata.org/)
+DataFrames, so vectorised work over a year of samples is fast.
+
+The console is **admin-only**. Each run happens in a separate worker process with a CPU limit
+(`BALER_SCRIPT_CPU_S`, default 30 s), a memory limit (`BALER_SCRIPT_MEM_MB`, default 1024) and a
+wall-clock limit (`BALER_SCRIPT_WALL_S`, default 60 s). The worker reads and writes data only through
+the server. That limits resources but is not a security boundary: console code keeps the server's
+environment, can read the server's files and use the network, which is why only admins may run it.
+
+Calcs, rules, jobs and dashboard tiles (saved functions included, when one of those calls them) run in a
+sandboxed worker instead:
+
+- it gets only an allowlisted environment (no credentials, no data directory);
+- it starts in an empty temporary directory of its own, removed afterwards, where one file may be at most a
+  quarter of the memory limit;
+- an audit hook refuses sockets, name lookups, ctypes, signals and starting processes.
+
+Where the kernel allows it, a network namespace (no network at all) and Landlock add limits the kernel
+enforces:
+
+- it may read only the Python install, the code, the system libraries and its own directory, so not the
+  database file (unless the data directory sits inside one of those; the server warns);
+- it may write only to its own directory;
+- it may execute nothing;
+- it may make no TCP connection.
+
+Code there that needs the network or a file must move to the console. The worker runs as uid 65534 inside
+its namespace, so `pwd.getpwuid(os.getuid())` and `getpass.getuser()` fail there.
+
+This is still not a security boundary:
+
+- the worker runs as the server's user (root in the image);
+- code that means to can get round the audit hook without ctypes. Two ways are known and verified:
+  - numpy's `__array_interface__` gives a writable view of any address, with no audit event, so code can
+    rewrite memory, the hook included;
+  - `_posixsubprocess.fork_exec` raises no audit event. Where Landlock holds, its exec fails, but its
+    `preexec_fn` runs Python in a forked child; with `call_setsid` that child leaves the worker's process
+    group, so the server's kill misses it and it gets a fresh CPU budget. Without Landlock it is a full exec.
+- against code like that only the kernel's part holds, and that part has gaps:
+  - Docker's default seccomp profile refuses the namespace; run the image with Baler's profile (below);
+  - Landlock before Linux 6.12 doesn't stop signals, and Landlock as used here doesn't stop path-named Unix
+    sockets.
+
+### Which layers this node has
+
+Each sandboxed worker checks, as it starts, the five layers above: the network namespace, Landlock (and its
+ABI version), the environment scrub, its private temporary directory and the audit hook. A data directory that
+sits inside a path the worker may read counts as Landlock incomplete. The node writes every layer, active or not
+and why, to its log when the first worker starts and again whenever the set of missing layers changes, for
+example:
+
+```
+Code confinement: namespace unavailable (refused (unshare: EPERM, Operation not permitted)); Landlock active (ABI 4); environment scrub active; private temp dir active; audit hook active
+```
+
+`GET /health` (public) says only `codeConfinement: complete`, `incomplete` or `not probed yet`. Admins get each
+layer, why one is missing and the setting from `GET /script/confinement`, which the Console page shows.
+
+The setting `code_confinement` (`PATCH /settings`, admins; its default from `BALER_CODE_CONFINEMENT`) says what
+to do when a layer is missing:
+
+- `warn` (the default): code runs, and the log says which layers are missing;
+- `refuse`: every worker run that a non-admin's request starts is refused, with an error naming the missing
+  layers. Every run counts, because each one executes the top level of every saved function: an operator or
+  viewer opening a dashboard (its tiles that run in a worker), the KPI peak (`GET /kpis/peak`), energy, a
+  calc's explanation (`GET /calcs/<id>/explain`), and saving code. Each run is judged by the report of the worker
+  that takes it. Admins, and the engine's own runs (the calc engine, rules and jobs on their schedule), still
+  run. Any value other than `warn`, in the variable or the table, counts as `refuse`.
+
+Which routes run code for a viewer or an operator (checked by a test that walks every route):
+`GET /calcs/<id>/explain`, `GET /dashboards/<id>/data` and `/report`, `GET /energy`, `GET /energy/baseline`,
+`GET /kpis/peak`, and, for operators, `POST /dashboards/<id>/send`. A tag change an operator makes recomputes the
+calcs and rules it reached as the engine (that is the engine's work, of admin-saved code), so `refuse` doesn't
+stop it.
+
+Neither setting makes this a boundary; `refuse` only stops non-admins from leaning on layers the node hasn't got.
+
+### Running the image in Docker: the seccomp profile
+
+Docker's default seccomp profile refuses `unshare` to a container without `CAP_SYS_ADMIN`, so in the image
+started the usual way the network namespace is missing:
+
+- under `refuse`, every code run a viewer or operator starts (energy, the KPI peak, dashboards' tiles, calc
+  explanations) gets `403` with "code confinement is missing namespace";
+- under `warn`, that code runs with four layers of five: no network namespace.
+
+`docker/seccomp/baler.json` is Docker's default profile plus one rule: `unshare` with exactly
+`CLONE_NEWUSER | CLONE_NEWNET`, the call the sandbox makes. No capability, no `--privileged`, no other call.
+`docker/seccomp/README.md` has the diff, why the argument must match exactly, what it doesn't allow, and what
+it newly allows: a user + network namespace for any process in the container. Sandboxed workers drop every
+capability right after making theirs, so their code can't bring loopback up or reach kernel network code such
+as nf_tables; the server process itself (the container's root) still could, so keep the host kernel current.
+Run the image with it, from the repository root:
+
+```bash
+docker build -f docker/single.Dockerfile -t baler-single .
+docker run -d --name baler -p 127.0.0.1:8080:8080 -v baler-data:/data \
+  --security-opt seccomp=docker/seccomp/baler.json \
+  -e BALER_CODE_CONFINEMENT=refuse baler-single
+```
+
+or with the compose file, which sets the profile, a data volume and a loopback port:
+
+```bash
+docker compose -f docker/compose.single.yml up -d
+```
+
+Then `GET /health` says `codeConfinement: complete`, and the Console page (`GET /script/confinement`) shows
+`namespace active`. Running Baler outside Docker needs none of this: the kernel's own rules apply.
+
+`python -m baler.single.doorcheck` makes the escape attempts (reading the database, the network, secrets,
+signals, a large file, bringing loopback up (in a sandboxed worker the audit hook refuses that one first, so
+it doesn't show the capability drop), ...) from a console worker and a sandboxed worker where it runs, and prints what each
+got. It uses its own temporary data directory and made-up secrets.
+
+## The API
+
+| Python | What it does | Axon |
+|---|---|---|
+| `read_all(filter)` | records matching a Haystack filter, as a DataFrame (`id`, `dis`, then tags) | `readAll(filter)` |
+| `read(filter)` | the first match, as a dict (or `None`) | `read(filter, false)` |
+| `his_read(points, start, end=None)` | history as a wide DataFrame: a row per timestamp, a column per point (named by `dis` when unique), in the points' timezone | `hisRead(points, span)` |
+| `rollup(df, "1h", "mean")` | resample: mean, min, max, sum, count, first, last | `hisRollup(fold, interval)` |
+| `his_write(point, series)` | write a Series into a point's history | `hisWrite` |
+| `derive(name, series, unit=None, equip=None)` | create a derived point and write its history | a `hisWrite` to a new rec |
+| `fn.<name>(...)` | call a saved function (Functions panel, `POST /script/functions`) | calling a func rec |
+| `convert(x, "degC", frm=None)` | values in another unit, at read time only (stored history and the point's `unit`/`srcUnit` stay as they are); `his_read` frames know their units, a plain number needs `frm`; units that measure different things are refused | `to(val, unit)` |
+| `help()`, `help(his_read)` | the function list, or one function with its Axon name and an example, as text | |
+
+The Console's **Function reference** panel lists every name console code sees, with what it does, the Axon it
+replaces and an example (click it to put it in the editor). It and `help()` come from one table
+(`baler.single.console_ref`, `GET /script/reference`): the worker exposes exactly its names, and a test runs
+every example.
+
+The console also helps with the usual slips. A Haystack filter is one quoted string: `read_all(ahu and equip)`
+or `read_all('ahu') and equip` fails with a note saying `read_all('ahu and equip')`. A filter that compares a
+marker with true or false (`ahu and airHandlingEquip == false`) matches nothing, and the note says to write
+`not airHandlingEquip`. A last line that assigns (`out = read_all('site')`) shows nothing, and the note says to
+add `out` on its own line. A line of Axon (`readAll(ahu and equip).size`) runs as its Python translation (the
+"From Axon" converter's), through the same run as typed code, and the Python is shown; Axon that converts only
+partly, or whose Python can't be proved to only read (a write, or anything the check can't tell apart from one: a call of a variable, a subscript or a conditional, a lambda, getattr, ...), isn't run: its Python comes back with the error to check. `convert` knows a column's unit while its values are as read (a selection, a slice, a rollup mean); after arithmetic, a diff or a count, or once the frame is changed in place or its columns renamed, give `frm`.
+
+`start` takes a date (`"2026-06-01"`, with `end` exclusive), a span word (`"today"`, `"yesterday"`,
+`"lastWeek"`, `"2026-06"`, `"2026-06-01..2026-06-07"`) or a datetime. A script's last expression
+(or a variable called `result`) is what comes back.
+
+## Axon idioms in Python
+
+Every example below runs in the test suite (`tests/test_single_scripting_examples.py`) against the
+benchmark dataset's small shape, so the examples stay correct as the API changes.
+
+### 1. Find equipment
+
+```axon
+readAll(ahu)
+```
+
+```python
+read_all("ahu")
+```
+
+### 2. One record
+
+```axon
+read(site and dis == "Riverside Hospital")
+```
+
+```python
+read('site and dis == "Riverside Hospital"')["geoCity"]
+```
+
+### 3. Count points through a ref
+
+```axon
+readAll(point and equipRef->ahu).size
+```
+
+```python
+len(read_all("point and equipRef->ahu"))
+```
+
+### 4. Keep a few columns
+
+```axon
+readAll(temp and sensor).keepCols(["id", "dis", "unit"])
+```
+
+```python
+read_all("temp and sensor")[["id", "dis", "unit"]]
+```
+
+### 5. History of one point for a day
+
+```axon
+read(bid == "s1.ahu1.dat").hisRead(2026-01-02)
+```
+
+```python
+his_read(read('bid == "s1.ahu1.dat"'), "2026-01-02")
+```
+
+### 6. Many points over a range
+
+```axon
+readAll(discharge and air and temp and sensor).hisRead(2026-01-01..2026-01-07)
+```
+
+```python
+his_read(read_all("discharge and air and temp and sensor"), "2026-01-01..2026-01-07")
+```
+
+### 7. Hourly average
+
+```axon
+readAll(discharge and air and temp and sensor).hisRead(2026-01-02).hisRollup(avg, 1hr)
+```
+
+```python
+df = his_read(read_all("discharge and air and temp and sensor"), "2026-01-02")
+rollup(df, "1h", "mean")
+```
+
+### 8. Daily maximum
+
+```axon
+read(bid == "s1.ahu1.oat").hisRead(2026-01-01..2026-01-07).hisRollup(max, 1day)
+```
+
+```python
+his_read(read('bid == "s1.ahu1.oat"'), "2026-01-01..2026-01-07").resample("1D").max()
+```
+
+### 9. Time above a limit
+
+```axon
+read(bid == "s1.ahu1.oat").hisRead(2026-01-01..2026-01-07).hisFindPeriods(v => v > 40).periodsDuration
+```
+
+```python
+oat = his_read(read('bid == "s1.ahu1.oat"'), "2026-01-01..2026-01-07").iloc[:, 0]
+hours_above = (oat > 40).sum() * 15 / 60  # 15-minute samples
+hours_above
+```
+
+### 10. Join two points and compute (delta T)
+
+```axon
+hisJoin([read(bid=="s1.ahu1.rat"), read(bid=="s1.ahu1.dat")], 2026-01-02).hisMap(...)
+```
+
+```python
+df = his_read(read_all('bid == "s1.ahu1.rat" or bid == "s1.ahu1.dat"'), "2026-01-02")
+df["delta T"] = df["S1.AHU1 Return Air Temp"] - df["S1.AHU1 Discharge Air Temp"]
+df
+```
+
+### 11. Average per equipment
+
+```axon
+readAll(discharge and air and temp and sensor).hisRead(2026-01-02).hisRollup(avg, 1day)
+```
+
+```python
+pts = read_all("discharge and air and temp and sensor")
+df = his_read(list(pts["id"]), "2026-01-02")          # columns by id
+means = df.mean()
+means.groupby(pts.set_index("id")["equipRef"]).mean()  # one row per AHU
+```
+
+### 12. Daily energy from a meter register
+
+```axon
+read(bid=="s1.mtr1.kwh").hisRead(2026-01-01..2026-01-07).hisRollup(delta, 1day)
+```
+
+```python
+kwh = his_read(read('bid == "s1.mtr1.kwh"'), "2026-01-01..2026-01-07").iloc[:, 0]
+kwh.resample("1D").last().diff().dropna()
+```
+
+### 13. Fan runtime hours per day
+
+```axon
+read(bid=="s1.ahu1.sfs").hisRead(2026-01-01..2026-01-07).hisRollup(durTrue, 1day)
+```
+
+```python
+sfs = his_read(read('bid == "s1.ahu1.sfs"'), "2026-01-01..2026-01-07").iloc[:, 0]
+sfs.astype(float).resample("1D").mean() * 24
+```
+
+### 14. Write a result back as a history
+
+```axon
+hisWrite(delta, read(dis=="S1 AHU-1 Delta T"))
+```
+
+```python
+df = his_read(read_all('bid == "s1.ahu1.rat" or bid == "s1.ahu1.dat"'), "2026-01-02")
+delta = df["S1.AHU1 Return Air Temp"] - df["S1.AHU1 Discharge Air Temp"]
+derive("S1 AHU-1 Delta T", delta, unit="°F", equip=read('bid == "s1.ahu1"'))
+```
+
+The derived point is an ordinary point from then on: it has `point`, `his` and `derived` markers,
+appears under its equipment and in filters, and can be trended, read over the Haystack API, or used
+by a rule.
+
+## Saved functions
+
+A saved function is Python that defines a function of the same name. Every console run and rule can
+call it as `fn.<name>`:
+
+```python
+def delta_t(equip_bid, span):
+    df = his_read(read_all(f'bid == "{equip_bid}.rat" or bid == "{equip_bid}.dat"'), span)
+    return df.iloc[:, 1] - df.iloc[:, 0]
+```
+
+## Rules
+
+A rule is a filter plus Python that ends in a value per point id. Truthy opens an alarm, falsy clears
+it, and a string becomes the alarm's message. Rules run every minute and see `points`, `his` (the last
+hour, a column per point id) and `latest`:
+
+```python
+latest > 65
+```
+
+```python
+(his.mean() > 65).map({True: "running hot", False: None})
+```

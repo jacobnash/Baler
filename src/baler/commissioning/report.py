@@ -298,8 +298,11 @@ def issues_html(issues: list[dict], cxa: str | None = None) -> str:
 
 def _a11y_tables(page: str) -> str:
     """Every table's header row becomes a <thead> (repeats across printed
-    pages) and its cells get scope=col (screen readers)."""
-    page = re.sub(r"(<table[^>]*>(?:<caption>.*?</caption>)?)(<tr>(?:<th>.*?</th>)+</tr>)", r"\1<thead>\2</thead>", page, flags=re.DOTALL)
+    pages) and its cells get scope=col (screen readers). Captions and
+    header cells are plain text (no markup inside), and the pattern says
+    so: each piece stops at the next tag, so there is one way to match and
+    the pass is linear in the page whatever the page holds."""
+    page = re.sub(r"(<table[^<>]*>(?:<caption>[^<]*</caption>)?)(<tr>(?:<th>[^<]*</th>)+</tr>)", r"\1<thead>\2</thead>", page)
     return page.replace("<th>", '<th scope="col">')
 
 

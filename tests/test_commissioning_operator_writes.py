@@ -16,6 +16,7 @@ import pytest
 import requests
 import test_commissioning_openapi as api
 from conftest import assert_matches_schema, load_spec
+from oxi_store import make_store
 from rdflib import RDF, Literal, URIRef
 
 from baler.commissioning import active, db, inventory, runner
@@ -35,7 +36,7 @@ WEEK = {d: [{"time": "07:00:00", "value": "active"}, {"time": "18:00:00", "value
 
 
 def store() -> Store:
-    s = Store()
+    s = make_store()
     g = s.graph
     e = URIRef(VAV)
     g.add((e, RDF.type, BRICK["Variable_Air_Volume_Box"]))

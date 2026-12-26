@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import re
 
+from baler import sparql_terms as sq
+
 KINDS = ("building", "floor", "suite", "zone", "room")
 RELATIONS = ("adjacent", "door")
 MAX_POINTS = 50
@@ -181,7 +183,7 @@ def serving_chain(store, equip_uris: list[str], allows=lambda uri: True, depth: 
     level = 1
     while frontier and level < depth:
         level += 1
-        values = " ".join(f"<{u}>" for u in frontier)
+        values = sq.iris(frontier)
         nxt: list[str] = []
         for row in store.query(FEEDS_QUERY.format(values=values)):
             up, down = str(row.up), str(row.down)

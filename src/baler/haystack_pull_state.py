@@ -18,9 +18,14 @@ def ensure_schema(conn: psycopg.Connection) -> None:
     schema.ensure(conn)
 
 
+def _p(conn, sql: str) -> str:
+    """single-node's SQLite connection (it has `.history`) takes `?` placeholders."""
+    return sql.replace("%s", "?") if hasattr(conn, "history") else sql
+
+
 def get_checkpoint(conn: psycopg.Connection, point_uri: str) -> float | None:
     row = conn.execute(
-        "SELECT last_pulled_ts FROM haystack_pull_checkpoint WHERE point_uri = %s",
+        _p(conn, "SELECT last_pulled_ts FROM haystack_pull_checkpoint WHERE point_uri = %s"),
         (point_uri,),
     ).fetchone()
     return row[0] if row else None
@@ -28,10 +33,10 @@ def get_checkpoint(conn: psycopg.Connection, point_uri: str) -> float | None:
 
 def set_checkpoint(conn: psycopg.Connection, point_uri: str, ts: float) -> None:
     conn.execute(
-        """
+        _p(conn, """
         INSERT INTO haystack_pull_checkpoint (point_uri, last_pulled_ts)
         VALUES (%s, %s)
         ON CONFLICT (point_uri) DO UPDATE SET last_pulled_ts = EXCLUDED.last_pulled_ts
-        """,
+        """),
         (point_uri, ts),
     )
