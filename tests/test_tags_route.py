@@ -130,7 +130,7 @@ def test_tags_reposting_with_completing_tags_reclassifies_not_double_types(gw, l
         PREFIX brick: <https://brickschema.org/schema/Brick#>
         SELECT ?type WHERE {{ <urn:point:{topic}> a ?type }}
     """)
-    ontology_types = {r.type for r in rows if "brickschema.org" in r.type or "baler:proj" in r.type}
+    ontology_types = {r.type for r in rows if str(r.type).startswith("https://brickschema.org/") or "baler:proj" in r.type}
     assert ontology_types == {"https://brickschema.org/schema/Brick#Zone_Air_Temperature_Setpoint"}
 
 

@@ -111,11 +111,11 @@ def main() -> None:
     client = OpenMeteoClient(args.latitude, args.longitude, args.units)
 
     if args.once:
-        print(f"pulling {args.station_id!r} @ ({args.latitude}, {args.longitude}) once")
+        print(f"pulling {args.station_id!r} once")
         print(pull_once(client, store, ts_conn, args.station_id, DEFAULT_VARIABLE_TAGS))
         return
 
-    print(f"pulling {args.station_id!r} @ ({args.latitude}, {args.longitude}) every {args.tick_seconds}s")
+    print(f"pulling {args.station_id!r} every {args.tick_seconds}s")
     while True:
         try:
             counts = pull_once(client, store, ts_conn, args.station_id, DEFAULT_VARIABLE_TAGS)
