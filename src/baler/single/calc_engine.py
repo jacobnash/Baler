@@ -1112,6 +1112,13 @@ def stage_uri(calc_id: int, version: int, output: str) -> str:
     return f"urn:calcstage:{calc_id}/{version}/{output}"
 
 
+def _staging(conn, calc_id: int, version: int) -> bool:
+    """Whether version `version` is still being staged: its staging points are there to be written to."""
+    st = conn.execute("SELECT state FROM calc_stage WHERE calc_id = ? AND version = ? AND kind = 'pending'",
+                      (calc_id, version)).fetchone()
+    return bool(st) and st[0] in ("staging", "ready")
+
+
 def _span_of(conn, calc_id: int, target: str, stage: int | None):
     if stage is None:
         return conn.execute("SELECT start_ts, end_ts FROM calc_spans WHERE calc_id = ? AND target = ?",
@@ -1314,6 +1321,12 @@ def _run_calc(app, calc_id: int, d: dict, now_ms: int | None = None, deadline: f
                                        b / 1000, 1, got["error"])
                 continue
             with app.pool.connection() as conn, conn.transaction():
+                if stage is not None and not _staging(conn, calc_id, stage):
+                    # accepted, rejected, replaced, expired or failed since this run began (another process,
+                    # whose reject this run's lock does not hold back): its staging is gone, and so is this write.
+                    # Read in the write's own transaction (BEGIN IMMEDIATE): never a point made again for it (#425)
+                    w["ok"] = False
+                    continue
                 calc_failed.judged(conn, calc_id, version, stage is not None, t, a / 1000, b / 1000)
                 rows += _replace(conn, w["uri"], a, b, got, w["unit"])
                 if d.get("interval"):
