@@ -815,8 +815,8 @@ def _held(app, cid: int, version: int, step: int, wall: float, edge: float,
         due = last + _wait(step, tries)
         if wall < due:
             when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(due))
-            held[t] = (tries, last, err, f"could not be judged: {err} (tried again {when}, after "
-                                         f"{tries + 1} failed tr{'y' if tries == 0 else 'ies'})")
+            held[t] = (tries, last, err, (f"could not be judged: {err} (tried again {when}, after "
+                                         f"{tries + 1} failed tr{'y' if tries == 0 else 'ies'})"))
     return failing, held
 
 

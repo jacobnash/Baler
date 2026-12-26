@@ -5,9 +5,7 @@ and a future range empty, never a negative interval."""
 from __future__ import annotations
 
 import json
-import sys
 from datetime import datetime, timezone
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -16,8 +14,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 pytest.importorskip("pandas")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 NY = ZoneInfo("America/New_York")
 NOW = datetime(2026, 12, 22, 3, 44, tzinfo=timezone.utc)  # 22:44 on the 21st in New York: the days differ

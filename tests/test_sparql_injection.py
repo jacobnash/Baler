@@ -9,9 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import random
-import sys
 import threading
-from pathlib import Path
 
 import pytest
 
@@ -176,14 +174,13 @@ def test_a_ref_with_a_control_character_is_refused_as_a_bad_request(ref):
 
 oh = pytest.importorskip("openhay")
 requests = pytest.importorskip("requests")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
 
 _NASTY = ['>', '<', '"', "\\", "\n", "#", " ", "}", "{", "'", ";", ".", "a", "~3E", "~0A", "~22", "~5C", "?", "\t", "\x01"]
 
 
 @pytest.fixture(scope="module")
 def srv(tmp_path_factory):
-    import dataset
+    import synthetic_dataset as dataset
 
     from baler.haystack_import import import_records
     from baler.single.app import App, make_server

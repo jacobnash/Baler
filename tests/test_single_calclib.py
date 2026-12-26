@@ -26,6 +26,7 @@ Sanity bounds only:
 
 from __future__ import annotations
 
+import itertools
 import time
 from datetime import datetime, timezone
 
@@ -551,7 +552,7 @@ def test_meter_kwh_is_worked_out_incrementally_and_its_days_are_unchanged(tmp_pa
         t += pd.Timedelta(minutes=15)
         reg += 1.0 + (t.hour % 5) * 0.25 + t.day * 0.1
     want: dict = {}
-    for (_a, ra), (b, rb) in zip(reads, reads[1:]):  # each rise on the day of the reading that closes it
+    for (_a, ra), (b, rb) in itertools.pairwise(reads):  # each rise on the day of the reading that closes it
         k = (b - pd.Timedelta(microseconds=1)).date()
         want[k] = want.get(k, 0.0) + rb - ra
     pt = "urn:point:haystack/site/m1.kwh"

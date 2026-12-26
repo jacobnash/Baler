@@ -10,7 +10,6 @@ absent. Adapted from the round-7 reviewer's reproducers (test_hs_gate.py, test_h
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from datetime import timedelta
@@ -44,14 +43,14 @@ def _crash(code, how):
     return f"if '_readers' in getattr(read_all, '__qualname__', ''):\n    {how}\n" + code
 
 
-def _decide(app, rule, force=True):
+def _decide(app, rule, force=True):  # noqa: F811
     """The explicit decision step (new); before, there was none: the hot path decided."""
     if HAS_NEW:
         return hs.decide(app, rule, force=force)
     return None
 
 
-def _state(app, rule):
+def _state(app, rule):  # noqa: F811
     """The stored decision as the hot path reads it; before: energy_saving's bool, run in the caller's thread."""
     if hasattr(hs, "decision"):
         return hs.decision(app, rule)
@@ -59,7 +58,7 @@ def _state(app, rule):
     return ("equivalent" if hs.energy_saving(rule, app) else "not_equivalent"), ""
 
 
-def _run(app, rules):
+def _run(app, rules):  # noqa: F811
     """(results or None, why) of a run on the synthetic site."""
     if hasattr(hs, "run_behaviour"):
         return hs.run_behaviour(app, rules)
@@ -73,7 +72,7 @@ CRASHES = {"SystemExit": "raise SystemExit(3)", "RuntimeError": "raise RuntimeEr
 
 
 @pytest.mark.parametrize("what", sorted(CRASHES))
-def test_a_crash_on_the_synthetic_site_is_undecided_and_marked_equipment_reads_not_judged(app, what):
+def test_a_crash_on_the_synthetic_site_is_undecided_and_marked_equipment_reads_not_judged(app, what):  # noqa: F811
     """H-A: a candidate that crashes (SystemExit, os._exit, RuntimeError, an allocation bomb) under the check was
     silently "not equivalent", so it judged S2 AHU-2 (an operating room) for energy. Now: undecided, with why; live,
     S2 AHU-2 is not judged, in the words of the design, and S2 AHU-1 (unmarked) is judged as ever."""
@@ -90,7 +89,7 @@ def test_a_crash_on_the_synthetic_site_is_undecided_and_marked_equipment_reads_n
     assert said.startswith(UNDECIDED_WORDS) and said == hs.undecided_text(why), said
 
 
-def test_a_crash_with_the_references_shape_is_not_taken_for_equivalent(app):
+def test_a_crash_with_the_references_shape_is_not_taken_for_equivalent(app):  # noqa: F811
     """H-A, the other way: a crashing candidate with the reference's shape (its limits changed) was decided
     "equivalent" by its shape alone. The shape only orders the references: undecided."""
     rule = _rule(_crash(BODY.replace("gt(10)", "gt(95)"), "import os; os._exit(1)"))
@@ -98,7 +97,7 @@ def test_a_crash_with_the_references_shape_is_not_taken_for_equivalent(app):
     assert _state(app, rule)[0] == "undecided"
 
 
-def test_a_rule_with_no_stored_decision_is_undecided_not_checked_yet(app):
+def test_a_rule_with_no_stored_decision_is_undecided_not_checked_yet(app):  # noqa: F811
     """H-A/H-B: a rule never decided (an install from before, a rule just saved) reads undecided, "not checked
     yet", and the read runs nothing (it asks the background worker)."""
     rule = _rule(EV.replace("h = his", "hh = his").replace("held(h ", "held(hh "))
@@ -113,7 +112,7 @@ def test_a_rule_with_no_stored_decision_is_undecided_not_checked_yet(app):
     assert why == "not checked yet"
 
 
-def test_a_completed_run_still_decides_both_ways(app):
+def test_a_completed_run_still_decides_both_ways(app):  # noqa: F811
     """Over-suppression is a regression too: the intermediate-name copy (EV) is equivalent, and a rule that does
     something else (| for &) is not_equivalent; both read so from the store, and live S2 AHU-2 is not judged for
     energy by the copy and judged by the other."""
@@ -133,7 +132,7 @@ def test_a_completed_run_still_decides_both_ways(app):
 # ------------------------------------------------------------------ H-C: fail closed
 
 @pytest.mark.parametrize("who", ["engine", "admin", "operator, policy warn"])
-def test_with_confinement_incomplete_the_candidate_never_runs(app, monkeypatch, who):
+def test_with_confinement_incomplete_the_candidate_never_runs(app, monkeypatch, who):  # noqa: F811
     """H-C: Console.refusal let the engine's own runs, admins and policy "warn" run with a confinement layer
     missing, and the shape then decided. Now the behaviour run does not start, whoever asked and whatever the
     policy: undecided, "code confinement incomplete". Shown by the worker never being sent a job."""
@@ -161,7 +160,7 @@ def test_with_confinement_incomplete_the_candidate_never_runs(app, monkeypatch, 
 
 # ------------------------------------------------------------------ H-B: no write path to anything real
 
-def _snapshot(app, skip=()):
+def _snapshot(app, skip=()):  # noqa: F811
     """Every table of the real baler.db, row for row (history included: points, chunks, hot), and the records."""
     out = {}
     with app.pool.connection() as conn:
@@ -174,7 +173,7 @@ def _snapshot(app, skip=()):
 
 
 ZAT = "urn:point:haystack~2Fsite~2Fs1.ahu1.vav01.zat"  # the point's id as a script names it (haystack_api.uri_to_ref)
-SERIES = f"pd.Series([99.0], index=[pd.Timestamp('2026-03-21', tz='UTC')])"
+SERIES = "pd.Series([99.0], index=[pd.Timestamp('2026-03-21', tz='UTC')])"
 WRITERS = {
     "his_write (the reviewer's)": f"his_write('{ZAT}', {SERIES})",
     "derive_once": f"derive_once('x', {SERIES})",
@@ -189,7 +188,7 @@ WRITERS = {
 
 
 @pytest.mark.parametrize("what", sorted(WRITERS))
-def test_the_candidate_run_leaves_the_real_site_unchanged(app, what):
+def test_the_candidate_run_leaves_the_real_site_unchanged(app, what):  # noqa: F811
     """H-B: the run kept his_write, derive, derive_once, kpi, rollup and energy, and the reviewer's candidate wrote
     a reading to the real site while the verdict was still True. Now the run's namespace has none of them and the
     console answers no data call from it; shown by effect: every table of the real baler.db (history included) and
@@ -207,7 +206,7 @@ def test_the_candidate_run_leaves_the_real_site_unchanged(app, what):
     assert _state(app, cand)[0] == "undecided", (what, _state(app, cand))
 
 
-def test_the_run_reports_each_call_it_refused(app):
+def test_the_run_reports_each_call_it_refused(app):  # noqa: F811
     """A guard says what it refused: a writer that reaches the console's data calls (the runner's _call; his_write
     itself is not in the run's namespace) is undecided because it reached for the real site, named (his_write)."""
     cand = _rule(_crash(EV, WRITERS["the runner module's globals"]))
@@ -220,7 +219,7 @@ def test_the_run_reports_each_call_it_refused(app):
 SLEEPER = _crash(EV, "import time as _t; _t.sleep(5); read_all('curVal == ' + str(_t.time_ns()))")
 
 
-def test_the_sleeping_candidate_is_undecided_within_one_budget(app):
+def test_the_sleeping_candidate_is_undecided_within_one_budget(app):  # noqa: F811
     """H-D: up to 8 passes of 300 s wall and CPU per reference (the reviewer's sleeper took 252 s). Now one budget
     of 30 s in all: undecided, "took too long", within the budget (and a little to start and stop a worker)."""
     rule = _rule(SLEEPER)
@@ -244,7 +243,7 @@ def _timed(fn, limit):
     return (time.monotonic() - t) if not th.is_alive() else None
 
 
-def test_the_engine_tick_and_get_faults_take_no_longer_with_the_sleeper_present(app):
+def test_the_engine_tick_and_get_faults_take_no_longer_with_the_sleeper_present(app):  # noqa: F811
     """H-D: the check ran in the caller's thread: the calc engine's tick (replay_many, through _hs_equips) and GET
     /faults (faults.summarize). Now they only read the stored decision: with the sleeper saved as a periods calc and
     a stored fault of it on S2 AHU-2, the tick and the request take no longer than with an ordinary copy."""
@@ -311,7 +310,7 @@ def test_the_engine_tick_and_get_faults_take_no_longer_with_the_sleeper_present(
     assert f["totals"]["withheld_hs_undecided"] == 1
 
 
-def test_a_failure_is_stored_undecided_and_retried_on_a_bounded_schedule(app):
+def test_a_failure_is_stored_undecided_and_retried_on_a_bounded_schedule(app):  # noqa: F811
     """A failure is stored as undecided with its reason and a retry time, never as a decision; the background
     step retries it once due, and stops after the last retry."""
     rule = _rule(_crash(EV, "raise SystemExit(4)"))
@@ -336,7 +335,7 @@ def test_a_failure_is_stored_undecided_and_retried_on_a_bounded_schedule(app):
 
 # ------------------------------------------------------------------ surfaces: undecided is not judged everywhere
 
-def test_undecided_counts_as_not_judged_on_every_surface(app):
+def test_undecided_counts_as_not_judged_on_every_surface(app):  # noqa: F811
     """Design item 3: an undecided rule's marked equipment is NOT JUDGED on the Today and site counts (GET /faults'
     judgement), the unit cards (its equipment rows), a dashboard's faults tile and the dashboard report (the
     export), the rule's coverage (alarms.judgement, per rule and point) and the rule's page (GET /rules); never
@@ -382,7 +381,7 @@ def test_undecided_counts_as_not_judged_on_every_surface(app):
 
 # ------------------------------------------------------------------ the data calls: none commands equipment
 
-def test_the_workers_data_calls_are_exactly_these_and_none_commands_equipment(app, monkeypatch):
+def test_the_workers_data_calls_are_exactly_these_and_none_commands_equipment(app, monkeypatch):  # noqa: F811
     """The hostile-author limit (a rule that notices the synthetic site evades the check) is acceptable only because
     rule and calc output is advice, never a command: the worker's data calls (script.Console._call) are exactly
     read_all, his_read, last_before, samples_before, his_write, energy_inputs, calc_derive, derive_point, tile and

@@ -18,21 +18,21 @@ from __future__ import annotations
 from datetime import timedelta, timezone
 
 import pytest
-
-from test_single_kpis import NOW, RATES, RNG, U, WHO, app, kpi_calc, run  # noqa: F401
+from test_single_kpis import NOW, RATES, RNG, WHO, U, app, kpi_calc, run  # noqa: F401
 
 oh = pytest.importorskip("openhay")
+
+from test_single_kpis import D0, DAYS
 
 from baler import haystack_api as ha
 from baler.single import calc_engine, calcs, dashboards, kpis
 from baler.single import history as hist
-from test_single_kpis import D0, DAYS
 
 LATER = NOW + timedelta(days=2)  # two more days have ended
 RNG6 = "2026-06-01..2026-06-06"
 
 
-def _two_more_days(app):
+def _two_more_days(app):  # noqa: F811
     rows = []
     for s in ("s1", "s2", "s3"):
         for day in (DAYS, DAYS + 1):
@@ -45,19 +45,19 @@ def _two_more_days(app):
         calc_engine.tick(app, int(LATER.timestamp() * 1000))
 
 
-def _shared(app):
+def _shared(app):  # noqa: F811
     a = calcs.save(app, kpi_calc("Shared", targets='site and (dis=="S1" or dis=="S2")'), WHO)["id"]
     b = calcs.save(app, kpi_calc("Shared", targets='site and dis=="S3"'), WHO)["id"]
     run(app)
     return a, b
 
 
-def _get(name, app, rng=RNG, now=NOW):
+def _get(name, app, rng=RNG, now=NOW):  # noqa: F811
     return kpis.kpi(app, name, rng, now=now.astimezone(timezone.utc))
 
 
-def test_a_switched_off_calc_stays_a_member_and_counts_the_days_it_computed(app):
-    a, b = _shared(app)
+def test_a_switched_off_calc_stays_a_member_and_counts_the_days_it_computed(app):  # noqa: F811
+    _a, b = _shared(app)
     on = _get("Shared", app)["portfolio"]
     calcs.switch(app, b, False, WHO, reason="probe")
     k = _get("Shared", app)
@@ -70,8 +70,8 @@ def test_a_switched_off_calc_stays_a_member_and_counts_the_days_it_computed(app)
     assert e["portfolio"]["value"] == 576.0, e
 
 
-def test_past_its_freshness_budget_a_switched_off_figure_is_left_out_of_every_total_and_said(app):
-    a, b = _shared(app)
+def test_past_its_freshness_budget_a_switched_off_figure_is_left_out_of_every_total_and_said(app):  # noqa: F811
+    _a, b = _shared(app)
     calcs.switch(app, b, False, WHO, reason="probe")
     _two_more_days(app)
     k = _get("Shared", app, RNG6, LATER)
@@ -108,7 +108,7 @@ def test_past_its_freshness_budget_a_switched_off_figure_is_left_out_of_every_to
     assert "switched off (stale)" in str(g.meta.get("switchedOff")), g.meta
 
 
-def test_a_kpi_whose_only_calc_is_off_still_resolves_and_says_why(app):
+def test_a_kpi_whose_only_calc_is_off_still_resolves_and_says_why(app):  # noqa: F811
     c = calcs.save(app, kpi_calc("Solo", targets='site and dis=="S3"'), WHO)["id"]
     run(app)
     calcs.switch(app, c, False, WHO, reason="probe")
@@ -120,8 +120,8 @@ def test_a_kpi_whose_only_calc_is_off_still_resolves_and_says_why(app):
     assert "switched off (stale)" in k["portfolio"]["says"], k["portfolio"]
 
 
-def test_a_deleted_calcs_site_is_left_out_with_why_never_silently(app):
-    a, b = _shared(app)
+def test_a_deleted_calcs_site_is_left_out_with_why_never_silently(app):  # noqa: F811
+    _a, b = _shared(app)
     calcs.delete(app, b, WHO, force=True, reason="probe")
     k = _get("Shared", app)
     p = k["portfolio"]

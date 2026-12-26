@@ -82,8 +82,8 @@ finding, and an unreliable model reports none.
 from __future__ import annotations
 
 import json
-import os
 import math
+import os
 import re
 import threading
 import time

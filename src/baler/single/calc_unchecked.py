@@ -72,8 +72,8 @@ def unchecked_targets(app, calc_id: int) -> list[tuple[str, float, str, tuple[tu
                 r[0] = min(r[0], first)
                 r[2].append((x, y))
     except Exception as exc:  # noqa: BLE001 - a reader for pages: what it can't read is said, not raised
-        return [(ALL, time.time(), f"every target: what this calc has not checked can't be read "
-                                   f"({type(exc).__name__}: {exc})", ())]
+        return [(ALL, time.time(), (f"every target: what this calc has not checked can't be read "
+                                   f"({type(exc).__name__}: {exc})"), ())]
     if not rows:
         return []
     whole = rows.pop(ALL, None)

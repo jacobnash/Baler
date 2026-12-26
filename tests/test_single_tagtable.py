@@ -394,8 +394,6 @@ def _site_key(app, uri):
 def test_a_csv_round_trip_brings_back_every_value_or_names_what_it_skipped(app):
     """Acceptance A7: a re-import brought back 0 of 32 points, and the equips' capacities were never in the file.
     Every capacity must come back through the file, and every row a file can't import is named with why."""
-    import csv
-    import io
 
     eqs = _eqs(app)
     pt = next(p for p in tagwork.state(app, app.site_id)[0]["points"].values() if p["name"] == "VAV-1 ZNT")
@@ -429,8 +427,8 @@ def test_a_csv_round_trip_brings_back_every_value_or_names_what_it_skipped(app):
     assert len(info["not_imported"]) == len(rows) == info["rows"]
     assert {x["reason"] for x in info["not_imported"]} == {
         "a record of another site (Main): a file edits the site it was exported from"}
-    assert info["summary"] == [f"{len(rows)} of {len(rows)} rows not imported (5 equips and {len(PATHS)} points): "
-                               "a record of another site (Main): a file edits the site it was exported from"]
+    assert info["summary"] == [(f"{len(rows)} of {len(rows)} rows not imported (5 equips and {len(PATHS)} points): "
+                               "a record of another site (Main): a file edits the site it was exported from")]
 
     # as a starting point for the new site (the ids cleared): its equips are made with their capacities, and
     # each point is named as not made, with why

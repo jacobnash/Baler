@@ -659,7 +659,7 @@ def test_a_level_17_left_with_the_overrides_is_moved_out_at_start(tmp_path):
 
 def test_levels_1_to_7_are_refused_for_everyone_until_an_admin_turns_high_levels_on(site):
     """The write floor (orchestrator, Dec 24): a second gate on top of commands being off, per site, audited."""
-    _app, base, hdr, win = site
+    _app, base, hdr, _win = site
     admin = hdr("admin@example.com")
     post = lambda level, h=admin, **kw: requests.post(base + "/writes", headers=h, json={
         "point": _ref(SP), "value": 70, "level": level, "reason": "commissioning test", **kw})

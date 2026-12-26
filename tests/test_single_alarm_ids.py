@@ -199,36 +199,36 @@ REST = ("rule_id TEXT NOT NULL, point_uri TEXT NOT NULL, message TEXT NOT NULL, 
         "opened_at REAL NOT NULL, cleared_at REAL, acked_at REAL, acked_by TEXT")
 ODD = {  # review of 5094ad6 (MEDIUM): legal forms, made by hand or by SQLite itself after a RENAME
     "quoted name": (f'CREATE TABLE "alarms" (id INTEGER PRIMARY KEY, {REST})', ""),
-    "bracket ident like a decl": (f"CREATE TABLE alarms ([x id integer primary key autoincrement] TEXT, "
-                                  f"id INTEGER PRIMARY KEY, {REST})", ""),
-    "backtick then a string": (f"CREATE TABLE alarms (`it's` TEXT DEFAULT 'id integer primary key autoincrement', "
-                               f"id INTEGER PRIMARY KEY, {REST})", ""),
+    "bracket ident like a decl": ((f"CREATE TABLE alarms ([x id integer primary key autoincrement] TEXT, "
+                                  f"id INTEGER PRIMARY KEY, {REST})"), ""),
+    "backtick then a string": ((f"CREATE TABLE alarms (`it's` TEXT DEFAULT 'id integer primary key autoincrement', "
+                               f"id INTEGER PRIMARY KEY, {REST})"), ""),
     "ASC and ON CONFLICT": (f"CREATE TABLE alarms (id INTEGER PRIMARY KEY ASC ON CONFLICT ABORT, {REST})", ""),
     "already, quoted id": (f'CREATE TABLE alarms ("id" INTEGER PRIMARY KEY AUTOINCREMENT, {REST})', ""),
     "already, ASC": (f"CREATE TABLE alarms (id INTEGER PRIMARY KEY ASC AUTOINCREMENT, {REST})", ""),
     "view on a view": (f"CREATE TABLE alarms (id INTEGER PRIMARY KEY, {REST})",
                        "CREATE VIEW v1 AS SELECT id, point_uri FROM alarms; CREATE VIEW v2 AS SELECT id FROM v1;"),
     "instead-of trigger, body silent": (f"CREATE TABLE alarms (id INTEGER PRIMARY KEY, {REST})",
-                                        "CREATE VIEW oa AS SELECT id FROM alarms; CREATE TRIGGER oa_del INSTEAD OF "
-                                        "DELETE ON oa BEGIN INSERT INTO meta (k, v) VALUES ('x', OLD.id); END;"),
+                                        ("CREATE VIEW oa AS SELECT id FROM alarms; CREATE TRIGGER oa_del INSTEAD OF "
+                                        "DELETE ON oa BEGIN INSERT INTO meta (k, v) VALUES ('x', OLD.id); END;")),
     "a quoted name that reads like the id column": (
         f'CREATE TABLE alarms ("note, id INTEGER PRIMARY KEY AUTOINCREMENT" TEXT, id INTEGER PRIMARY KEY, {REST})', ""),
     "a parenthesis inside quoted names": (f'CREATE TABLE alarms ([e (f] TEXT, "a), b" TEXT, id INTEGER PRIMARY KEY, {REST})',
                                           ""),
     "a view chain whose names need quotes": (f"CREATE TABLE alarms (id INTEGER PRIMARY KEY, {REST})",
-                                             'CREATE VIEW "c 1" AS SELECT id FROM alarms; CREATE VIEW "c 2" AS SELECT '
+                                             ('CREATE VIEW "c 1" AS SELECT id FROM alarms; CREATE VIEW "c 2" AS SELECT '
                                              'id FROM "c 1"; CREATE TRIGGER t2 INSTEAD OF DELETE ON "c 2" BEGIN '
-                                             "INSERT INTO meta (k, v) VALUES ('x', OLD.id); END;"),
+                                             "INSERT INTO meta (k, v) VALUES ('x', OLD.id); END;")),
     "a constraint named autoincrement": (f'CREATE TABLE alarms (id INTEGER CONSTRAINT "autoincrement" PRIMARY KEY, {REST})',
                                          ""),
-    "a check naming autoincrement": (f'CREATE TABLE alarms (id INTEGER PRIMARY KEY CHECK (id IS NOT "autoincrement"), '
-                                     f"{REST})", ""),
+    "a check naming autoincrement": ((f'CREATE TABLE alarms (id INTEGER PRIMARY KEY CHECK (id IS NOT "autoincrement"), '
+                                     f"{REST})"), ""),
     "view quoting alarms": (f"CREATE TABLE alarms (id INTEGER PRIMARY KEY, {REST})",
                             'CREATE VIEW "q ""v""" AS SELECT id FROM "alarms";'),
 }
 
 
-import pytest  # noqa: E402
+import pytest
 
 
 @pytest.mark.parametrize("name", list(ODD))

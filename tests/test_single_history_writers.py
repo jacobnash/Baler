@@ -44,9 +44,9 @@ HIST = "single/history.py"
 
 KEYWORD = r"(insert(\s+or\s+\w+)?\s+into|update|delete\s+from|replace\s+into)"
 # a write naming hot or chunks, or a table put in by interpolation ({t}, %s, %(t)s)
-WRITE_SQL = re.compile(KEYWORD + r"\s+(hot\b|chunks\b|\{|%s|%\()", re.I)
+WRITE_SQL = re.compile(KEYWORD + r"\s+(hot\b|chunks\b|\{|%s|%\()", re.IGNORECASE)
 # a write whose table is concatenated on: "DELETE FROM " + t
-WRITE_TAIL = re.compile(KEYWORD + r"\s*$", re.I)
+WRITE_TAIL = re.compile(KEYWORD + r"\s*$", re.IGNORECASE)
 TABLES = {"hot", "chunks"}
 # the low-level helpers that hold the SQL, and the only functions that may call them
 LOW = {"_write_point", "_merge_chunk", "_delete_range", "_delete_all"}
@@ -173,7 +173,7 @@ def _unnamed_writers(files: dict[str, str]) -> list[str]:
             continue
         tree = ast.parse(src)
 
-        def walk(n, fns, under):
+        def walk(n, fns, under, name=name):
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 fns = fns + [n.name]
             if isinstance(n, ast.With):
@@ -241,9 +241,8 @@ def test_every_write_of_stored_readings_names_who_writes():
         un = files[name].replace(own, "if True:")
         assert un != files[name], name
         assert any("console.run under no named writer" in g for g in _unnamed_writers({**files, name: un})), name
-    with pytest.raises(ValueError):
-        with hist.writer("machine", ""):
-            pass
+    with pytest.raises(ValueError), hist.writer("machine", ""):
+        pass
 
 
 def test_the_guard_finds_a_writer_planted_anywhere():
@@ -661,7 +660,7 @@ def _writes_then(tmp_path, body: str) -> Path:
         at = datetime.fromtimestamp(T, timezone.utc)
     """) + textwrap.dedent(body) + "\nos._exit(3)\n"
     env = {**os.environ, "PYTHONPATH": str(SRC.parent), "BALER_MQTT_PORT": "0"}
-    r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=300)
+    r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=300, check=False)
     assert r.returncode == 3, r.stderr[-2000:]
     return data
 
@@ -717,13 +716,12 @@ def test_a_run_that_raises_after_a_committed_restatement_is_audited(tmp_path):
     try:
         with app.pool.connection() as conn:
             hist.write_point_values(conn, [(KWH, 10.0, datetime.fromtimestamp(T, timezone.utc), "kWh")])
-        with pytest.raises(ConnectionError):
-            with hist.writer("machine", "source flaky"):
-                with app.pool.connection() as conn:
-                    hist.write_point_values(conn, [(KWH, 11.0, datetime.fromtimestamp(T, timezone.utc), "kWh")])
-                    hist.write_point_values(conn, [(KWH, 2.0, datetime.fromtimestamp(T + 900, timezone.utc), "kWh")])
-                    hist.write_point_values(conn, [(KWH, 2.5, datetime.fromtimestamp(T + 900, timezone.utc), "kWh")])
-                raise ConnectionError("the source dropped the connection mid-pull")
+        with pytest.raises(ConnectionError), hist.writer("machine", "source flaky"):
+            with app.pool.connection() as conn:
+                hist.write_point_values(conn, [(KWH, 11.0, datetime.fromtimestamp(T, timezone.utc), "kWh")])
+                hist.write_point_values(conn, [(KWH, 2.0, datetime.fromtimestamp(T + 900, timezone.utc), "kWh")])
+                hist.write_point_values(conn, [(KWH, 2.5, datetime.fromtimestamp(T + 900, timezone.utc), "kWh")])
+            raise ConnectionError("the source dropped the connection mid-pull")
         assert _restated(app) == [("source flaky", "1 new, 2 restatements of existing timestamps")], _restated(app)
     finally:
         app.close()

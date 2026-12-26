@@ -9,7 +9,6 @@ import math
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -17,12 +16,11 @@ import pytest
 oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 
+import synthetic_dataset as dataset
+
 from baler.single import chunks
 from baler.single import history as hist
 from baler.single.db import Pool
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
 
 UTC = timezone.utc
 
@@ -425,7 +423,6 @@ def test_api_keys_work_as_bearer_and_in_haystack_and_revoke_at_once(server):
 
 def test_api_key_cli(tmp_path):
     import subprocess
-    import sys
 
     def cli(*a):
         return subprocess.run([sys.executable, "-m", "baler.single", "api-key", *a, "--data", str(tmp_path)],

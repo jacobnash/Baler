@@ -32,6 +32,7 @@ counted as a fault, and never left out.
 
 from __future__ import annotations
 
+import itertools
 import json
 import weakref
 
@@ -576,7 +577,7 @@ def _count_streams_once(rows: list[dict]) -> None:
         charged = {id(r): 0.0 for r in rs}
         shared: dict = {id(r): set() for r in rs}
         shared_s = {id(r): 0.0 for r in rs}
-        for a, b in zip(cuts, cuts[1:]):
+        for a, b in itertools.pairwise(cuts):
             mid = (a + b) / 2
             live = [r for r in rs if any(x <= mid < y for x, y in r["_iv"])]
             elsewhere = set()

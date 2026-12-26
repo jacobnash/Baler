@@ -102,7 +102,7 @@ def _marker_check(filter: str, matched: int) -> None:
         try:
             if _call("read_all", filter=f"{tag} == true or {tag} == false", limit=1):
                 continue  # a Bool tag somewhere: the comparison can match, it just didn't
-        except Exception:  # noqa: BLE001 - no telling: say nothing rather than something wrong
+        except Exception:  # noqa: BLE001, S112 - no telling: say nothing rather than something wrong
             continue
         fix = tag if val == "true" else f"not {tag}"
         _note(f"`{tag} == {val}` matched nothing: {tag} is never true or false on any record (a marker tag has "
@@ -238,7 +238,7 @@ class _Api:
                 continue
             try:
                 rows = self._rows_hash(frame[c])
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S112 - a column that cannot be hashed is not known
                 continue
             for snap in reversed(self._known):
                 got = snap.get(c)

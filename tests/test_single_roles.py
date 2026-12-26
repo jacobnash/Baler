@@ -16,8 +16,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 requests = pytest.importorskip("requests")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import niagara_standins as S

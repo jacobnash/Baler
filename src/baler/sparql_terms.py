@@ -41,7 +41,7 @@ class SparqlTermError(ValueError):
 try:  # Oxigraph checks an IRI against RFC 3987 and refuses the whole query for a bad one
     from pyoxigraph import NamedNode as _NamedNode
 except ImportError:  # pragma: no cover - the scale profile's daemons without pyoxigraph
-    _NamedNode = None
+    _NamedNode = None  # type: ignore[assignment, misc]
 
 
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")

@@ -112,7 +112,7 @@ def one_profile(args, label: str, port: int, seccomp: str | None) -> list[tuple[
                 why = "" if status == 200 else f": {str((got or {}).get('error'))[:160]}"
                 out.append((status == want, f"[{label}] {role} GET {route}: {status} (want {want}){why}"))
     finally:
-        subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         log(args.log, f"stop {name} (seccomp work: roles check, removed)")
     return out
 

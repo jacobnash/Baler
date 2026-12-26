@@ -10,7 +10,6 @@ import math
 import os
 import shutil
 import subprocess
-import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,8 +20,7 @@ import pytest
 oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 SCRIPT = Path(__file__).resolve().parent / "e2e" / "single_ui_smoke.js"
 

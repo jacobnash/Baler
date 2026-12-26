@@ -5,11 +5,9 @@ clipped to the period, rolled up per site and rule, and as a dashboard tile."""
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
 from datetime import datetime
-from pathlib import Path
 
 import pytest
 
@@ -17,8 +15,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 requests = pytest.importorskip("requests")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 H = 3600.0
 

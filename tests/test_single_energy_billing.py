@@ -12,7 +12,6 @@ run from 00:15 on 1 February to 00:00 on 1 April and the peaks are stamped
 from __future__ import annotations
 
 import json
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -23,8 +22,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 pytest.importorskip("pandas")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 NY = ZoneInfo("America/New_York")
 UTC = timezone.utc

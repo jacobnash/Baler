@@ -6,7 +6,6 @@ the answer worked out by hand."""
 from __future__ import annotations
 
 import json
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -16,8 +15,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 pytest.importorskip("pandas")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 UTC = timezone.utc
 REG, KW = "urn:point:haystack/site/s1.mtr1.kwh", "urn:point:haystack/site/s1.mtr1.kw"

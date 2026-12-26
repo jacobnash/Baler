@@ -52,9 +52,6 @@ its parameters):
 from __future__ import annotations
 
 import ast
-
-from baler import hisquery as _hq  # record ids into filters: _hq.ref
-
 import json
 import math
 import re
@@ -62,6 +59,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from baler import hisquery as _hq  # record ids into filters: _hq.ref
 from baler.single import site_settings, units
 
 SHAPES = ("series", "periods", "kpi")
@@ -557,9 +555,7 @@ def sums(expr: str, frames=()) -> str | None:
             return ast.unparse(node)[:80]
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in _SUM_WORDS:
             return repr(node.value)
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.MatMult):
-            return ast.unparse(node)[:80]
-        elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add):
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.MatMult) or isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add):
             return ast.unparse(node)[:80]
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult) and (_is_count(node.left) or
                                                                                 _is_count(node.right)):

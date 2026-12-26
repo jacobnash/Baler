@@ -6,9 +6,7 @@ from __future__ import annotations
 
 import json
 import math
-import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,11 +14,10 @@ import pytest
 oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 
+import synthetic_dataset as dataset
+
 from baler import haystack_api as ha
 from baler.single import history as hist
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
 
 UTC = timezone.utc
 

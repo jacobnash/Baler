@@ -816,7 +816,7 @@ def _baler_imports(tree, package: str) -> set[str]:
     global _STRING_IMPORT
     if _STRING_IMPORT is None:
         _STRING_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import[ \t]+\(?([\w ,]+)|import[ \t]+([\w., ]+))",
-                                    re.M)
+                                    re.MULTILINE)
     out: set[str] = set()
 
     def add(mod, names=()):
@@ -1181,7 +1181,7 @@ def _compare(app, me: dict, relevant: list[tuple[dict, set]], budget: Budget, mi
             return UNDECIDED, why
         empty = None
         for k, i in enumerate(rest):
-            ref, over = relevant[i]
+            ref, _over = relevant[i]
             r = _on(first[i][0], first[i][2]) + _on(more[k][0], more[k][2])
             cs = [_on(a, first[i][2]) + _on(b, more[k][2]) for a, b in zip(first[i][1], more[k][1])]
             if trivial(r):

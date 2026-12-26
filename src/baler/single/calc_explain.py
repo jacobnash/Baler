@@ -17,12 +17,11 @@ on that point meanwhile. A rule's code runs over a frame of points, so named ste
 
 from __future__ import annotations
 
-from baler import hisquery as _hq  # record ids into filters: _hq.ref
-
 import time
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+from baler import hisquery as _hq  # record ids into filters: _hq.ref
 from baler.single import calc_params, calc_quality, calcs
 from baler.single.calcs import CalcError
 

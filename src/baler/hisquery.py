@@ -141,7 +141,7 @@ def ref(id_) -> str:
     f"siteRef=={hisquery.ref(site)}". The id is refused unless every character is one a ref token holds;
     pasted as is, an id like `x or point` ended the ref and widened the filter to every point."""
     text = str(getattr(id_, "id", id_))
-    text = text[1:] if text.startswith("@") else text
+    text = text.removeprefix("@")
     if not _REF_ID.fullmatch(text):
         raise HisQueryError(f"not a record id: {text!r}")
     return "@" + text

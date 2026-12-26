@@ -26,7 +26,7 @@ import pytest
 oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 
-import typematrix_harness as tm  # noqa: E402
+import typematrix_harness as tm
 
 # Captured from Haxall 4.0.6 on 2026-12-21 (see module docstring).
 # `stored: refused` = Haxall would not store it on a record (zinc is its eval encoding).

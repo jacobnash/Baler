@@ -93,7 +93,7 @@ def _walk(app, base, h, mails, env) -> list[tuple[str, str]]:
         for path in _examples(tt.replace("{n}", "1")):
             for q in queries:
                 call("GET", path + q)
-    grid = lambda rows: {"_kind": "grid", "meta": {"ver": "3.0"}, "cols": [{"name": k} for k in rows[0]],  # noqa: E731
+    grid = lambda rows: {"_kind": "grid", "meta": {"ver": "3.0"}, "cols": [{"name": k} for k in rows[0]],
                          "rows": rows}
     hj = {"Content-Type": "application/json"}
     call("POST", "/api/read", headers=hj, data=json.dumps(grid([{"filter": env["filter"]}])))
@@ -344,7 +344,7 @@ def _kpi_walk(app, env, monkeypatch, wrong: set, says: str, mark: str, mark_wher
 
 
 def test_every_kpi_surface_leaves_a_stale_switched_off_figure_out_and_says_so(shared_probe, monkeypatch):
-    app, a, b, env_for, (later, rng6, two_more, kpis) = shared_probe
+    app, _a, b, env_for, (later, rng6, two_more, kpis) = shared_probe
     calcs.switch(app, b, False, K.WHO, reason="probe")
     two_more(app)
     k = kpis.kpi(app, "Shared", rng6, now=later)
@@ -355,7 +355,7 @@ def test_every_kpi_surface_leaves_a_stale_switched_off_figure_out_and_says_so(sh
 
 
 def test_every_kpi_surface_names_a_deleted_calcs_site(shared_probe, monkeypatch):
-    app, a, b, env_for, _rest = shared_probe
+    app, _a, b, env_for, _rest = shared_probe
     calcs.delete(app, b, K.WHO, force=True, reason="probe")
     _kpi_walk(app, env_for(K.RNG), monkeypatch, set(), "calc deleted", "retired",
               {"GET /api/read", "POST /api/read", "POST /script/run"})

@@ -19,7 +19,14 @@ UTC = timezone.utc
 def test_a_warm_late_batch_judges_each_rule_once(tmp_path):
     """The reviewer's bench, smaller (10 days of demo): with every read set known (warm), a late batch on AHU-1's
     first 20 points (+0.01 over the 2 h from 14 h before) makes one judge call per rule it reaches (batched)."""
-    from baler.single import alarms, calc_engine, calc_periods, demo, history, rule_packs
+    from baler.single import (
+        alarms,
+        calc_engine,
+        calc_periods,
+        demo,
+        history,
+        rule_packs,
+    )
     from baler.single.app import App
 
     end = datetime(2026, 12, 1, tzinfo=UTC)
@@ -51,7 +58,7 @@ def test_a_warm_late_batch_judges_each_rule_once(tmp_path):
                 ts, vals = history.read_arrays(conn, u, a_ms, b_ms)
                 if hasattr(vals, "dtype") and vals.dtype.kind == "f":
                     batch += [(u, float(v) + 0.01, datetime.fromtimestamp(x / 1000, UTC), None)
-                              for x, v in zip(ts, vals) if v == v]
+                              for x, v in zip(ts, vals) if v == v]  # noqa: PLR0124 - v == v drops NaN
             history.write_point_values(conn, batch)
         judges: dict = {}
         real = calc_periods._judge

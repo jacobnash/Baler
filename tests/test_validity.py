@@ -129,7 +129,7 @@ def test_no_change_reaches_past_its_horizon():
                                        np.linspace(T, t + 3 * 86400, 6000), np.array(times) + 1)))
         fl, fa = rng.choice((FLOOR_S, 1800.0, 30 * H)), rng.choice((3.0, 1.0, 6.0))
         arr = np.array(times)
-        nxt = lambda s, n: [float(x) for x in arr[np.searchsorted(arr, s, side="right"):][:n]]
+        nxt = lambda s, n, arr=arr: [float(x) for x in arr[np.searchsorted(arr, s, side="right"):][:n]]
         for _ in range(6):
             x = rng.uniform(T, t)
             near = min(times, key=lambda y: abs(y - x))
@@ -243,7 +243,7 @@ def test_horizon_holds_in_every_cell():
         rng = random.Random(int(cad) + n)
         times = stream(cad, jit, n) + stream(cad, jit, 30, seed=1, end=T + 30 * cad)[1:]
         arr = np.array(sorted(times))
-        nxt = lambda s, k: [float(x) for x in arr[np.searchsorted(arr, s, side="right"):][:k]]
+        nxt = lambda s, k, arr=arr: [float(x) for x in arr[np.searchsorted(arr, s, side="right"):][:k]]
         allow = expected_allowance(list(arr))
         at = np.unique(np.concatenate((np.linspace(arr[0], arr[-1] + 3 * allow + 60 * 86400, 1500), arr + 1)))
         for _ in range(4):

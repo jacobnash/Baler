@@ -3,17 +3,14 @@ refuses a directory with data and an archive that doesn't match its manifest."""
 
 import io
 import json
-import sys
 import tarfile
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
 
 oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 from baler.single import backup as bk
 

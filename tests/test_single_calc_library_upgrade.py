@@ -21,6 +21,7 @@ pytest.importorskip("pandas")
 
 from baler.single import calc_engine, calc_library, calc_versions, calcs, energy, kpis
 from baler.single import history as hist
+
 try:
     from baler.single.calc_library_past import PAST
 except ImportError:  # before the upgrade existed: test_the_earlier_templates_are_kept says so

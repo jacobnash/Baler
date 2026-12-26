@@ -36,13 +36,13 @@ def _rule(flt, code=BODY, rid="sel"):
             "severity": "warning"}
 
 
-def _live(app, rule):
+def _live(app, rule):  # noqa: F811
     live = alarms.evaluate(app, rule, now=T1 - timedelta(minutes=10))
     return ({_short(p) for p in live["matches"]},
             {_short(p): x["reason"] for p, x in (live.get("not_judged") or {}).items()})
 
 
-def _runs(app, monkeypatch):
+def _runs(app, monkeypatch):  # noqa: F811
     """A count of behaviour runs (console runs of the check's worker program)."""
     n = []
     real = app.console.run
@@ -65,7 +65,7 @@ SAME = {
 
 
 @pytest.mark.parametrize("what", list(SAME))
-def test_a_copy_with_other_filter_text_never_judges_the_operating_room_ahu(app, what):
+def test_a_copy_with_other_filter_text_never_judges_the_operating_room_ahu(app, what):  # noqa: F811
     """The reviewer's case: ahu_heat_cool's code under a filter written otherwise that selects the same equipment
     (or more of it) was not_equivalent from its text alone, so it judged S2 AHU-2 (an operating room) for energy.
     Now: compared on the equipment both select, it is equivalent (or undecided), never not_equivalent, and S2
@@ -82,7 +82,7 @@ def test_a_copy_with_other_filter_text_never_judges_the_operating_room_ahu(app, 
     assert OR in nj, f"{what}: {sorted(nj)}"
 
 
-def test_a_copy_that_also_judges_other_equipment_is_compared_where_both_select_only(app):
+def test_a_copy_that_also_judges_other_equipment_is_compared_where_both_select_only(app):  # noqa: F811
     """ahu_heat_cool on AHUs plus the same test on fan coils: on the AHUs (all ahu_heat_cool selects) it does
     what ahu_heat_cool does, so it is equivalent; that it also finds faults on fan coils, which ahu_heat_cool
     doesn't select, is no difference (a comparison over everything either selects would call it one)."""
@@ -94,7 +94,7 @@ def test_a_copy_that_also_judges_other_equipment_is_compared_where_both_select_o
     assert OR not in fired and OR in nj, sorted(nj)
 
 
-def test_a_genuinely_different_rule_on_the_same_equipment_is_still_not_equivalent_and_judges(app):
+def test_a_genuinely_different_rule_on_the_same_equipment_is_still_not_equivalent_and_judges(app):  # noqa: F811
     """Over-suppression guard: ahu_heat_cool's filter with an `or` for its `and` (heating OR cooling, a different
     rule) is told apart on the equipment both select, so it judges S2 AHU-2 as any other rule does."""
     rule = _rule(F, BODY.replace(") & sib(", ") | sib("), rid="sel-or")
@@ -107,7 +107,7 @@ def test_a_genuinely_different_rule_on_the_same_equipment_is_still_not_equivalen
     assert OR not in nj, nj.get(OR)
 
 
-def test_a_rule_on_what_no_energy_saving_rule_selects_is_not_equivalent_without_a_run(app, monkeypatch):
+def test_a_rule_on_what_no_energy_saving_rule_selects_is_not_equivalent_without_a_run(app, monkeypatch):  # noqa: F811
     """Over-suppression guard: a rule whose filter selects only what no energy-saving rule selects (the site
     itself, no equipment) is not_equivalent with its reason, and nothing is run."""
     runs = _runs(app, monkeypatch)
@@ -127,7 +127,7 @@ SAYS_NOTHING = {
 
 
 @pytest.mark.parametrize("what", list(SAYS_NOTHING))
-def test_a_filter_the_selection_says_nothing_about_is_undecided_never_not_equivalent(app, monkeypatch, what):
+def test_a_filter_the_selection_says_nothing_about_is_undecided_never_not_equivalent(app, monkeypatch, what):  # noqa: F811
     """A filter that can't be evaluated on the synthetic site, selects nothing there, or has a part that selects
     nothing (equipment it targets isn't there): undecided with why (withheld on marked equipment, said so), never
     not_equivalent (that it selects nothing is not that it selects other equipment); nothing is run."""
@@ -173,7 +173,7 @@ def test_the_synthetic_site_has_every_class_an_hs_marked_unit_can_be_for_every_m
     so a rule's target equipment is there (not_equivalent from disjoint selections needs it)."""
     found = _discovered()
     assert {"ahu", "vav", "fcu", "exhaustFan", "doas", "rtu"} <= set(found)
-    cov = getattr(hs, "_coverage", lambda: [])()
+    cov = getattr(hs, "_coverage", list)()
     missing = []
     for cls, tags in sorted(found.items()):
         for m in sorted(hs.MARKERS):
@@ -209,7 +209,7 @@ def test_a_change_to_the_comparison_code_makes_a_new_refs_version(tmp_path):
 # (the strict review of e273494, review-audit/r9/test_r9_sel.py: S2 AHU-2 also tagged doas, as a Haystack 4 DOAS
 # record is: `ahu doas airHandlingEquip equip`)
 
-import test_rule_engine_review as rv  # noqa: E402
+import test_rule_engine_review as rv
 
 
 @pytest.fixture(scope="module")
@@ -256,7 +256,7 @@ def test_a_copy_on_the_operating_room_doas_is_never_not_equivalent(doas_app, wha
     assert OR in nj, f"{what}: {sorted(nj)}"
 
 
-def test_the_same_test_on_other_points_of_the_same_ahu_is_still_a_difference(app):
+def test_the_same_test_on_other_points_of_the_same_ahu_is_still_a_difference(app):  # noqa: F811
     """Over-suppression guard for HIGH-1: ahu_heat_cool's code on the AHUs' cooling valves only (not the heating
     valves ahu_heat_cool selects) is compared on ahu_heat_cool's points, where it finds nothing: a difference, so
     it is not_equivalent, not ignored."""
@@ -295,7 +295,7 @@ def test_each_synthetic_equip_carries_its_whole_supertype_chain():
     an ahu, a crac and a unitVent fcus), so a filter on a supertype selects it as it selects real records."""
     sup = _supertypes()
     assert {"ahu"} <= sup["doas"] and {"doas", "ahu"} <= sup["mau"] and "ahu" in sup["rtu"] and "fcu" in sup["crac"]
-    cov = getattr(hs, "_coverage", lambda: [])()
+    cov = getattr(hs, "_coverage", list)()
     missing = []
     for cls, ups in sorted(sup.items()):
         mine = [e for e in cov if e["id"].startswith(f"hs:{cls}-")]
@@ -337,7 +337,7 @@ SUBSET = {
 
 
 @pytest.mark.parametrize("what", list(SUBSET))
-def test_a_copy_on_a_subset_of_the_reference_points_never_judges_the_or_ahu(app, what):
+def test_a_copy_on_a_subset_of_the_reference_points_never_judges_the_or_ahu(app, what):  # noqa: F811
     """H1 (round 11): ahu_heat_cool's code on a subset of its points (`F and unit`: the synthetic site has heating
     valves with and without `unit`) was compared on every point ahu_heat_cool selects, where it finds nothing on
     the others: told apart, not_equivalent, and it judged S2 AHU-2. Now it is compared on the points both select:
@@ -408,7 +408,7 @@ DISGUISED = {
 
 
 @pytest.mark.parametrize("what", list(DISGUISED))
-def test_a_disguised_copy_or_ed_with_other_points_never_judges_the_or_ahu(app, what):
+def test_a_disguised_copy_or_ed_with_other_points_never_judges_the_or_ahu(app, what):  # noqa: F811
     """Round 11b: ahu_heat_cool's code under a filter whose copy branch is disguised by tag values (`unit == "%"`,
     `signal == "pct"`: on the synthetic site its point is shared with no reference, so it was never compared),
     or'd with points a reference does select (the AHU cooling valves, shared with ahu_econ_missed, where the code
@@ -436,7 +436,7 @@ NOT_CLINICAL = {
 
 
 @pytest.mark.parametrize("what", list(NOT_CLINICAL))
-def test_a_copy_that_excludes_a_marker_never_judges_the_or_ahu(app, what):
+def test_a_copy_that_excludes_a_marker_never_judges_the_or_ahu(app, what):  # noqa: F811
     """Round 11c review, HIGH-1 (reviewer's probes on 4bfe532): `F and not equipRef->clinical`, alone or or'd with
     other points. The run world had one equip of each overlap class, the first in id order (hs:ahu-clinical, ...),
     every one marked, so a branch that excludes the marker selected nothing in the run and was never compared,
@@ -456,7 +456,7 @@ def test_a_copy_that_excludes_a_marker_never_judges_the_or_ahu(app, what):
     assert OR in nj, f"{what}: {sorted(nj)}"
 
 
-def test_a_branch_on_a_class_the_run_leaves_out_is_still_counted_on_the_synthetic_site(app, monkeypatch):
+def test_a_branch_on_a_class_the_run_leaves_out_is_still_counted_on_the_synthetic_site(app, monkeypatch):  # noqa: F811
     """Round 11c: the every-point condition covers every point it selects on equipment of the classes it shares
     with references, on the synthetic site, not only in the run (which has a few classes of each overlap,
     _REP_CLASSES). With one class per reference in the run (ahu), a disguised copy on the DOAS only, or'd with the
@@ -470,7 +470,7 @@ def test_a_branch_on_a_class_the_run_leaves_out_is_still_counted_on_the_syntheti
     assert state == "undecided" and "selected by none of them" in why, (state, why)
 
 
-def test_a_decision_writes_nothing_to_the_graph(app, monkeypatch):
+def test_a_decision_writes_nothing_to_the_graph(app, monkeypatch):  # noqa: F811
     """Merge of single-node (tf3b: every graph write passes the write guard, as a caller or a named machine path):
     the check's decision, made in the background worker's thread (no caller, no machine path), makes no graph write
     at all: the candidate runs offline on the synthetic world (no data call answered), and the decision is stored

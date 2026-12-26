@@ -8,7 +8,6 @@ week of history up to now so the examples' spans (yesterday, pastWeek) have data
 from __future__ import annotations
 
 import json
-import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,8 +20,7 @@ pd = pytest.importorskip("pandas")
 requests = pytest.importorskip("requests")
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 PW = "console-help-pass-9"
 
@@ -159,8 +157,8 @@ def test_a_filter_that_matches_gets_no_marker_warning(app):
 def test_a_last_line_assignment_says_how_to_see_it(app):
     got = run(app, "out = read_all('site')")
     assert got["ok"] and got["kind"] == "none"
-    assert got.get("notes") == ["The last line is an assignment, so nothing is shown: add `out` on its own line "
-                                "to see it."]
+    assert got.get("notes") == [("The last line is an assignment, so nothing is shown: add `out` on its own line "
+                                "to see it.")]
     for code in ("out = read_all('site')\nout", "result = read_all('site')"):
         got = run(app, code)
         assert got["ok"] and got["kind"] == "table" and not got.get("notes"), code

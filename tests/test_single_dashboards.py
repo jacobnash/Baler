@@ -8,11 +8,9 @@ import email
 import email.policy
 import json
 import socketserver
-import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import ClassVar
 
 import pytest
@@ -22,8 +20,7 @@ pytest.importorskip("pyoxigraph")
 pytest.importorskip("pandas")
 requests = pytest.importorskip("requests")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 UTC = timezone.utc
 
@@ -213,7 +210,7 @@ def test_a_kpi_tile_lists_each_site_once_and_counts_sites_not_points(live):
     """Acceptance (operator, 5fc632b): a KPI with two points at one site was listed twice and the tile said
     "mean of 4 sites" for three sites, leaving out a site with no figure. Each site is one row (its points folded
     with the tile's roll-up), the count is of sites with a figure, and a site without one is listed as such."""
-    app, base, hdr, sites, _ = live
+    _app, base, hdr, _sites, _ = live
     h = hdr()
     r = requests.post(base + "/script/run", headers=h, json={"code": (
         "idx = pd.date_range(end=pd.Timestamp.now(tz='UTC').floor('h'), periods=2, freq='h')\n"
@@ -286,7 +283,7 @@ def test_a_percent_kpi_is_averaged_never_added_on_the_tile_the_report_and_the_kp
     """Acceptance runs 2 and 3 (5fc632b): "Zone comfort 4335.4 %" and "188.5 %/day": a script-written % KPI took
     the default roll-up, sum, over days and sites. A % is averaged wherever it is rolled up, even when the tile
     or the calc says sum, and the page and the report say so."""
-    app, base, hdr, sites, _ = live
+    _app, base, hdr, _sites, _ = live
     h = hdr()
     r = requests.post(base + "/script/run", headers=h, json={"code": (
         "idx = pd.date_range(end=pd.Timestamp.now(tz='UTC').floor('D'), periods=3, freq='D')\n"
@@ -314,7 +311,7 @@ def test_a_tile_that_folds_by_sum_never_adds_up_days_of_a_level_or_a_rate(live):
     """Review of 65a6f5f (H2): a tile's own fold (each site's days) said sum and was obeyed: 70 % on each of 3
     days read 210 %. A quantity that doesn't add (a %, kW, volts: calcs.not_added) is averaged over the days
     instead, and the tile and the report say so. kWh still adds."""
-    app, base, hdr, sites, _ = live
+    _app, base, hdr, _sites, _ = live
     h = hdr()
     r = requests.post(base + "/script/run", headers=h, json={"code": (
         "idx = pd.date_range(end=pd.Timestamp.now(tz='UTC').floor('D'), periods=3, freq='D')\n"
@@ -352,7 +349,7 @@ def test_a_temperature_difference_kpi_sums_on_a_tile(live):
         d, refused = {}, str(e)
     assert refused is None, f"a Δ°F KPI with roll-up sum is refused: {refused}"
     assert d["kpi"]["rollup"] == "sum" and d["fold"] == "sum"
-    app, base, hdr, sites, _ = live
+    _app, base, hdr, _sites, _ = live
     h = hdr()
     r = requests.post(base + "/script/run", headers=h, json={"code": (
         "idx = pd.date_range(end=pd.Timestamp.now(tz='UTC').floor('D'), periods=3, freq='D')\n"
@@ -475,7 +472,7 @@ def every_channel(live, tmp_path_factory):
     from baler import mailer
     from baler.single import dashboards as db
 
-    app, base, hdr, sites, _ = live
+    app, base, hdr, _sites, _ = live
     h = hdr()
     d = requests.post(base + "/dashboards", headers=h, json={"name": "Marks", "range": "pastWeek", "tiles": [
         {"type": "kpi", "title": "Says", "name": "Energy use"}, {"type": "kpi", "title": "Err", "name": "Energy use"},

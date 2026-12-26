@@ -5,19 +5,16 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 import threading
-from pathlib import Path
 
 import pytest
 
 oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 
-from baler.single import calcs, units
+import synthetic_dataset as dataset
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+from baler.single import calcs, units
 
 DT = {"filter": "discharge and air and temp and sensor", "unit": "°F"}
 SP = {"filter": "discharge and air and temp and sp", "unit": "°F"}

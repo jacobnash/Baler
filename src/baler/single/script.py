@@ -22,8 +22,6 @@ docstring).
 
 from __future__ import annotations
 
-from baler import hisquery as _hq  # record ids into filters: _hq.ref
-
 import contextlib
 import contextvars
 import json
@@ -47,6 +45,7 @@ import openhay as oh
 
 from baler import haystack_api as ha
 from baler import hisquery
+from baler import hisquery as _hq  # record ids into filters: _hq.ref
 from baler.single import history as hist
 from baler.single import sandbox
 

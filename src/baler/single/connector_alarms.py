@@ -56,8 +56,8 @@ def _field(app, now: float) -> dict:
         label = f"Connection {c['name']} ({c['kind']})"
         good = c["last_ok"] or c.get("changed_at") or 0
         if c["health"] == "failing" and now - good >= max(GRACE_S, 2 * every):
-            out[key] = ("critical", f"{label} down: no good poll since {_when(c['last_ok'])}; "
-                                    f"last error: {str(c['last_error'] or '')[:300]}")
+            out[key] = ("critical", (f"{label} down: no good poll since {_when(c['last_ok'])}; "
+                                    f"last error: {str(c['last_error'] or '')[:300]}"))
         elif c["health"] == "ok" and c["lag_s"] is not None and c["lag_s"] >= max(3 * every, 900) + GRACE_S:
             out[key] = ("warning", f"{label} answers but has brought no new reading since {_when(c['newest_ts'])}")
     return out
@@ -73,8 +73,8 @@ def _sources(app, now: float) -> dict:
         key = (RULE_PREFIX + "haystack", f"urn:baler:connector/haystack/{s['id']}")
         label = f"Haystack source {s['name']}"
         if s["state"] == "failing":
-            out[key] = ("critical", f"{label} down: its last pull failed ({_when(s.get('last_start'))}): "
-                                    f"{str(s.get('last_error') or '')[:300]}")
+            out[key] = ("critical", (f"{label} down: its last pull failed ({_when(s.get('last_start'))}): "
+                                    f"{str(s.get('last_error') or '')[:300]}"))
         elif s["state"] == "behind":
             out[key] = ("warning", f"{label} behind: history complete only to {_when(s.get('complete_to'))}")
     return out
@@ -112,8 +112,8 @@ def _windrow(app, now: float) -> dict | tuple[dict, bool]:
         if now - first < GRACE_S:
             return {}, True
         why = f"HTTP {status}" if status >= 400 else "its answer isn't JSON"
-        return {key: ("warning", f"BACnet/Modbus connector (Windrow) answers, but its device list can't be read "
-                                 f"since {_when(first)} ({why}): its devices' alarms are held as they were")}, True
+        return {key: ("warning", (f"BACnet/Modbus connector (Windrow) answers, but its device list can't be read "
+                                 f"since {_when(first)} ({why}): its devices' alarms are held as they were"))}, True
     since.pop("devices", None)
     conns = conns.get("connections", conns) if isinstance(conns, dict) else conns
     out = {}
@@ -129,11 +129,11 @@ def _windrow(app, now: float) -> dict | tuple[dict, bool]:
         dev = f"BACnet device {c.get('device_instance')} at {c.get('device_address')}"
         err = str(ps.get("last_error") or "")[:300]
         if ps["state"] == "error":
-            out[(RULE_PREFIX + "bacnet", uri)] = ("critical", f"{dev} not answering: no reading since "
-                                                              f"{_when(float(last) if last else None)}; last error: {err}")
+            out[(RULE_PREFIX + "bacnet", uri)] = ("critical", (f"{dev} not answering: no reading since "
+                                                              f"{_when(float(last) if last else None)}; last error: {err}"))
         else:
-            out[(RULE_PREFIX + "bacnet", uri)] = ("warning", f"{dev}: {ps.get('failing_count') or 'some'} of "
-                                                             f"{len(c.get('points') or [])} points failing; last error: {err}")
+            out[(RULE_PREFIX + "bacnet", uri)] = ("warning", (f"{dev}: {ps.get('failing_count') or 'some'} of "
+                                                             f"{len(c.get('points') or [])} points failing; last error: {err}"))
     return out
 
 
@@ -198,6 +198,6 @@ def labels(app) -> dict[str, str]:
     try:
         out |= {f"urn:baler:connector/{c['kind']}/{c['id']}": f"Connection {c['name']}" for c in fieldconn.connections(app)}
         out |= {f"urn:baler:connector/haystack/{s['id']}": f"Haystack source {s['name']}" for s in sources.sources(app)}
-    except Exception:  # noqa: BLE001 - a name is a nicety; the alarm still lists
+    except Exception:  # noqa: BLE001, S110 - a name is a nicety; the alarm still lists
         pass
     return out

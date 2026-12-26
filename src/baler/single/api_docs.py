@@ -113,10 +113,10 @@ def page(app) -> str:
     parts = ["<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>Baler API</title>",
              "<link rel='stylesheet' href='/ui/style.css'></head><body class='docs'><main>",
              "<h1>Baler API</h1>",
-             "<p>Every route this server answers, by area. Call them with <code>Authorization: Bearer &lt;token&gt;</code>: "
+             ("<p>Every route this server answers, by area. Call them with <code>Authorization: Bearer &lt;token&gt;</code>: "
              "a token from <code>POST /auth/login {\"email\", \"password\"}</code>, or an API key (API keys page). "
              "Bodies are JSON. The Haystack API is under <code>/api/</code> (<code>GET /api/ops</code> lists its ops: "
-             "about, read, nav, hisRead, hisWrite, pointWrite, watches...).</p>",
+             "about, read, nav, hisRead, hisWrite, pointWrite, watches...).</p>"),
              f"<p class='small'>{n} routes"
              + (f"; {todo} not described yet (listed as served)" if todo else "") + ". "
              "<a href='/docs/api.json'>As JSON</a>.</p><nav class='small'>"

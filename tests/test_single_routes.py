@@ -471,7 +471,7 @@ def test_every_tagging_op_answers_each_role_as_the_table_says(everyone):
 
     from baler.single import tagchanges
 
-    app, base, who, _keys = everyone
+    _app, base, who, _keys = everyone
     ways = {
         "apply": lambda o: ("/tagging/apply", {"ops": [o], "title": "t"}),
         "reapply": lambda o: ("/tagging/reapply", {"dry_run": False, "doc": {

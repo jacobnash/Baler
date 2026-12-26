@@ -5,11 +5,9 @@ failures recorded, and admin-only edits."""
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
@@ -18,8 +16,7 @@ pytest.importorskip("pyoxigraph")
 pytest.importorskip("pandas")
 requests = pytest.importorskip("requests")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 UTC = timezone.utc
 

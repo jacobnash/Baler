@@ -223,7 +223,7 @@ def _apply(conn, uri: str, pid: int, samples: dict[int, tuple] | None = None, de
 
 
 def _point(uri: str) -> str:
-    return uri[len("urn:point:"):] if uri.startswith("urn:point:") else uri
+    return uri.removeprefix("urn:point:")
 
 
 def actor_of(w: dict) -> str | None:

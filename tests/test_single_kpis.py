@@ -79,7 +79,7 @@ def write_history(app, d0=D0):
         hist.write_point_values(conn, rows)
 
 
-from baler.single import kpis as _kpis  # noqa: E402
+from baler.single import kpis as _kpis
 
 _REAL_DOUBTFUL_ENERGY = getattr(_kpis, "_doubtful_energy", None)
 

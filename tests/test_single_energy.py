@@ -7,10 +7,8 @@ from __future__ import annotations
 
 import json
 import math
-import sys
 import threading
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -20,8 +18,7 @@ pytest.importorskip("pyoxigraph")
 pd = pytest.importorskip("pandas")
 requests = pytest.importorskip("requests")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 UTC = timezone.utc
 NY = ZoneInfo("America/New_York")
@@ -197,7 +194,7 @@ def test_every_role_sees_the_tariffs_read_only_and_a_deployment_can_hide_the_rat
     rates from tenants sets BALER_HIDE_TARIFF_RATES and non-admins see which tariff prices a site, not its rates."""
     _, base, hdr, _ = live
     t = requests.post(base + "/energy/tariffs", headers=hdr(), json={**TARIFF, "name": "Seen", "default": False}).json()
-    seen = lambda who: next(x for x in requests.get(base + "/energy/tariffs", headers=hdr(who)).json()  # noqa: E731
+    seen = lambda who: next(x for x in requests.get(base + "/energy/tariffs", headers=hdr(who)).json()
                             if x["id"] == t["id"])
     assert seen("viewer@example.com")["energy_rate"] == 0.10 and "rates_hidden" not in seen("viewer@example.com")
     assert requests.delete(base + f"/energy/tariffs/{t['id']}", headers=hdr("viewer@example.com")).status_code == 403
@@ -216,7 +213,7 @@ def test_a_meters_kpi_and_the_energy_view_agree_with_its_known_use_over_whole_da
     and says the range is in progress; the KPI leaves the day out and says so."""
     from baler.single import calc_engine, calc_library, energy, kpis
 
-    app, _, _, s1 = live
+    app, _, _, _s1 = live
     calc_library.install(app, "meter_kwh", "admin@example.com")
     now = datetime.now(UTC)
     for _ in range(6):

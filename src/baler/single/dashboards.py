@@ -1022,10 +1022,7 @@ def render_text(v: dict) -> str:
 
 def send_report(app, d: dict) -> dict:
     from baler import mailer
-
-    from baler.single import energy
-
-    from baler.single import history
+    from baler.single import energy, history
 
     with history.own(f"report {d['id']}"):  # a scheduled report: what its tiles' code writes is the report's
         v = view(app, d)

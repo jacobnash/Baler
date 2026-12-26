@@ -11,14 +11,13 @@ those rates. A new route that leaks one fails here."""
 from __future__ import annotations
 
 import re
-import time
 
 import pytest
 
 requests = pytest.importorskip("requests")
 
-from test_single_energy import END, MID, _rng, live  # noqa: E402,F401
-from test_single_routes import ACCESS, RANK, _examples  # noqa: E402
+from test_single_energy import END, MID, _rng, live  # noqa: F401
+from test_single_routes import ACCESS, RANK, _examples
 
 RATES = {"energy_rate": 0.123457, "demand_rate": 9.87654, "fixed_monthly": 43.2109, "gas_rate": 0.0314159}
 TOU = 0.271828
@@ -40,7 +39,7 @@ def _leaks(text: str) -> list[str]:
 
 
 @pytest.fixture(scope="module")
-def world(live):
+def world(live):  # noqa: F811
     """The energy fixture, plus an operator, the tariff, a fault a pack's cost model prices at the tariff's
     rate, a dashboard with an energy, a faults and a KPI tile, and a calc."""
     app, base, hdr, s1 = live
@@ -133,7 +132,7 @@ def test_hidden_rates_reach_no_non_admin_on_any_route_or_report(world, monkeypat
 
 
 def test_a_non_admin_still_sees_the_costs_and_an_admin_sees_everything(world, monkeypatch):
-    app, base, hdr, s1, did, rng = world
+    _app, base, hdr, _s1, did, rng = world
     monkeypatch.setenv("BALER_HIDE_TARIFF_RATES", "1")
     adm = requests.get(base + "/energy", headers=hdr(), params={"range": rng}).json()
     v = requests.get(base + "/energy", headers=hdr("viewer@example.com"), params={"range": rng}).json()

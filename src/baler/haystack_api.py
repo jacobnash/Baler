@@ -388,7 +388,7 @@ def _graph_records(store, uris: list[str]) -> tuple[dict[str, dict], dict[str, l
             v = recs.get(s, {}).get(tag)
             if isinstance(v, oh.Number):
                 recs[s][tag] = oh.Number(v.val, unit)
-    for s, by_tag in orders.items():  # Ref lists back in the order they were written
+    for s, by_tag in orders.items():  # Ref lists back in the order they were written  # type: ignore[assignment]
         for tag, ids in by_tag.items():
             v = recs.get(s, {}).get(tag)
             if isinstance(v, list):
@@ -450,14 +450,14 @@ def build_records(store, ts_conn, uris: list[str], values_only: bool = False, ma
     # The site a record's tz comes from: its place in the graph, else a stored siteRef (an import, or a
     # record tagged by hand), else - for a point - its equip's, either way (QA tz 12: a controller's
     # equip placed by a siteRef tag, and its points, read in UTC while the site was New_York)
-    own_site = {u: sites.get(u) or (ref_to_uri(stored_site[u].id) if isinstance(stored_site.get(u), oh.Ref) else None)
+    own_site = {u: sites.get(u) or (ref_to_uri(stored_site[u].id) if isinstance(stored_site.get(u), oh.Ref) else None)  # type: ignore[attr-defined]
                 for u in uris}
     via_equip = _equip_sites(store, {ref_to_uri(r["equipRef"].id) for u, r in recs.items()
                                      if not own_site.get(u) and isinstance(r.get("equipRef"), oh.Ref)})
     for u in uris:
         if not own_site.get(u) and isinstance(recs.get(u, {}).get("equipRef"), oh.Ref):
             own_site[u] = via_equip.get(ref_to_uri(recs[u]["equipRef"].id))
-    site_tz = _site_tzs(store, {own_site[u] for u in uris if own_site.get(u) and not isinstance(recs.get(u, {}).get("tz"), str)})
+    site_tz = _site_tzs(store, {own_site[u] for u in uris if own_site.get(u) and not isinstance(recs.get(u, {}).get("tz"), str)})  # type: ignore[misc]
     out = {}
     for uri in uris:
         if uri not in recs and uri not in latest:
@@ -479,7 +479,7 @@ def build_records(store, ts_conn, uris: list[str], values_only: bool = False, ma
         elif isinstance(stored_site.get(uri), oh.Ref):
             rec["siteRef"] = stored_site[uri]
         elif own_site.get(uri):  # a point under an equip on a site: the point is on it too
-            rec["siteRef"] = oh.Ref(uri_to_ref(own_site[uri]))
+            rec["siteRef"] = oh.Ref(uri_to_ref(own_site[uri]))  # type: ignore[arg-type]
         if uri in latest:
             ts, val = latest[uri]
             unit, label = labels.get(uri, (None, None))
@@ -1589,9 +1589,9 @@ def encode_grid(grid: oh.Grid, fmt: str) -> str:
         canonical_hayson(grid.rows)
         pre = ",".join(r.hayson() for r in grid.rows)  # indexed records: their canonical Hayson is cached
     if pre is not None:
-        names = ",".join(json.dumps({"name": c.name}, ensure_ascii=False) for c in grid.cols)
+        names = ",".join(json.dumps({"name": c.name}, ensure_ascii=False) for c in grid.cols)  # type: ignore[assignment]
         meta = json.dumps({"ver": "3.0", **{k: oh.to_hayson(x) for k, x in grid.meta.items()}}, ensure_ascii=False)
-        doc = '{"_kind":"grid","meta":' + meta + ',"cols":[' + names + '],"rows":[' + pre + "]}"
+        doc = '{"_kind":"grid","meta":' + meta + ',"cols":[' + names + '],"rows":[' + pre + "]}"  # type: ignore[operator]
         if fmt in ("json", "hayson"):
             # rows already canonical Hayson (cached records, or hisRead rows): no re-encode
             return doc

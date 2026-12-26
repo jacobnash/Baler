@@ -7,7 +7,6 @@ from __future__ import annotations
 import http.client
 import json
 import re
-import sys
 import threading
 from pathlib import Path
 
@@ -16,8 +15,7 @@ import pytest
 oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "baler" / "single" / "static"
 
@@ -122,7 +120,7 @@ def test_big_numbers_read_as_grouped_digits_not_exponents():
     js = (STATIC / "chart.js").read_text()
     prog = ("const window = {};\n" + js + "\nconst f = window.BalerChart.fmtNum;\n"
             "console.log(JSON.stringify([f(5354123.4), f(3930000), f(14982.13), f(2182.4), f(0.0004), f(-1250000)]));")
-    out = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=30, check=False)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == ["5,354,123", "3,930,000", "14,982.1", "2182.4", "4.00e-4", "-1,250,000"]
 

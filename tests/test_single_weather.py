@@ -6,11 +6,9 @@ nothing twice, the console has degree days, and failures are recorded."""
 from __future__ import annotations
 
 import json
-import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import ClassVar
 from urllib.parse import parse_qs, urlparse
 
@@ -21,8 +19,7 @@ pytest.importorskip("pyoxigraph")
 pytest.importorskip("pandas")
 requests = pytest.importorskip("requests")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 UTC = timezone.utc
 

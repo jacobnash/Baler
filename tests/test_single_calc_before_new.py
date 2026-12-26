@@ -43,10 +43,10 @@ def test_new_data_isnt_recomputed_from_a_dead_inputs_last_reading(tmp_path, monk
     app = App(tmp_path / "a", graph_in_memory=True)
     try:
         import_records(app.store, [oh.from_hayson(r) for r in recs], "site")
-        cid = calcs.save(app, dict(name="all meters", shape="series", targets="site",
-                                   inputs={"m": {"all": "elec and energy and sensor", "unit": "kWh"}}, fold="expr",
-                                   interval="1day", unit="kWh",
-                                   expr="result = m.diff().clip(lower=0).sum(axis=1).resample('1D').sum()"),
+        cid = calcs.save(app, {"name": "all meters", "shape": "series", "targets": "site",
+                                   "inputs": {"m": {"all": "elec and energy and sensor", "unit": "kWh"}}, "fold": "expr",
+                                   "interval": "1day", "unit": "kWh",
+                                   "expr": "result = m.diff().clip(lower=0).sum(axis=1).resample('1D').sum()"},
                          "admin@example.com")["id"]
         assert calc_engine.edge_paired(calcs.get(app, cid)["definition"])
         grid = [D0 + timedelta(minutes=15 * j) for j in range(DAYS * 96)]

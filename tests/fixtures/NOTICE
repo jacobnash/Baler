@@ -137,10 +137,6 @@ src/core/haystack/fan/Symbol.fan
     Copyright (c) 2019, SkyFoundry LLC
     Licensed under the Academic Free License version 3.0
 
-axon_parse_baseline.json holds, per Haxall case and corpus function, only a
-SHA-256 of the syntax tree Haxall 4.0.6's parser produced (or its error
-type and error line) and the function's id (source, file, name); no code text.
-
 Ported Axon runtime sources
 ===========================
 

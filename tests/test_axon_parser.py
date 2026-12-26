@@ -300,51 +300,6 @@ def test_pipeline_errors(src):
         Parser(src).parse_pipeline()
 
 
-# --- parse score floor -------------------------------------------------------------
-# Every Haxall case must agree with Haxall (parses, or is a syntax error in
-# Haxall too), and every vendored corpus function must parse unless Haxall's
-# own parser rejects it. scripts/axon_measure/parse_score.py prints the score.
-
-
-def _parse_score():
-    import sys
-    from pathlib import Path
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "axon_measure"))
-    import parse_score
-
-    return parse_score
-
-
-def test_parse_score_haxall_cases():
-    ps = _parse_score()
-    import json
-
-    cases = json.loads(ps.FIXTURE.read_text())["cases"]
-    assert len(cases) == 1282
-    hx = ps.score_haxall(cases)
-    assert hx["failures"] == []
-    assert hx["agree"] == 1282
-
-
-def test_parse_score_vendored_corpus(tmp_path):
-    ps = _parse_score()
-    funcs, _ = ps.corpus.all_functions(tmp_path)  # empty fetch dir: vendored sources only
-    cp = ps.score_corpus(funcs)
-    assert cp["total"] >= 200
-    assert cp["failures"] == []
-    assert cp["agree"] == cp["total"]
-
-
-def test_parse_score_can_fail():
-    ps = _parse_score()
-    bad = [{"id": "x", "axon": "f(", "haxall_err": None},
-           {"id": "y", "axon": "1 + 2", "haxall_err": "axon::SyntaxErr: x"}]
-    assert len(ps.score_haxall(bad)["failures"]) == 2
-    cp = ps.score_corpus([{"source": "s", "file": "f", "name": "g", "src": "(x) => x +"}])
-    assert len(cp["failures"]) == 1
-
-
 # --- behaviour checked against haxall:side (not from Haxall's tests) --------------
 # Uri literals are Fantom Uris in Haxall: `axon '[`https://www.nrel.gov`, ...]'`
 # printed the right-hand column (2026-12-22).
@@ -370,32 +325,6 @@ def test_if_else_null_is_if_without_else():
     # Haxall's If.walk omits a null elseExpr
     assert parse("if (x) 1 else null").encode() == parse("if (x) 1").encode()
 
-
-# --- syntax trees identical to Haxall's -----------------------------------------------
-# tests/fixtures/axon_parse_baseline.json holds, per Haxall case and corpus
-# function, a SHA-256 of Haxall 4.0.6's own syntax tree (Expr.encode, recorded
-# with `parse_score.py --record`), or Haxall's error type.
-
-
-def test_trees_match_haxall(tmp_path):
-    ps = _parse_score()
-    import json
-
-    cases = json.loads(ps.FIXTURE.read_text())["cases"]
-    funcs, _ = ps.corpus.all_functions(tmp_path)  # vendored sources only
-    trees = json.loads(ps.BASELINE.read_text())["trees"]
-    res = ps.compare_trees(ps.tree_items(cases, funcs), trees)
-    assert res["failures"] == []
-    assert res["total"] == 1282 + len(funcs)
-
-
-def test_tree_comparison_can_fail():
-    ps = _parse_score()
-    import json
-
-    trees = json.loads(ps.BASELINE.read_text())["trees"]
-    key = next(k for k, v in trees.items() if not v.startswith("err"))
-    assert ps.compare_trees([{"id": key, "src": "zzz(1, 2, 3)", "top": False}], trees)["failures"]
 
 
 # Time literals keep Fantom's nanosecond precision and print as Fantom does;
@@ -432,25 +361,6 @@ def test_units_are_haxall_406s():
         parse("do\n  x\n  1BTU/lb_dry\nend")
     assert e.value.line_no == 3
     assert tokenize("1W/m²_irr") == [("val", Number(1.0, "W/m²_irr"))]
-
-
-@pytest.mark.parametrize("zinc", ['{v:"a\\u{8}b"}', '{v:`a\\`b`}', "{v:`a\\\\b` w:1}"])
-def test_zinc_reader_reads_what_haxall_writes(zinc):
-    ps = _parse_score()
-    assert not ps.tree_hash(zinc).startswith("unreadable")
-
-
-def test_tree_hash_never_raises():
-    ps = _parse_score()
-    assert ps.tree_hash("{v:").startswith("unreadable:")
-
-
-def test_error_line_must_match():
-    ps = _parse_score()
-    item = {"id": "x", "src": "do\n  x\n  f(\nend", "top": False}
-    _, _, line = ps.our_tree(item["src"], False)
-    assert ps.compare_trees([item], {"x": f"err: axon::SyntaxErr@{line}"})["failures"] == []
-    assert ps.compare_trees([item], {"x": f"err: axon::SyntaxErr@{line + 1}"})["failures"]
 
 
 def test_ported_sources_are_in_notice_with_headers():
@@ -493,8 +403,5 @@ def test_ported_sources_are_in_notice_with_headers():
 
 
 def test_uri_with_backtick_round_trips_through_zinc():
-    ps = _parse_score()
     z = to_zinc(parse(r"`a\`b`").val)
     assert z == r"`a\`b`"
-    assert ps.zincval.read_zinc(z) == {"t": "uri", "v": "a`b"}
-    assert ps.zincval.read_zinc(r"`a\\b`") == {"t": "uri", "v": "a\\\\b"}

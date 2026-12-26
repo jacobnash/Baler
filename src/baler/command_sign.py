@@ -82,7 +82,7 @@ def sign(key: bytes, kid: str, ctr: int, ts: int, topic: str, site: str, instanc
     """The command with its `sig`."""
     out = {k: v for k, v in command.items() if k != "sig"}
     out["sig"] = {"v": VERSION, "kid": kid, "ctr": int(ctr), "ts": int(ts),
-                  "mac": mac(key, topic, site, instance, out.get("action"), kid, ctr, ts, out)}
+                  "mac": mac(key, topic, site, instance, out.get("action"), kid, ctr, ts, out)}  # type: ignore[arg-type]
     return out
 
 
@@ -92,7 +92,7 @@ def verify_mac(key: bytes, kid: str, topic: str, site: str, instance: str, comma
     if not isinstance(sig, dict) or sig.get("v") != VERSION or sig.get("kid") != kid:
         return False
     try:
-        want = mac(key, topic, site, instance, command.get("action"), kid, int(sig["ctr"]), int(sig["ts"]), command)
+        want = mac(key, topic, site, instance, command.get("action"), kid, int(sig["ctr"]), int(sig["ts"]), command)  # type: ignore[arg-type]
     except (KeyError, TypeError, ValueError):
         return False
     return hmac.compare_digest(want, str(sig.get("mac", "")))

@@ -12,8 +12,18 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-
-from test_single_calc_library_upgrade import D0, DAYS, NOW_MS, WHO, Z, _legacy, _settle, _upgraded, _view, app  # noqa: F401
+from test_single_calc_library_upgrade import (  # noqa: F401
+    D0,
+    DAYS,
+    NOW_MS,
+    WHO,
+    Z,
+    _legacy,
+    _settle,
+    _upgraded,
+    _view,
+    app,
+)
 
 oh = pytest.importorskip("openhay")
 
@@ -25,7 +35,7 @@ RNG = f"{D0.date().isoformat()}..{(D0 + timedelta(days=DAYS - 1)).date().isoform
 NOW = datetime.fromtimestamp(NOW_MS / 1000, Z)
 
 
-def upgraded_install(app) -> tuple[int, str]:
+def upgraded_install(app) -> tuple[int, str]:  # noqa: F811
     """A 5eb0259 install, run, upgraded and accepted: (its calc, the dropped meter's output)."""
     cid = calcs.save(app, _legacy(), WHO)["id"]
     _settle(app)
@@ -39,7 +49,7 @@ def upgraded_install(app) -> tuple[int, str]:
     return cid, orphan
 
 
-def test_after_the_upgrade_every_kpi_surface_counts_the_site_meter_alone(app):
+def test_after_the_upgrade_every_kpi_surface_counts_the_site_meter_alone(app):  # noqa: F811
     cid, orphan = upgraded_install(app)
     view = _view(app)
     assert set(view.values()) == {96.0}, view

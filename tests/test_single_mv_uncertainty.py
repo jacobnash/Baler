@@ -109,7 +109,6 @@ def test_the_baseline_shows_how_its_uncertainty_is_worked_out_in_a_browser(tmp_p
     import json
     import os
     import subprocess
-    import sys
     import threading
     from datetime import datetime, timedelta, timezone
     from pathlib import Path
@@ -122,8 +121,7 @@ def test_the_baseline_shows_how_its_uncertainty_is_worked_out_in_a_browser(tmp_p
 
     if subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False).returncode:
         pytest.skip("Playwright isn't available to node")
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-    import dataset
+    import synthetic_dataset as dataset
 
     app = App(tmp_path / "d", graph_in_memory=True)
     recs = [r for r in json.loads(json.dumps(dataset.records(dataset.SMALL)))
@@ -341,7 +339,7 @@ def test_a_check_not_judged_says_its_real_cause():
     """Review of 65a6f5f (low): "not judged" always said "too few days", whatever stopped the figure. It says the
     cause: too few days to hold any out, a held-out fold with too few days to fit the model, or a zero mean (a
     CV(RMSE) is relative to the mean)."""
-    held = lambda f: next(c for c in f["checks"] if c["check"].startswith("held-out"))  # noqa: E731
+    held = lambda f: next(c for c in f["checks"] if c["check"].startswith("held-out"))
     assert held(mv.fit(_days(8), np.linspace(100.0, 108.0, 8)))["not_judged"] == \
         "too few days to hold any out (needs ≥ 10)"
     zero = held(mv.fit(_days(14), np.zeros(14)))

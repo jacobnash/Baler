@@ -33,7 +33,12 @@ from datetime import datetime, timezone
 import requests
 
 from baler import mapping, tracing
-from baler.ingest import ingest_haystack_equip_tags, ingest_reading, ingest_tags, link_point_to_equip
+from baler.ingest import (
+    ingest_haystack_equip_tags,
+    ingest_reading,
+    ingest_tags,
+    link_point_to_equip,
+)
 from baler.remote_store import RemoteStore
 from baler.timeseries import connect
 

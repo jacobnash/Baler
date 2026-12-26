@@ -18,7 +18,6 @@ says otherwise."""
 from __future__ import annotations
 
 import json
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,8 +27,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 pd = pytest.importorskip("pandas")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 UTC = timezone.utc
 U = "urn:point:haystack/site/"
@@ -216,7 +214,7 @@ def test_a_point_gone_quiet_without_a_cov_tag_says_not_judged(app):
     2 h"), with the hint to tag it if it is trended on change of value. Before H4: the fault ended at 2 hours and
     nothing said why, silence."""
     got, res = _replay(app, "ahu_heat_cool", T0, T1)
-    (a, b), = got["s1.ahu2.hcv"]  # in fault while its reading is fresh, then unknown
+    (_a, b), = got["s1.ahu2.hcv"]  # in fault while its reading is fresh, then unknown
     assert b <= (T0 + timedelta(hours=2, minutes=15)).timestamp(), datetime.fromtimestamp(b, UTC)
     assert _nj(res)["s1.ahu2.hcv"]["reason"] == ("learning its reporting rate (if this point is trended on change of value, "
                                                  'tag it hisMode: "cov")') and _nj(res)["s1.ahu2.hcv"]["now"], _nj(res)
@@ -235,11 +233,11 @@ def test_a_cov_status_holds_while_its_equipment_reports_and_is_stale_when_all_of
     AHU-9's fan status (change of value) read once, and nothing else of AHU-9 reports: its VAV's zone is judged
     for a day, then "run status stale". Before: the boiler too went stale after 24 h."""
     got, res = _replay(app, "hw_supply_low", T0, T1)
-    (a, b), = got["s1.blr1.hwst"]
+    (_a, b), = got["s1.blr1.hwst"]
     assert b >= T1.timestamp() - 900, datetime.fromtimestamp(b, UTC)
     assert "s1.blr1.hwst" not in _nj(res), _nj(res).get("s1.blr1.hwst")
     got, res = _replay(app, "vav_zone_cold", T0, T1)
-    (a, b), = got["s1.ahu9.vav01.zat"]
+    (_a, b), = got["s1.ahu9.vav01.zat"]
     assert b <= (T0 + timedelta(hours=24, minutes=15)).timestamp(), datetime.fromtimestamp(b, UTC)
     assert "run status stale: no reading for 24 h" in _nj(res)["s1.ahu9.vav01.zat"]["reason"], _nj(res)
 
@@ -248,7 +246,7 @@ def test_a_run_status_gone_quiet_is_not_trusted_forever(app):
     """G7: S2 BLR-1 reported running once, at T0. Hot water below setpoint is a fault for that day, then not
     judged: "run status stale". Before: its one reading was carried for good (sib seeds from the last value)."""
     got, res = _replay(app, "hw_supply_low", T0, T1)
-    (a, b), = got["s2.blr1.hwst"]
+    (_a, b), = got["s2.blr1.hwst"]
     assert b <= (T0 + timedelta(hours=24, minutes=15)).timestamp(), datetime.fromtimestamp(b, UTC)
     assert _nj(res)["s2.blr1.hwst"]["reason"].startswith("run status stale"), _nj(res)
 
@@ -272,7 +270,8 @@ def test_an_unknown_time_zone_is_not_judged_for_that_point_only(app):
 def test_the_starter_templates_read_text_statuses_and_slower_trends(app):
     """M10, H3 in rule_library: Discharge air off setpoint judged on a 30-minute trend (two readings an hour; it
     needed four) with a fan reporting "Running"."""
-    from baler.single import alarms, history as hist, rule_library
+    from baler.single import alarms, rule_library
+    from baler.single import history as hist
 
     rows = []
     for t, _ in _each(lambda t: None, T1, T1 + timedelta(hours=3), timedelta(minutes=30)):
@@ -592,7 +591,8 @@ def test_a_unit_without_the_points_a_rule_needs_is_not_judged_never_clean(tmp_pa
     both points and is on setpoint, stays clean. Before: S2 AHU-1 wasn't listed at all and S1 AHU-2 showed
     clean, the same as a unit judged and found well."""
     from baler.haystack_import import import_records
-    from baler.single import alarms, faults, history as hist, rule_packs
+    from baler.single import alarms, faults, rule_packs
+    from baler.single import history as hist
     from baler.single.app import App
 
     gone = {"s1.ahu2.datsp", "s2.ahu1.dat"}
@@ -644,7 +644,8 @@ def test_a_backfills_flatlines_are_one_data_quality_note_not_a_fault_per_equipme
     import threading
 
     from baler.haystack_import import import_records
-    from baler.single import alarms, faults, history as hist, rule_packs
+    from baler.single import alarms, faults, rule_packs
+    from baler.single import history as hist
     from baler.single.app import App, make_server
 
     recs = dataset.realistic(json.loads(json.dumps(dataset.records(dataset.SMALL))))
@@ -741,7 +742,8 @@ def test_every_rule_on_stored_values_fires_live(tmp_path):
     import re
 
     from baler.haystack_import import import_records
-    from baler.single import alarms, history as hist, rule_packs
+    from baler.single import alarms, rule_packs
+    from baler.single import history as hist
     from baler.single.app import App
 
     raw_rules = {k for k, s in rule_packs.RULES.items() if re.search(r"\braw\b", s["code"])}
@@ -1055,7 +1057,7 @@ def test_no_rule_is_judged_live_on_an_input_staler_than_its_allowance(tmp_path):
         gated = bool(re.search(r"\b(running|occupied)\(", code))
         air = "air=True" in code
         value, unit, sibs = fixtures[key]
-        inputs = [("s%d" % i, f, v, u) for i, (f, (v, u)) in enumerate(sibs.items())] + ([("gate", None, True, None)] if gated else [])
+        inputs = [(f"s{i}", f, v, u) for i, (f, (v, u)) in enumerate(sibs.items())] + ([("gate", None, True, None)] if gated else [])
         for state in ["fresh"] + [x[0] for x in inputs]:
             e = f"{key}.{state}"
             site = _ref(e + ".site")
@@ -1139,7 +1141,7 @@ def test_outside_air_read_long_ago_is_not_judged(tmp_path):
 
     now = datetime(2026, 3, 20, 16, 14, tzinfo=UTC)
     m, h = timedelta(minutes=15), timedelta(hours=1)
-    oat = lambda series: ("oat", "outside air temp sensor", "°F", "Number", {"equipRef": None}, series)  # noqa: E731
+    oat = lambda series: ("oat", "outside air temp sensor", "°F", "Number", {"equipRef": None}, series)
     fire = ("fire", "fire sensor", "%", "Number", {}, _steps(now, now - timedelta(minutes=4), m, 50.0))
     a = _unit_app(tmp_path, {"fresh": ("boiler", [fire, oat(_steps(now, now - timedelta(minutes=50), h, 75.0))]),
                              "old": ("boiler", [fire, oat([(now - timedelta(hours=72), 75.0)])])}, now)
@@ -1366,7 +1368,14 @@ def test_every_pack_rule_takes_its_validity_settings_in_its_tuning_table(tmp_pat
     validity_factor (no value of its own: the site's setting stands until an override sets one). The pack's
     stale-sensor rule, moved to a calc: the tuning table takes a site override of the floor (it refused: the
     parameter wasn't declared), and with none, the site's validity setting moves it."""
-    from baler.single import alarms, calc_engine, calc_params, calc_periods, rule_packs, site_settings
+    from baler.single import (
+        alarms,
+        calc_engine,
+        calc_params,
+        calc_periods,
+        rule_packs,
+        site_settings,
+    )
 
     for k, spec in rule_packs.RULES.items():
         ps = spec.get("params") or {}
@@ -1409,7 +1418,7 @@ def test_the_stated_allowance_is_made_from_validitys_constants_and_stale_has_one
     from baler.single import alarms, rule_library, rule_packs, site_settings, validity
 
     src = Path(__file__).resolve().parents[1] / "src" / "baler"
-    said = re.compile(r"\b2 (and|to) 24 h|between 2 and 24|2 h and 3\b|at most 24 hours", re.I)
+    said = re.compile(r"\b2 (and|to) 24 h|between 2 and 24|2 h and 3\b|at most 24 hours", re.IGNORECASE)
     hits = [f"{p.relative_to(src)}:{i}" for p in src.rglob("*.py") for i, line in enumerate(p.read_text().splitlines(), 1)
             if said.search(line)]
     assert not hits, hits
@@ -1657,13 +1666,7 @@ def _dynamic(src):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and root(n.func.value) == "raw" and (
                     n.func.attr in _CARRY or (n.func.attr == "fillna" and any(k.arg == "method" for k in n.keywords))):
                 bad.add(owner)
-            if isinstance(n, ast.Name) and n.id in _DYNAMIC and id(n) not in ok_calls:
-                bad.add(owner)
-            elif isinstance(n, ast.Attribute) and n.attr in _DYNAMIC | {"__dict__"}:
-                bad.add(owner)
-            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in _DYNAMIC and id(n) not in ok_calls:
-                bad.add(owner)
-            elif isinstance(n, ast.Subscript) and is_ns(n.value):
+            if isinstance(n, ast.Name) and n.id in _DYNAMIC and id(n) not in ok_calls or isinstance(n, ast.Attribute) and n.attr in _DYNAMIC | {"__dict__"} or isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in _DYNAMIC and id(n) not in ok_calls or isinstance(n, ast.Subscript) and is_ns(n.value):
                 bad.add(owner)
             elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and is_ns(n.func.value) \
                     and n.func.attr in ("get", "pop", "setdefault"):
@@ -1735,9 +1738,9 @@ def test_every_history_reader_goes_through_the_one_read_path():
     pieces is beyond any static sweep: so code from a string, globals()[...], a getattr of a run-time name and the
     like are refused outright in the helpers and in rule-library and pack code (round-5 review, LOW 3), and the
     stale-input guard below judges each discovered helper by behaviour.)"""
-    from baler.single import alarms
-
     import importlib.util
+
+    from baler.single import alarms
 
     assert not _bypassers(alarms._FRAME), _bypassers(alarms._FRAME)
     for m in _IMPORTS_OK:  # an allowed module that read history itself would be a way round
@@ -1933,6 +1936,7 @@ def test_a_rule_that_drops_out_of_the_oracle_is_reported_not_skipped(app, monkey
     almost always: the rule unchanged in effect) or its condition held in a name `raw` would be skipped by the
     oracle's discovery; it is reported instead, by discovery_drift() and by the oracle's own check."""
     import live_judging_oracle as oracle
+
     from baler.single import rule_packs
 
     spec = dict(rule_packs.RULES["ahu_heat_cool"])
@@ -2054,6 +2058,7 @@ def test_the_oracles_rule_discovery_is_mutant_proved(app, monkeypatch):
     (b) names it); a rule reading a helper the reference doesn't know is reported, never silently passed; only a
     rule naming `raw` or a SKIP_NAMES helper in its code is left out (a comment saying "raw" is not)."""
     import live_judging_oracle as oracle
+
     from baler.single import rule_packs
 
     at = T1 - timedelta(minutes=10)
@@ -2071,10 +2076,11 @@ def test_the_oracles_gate_filters_are_the_engines():
     import re
 
     import live_judging_oracle as oracle
+
     from baler.single import alarms
 
     for name in ("FAN_STATUS", "RUN_STATUS"):
-        m = re.search(name + r" = (\(.*?\))\n[A-Z#d]", alarms.FRAME_HELPERS, re.S)
+        m = re.search(name + r" = (\(.*?\))\n[A-Z#d]", alarms.FRAME_HELPERS, re.DOTALL)
         assert m and eval(m.group(1)) == getattr(oracle, name), name
 
 

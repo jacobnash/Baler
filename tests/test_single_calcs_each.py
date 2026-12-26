@@ -20,7 +20,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 
 import test_single_calcs_chunks as C
-from test_single_calcs_chunks import END, EACH, rule_of, uri
+from test_single_calcs_chunks import EACH, END, rule_of, uri
 
 from baler import haystack_api as ha
 from baler.single import alarms, validity
@@ -121,7 +121,7 @@ def test_a_flat_sensor_that_stops_is_judged_only_while_its_reading_is_valid(app)
     last = (stop - C.Q).timestamp()
     a, b = (END - timedelta(days=1, hours=12)).timestamp(), END.timestamp()
     for only in (None, [uri(0)]):
-        [(s, e)] = _by_point(alarms.replay(app, rule_of("sensor_flat"), a, b, step_s=900, only=only))[uri(0)]
+        [(_s, e)] = _by_point(alarms.replay(app, rule_of("sensor_flat"), a, b, step_s=900, only=only))[uri(0)]
         assert e - last <= validity.FLOOR_S + 900, ((e - last) / 3600, only)
 
 

@@ -34,15 +34,16 @@ the same list with `source: "controller"` (controller_alarm).
 
 from __future__ import annotations
 
-from baler import hisquery as _hq  # record ids into filters: _hq.ref
-from baler.single import health_safety as _hs  # clinical, lab and collection spaces: no energy advice
-
 import os
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from baler import hisquery as _hq  # record ids into filters: _hq.ref
 from baler.single import fault_validity
+from baler.single import (
+    health_safety as _hs,  # clinical, lab and collection spaces: no energy advice
+)
 
 SEVERITIES = ("info", "warning", "critical")
 _WRAP = """

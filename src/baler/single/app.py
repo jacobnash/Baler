@@ -190,6 +190,7 @@ class App:
         from baler.single import (
             alarms,
             calc_engine,
+            calc_library,
             dashboards,
             fieldconn,
             findings,
@@ -198,8 +199,6 @@ class App:
             write_guard,
         )
         from baler.single import history as hist
-
-        from baler.single import calc_library
 
         try:  # installs of an earlier library template, never edited, become the current one (audited, once)
             for r in calc_library.upgrade(self):

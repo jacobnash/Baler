@@ -13,7 +13,6 @@ import ast
 import json
 import pathlib
 import re
-import sys
 
 import pytest
 
@@ -36,8 +35,7 @@ def test_an_equip_id_cant_widen_the_filter(tmp_path):
     every equip (50 of them, the read's limit); now no record has that id, and none is read."""
     oh = pytest.importorskip("openhay")
     pytest.importorskip("pyoxigraph")
-    sys.path.insert(0, str(SRC.parents[1] / "scripts" / "bench"))
-    import dataset
+    import synthetic_dataset as dataset
 
     from baler.haystack_import import import_records
     from baler.single import fault_cost
@@ -95,7 +93,7 @@ def test_no_record_id_is_pasted_into_a_filter():
 # --- SQL -------------------------------------------------------------------
 
 _SQL = re.compile(r"^\s*(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|PRAGMA|WITH|REINDEX|SAVEPOINT|RELEASE|"
-                  r"ROLLBACK|VACUUM|SET|ANALYZE)\b", re.I)
+                  r"ROLLBACK|VACUUM|SET|ANALYZE)\b", re.IGNORECASE)
 _SQL_MORE = re.compile(r"^\s*(?:AND|OR|WHERE|ORDER BY|GROUP BY|LIMIT|OFFSET|SET|VALUES|JOIN|LEFT JOIN|HAVING|,)\b|"
                        r"^\s*(?:AND|OR|WHERE)\s")
 _SPARQL_TEXT = re.compile(r"(?:^|[\s({,])\?[A-Za-z_]\w*|\bWHERE\s*\{|\bDATA\s*\{|\bPREFIX\s")

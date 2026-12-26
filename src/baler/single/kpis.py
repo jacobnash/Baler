@@ -50,8 +50,6 @@ coverage in calc_quality. Read here, over a range:
 
 from __future__ import annotations
 
-from baler import hisquery as _hq  # record ids into filters: _hq.ref
-
 import json
 import math
 import time
@@ -59,6 +57,7 @@ from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
+from baler import hisquery as _hq  # record ids into filters: _hq.ref
 from baler.single import calc_quality, units
 
 ROLLUPS = ("sum", "mean", "area_mean", "worst", "latest")
@@ -75,7 +74,8 @@ SYSTEMS = {  # a quantity's unit in each display system; one not here (kWh, kW, 
 # a KPI's degree-day base: the one its definition names (for every site, named in every label: HDD65°F), else
 # each site's jurisdiction's (weather.DD_BASES by geoCountry; review round 2: 65 °F was used for every site). A
 # site with no known jurisdiction, or one whose method isn't implemented (SE), is not judged, with why
-from baler.single.weather import dd_base_for, dd_not_judged  # noqa: E402
+from baler.single.weather import dd_base_for, dd_not_judged
+
 PER_SITE = None  # a base's value when each site takes its own jurisdiction's
 HOURS_REFUSED = ("per operating hour isn't offered: no site holds its operating hours (the site calendar has "
                  "closed days and holidays only, and occupancy is per equip), so it would be invented")

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -18,8 +17,7 @@ pytest.importorskip("pyoxigraph")
 pd = pytest.importorskip("pandas")
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 DOC = ROOT / "docs-site" / "pages" / "single-node-scripting.mdx"
 

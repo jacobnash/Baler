@@ -522,14 +522,14 @@ def _masked(sql: str, names: bool = False, keywords: bool = False) -> str:
         if t[0] in "\"`[" and not keywords and (names or re.fullmatch(r"\w+", t[1:-1])):  # a plain quoted name reads as the name
             return " " + t[1:-1] + " "
         return " " * len(t)
-    return re.sub(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`(?:[^`]|``)*`|\[[^\]]*\]", blank, sql, flags=re.S)
+    return re.sub(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`(?:[^`]|``)*`|\[[^\]]*\]", blank, sql, flags=re.DOTALL)
 
 
 def _alarms_id_decl(sql: str):
     """The `id INTEGER ...` column of a CREATE TABLE alarms, outside comments and text: (start, end of its
     constraints, the constraints as masked text), or None. Read at the table's own parenthesis depth, up to its comma."""
     m = _masked(sql)
-    head = re.match(r"\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:main\s*\.\s*)?alarms\s*\(", m, re.I)
+    head = re.match(r"\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:main\s*\.\s*)?alarms\s*\(", m, re.IGNORECASE)
     if head is None:
         return None
     depth, i, start = 1, head.end(), head.end()
@@ -541,7 +541,7 @@ def _alarms_id_decl(sql: str):
             depth -= 1
         if depth == 0 or (depth == 1 and c == ","):
             col = m[start:i]
-            if re.match(r"\s*id\s+INTEGER\b", col, re.I):
+            if re.match(r"\s*id\s+INTEGER\b", col, re.IGNORECASE):
                 return start, i, col
             start = i + 1
         i += 1
@@ -553,11 +553,11 @@ def _alarms_state(sql: str) -> str:
     "other" (a form this upgrade does not rebuild: it says so instead of guessing)."""
     d = _alarms_id_decl(sql)
     kw = d and _masked(sql, keywords=True)[d[0]:d[1]]  # the id column's constraints, keywords only
-    if d is None or not re.search(r"\bPRIMARY\s+KEY\b", kw, re.I) or re.search(r"\bKEY\s+DESC\b", kw, re.I):
+    if d is None or not re.search(r"\bPRIMARY\s+KEY\b", kw, re.IGNORECASE) or re.search(r"\bKEY\s+DESC\b", kw, re.IGNORECASE):
         return "other"  # PRIMARY KEY DESC is not a rowid alias: AUTOINCREMENT is not allowed on it
-    if re.search(r"\bAUTOINCREMENT\b", kw, re.I):
+    if re.search(r"\bAUTOINCREMENT\b", kw, re.IGNORECASE):
         return "done"
-    return "other" if re.search(r"\)\s*(WITHOUT\s+ROWID\b)", _masked(sql), re.I) else "plain"
+    return "other" if re.search(r"\)\s*(WITHOUT\s+ROWID\b)", _masked(sql), re.IGNORECASE) else "plain"
 
 
 def _naming(conn, names: set[str]) -> list[tuple]:
@@ -572,7 +572,7 @@ def _naming(conn, names: set[str]) -> list[tuple]:
         for rid, n, t, tbl, q in objs:
             if n in got:
                 continue
-            if tbl in want or any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", _masked(q, names=True), re.I)
+            if tbl in want or any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", _masked(q, names=True), re.IGNORECASE)
                                   for w in want):
                 got[n] = (rid, n, t, q)
                 if t == "view":
@@ -614,7 +614,7 @@ def _alarms_autoincrement(conn) -> None:
             raise RuntimeError("alarms: a table named alarms_new is in the way of the #418 upgrade; rename it")
         _s, end, _col = _alarms_id_decl(sql)
         col = _masked(sql, keywords=True)[_s:end]
-        pk = re.search(r"\bPRIMARY\s+KEY\b(?:\s+(?:ASC|DESC)\b)?(?:\s+ON\s+CONFLICT\s+\w+)?", col, re.I)
+        pk = re.search(r"\bPRIMARY\s+KEY\b(?:\s+(?:ASC|DESC)\b)?(?:\s+ON\s+CONFLICT\s+\w+)?", col, re.IGNORECASE)
         at = _s + pk.end()
         new = sql[:at] + " AUTOINCREMENT" + sql[at:]
         paren = _masked(new).index("(")
@@ -641,8 +641,8 @@ def _alarms_autoincrement(conn) -> None:
         for (t,) in conn.sql.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
             if t != "alarms" and "alarm_id" in {r[1] for r in conn.sql.execute(f'PRAGMA table_info("{t}")')}:
                 held.append(f"SELECT max(CASE WHEN typeof(alarm_id) = 'integer' THEN alarm_id END) FROM \"{t}\"")
-        held.append("SELECT max(CAST(v AS INTEGER)) FROM meta WHERE k IN (%s) AND trim(v) GLOB '[0-9]*'"
-                    % ", ".join("?" * len(ALARM_ID_META)))
+        marks = ", ".join("?" * len(ALARM_ID_META))
+        held.append(f"SELECT max(CAST(v AS INTEGER)) FROM meta WHERE k IN ({marks}) AND trim(v) GLOB '[0-9]*'")
         seq = 0
         for q in held:
             v = conn.sql.execute(q, ALARM_ID_META if "FROM meta" in q else ()).fetchone()[0]

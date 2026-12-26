@@ -263,12 +263,12 @@ def reference(app, key, at: datetime, margin: int, rd: Readings | None = None) -
           "FAN_STATUS": FAN_STATUS, "RUN_STATUS": RUN_STATUS}
     tree = ast.parse(spec["code"])
     last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
-    exec(compile(tree, "<rule>", "exec"), ns)
+    exec(compile(tree, "<rule>", "exec"), ns)  # noqa: S102 - the oracle runs the rule code under test, as the engine does
     r = eval(compile(ast.Expression(last.value), "<rule>", "eval"), ns) if last is not None else ns["result"]
     if isinstance(r, pd.Series):
         r = r.to_frame()
     return {p: v for p, v in r.iloc[-1].items()
-            if (isinstance(v, str) and v) or (not isinstance(v, str) and v is not None and v == v and bool(v))}
+            if (isinstance(v, str) and v) or (not isinstance(v, str) and v is not None and v == v and bool(v))}  # noqa: PLR0124 - v == v is False for NaN
 
 
 def _hs_masked(app, key) -> set:

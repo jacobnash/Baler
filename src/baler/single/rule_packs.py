@@ -179,9 +179,9 @@ PACKS: list[dict] = [
            "oat = sib('outside and air and temp and sensor').fillna(site_oat())\n"
            "rat = sib('return and air and temp and sensor')\n"
            f"held(his.gt(10) & oat.lt(rat - 2) & oat.gt(45) & sib('outside and air and damper and cmd').lt(50) & {FAN_ON}, 30)",
-           was=["oat = sib('outside and air and temp and sensor').fillna(site_oat())\n"
+           was=[("oat = sib('outside and air and temp and sensor').fillna(site_oat())\n"
                 "rat = sib('return and air and temp and sensor')\n"
-                "held(his.gt(10) & oat.lt(rat - 2) & oat.gt(45) & sib('outside and air and damper and cmd').lt(50), 30)"],
+                "held(his.gt(10) & oat.lt(rat - 2) & oat.gt(45) & sib('outside and air and damper and cmd').lt(50), 30)")],
            cost=1.2, basis="about 10 kW of mechanical cooling that outside air could do, at $0.12/kWh"),
         _r("ahu_excess_oa", "AHU bringing in hot outside air",
            "Outside air damper above 50% while it is 2°F or more warmer outside than the return air and the unit "
@@ -191,8 +191,8 @@ PACKS: list[dict] = [
            "oat = sib('outside and air and temp and sensor').fillna(site_oat())\n"
            "held(his.gt(50) & oat.gt(sib('return and air and temp and sensor') + 2) & sib('cool and valve and cmd').gt(10)"
            f" & {FAN_ON} & {NO_VENT}, 30)",
-           was=["oat = sib('outside and air and temp and sensor').fillna(site_oat())\n"
-                "held(his.gt(50) & oat.gt(sib('return and air and temp and sensor') + 2) & sib('cool and valve and cmd').gt(10), 30)"],
+           was=[("oat = sib('outside and air and temp and sensor').fillna(site_oat())\n"
+                "held(his.gt(50) & oat.gt(sib('return and air and temp and sensor') + 2) & sib('cool and valve and cmd').gt(10), 30)")],
            cost=1.0, basis="about 8 kW of extra cooling load at $0.12/kWh"),
         _r("ahu_mat_bounds", "AHU mixed air outside its possible range",
            "Mixed air more than 3°F outside the range between outside and return air for 30 minutes: "
@@ -227,8 +227,8 @@ PACKS: list[dict] = [
            "cool and valve and cmd and equipRef->ahu",
            "dat = sib('discharge and air and temp and sensor')\n"
            f"held(his.gt(95) & dat.gt(sib('discharge and air and temp and sp') + 2) & {FAN_ON}, 120)",
-           was=["dat = sib('discharge and air and temp and sensor')\n"
-                "held(his.gt(95) & dat.gt(sib('discharge and air and temp and sp') + 2), 120)"],
+           was=[("dat = sib('discharge and air and temp and sensor')\n"
+                "held(his.gt(95) & dat.gt(sib('discharge and air and temp and sp') + 2), 120)")],
            cost=0.5, basis="comfort risk; extra chiller run time", lookback=120),
         _hunt("ahu_valve_hunting", "AHU valve or damper hunting", "A valve or damper command",
               ["valve or damper cmd, 1-minute"], "(valve or damper) and cmd and equipRef->ahu", 0.3,
@@ -269,8 +269,8 @@ PACKS: list[dict] = [
            "sp = sib('discharge and air and flow and sp')\n"
            "err = (his - sp).abs()\n"
            f"held(err.gt(0.25 * sp.abs()) & err.gt(50) & occupied() & {VAV_ON}, 30)", cost=0.1,
-           was=["sp = sib('discharge and air and flow and sp')\nerr = (his - sp).abs()\n"
-                "held(err.gt(0.25 * sp.abs()) & err.gt(50) & occupied(), 30)"], basis="comfort; fan energy"),
+           was=[("sp = sib('discharge and air and flow and sp')\nerr = (his - sp).abs()\n"
+                "held(err.gt(0.25 * sp.abs()) & err.gt(50) & occupied(), 30)")], basis="comfort; fan energy"),
         _r("vav_damper_pinned", "VAV damper pinned open",
            "Damper commanded above 95% for an hour: the zone is starved or the box undersized.",
            ["damper cmd"], "damper and cmd and equipRef->vav", f"held(his.gt(95) & {VAV_ON} & {NO_VENT}, 60)", severity="info",
@@ -281,8 +281,8 @@ PACKS: list[dict] = [
            ["reheat valve cmd", "zone air temp sensor", "zone air temp sp"], "reheat and valve and cmd",
            "zat = sib('zone and air and temp and sensor')\n"
            f"held(his.gt(20) & zat.gt(sib('zone and air and temp and sp') + 1) & {VAV_ON}, 30)",
-           was=["zat = sib('zone and air and temp and sensor')\n"
-                "held(his.gt(20) & zat.gt(sib('zone and air and temp and sp') + 1), 30)"],
+           was=[("zat = sib('zone and air and temp and sensor')\n"
+                "held(his.gt(20) & zat.gt(sib('zone and air and temp and sp') + 1), 30)")],
            cost=0.4, basis="about 3 kW of reheat at $0.12/kWh"),
         _r("vav_occupied_no_flow", "Occupied zone with no airflow",
            "The zone reports occupied but airflow is under 10% of setpoint for 30 minutes.",

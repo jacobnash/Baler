@@ -4,10 +4,8 @@ geoCountry (weather.DD_BASES), in the weather point's own unit. A site with no k
 from __future__ import annotations
 
 import json
-import sys
 import threading
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
@@ -16,8 +14,7 @@ pytest.importorskip("pyoxigraph")
 pd = pytest.importorskip("pandas")
 requests = pytest.importorskip("requests")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset  # noqa: E402
+import synthetic_dataset as dataset
 
 UTC = timezone.utc
 U = "urn:point:haystack/site/"

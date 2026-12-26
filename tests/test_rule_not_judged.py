@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -24,8 +23,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 pd = pytest.importorskip("pandas")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 UTC = timezone.utc
 U = "urn:point:haystack/site/"
@@ -44,7 +42,8 @@ def _records():
 @pytest.fixture(scope="module")
 def live(tmp_path_factory):
     from baler.haystack_import import import_records
-    from baler.single import alarms, history as hist, rule_packs
+    from baler.single import alarms, rule_packs
+    from baler.single import history as hist
     from baler.single.app import App, make_server
 
     app = App(tmp_path_factory.mktemp("g6"), graph_in_memory=True)
@@ -201,7 +200,8 @@ def test_a_rule_moved_to_a_periods_calc_still_says_not_judged(live):
     """A pack rule moved to a periods calc is judged by the calculations engine, not the rules loop: its run
     records each point's judgement, and the fault history shows it. Before: calc_periods never recorded it, and
     judgement() left out every moved rule."""
-    from baler.single import alarms, calc_periods, calcs, faults, history as hist
+    from baler.single import alarms, calc_periods, calcs, faults
+    from baler.single import history as hist
 
     app, _ = live
     rule = next(r for r in alarms.rules(app) if r.get("pack_rule") == "ahu_dat_sp")

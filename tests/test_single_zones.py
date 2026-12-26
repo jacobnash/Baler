@@ -24,7 +24,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import threading
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -36,8 +35,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 pytest.importorskip("pandas")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 NY, LA, UTC = ZoneInfo("America/New_York"), ZoneInfo("America/Los_Angeles"), timezone.utc
 TODAY = datetime.now(NY).date()

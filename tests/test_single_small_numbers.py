@@ -7,9 +7,7 @@ fault cost rates that didn't add up by month (test_single_demo.py)."""
 from __future__ import annotations
 
 import json
-import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -18,8 +16,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 pytest.importorskip("pandas")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 
 def test_energy_times_are_iso_with_offset_and_figures_say_their_units(tmp_path):

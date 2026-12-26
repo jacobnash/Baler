@@ -124,18 +124,15 @@ def test_the_verdict_says_more_when_more_was_used():
 @pytest.fixture
 def live(tmp_path):
     import json
-    import sys
     import threading
-    from pathlib import Path
 
     import requests  # noqa: F401
 
     oh = pytest.importorskip("openhay")
+    import synthetic_dataset as dataset
+
     from baler.haystack_import import import_records
     from baler.single.app import App, make_server
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-    import dataset
 
     app = App(tmp_path, graph_in_memory=True)
     import_records(app.store, [oh.from_hayson(r) for r in json.loads(json.dumps(dataset.records(dataset.SMALL)))], "site")

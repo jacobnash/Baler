@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -28,8 +27,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 pytest.importorskip("pandas")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 P = "urn:point:haystack/site/"
 DAY0 = (datetime.now(ZoneInfo("America/New_York")) - timedelta(days=3)).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -41,9 +39,8 @@ RULES = [("costed", "Coil valve leaking", 10.0, None, "s1.ahu1.dat", 6),
 @pytest.fixture(scope="module")
 def app(tmp_path_factory):
     from baler.haystack_import import import_records
-    from baler.single.app import App
-
     from baler.single import energy
+    from baler.single.app import App
 
     a = App(tmp_path_factory.mktemp("notcosted"), graph_in_memory=True)
     # a tariff, for the currency of the cost set on the rule (none is assumed: rule-engine audit)

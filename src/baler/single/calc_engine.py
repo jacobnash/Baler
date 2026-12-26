@@ -19,8 +19,6 @@ the calc declares that disagrees with what its expression gives is refused for t
 
 from __future__ import annotations
 
-from baler import hisquery as _hq  # record ids into filters: _hq.ref
-
 import ast
 import heapq
 import itertools
@@ -31,7 +29,16 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from baler.single import calc_due, calc_failed, calc_params, calc_quality, calc_unchecked, calcs, units
+from baler import hisquery as _hq  # record ids into filters: _hq.ref
+from baler.single import (
+    calc_due,
+    calc_failed,
+    calc_params,
+    calc_quality,
+    calc_unchecked,
+    calcs,
+    units,
+)
 
 DAY_MS = 86_400_000
 PIECE_MS = 92 * DAY_MS          # a quarter of input per job: a worker call takes several (BATCH_SAMPLES)
@@ -667,7 +674,7 @@ for _job in JOBS:  # one target's span each: a failure is that job's, the others
         _out.append({"error": f"{type(_exc).__name__}: {_exc}"})
 _out
 """
-from baler.single.energy import RISES as _RISES  # noqa: E402  (rise_days, as the Energy program has it)
+from baler.single.energy import RISES as _RISES
 
 _CALC = _RISES + _CALC
 BATCH_SAMPLES = 1_000_000  # input samples per worker call, at most (inputs, frames and results within its 1 GB)

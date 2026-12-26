@@ -773,7 +773,15 @@ import os as _os
 import random as _random
 import time as _time
 
-from test_validity import CADENCES, COUNTS, JITTERS, AGES_ABS, AGES_X, expected_allowance, stream
+from test_validity import (
+    AGES_ABS,
+    AGES_X,
+    CADENCES,
+    COUNTS,
+    JITTERS,
+    expected_allowance,
+    stream,
+)
 
 # Every xdist worker of one run must pick the same seed (it is in the test ids): they share
 # PYTEST_XDIST_TESTRUNUID; the clock is only the fallback for a run without workers.
@@ -853,7 +861,7 @@ def test_a_backfill_before_a_calcs_first_reading_inside_its_history_grows_the_ra
 def _grid_cell(app, cell, seed, monkeypatch):
     import read_trace
 
-    GRID_SEED = seed  # noqa: N806 - the grid's seed for this cell
+    GRID_SEED = seed
     traced = read_trace.trace(monkeypatch)  # and every read through the one read path (round 7, L4)
     cad, jit, n = cell
     rng = _random.Random(GRID_SEED * 1000 + int(cad) + n)
@@ -878,7 +886,7 @@ def _grid_cell(app, cell, seed, monkeypatch):
                     _put(app, ZAT, [(near, 148.0 - vals[times.index(near)])])
                 else:
                     with app.pool.connection() as conn:
-                        hist.delete_point_value(conn, ZAT, int(round(near * 1000)))
+                        hist.delete_point_value(conn, ZAT, round(near * 1000))
         calc_engine.tick(app, int((t_last + age + 120) * 1000))
     end = int(t_last + ages[-1]) + 60  # whole seconds: a replay's end is read back to the microsecond
     for c in cs:

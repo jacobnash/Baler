@@ -14,9 +14,7 @@ that passed already."""
 from __future__ import annotations
 
 import json
-import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -25,8 +23,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 pd = pytest.importorskip("pandas")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 UTC = timezone.utc
 NY, BER = ZoneInfo("America/New_York"), ZoneInfo("Europe/Berlin")
@@ -167,7 +164,7 @@ def test_unknown_run_status_is_not_judged(app):
     .fillna(1), and the fault ran every hour). Once the status says it runs, the fault is found, from 30 minutes
     after its first reading; and its zones, with no occupancy sensor, are judged occupied only while it runs."""
     assert "s2.ahu1.dat" not in _replay(app, "ahu_dat_sp", *DAY)
-    (a, b), = _replay(app, "ahu_dat_sp", *LATER)["s2.ahu1.dat"]
+    (a, _b), = _replay(app, "ahu_dat_sp", *LATER)["s2.ahu1.dat"]
     assert a == (LATER[0] + timedelta(minutes=30)).timestamp(), datetime.fromtimestamp(a, UTC)
     assert not [p for p in _replay(app, "vav_zone_sp", *DAY) if p.startswith("s2.ahu1.")]
 

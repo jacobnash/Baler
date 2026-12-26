@@ -172,7 +172,15 @@ class PhableClient:
         return [r["val"].val for r in self.c.his_read_by_id(self._ref(ref), day).rows]
 
     def point_write(self, ref, level, val):
-        self.c.point_write(self._ref(ref), level, None if val is None else phable.Number(val), who="matrix")
+        if val is None:
+            # Relinquish with a val column whose cell is null. phable's point_write leaves the
+            # val column out for None, and Baler refuses a write grid with no val column (a
+            # dropped field, not a relinquish); the Haystack spec's relinquish is val null.
+            cols = [phable.GridCol(n) for n in ("id", "level", "val", "who")]
+            self.c.call("pointWrite", phable.Grid(meta={"ver": "3.0"}, cols=cols, rows=[
+                {"id": self._ref(ref), "level": phable.Number(level), "who": "matrix"}]))
+            return
+        self.c.point_write(self._ref(ref), level, phable.Number(val), who="matrix")
 
     def level(self, ref, level):
         v = self.c.point_write_array(self._ref(ref)).rows[level - 1].get("val")

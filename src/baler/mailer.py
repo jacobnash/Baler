@@ -49,7 +49,7 @@ def build(to: list[str], subject: str, body: str, sender: str | None = None, htm
     if html:  # a report: the plain text first, the HTML as its alternative
         msg.add_alternative(html, subtype="html")
         for cid, data in images or []:  # PNGs the HTML shows as <img src="cid:...">, inside the message
-            msg.get_payload()[1].add_related(data, "image", "png", cid=f"<{cid}>")
+            msg.get_payload()[1].add_related(data, "image", "png", cid=f"<{cid}>")  # type: ignore[index, union-attr]
     return msg
 
 

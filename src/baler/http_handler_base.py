@@ -39,7 +39,7 @@ def wants_gzip(handler) -> bool:
 
 
 def compressible(ctype: str | None) -> bool:
-    return bool(ctype) and ctype.lower().startswith(_COMPRESSIBLE)
+    return bool(ctype and ctype.lower().startswith(_COMPRESSIBLE))
 
 
 def maybe_gzip(handler, body: bytes, ctype: str | None) -> tuple[bytes, dict[str, str]]:

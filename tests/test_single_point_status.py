@@ -4,17 +4,14 @@
 from __future__ import annotations
 
 import json
-import sys
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
 oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset  # noqa: E402
+import synthetic_dataset as dataset
 
 UTC = timezone.utc
 
@@ -82,7 +79,7 @@ def test_a_filter_on_curstatus_reads_the_status_as_read_not_as_cached(app):
     a, dead, alive, cmd = app
     rule_packs.apply(a, ["sensor_stale"], backfill_days=1)
     alarms.evaluate_all(a)
-    uris = lambda f: {ha.ref_to_uri(r["id"].id) for r in a.backend.read_filter(f, None)}  # noqa: E731
+    uris = lambda f: {ha.ref_to_uri(r["id"].id) for r in a.backend.read_filter(f, None)}
     assert dead not in uris('point and curStatus=="ok"') and alive in uris('point and curStatus=="ok"')
     assert dead in uris('point and curStatus=="stale"') and cmd in uris('point and curStatus=="unknown"')
     assert dead in uris("point and curErr") and alive not in uris("point and curErr")
@@ -98,7 +95,7 @@ def _rule_on(app):
 def test_a_reporting_rule_whose_filter_names_curstatus_never_hangs_a_read(app):
     import threading
 
-    a, dead, _alive, _cmd = app
+    a, _dead, _alive, _cmd = app
     _rule_on(a)
     with a.pool.connection() as conn:  # an editor narrows the rule to points that report a status
         conn.execute("UPDATE rules SET filter = 'point and his and sensor and curStatus' WHERE pack_rule = 'sensor_stale'")
@@ -113,7 +110,7 @@ def test_a_site_limited_filter_on_curstatus_answers_as_the_record_reads(app):
     from baler import haystack_api as ha
     from baler.single import access
 
-    a, dead, alive, _cmd = app
+    a, dead, _alive, _cmd = app
     _rule_on(a)
     rec = a.backend.read_ids([oh.Ref(ha.uri_to_ref(dead))])[0]
     assert rec["curStatus"] == "stale"

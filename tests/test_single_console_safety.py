@@ -47,7 +47,7 @@ def test_translated_axon_that_could_write_is_never_run_unseen(name):
     assert code == EVASIONS[name]  # what runs is the Axon as typed (which fails), never the translation
 
 
-def test_no_evasion_writes_anything_end_to_end(app):
+def test_no_evasion_writes_anything_end_to_end(app):  # noqa: F811
     with _served(app) as (base, s):
         for name, code in EVASIONS.items():
             got = s.post(base + "/script/run", json={"code": code}, timeout=120).json()
@@ -108,8 +108,8 @@ def test_python_the_classifier_cant_prove_read_only_is_a_draft(name):
     'read("site")["dis"]',
     'his_read(read("ahu and equip"), "yesterday")',
     'rollup(his_read(read("dat"), "yesterday"), "1h", "mean")',
-    'import functools\ndef _rows(g): return g.to_dict("records") if hasattr(g, "columns") else list(g)\n'
-    '_rows(read_all("ahu"))[0]',
+    ('import functools\ndef _rows(g): return g.to_dict("records") if hasattr(g, "columns") else list(g)\n'
+    '_rows(read_all("ahu"))[0]'),
 ])
 def test_translations_that_only_read_still_run(code):
     from baler.single.axon_help import reads_only
@@ -136,14 +136,14 @@ TWO = ("df = his_read([read('discharge and air and temp and sensor'), "
     ("df[t] = (df[t] - 32) * 5 / 9", "convert(df[[t]], 'degC')"),
     ("df.columns = [p, t]", "convert(df[[t]], 'degC')"),
 ])
-def test_a_frame_changed_in_place_no_longer_carries_its_unit(app, change, then):
+def test_a_frame_changed_in_place_no_longer_carries_its_unit(app, change, then):  # noqa: F811
     got = run(app, TWO + change + "\n" + then)
     assert not got["ok"] and "has no unit" in got["error"], (change, got.get("error"), got.get("value"))
     got = run(app, TWO + change + "\ndf[[t]]")
     assert got["ok"] and "units" not in got, (change, got.get("units"))
 
 
-def test_an_unchanged_frame_still_carries_its_units(app):
+def test_an_unchanged_frame_still_carries_its_units(app):  # noqa: F811
     got = run(app, TWO + "df")
     assert got["ok"] and got["units"] == ["°F", "inH₂O"]
 
@@ -165,9 +165,10 @@ def test_python_that_binds_an_axon_name_itself_is_not_sent_to_the_translator(cod
     assert not called
 
 
-def test_no_marker_note_for_a_bool_tag_or_text_in_single_quotes(app, monkeypatch):
-    from baler.haystack_import import import_records
+def test_no_marker_note_for_a_bool_tag_or_text_in_single_quotes(app, monkeypatch):  # noqa: F811
     import openhay as oh
+
+    from baler.haystack_import import import_records
 
     import_records(app.store, [oh.from_hayson({"id": {"_kind": "ref", "val": "boolthing"}, "dis": "Bool thing",
                                                "equip": {"_kind": "marker"}, "boolTest": True})], "site")

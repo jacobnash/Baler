@@ -17,8 +17,6 @@ who made it. The graph work is baler.record_edit's, shared with compose."""
 
 from __future__ import annotations
 
-from baler import hisquery as _hq  # record ids into filters: _hq.ref
-
 import json
 import re
 import threading
@@ -26,6 +24,7 @@ import time
 import uuid
 
 from baler import haystack_api as ha
+from baler import hisquery as _hq  # record ids into filters: _hq.ref
 from baler import record_edit
 from baler.single import write_guard
 

@@ -36,10 +36,9 @@ to the equipment, and every figure shows its working.
 
 from __future__ import annotations
 
-from baler import hisquery as _hq  # record ids into filters: _hq.ref
-
-
 import numpy as np
+
+from baler import hisquery as _hq  # record ids into filters: _hq.ref
 
 COP = {"cool": 3.5, "rtu": 3.0}        # kW of cooling per kW of electricity (chiller plant; packaged unit)
 BOILER_EFF = 0.85

@@ -68,10 +68,10 @@ MUTANTS = {
 E = {"e": {"filter": "elec and energy and sensor", "unit": "kWh"}}
 # no interval, stamped at the start of a calendar period the change is in (review of fbe78e4, H3)
 CUSTOM = {
-    "month_no_interval": dict(name="month no interval", shape="series", targets="elec and meter and equip", inputs=E,
-                              fold="expr", unit="kWh", expr="result = e.diff().clip(lower=0).resample('MS').sum()"),
-    "week_no_interval": dict(name="week no interval", shape="series", targets="elec and meter and equip", inputs=E,
-                             fold="expr", unit="kWh", expr="result = e.diff().clip(lower=0).resample('W', label='left').sum()"),
+    "month_no_interval": {"name": "month no interval", "shape": "series", "targets": "elec and meter and equip", "inputs": E,
+                              "fold": "expr", "unit": "kWh", "expr": "result = e.diff().clip(lower=0).resample('MS').sum()"},
+    "week_no_interval": {"name": "week no interval", "shape": "series", "targets": "elec and meter and equip", "inputs": E,
+                             "fold": "expr", "unit": "kWh", "expr": "result = e.diff().clip(lower=0).resample('W', label='left').sum()"},
 }
 
 

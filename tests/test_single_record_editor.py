@@ -6,9 +6,7 @@ record's edit history. Each change shows in reads at once."""
 from __future__ import annotations
 
 import json
-import sys
 import threading
-from pathlib import Path
 
 import pytest
 
@@ -16,8 +14,7 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 requests = pytest.importorskip("requests")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
-import dataset
+import synthetic_dataset as dataset
 
 
 @pytest.fixture(scope="module")
