@@ -11,34 +11,41 @@ deploys that exact commit, checks it, and publishes a release.
 
 | Job | Runs on | Does | Token |
 |---|---|---|---|
+| `meta` | GitHub-hosted | the version (`YYYY.MM.DD.<run number>`) and commit, passed to the other jobs | none |
 | `deploy` | self-hosted runner on nash-srv | works out the version, calls `sudo /usr/local/sbin/baler-deploy-single <sha> <version>`, then publishes these docs | read-only |
 | `verify` | self-hosted (verify runner if set) | `deploy/single/verify.sh`: `/health`, the expected build, sign-in, Today and Findings | read-only |
 | `release` | GitHub-hosted | tags `vYYYY.MM.DD.N`, publishes a Release with notes generated from the pull requests merged since the previous one | `contents: write` |
 
-The runner user is not in the `docker` group. Its one root command is the wrapper, which refuses unless the
-checkout is at the given commit and that commit is on `origin/main`, then runs `deploy/single/deploy.sh` as
-committed at that commit. Fork pull requests never reach it (the deploy job checks the CI run's head repository).
+The runner user is not in the `docker` group. Its one root command is the wrapper, which never reads the
+runner's checkout: it fetches `main` into a root-owned clone, requires the commit to be an ancestor of it,
+exports that commit into a fresh root-owned directory, and runs the export's `deploy/single/deploy.sh` (build
+context, Dockerfile and seccomp profile included) with an empty environment. Fork pull requests never reach it (the deploy job checks the CI run's head repository).
 The deploy job is also skipped while the repository variable `BALER_DEPLOY_ENABLED` is not `true`.
 
 ## What `deploy.sh` does
 
 1. Builds `baler-single:<sha>` from `docker/single.Dockerfile` with `--build-arg BALER_VERSION=<version>`.
-2. Snapshots `/data` into `live/backups/<UTC time>-<previous sha>/` (a consistent sqlite backup of
-   `baler.db`, plus `graph/`); the newest 10 are kept.
+2. Stops the old container (the site is down from here until step 4) and takes a cold snapshot of `/data` into
+   `live/backups/<UTC time>-<previous sha>/`: `baler.db` (with `-wal`/`-shm` if present) and `graph/`, copied
+   from disk and then verified (`PRAGMA integrity_check`, graph file count). If the snapshot fails the old
+   container is started again and the deploy stops.
 3. Removes the old container and starts the new one with the same flags as before (2 GB memory, the repo's
    seccomp profile copied to `live/seccomp/`, code confinement `refuse`, loopback port 8080, the data mount).
 4. Waits up to two minutes for `/health`, then checks `/health`, `/auth/setup`, `/ui/` and `/docs/api`.
-5. Writes the commit to `/var/lib/baler/deployed-commit`.
+5. Writes the commit to `/var/lib/baler/deployed-commit`, then prunes backups (keeps the newest 10 and
+   everything under 14 days) and old images (keeps the newest 5 it built, plus the new and previous ones).
 
 Running it again for the commit that is already live and healthy does nothing. `DRY_RUN=1` prints every
 docker command instead of running it.
 
 ## Rollback
 
-Automatic: if the health wait or the smoke check fails, `deploy.sh` removes the new container, restores the
-snapshot taken in step 2 (so a schema change the new build made is undone too), starts the previous image and
-exits non-zero, which turns the deploy job red and stops the release. Anything written between the snapshot
-and the failure is lost.
+Automatic: if the health wait or the smoke check fails, or the job is cancelled, `deploy.sh` removes the new
+container (only if it carries the new commit), restores the snapshot through a side directory swapped in with
+`mv` (so a schema change the new build made is undone too; the failed data is kept as `data.failed-<UTC>`),
+starts the previous image and exits non-zero, which turns the deploy job red and stops the release. The last
+log line says whether the site is up on the previous version. Anything written after the snapshot is only in
+`data.failed-<UTC>`. The failed container's log is saved root-only next to the snapshot, not printed.
 
 Manual, to go back to an older commit: re-run **Deploy** from that commit's CI run, or on the box
 `sudo /usr/local/sbin/baler-deploy-single <old sha> <version>` from a checkout at it. To restore data by hand,
@@ -49,7 +56,7 @@ directory, delete `baler.db-wal` and `baler.db-shm`, and start the container.
 
 `verify.sh` signs in with the credentials in `/home/github-runner/.config/baler/single-verify.env` (never in
 the repo, never printed). A red verify does not roll back; it stops the release. The release version is the
-UTC date plus the number of releases made that day; the notes list the merged pull requests.
+UTC date plus the workflow run number; the notes list the merged pull requests.
 
 One-time server steps: `deploy/single/INSTALL.md`. The multi-service deploy in
 [Public demo deploy (nash-srv)](/nash-srv-deploy) is retired.

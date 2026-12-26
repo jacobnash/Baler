@@ -1,53 +1,57 @@
 #!/usr/bin/env bash
-# Rebuild and replace the single-node Baler container (baler-live) from the checked-out tree.
+# Rebuild and replace the single-node Baler container (baler-live) from the tree at ROOT.
 #
 #   deploy/single/deploy.sh <40-hex-sha> [version]      DRY_RUN=1 prints every docker command instead
 #
-# Steps: build the image -> snapshot /data (sqlite backup + graph/, newest 10 kept) -> replace the container
-# -> wait for /health -> smoke check. Any failure after the old container was removed restores the previous
-# image and the snapshot, restarts, and exits non-zero. Re-running the same sha is a no-op while that commit
-# is already live and healthy (FORCE=1 redeploys anyway). Meant to run as root via the sudo wrapper in
-# INSTALL.md; also fine by hand as any user who can run docker.
+# Order: build the image (site still up) -> stop the container -> cold snapshot of the data dir (copy of
+# baler.db + -wal/-shm and graph/, then verified) -> replace the container -> wait for /health -> smoke check
+# -> only then write the marker and prune old backups and images. Site downtime is the stop-to-healthy window
+# (some seconds). A failure, SIGINT or SIGTERM:
+#   - before the swap: the old container is started again, data untouched;
+#   - after the swap: the new container is removed (only if it carries this sha), the snapshot is restored
+#     through a side directory and swapped in with mv (the failed data is kept as <data>.failed-<UTC>), and
+#     the previous image is started. The last line printed says what state the site is in.
+# Re-running the sha that is live and healthy does nothing (FORCE=1 overrides). Runs as root through the
+# wrapper (deploy/single/wrapper.sh, which gives it a clean environment) or by hand as a docker user.
 set -Eeuo pipefail
 
-# ---- settings (override from the environment) ------------------------------------------------------------
-NAME=${NAME:-baler-live}                                   # container name
+# ---- settings (override from the environment; the wrapper passes none) ------------------------------------
+NAME=${NAME:-baler-live}
 IMAGE_REPO=${IMAGE_REPO:-baler-single}
 DATA_DIR=${DATA_DIR:-/mnt/data/single-node/live/data}      # mounted at /data
 BACKUP_DIR=${BACKUP_DIR:-/mnt/data/single-node/live/backups}
-SECCOMP_DIR=${SECCOMP_DIR:-/mnt/data/single-node/live/seccomp}  # per-commit copies; the container never depends on the checkout
-MARKER=${MARKER:-/var/lib/baler/deployed-commit}           # read by verify; written only after a good smoke check
+SECCOMP_DIR=${SECCOMP_DIR:-/mnt/data/single-node/live/seccomp}
+MARKER=${MARKER:-/var/lib/baler/deployed-commit}
 BIND=${BIND:-127.0.0.1}
 PORT=${PORT:-8080}
 MEMORY=${MEMORY:-2g}
-TRUSTED_PROXIES=${TRUSTED_PROXIES:-172.17.0.1}             # Caddy's address as the container sees it
+TRUSTED_PROXIES=${TRUSTED_PROXIES:-172.17.0.1}
 CODE_CONFINEMENT=${CODE_CONFINEMENT:-refuse}
-KEEP=${KEEP:-10}
+KEEP=${KEEP:-10}                  # newest backups always kept (and everything newer than KEEP_DAYS)
+KEEP_DAYS=${KEEP_DAYS:-14}
+KEEP_IMAGES=${KEEP_IMAGES:-5}
+STOP_TIMEOUT=${STOP_TIMEOUT:-30}
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-120}
-DOCKERFILE=${DOCKERFILE:-docker/single.Dockerfile}         # relative to the repo root
+DOCKERFILE=${DOCKERFILE:-docker/single.Dockerfile}         # relative to ROOT
 ROOT=${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 DRY_RUN=${DRY_RUN:-0}
 FORCE=${FORCE:-0}
 
 SHA=${1:?usage: deploy.sh <40-hex-sha> [version]}
 [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "deploy: '$SHA' is not a full commit sha" >&2; exit 2; }
+[[ $KEEP =~ ^[0-9]+$ ]] && [ "$KEEP" -ge 3 ] || { echo "deploy: KEEP must be a number >= 3 (got '$KEEP')" >&2; exit 2; }
 SHORT=${SHA:0:12}
 VERSION=${2:-${BALER_VERSION:-dev-${SHORT}}}
 NEW_IMAGE=$IMAGE_REPO:$SHORT
 BASE=http://127.0.0.1:$PORT
 
 log() { printf 'deploy: %s\n' "$*"; }
-# run: a command that changes something. DRY_RUN prints it instead.
 run() { if [ "$DRY_RUN" = 1 ]; then printf '+'; printf ' %q' "$@"; printf '\n'; else "$@"; fi; }
-# q: read-only query, always executed.
-q() { "$@" 2>/dev/null || true; }
 
 # ---- preconditions ---------------------------------------------------------------------------------------
-if [ -e "$ROOT/.git" ]; then
-  HEAD=$(git -c safe.directory="$ROOT" -C "$ROOT" rev-parse HEAD)
+if [ -e "$ROOT/.git" ]; then   # by-hand use from a checkout; the wrapper gives an export with no .git
+  HEAD=$(GIT_NO_REPLACE_OBJECTS=1 git -C "$ROOT" rev-parse HEAD)
   [ "$HEAD" = "$SHA" ] || { echo "deploy: checkout is at $HEAD, not $SHA; refusing" >&2; exit 2; }
-elif [ "$DRY_RUN" != 1 ]; then
-  echo "deploy: $ROOT is not a git checkout" >&2; exit 2
 fi
 if [ "$DRY_RUN" != 1 ]; then
   [ -f "$ROOT/$DOCKERFILE" ] || { echo "deploy: $ROOT/$DOCKERFILE missing" >&2; exit 2; }
@@ -57,12 +61,21 @@ if [ "$DRY_RUN" != 1 ]; then
   flock -n 9 || { echo "deploy: another deploy holds the lock" >&2; exit 3; }
 fi
 
-# ---- what is live now ------------------------------------------------------------------------------------
-PREV_RUNNING=$(q docker inspect -f '{{.State.Running}}' "$NAME")
-PREV_IMAGE=$(q docker inspect -f '{{.Image}}' "$NAME")
-PREV_COMMIT=$(q docker inspect -f '{{index .Config.Labels "baler.commit"}}' "$NAME")
+# ---- what is live now. Only "No such object" means absent; any other docker error aborts untouched --------
+PREV_RUNNING=""; PREV_IMAGE=""; PREV_COMMIT=""
+out=""; rc=0
+out=$(docker inspect -f '{{.State.Running}}|{{.Image}}|{{index .Config.Labels "baler.commit"}}' "$NAME" 2>&1) || rc=$?
+if [ "$rc" -eq 0 ]; then
+  IFS='|' read -r PREV_RUNNING PREV_IMAGE PREV_COMMIT <<<"$out"
+elif [[ $out == *"No such object"* ]]; then
+  log "no container named $NAME yet"
+else
+  echo "deploy: docker inspect $NAME failed (exit $rc): $out" >&2
+  echo "deploy: nothing was changed" >&2
+  exit 4
+fi
 
-health_ok() { curl -fsS --max-time 5 "$BASE/health" 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") else 1)' 2>/dev/null; }
+health_ok() { curl -fsS --max-time 5 "$BASE/health" 2>/dev/null | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") else 1)' 2>/dev/null; }
 
 if [ "$FORCE" != 1 ] && [ "$DRY_RUN" != 1 ] && [ "$PREV_COMMIT" = "$SHA" ] && [ "$PREV_RUNNING" = true ] && health_ok; then
   log "$SHA is already live and healthy; nothing to do (FORCE=1 to redeploy)"
@@ -79,16 +92,16 @@ start_container() {  # <image> <seccomp-file> <commit>
 
 wait_healthy() {
   [ "$DRY_RUN" = 1 ] && { echo "+ (wait up to ${HEALTH_TIMEOUT}s for $BASE/health)"; return 0; }
-  local i
+  local i r
   for ((i = 0; i < HEALTH_TIMEOUT; i++)); do
-    [ "$(q docker inspect -f '{{.State.Running}}' "$NAME")" = true ] || return 1
+    r=$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null) || r=""
+    [ "$r" = true ] || return 1
     health_ok && return 0
     sleep 1
   done
   return 1
 }
 
-# Pages that must answer without signing in. Prints one line each; fails if any is wrong.
 smoke() {
   [ "$DRY_RUN" = 1 ] && { echo "+ (smoke: $BASE/health, /auth/setup, /ui/, /docs/api)"; return 0; }
   local bad=0 code p
@@ -101,81 +114,144 @@ smoke() {
   return $bad
 }
 
+count_files() { find "$1" -type f 2>/dev/null | wc -l; }
+
+# Cold snapshot: the container is stopped, so these are plain copies of a quiescent store. cp -a keeps
+# owner and mode; only the snapshot directory itself is made private. Verified before anything continues.
 snapshot() {  # <dest>
-  local d=$1
+  local d=$1 f
   run mkdir -p "$d"
-  if [ "$PREV_RUNNING" = true ]; then
-    # consistent sqlite backup made inside the running container, then copied out
-    run docker exec "$NAME" python -c "import sqlite3; s=sqlite3.connect('file:/data/baler.db?mode=ro', uri=True); d=sqlite3.connect('/tmp/snap.db'); s.backup(d); d.close(); s.close()"
-    run docker cp -q "$NAME:/tmp/snap.db" "$d/baler.db"
-    run docker exec "$NAME" rm -f /tmp/snap.db
-  elif [ -f "$DATA_DIR/baler.db" ] || [ "$DRY_RUN" = 1 ]; then
-    run python3 -c "import sqlite3,sys; s=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro', uri=True); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()" "$DATA_DIR/baler.db" "$d/baler.db"
+  run chmod 700 "$d"
+  for f in baler.db baler.db-wal baler.db-shm; do
+    if [ -e "$DATA_DIR/$f" ]; then run cp -a "$DATA_DIR/$f" "$d/$f"; fi
+  done
+  if [ -d "$DATA_DIR/graph" ]; then run cp -a "$DATA_DIR/graph" "$d/graph"; fi
+  [ "$DRY_RUN" = 1 ] && { echo "+ (verify: PRAGMA integrity_check on the copied baler.db; graph file count matches)"; return 0; }
+  if [ -f "$d/baler.db" ]; then
+    python3 -I -c "import sqlite3,sys; c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro', uri=True); sys.exit(0 if c.execute('PRAGMA integrity_check').fetchall()==[('ok',)] else 1)" "$d/baler.db" \
+      || { log "snapshot: integrity_check failed on the copied baler.db"; return 1; }
+  elif [ -f "$DATA_DIR/baler.db" ]; then
+    log "snapshot: baler.db was not copied"; return 1
   fi
-  if [ -d "$DATA_DIR/graph" ] || [ "$DRY_RUN" = 1 ]; then run cp -a "$DATA_DIR/graph" "$d/graph"; fi
-  run chmod -R go-rwx "$d"
-  log "snapshot in $d"
+  if [ -d "$DATA_DIR/graph" ] && [ "$(count_files "$DATA_DIR/graph")" != "$(count_files "$d/graph")" ]; then
+    log "snapshot: graph file count differs between the data dir and the copy"; return 1
+  fi
+  log "snapshot verified in $d"
 }
 
-prune_backups() {
-  [ "$DRY_RUN" = 1 ] && { echo "+ (keep the newest $KEEP dirs in $BACKUP_DIR, delete the rest)"; return 0; }
-  local old
-  mapfile -t old < <(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '20*' | sort -r | tail -n +"$((KEEP + 1))")
-  [ "${#old[@]}" -gt 0 ] && rm -rf -- "${old[@]}"
-  return 0
-}
-
+# Restore through a side directory, then swap with mv. The failed data is kept, never deleted.
+FAILED_DATA=""
 restore_data() {  # <snapshot dir>
-  local d=$1
-  [ -d "$d" ] || [ "$DRY_RUN" = 1 ] || return 0
-  if [ -f "$d/baler.db" ] || [ "$DRY_RUN" = 1 ]; then
-    run rm -f "$DATA_DIR/baler.db" "$DATA_DIR/baler.db-wal" "$DATA_DIR/baler.db-shm"
-    run cp -a "$d/baler.db" "$DATA_DIR/baler.db"
-  fi
-  if [ -d "$d/graph" ] || [ "$DRY_RUN" = 1 ]; then
-    run rm -rf "$DATA_DIR/graph"
-    run cp -a "$d/graph" "$DATA_DIR/graph"
-  fi
+  local d=$1 r="$DATA_DIR.restore" failed item
+  failed="$DATA_DIR.failed-$(date -u +%Y%m%dT%H%M%SZ)"
+  rm -rf "$r"
+  mkdir "$r" && chown --reference="$DATA_DIR" "$r" && chmod --reference="$DATA_DIR" "$r" || { rm -rf "$r"; return 1; }
+  # everything in the data dir that the snapshot does not replace (tls, ...), then the snapshot's own files
+  find "$DATA_DIR" -mindepth 1 -maxdepth 1 ! -name 'baler.db*' ! -name graph -exec cp -a {} "$r"/ \; || { rm -rf "$r"; return 1; }
+  for item in baler.db baler.db-wal baler.db-shm graph; do
+    if [ -e "$d/$item" ]; then cp -a "$d/$item" "$r/$item" || { rm -rf "$r"; return 1; }; fi
+  done
+  mv "$DATA_DIR" "$failed" || { rm -rf "$r"; return 1; }
+  mv "$r" "$DATA_DIR" || { mv "$failed" "$DATA_DIR"; rm -rf "$r"; return 1; }
+  FAILED_DATA=$failed
 }
 
-REPLACED=0
+PHASE=build      # build -> stopped (old container stopped by us) -> swapped (old container removed)
 SNAP=""
+
 rollback() {
-  local rc=$?
-  trap - ERR
-  log "FAILED (exit $rc); rolling back"
-  run docker logs --tail 40 "$NAME" || true
-  run docker rm -f "$NAME" || true
-  if [ -n "$PREV_IMAGE" ] && [ "$REPLACED" = 1 ]; then
-    restore_data "$SNAP"
-    local sec="$SECCOMP_DIR/baler-$PREV_COMMIT.json"
-    [ -f "$sec" ] || sec="$SECCOMP_DIR/baler-$SHA.json"   # previous copy missing (hand-started): use this commit's profile
-    start_container "$PREV_IMAGE" "$sec" "${PREV_COMMIT:-unknown}" || true
-    if wait_healthy; then log "previous version ($PREV_COMMIT) restored"; else log "ROLLBACK ALSO FAILED: $NAME is down; snapshot is $SNAP"; fi
-  else
-    log "no previous container to restore; $NAME is left removed"
+  local sec cur crc=0 data_state final
+  log "rolling back"
+  umask 077
+  if docker logs --tail 200 "$NAME" >"$SNAP.log" 2>&1; then log "container log saved (root only): $SNAP.log"; else rm -f "$SNAP.log"; fi
+  cur=$(docker inspect -f '{{index .Config.Labels "baler.commit"}}' "$NAME" 2>&1) || crc=$?
+  if [ "$crc" -eq 0 ] && [ "$cur" = "$SHA" ]; then
+    run docker rm -f "$NAME" || log "could not remove the new container"
+  elif [ "$crc" -eq 0 ]; then
+    log "container $NAME carries commit '$cur', not $SHA: not removing it"
   fi
-  exit "${rc/#0/1}"
+  if [ -z "$PREV_IMAGE" ]; then
+    log "FINAL: no previous version existed; $NAME is not running. Data left in $DATA_DIR (snapshot: $SNAP)"
+    return
+  fi
+  if restore_data "$SNAP"; then
+    data_state="data restored from $SNAP, failed data kept at $FAILED_DATA"
+  else
+    data_state="RESTORE FAILED, data left as the failed deploy wrote it; snapshot is $SNAP"
+  fi
+  sec="$SECCOMP_DIR/baler-$PREV_COMMIT.json"
+  [ -f "$sec" ] || sec="$SECCOMP_DIR/baler-$SHA.json"   # hand-started predecessor: no copy of its profile
+  start_container "$PREV_IMAGE" "$sec" "${PREV_COMMIT:-unknown}" || log "starting the previous image failed"
+  if wait_healthy; then final="FINAL: site is UP on the previous version ($PREV_COMMIT); $data_state"
+  else final="FINAL: SITE IS DOWN, the previous image did not become healthy; $data_state"; fi
+  log "$final"
+}
+
+abort() {
+  local rc=${1:-1}
+  [ "$rc" -ne 0 ] || rc=1
+  trap - ERR INT TERM HUP
+  set +e
+  log "FAILED (exit $rc) in phase $PHASE"
+  case $PHASE in
+    stopped)
+      run docker start "$NAME"
+      if wait_healthy; then log "FINAL: site is UP on the previous version ($PREV_COMMIT); data untouched"
+      else log "FINAL: SITE IS DOWN: $NAME did not restart; data untouched in $DATA_DIR"; fi ;;
+    swapped) rollback ;;
+  esac
+  exit "$rc"
 }
 
 # ---- deploy ----------------------------------------------------------------------------------------------
 log "deploying $SHA as version $VERSION (previous: ${PREV_COMMIT:-none})"
 run docker build -f "$ROOT/$DOCKERFILE" --build-arg "BALER_VERSION=$VERSION" --label "baler.commit=$SHA" \
   --label "baler.version=$VERSION" -t "$NEW_IMAGE" "$ROOT"
-
 run cp "$ROOT/docker/seccomp/baler.json" "$SECCOMP_DIR/baler-$SHA.json"
-SNAP="$BACKUP_DIR/$(date -u +%Y%m%dT%H%M%SZ)-${PREV_COMMIT:0:12}"
 run mkdir -p "$DATA_DIR"
-snapshot "$SNAP"            # a failure here aborts before anything is replaced
-prune_backups
+SNAP="$BACKUP_DIR/$(date -u +%Y%m%dT%H%M%SZ)-${PREV_COMMIT:0:12}"
 
-trap rollback ERR
-REPLACED=1
-[ -n "$PREV_IMAGE" ] && run docker rm -f "$NAME"
+trap 'abort $?' ERR
+trap 'abort 130' INT
+trap 'abort 143' TERM
+trap 'abort 129' HUP
+if [ "$PREV_RUNNING" = true ]; then
+  PHASE=stopped
+  run docker stop -t "$STOP_TIMEOUT" "$NAME"
+fi
+snapshot "$SNAP"            # a failure here restarts the old container, data untouched
+PHASE=swapped
+if [ -n "$PREV_IMAGE" ]; then run docker rm -f "$NAME"; fi
 start_container "$NEW_IMAGE" "$SECCOMP_DIR/baler-$SHA.json" "$SHA"
 wait_healthy || { log "/health did not come up in ${HEALTH_TIMEOUT}s"; false; }
 smoke || { log "smoke check failed"; false; }
-trap - ERR
+trap - ERR INT TERM HUP
+PHASE=done
 
 run bash -c 'printf "%s\n" "$1" > "$2"' _ "$SHA" "$MARKER"
-[ "$DRY_RUN" = 1 ] && log "dry run: nothing was changed" || log "$SHA ($VERSION) is live on $BASE"
+
+# ---- housekeeping, only after a good smoke check; never fails the deploy -----------------------------------
+prune_backups() {
+  [ "$DRY_RUN" = 1 ] && { echo "+ (prune backups: keep the newest $KEEP and everything newer than $KEEP_DAYS days)"; return 0; }
+  local d i=0
+  while IFS= read -r d; do
+    i=$((i + 1)); [ "$i" -le "$KEEP" ] && continue
+    [ -n "$(find "$d" -maxdepth 0 -mtime "-$KEEP_DAYS")" ] && continue
+    rm -rf -- "$d" "$d.log"
+  done < <(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '20*' | sort -r)
+}
+prune_images() {
+  [ "$DRY_RUN" = 1 ] && { echo "+ (prune images: keep the newest $KEEP_IMAGES built by this script, the new one and the previous one)"; return 0; }
+  local tag id n=0
+  while IFS='|' read -r tag id; do
+    [[ $tag == "$IMAGE_REPO":* ]] || continue
+    n=$((n + 1)); [ "$n" -le "$KEEP_IMAGES" ] && continue
+    [ "$tag" = "$NEW_IMAGE" ] && continue
+    [ -n "$PREV_IMAGE" ] && [[ ${PREV_IMAGE#sha256:} == "$id"* ]] && continue
+    docker rmi "$tag" >/dev/null 2>&1 || true
+  done < <(docker image ls --filter label=baler.version --format '{{.Repository}}:{{.Tag}}|{{.ID}}' 2>/dev/null)
+}
+prune_backups || true
+prune_images || true
+
+[ "$DRY_RUN" = 1 ] && log "dry run: nothing was changed" || log "FINAL: $SHA ($VERSION) is live on $BASE"

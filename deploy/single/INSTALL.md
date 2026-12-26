@@ -12,10 +12,16 @@ it **cannot run docker**. `/etc/sudoers.d/github-runner-baler` exists and grants
 
 Steps marked **sudo** need root. The rest run as any user.
 
-1. **sudo** Install the wrapper (from a checkout of this branch or `main`):
+1. **sudo** Create the root-owned bare clone the wrapper deploys from, and install the wrapper. The wrapper
+   never reads the runner's checkout; it fetches `main` from GitHub into this clone (public repo, no
+   credentials) and exports the commit from there.
    ```
+   sudo install -d -o root -g root -m 0700 /var/lib/baler/src.git
+   sudo git init --bare -q /var/lib/baler/src.git
    sudo install -o root -g root -m 0755 deploy/single/wrapper.sh /usr/local/sbin/baler-deploy-single
    ```
+   (The first fetch happens on the first deploy. Test it now with
+   `sudo git --git-dir=/var/lib/baler/src.git fetch https://github.com/jacobnash/Baler.git main`.)
 2. **sudo** Point the sudoers rule at it, and only it (replaces the old multi-service rule):
    ```
    echo 'github-runner ALL=(root) NOPASSWD: /usr/local/sbin/baler-deploy-single' | sudo tee /etc/sudoers.d/github-runner-baler.new
@@ -35,6 +41,12 @@ Steps marked **sudo** need root. The rest run as any user.
    sudo chmod 700 /mnt/data/single-node/live/backups
    sudo chown root:root /mnt/data/single-node/live/backups /mnt/data/single-node/live/seccomp
    ```
+   Each deploy **stops `baler-live` for a few seconds** (stop, cold copy of `baler.db` and `graph/`, verify
+   the copy, start the new container); that is what makes the snapshot consistent. Backups keep the newest 10
+   and anything under 14 days old, and are pruned only after a good smoke check. After a rollback the data
+   the failed deploy wrote is kept next to the data dir as `data.failed-<UTC>`; delete those by hand.
+   Container logs of a failed deploy are saved root-only beside the snapshot (`<snapshot>.log`), never
+   printed to the job.
    The data dir `/mnt/data/single-node/live/data` stays as it is. Backups hold full copies of the database,
    so they are root-only. The marker dir `/var/lib/baler` already exists and is root-owned: the deploy writes
    `/var/lib/baler/deployed-commit` there.

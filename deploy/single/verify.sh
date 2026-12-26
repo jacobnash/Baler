@@ -20,7 +20,7 @@ RETRY_SECONDS=${RETRY_SECONDS:-60}
 
 # python does all of it, so the password never appears in an argv or the log
 exec python3 -I - "$VERIFY_ENV" "$EXPECT_SHA" "$EXPECT_VERSION" "$MARKER" "$RETRY_SECONDS" <<'PY'
-import json, ssl, sys, time, urllib.error, urllib.request
+import json, sys, time, urllib.error, urllib.request
 
 env_file, expect_sha, expect_version, marker, retry = sys.argv[1:6]
 cfg = {}

@@ -30,7 +30,28 @@ permissions:
 # previous *deploy*, never on a previous verify.
 
 jobs:
+  # Version and commit for this run, worked out once on a GitHub-hosted runner so that the deploy, verify and
+  # release jobs all use values the self-hosted runner could not have set. The version is the UTC date plus
+  # this workflow run's number (unique per run); the sha is the commit CI validated.
+  meta:
+    if: (github.event_name == 'workflow_dispatch') || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      sha: ${{ steps.v.outputs.sha }}
+    steps:
+      - id: v
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          echo "version=$(date -u +%Y.%m.%d).${RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
   deploy:
+    needs: meta
     # BALER_DEPLOY_ENABLED: a repository variable, unset until the one-time
     # server setup (deploy/single/INSTALL.md) is done, so the first merge to
     # main cannot deploy onto an unprepared box (and the old multi-service
@@ -40,7 +61,7 @@ jobs:
     # satisfy "workflow_run ... conclusion == success" and fire this job on
     # the self-hosted runner. workflow_dispatch is inherently safe - GitHub
     # only lets collaborators with write access trigger it.
-    if: vars.BALER_DEPLOY_ENABLED == 'true' && ((github.event_name == 'workflow_dispatch' && !inputs.verify_only) || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
+    if: needs.meta.result == 'success' && vars.BALER_DEPLOY_ENABLED == 'true' && ((github.event_name == 'workflow_dispatch' && !inputs.verify_only) || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: [self-hosted, nash-srv, baler]
     # One deploy at a time, and only the newest waiting one (#23).
     concurrency:
@@ -50,8 +71,6 @@ jobs:
     outputs:
       started_at: ${{ steps.started.outputs.at }}
       finished_at: ${{ steps.finished.outputs.at }}
-      version: ${{ steps.version.outputs.version }}
-      sha: ${{ steps.version.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -62,25 +81,20 @@ jobs:
           # number below counts existing tags.
           fetch-depth: 0
 
-      - name: Work out the version
-        id: version
-        run: |
-          set -euo pipefail
-          day=$(date -u +%Y.%m.%d)
-          n=$(( $(git tag -l "v${day}.*" | wc -l) + 1 ))
-          echo "version=${day}.${n}" >> "$GITHUB_OUTPUT"
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Note the deploy start
         id: started
         run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Deploy single-node container
         # The only command this runner user can run as root - the validated
-        # wrapper installed by deploy/single/INSTALL.md. It runs
-        # deploy/single/deploy.sh: build, snapshot, replace, smoke check,
-        # roll back on failure.
-        run: sudo /usr/local/sbin/baler-deploy-single "${{ steps.version.outputs.sha }}" "${{ steps.version.outputs.version }}"
+        # wrapper installed by deploy/single/INSTALL.md. It does not use this
+        # checkout: it fetches main itself, checks the sha is on it, and runs
+        # that commit's deploy/single/deploy.sh (build, cold snapshot, replace,
+        # smoke check, roll back on failure).
+        env:
+          SHA: ${{ needs.meta.outputs.sha }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: sudo /usr/local/sbin/baler-deploy-single "$SHA" "$VERSION"
 
       - name: Note the deploy end
         id: finished
@@ -113,9 +127,9 @@ jobs:
   # use (baler-verify once the second runner instance is installed); unset, it
   # shares the deploy runner.
   verify:
-    needs: deploy
+    needs: [meta, deploy]
     if: >-
-      always() && (needs.deploy.result == 'success' ||
+      always() && needs.meta.result == 'success' && (needs.deploy.result == 'success' ||
       (github.event_name == 'workflow_dispatch' && inputs.verify_only && needs.deploy.result == 'skipped'))
     runs-on: ${{ fromJSON(format('["self-hosted","nash-srv","{0}"]', vars.BALER_VERIFY_RUNNER || 'baler')) }}
     concurrency:
@@ -129,8 +143,8 @@ jobs:
       # checkout (actions/checkout's git clean would delete it otherwise).
       # Never printed, never in the repo.
       VERIFY_ENV: /home/github-runner/.config/baler/single-verify.env
-      EXPECT_SHA: ${{ needs.deploy.outputs.sha }}
-      EXPECT_VERSION: ${{ needs.deploy.outputs.version }}
+      EXPECT_SHA: ${{ needs.meta.outputs.sha }}
+      EXPECT_VERSION: ${{ needs.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -138,11 +152,12 @@ jobs:
       - name: Verify the live site
         run: bash deploy/single/verify.sh
 
-  # Tag and publish a GitHub Release once verify is green. Notes are generated
-  # from the pull requests merged since the previous release. GitHub-hosted:
-  # the only job with a write token. A re-run for a tag that exists is a no-op.
+  # Tag vYYYY.MM.DD.<run number> and publish a GitHub Release once verify is
+  # green; notes are generated from the pull requests merged since the previous
+  # release. GitHub-hosted: the only job with a write token. Skipped when that
+  # commit or tag already has a release.
   release:
-    needs: [deploy, verify]
+    needs: [meta, deploy, verify]
     if: needs.deploy.result == 'success' && needs.verify.result == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -154,12 +169,14 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v${{ needs.deploy.outputs.version }}
-          SHA: ${{ needs.deploy.outputs.sha }}
+          TAG: v${{ needs.meta.outputs.version }}
+          # the commit CI validated, from the event, not from any self-hosted job
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "$TAG already released"; exit 0
+          if [ -n "$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,targetCommitish \
+                 --jq ".[] | select(.targetCommitish == \"$SHA\" or .tagName == \"$TAG\") | .tagName")" ]; then
+            echo "$SHA (or $TAG) already has a release"; exit 0
           fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
             --title "$TAG" --generate-notes --latest
