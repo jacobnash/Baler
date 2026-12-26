@@ -154,9 +154,10 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     const made = await p.evaluate(async () => {  // a KPI per site, as a job would write it
       const r = await fetch("/script/run", { method: "POST", headers: { "Content-Type": "application/json",
         Authorization: "Bearer " + localStorage.getItem("baler.token") }, body: JSON.stringify({ code:
-        "idx = pd.date_range(end=pd.Timestamp.now(tz='UTC').floor('h'), periods=2, freq='h')\n" +
+        // one value a site a day, stamped at the start of the site's day: what a KPI is (#412; both sites are in New York)
+        "idx = pd.date_range(end=pd.Timestamp.now(tz='America/New_York').normalize() - pd.Timedelta(days=1), periods=2, freq='D')\n" +
         "for _, s in read_all('site').iterrows():\n" +
-        "    kpi('Smoke energy', pd.Series([1.0, 70.0 if s['dis'].startswith('River') else 30.0], index=idx), site=s, unit='kWh')\n" }) });
+        "    kpi('Smoke energy', pd.Series([0.0, 70.0 if s['dis'].startswith('River') else 30.0], index=idx), site=s, unit='kWh')\n" }) });
       return (await r.json()).ok;
     });
     await p.click("a[data-tab=dash]");
