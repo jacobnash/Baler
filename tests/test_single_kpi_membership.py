@@ -63,14 +63,15 @@ def test_after_the_upgrade_every_kpi_surface_counts_the_site_meter_alone(app):  
     [e] = [x for x in kpis.every(app, RNG)["kpis"] if x["kpi"] == NAME]
     assert e["portfolio"]["value"] == energy and [m["data_status"] for m in e["site_marks"]] != ["waiting"], e
 
-    # both KPI tiles (summed over the days, and the default last day), and the reports made from them
+    # both KPI tiles (one saved to sum, one with no setting: both show the KPI's own figure, #412 review M1), and
+    # the reports made from them
     d = dashboards.save(app, {"name": "D", "tiles": [
         {"type": "kpi", "title": "sum", "name": NAME, "fold": "sum", "rollup": "sum"},
         {"type": "kpi", "title": "last", "name": NAME}]}, WHO)
     v = dashboards.view(app, dashboards.get(app, d["id"]), rng=RNG)
     t_sum, t_last = v["tiles"][0]["data"], v["tiles"][1]["data"]
     assert t_sum["total"] == energy and [r["points"] for r in t_sum["rows"]] == [1], t_sum
-    assert t_last["total"] == 96.0 and [r["points"] for r in t_last["rows"]] == [1], t_last
+    assert t_last["total"] == energy and [r["points"] for r in t_last["rows"]] == [1], t_last
     assert "288" in dashboards.render_html(v) and "432" not in dashboards.render_html(v)
     assert "288" in dashboards.render_text(v) and "432" not in dashboards.render_text(v)
 

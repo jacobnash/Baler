@@ -19,6 +19,9 @@ coverage in calc_quality. Read here, over a range:
   weights each site by its area (a site with none is left out of the portfolio and listed), `worst` takes the
   worst, `latest` averages each one's latest. Equip values are stored and folded to the site on read; site
   values are stored; the portfolio is always folded on read.
+  How a roll-up is declared, the further ones (weighted by area or by another KPI, ratio, min, max, none), the
+  default when none is declared and a percentage's 0 to 100 bound are kpi_rollup's (#412). Every figure says how
+  it was rolled up and over how many of its members (`rollup_text`, `members_counted`, `not_counted`).
 - **Normalising** (`normalise=`, a comma list; the KPI's own `kpi.normalise` by default; `none` for raw):
   `area` divides by the site's `area` tag, in the display area unit; `hdd`/`cdd` by the site's heating or cooling
   degree days from its weather station (the day's mean outside air against the KPI's `dd_base`, 65 °F by
@@ -58,10 +61,9 @@ from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 from baler import hisquery as _hq  # record ids into filters: _hq.ref
-from baler.single import calc_quality, units
+from baler.single import calc_quality, kpi_rollup, units
+from baler.single.kpi_rollup import OVER_TIME, ROLLUPS  # noqa: F401
 
-ROLLUPS = ("sum", "mean", "area_mean", "worst", "latest")
-OVER_TIME = {"sum": "sum", "mean": "mean", "area_mean": "mean", "worst": "worst", "latest": "latest"}
 DD = {"hdd": "HDD", "cdd": "CDD"}
 SYSTEMS = {  # a quantity's unit in each display system; one not here (kWh, kW, %) is shown as stored
     "IP": {"temperature": "°F", "temperature differential": "Δ°F", "area": "ft²", "volumetric flow": "cfm",
@@ -274,8 +276,8 @@ def members(app, name: str) -> list[dict]:
                 e = (app.backend.read_filter(f"id=={_hq.ref(equip)}", 1) or [None])[0]
                 eqs[equip] = _ref(e.get("siteRef")) if e is not None else None
             site = eqs[equip]
-        unit = units.name(r.get("unit") if isinstance(r.get("unit"), str) else d.get("unit"))
-        why = calcs.may_sum(unit)
+        unit = kpi_rollup.unit_name(r.get("unit") if isinstance(r.get("unit"), str) else d.get("unit"))
+        why = kpi_rollup.decide("sum", unit)[1]  # the one decision (#412)
         nt = calcs.untrusted(d) if cid is not None and "sum_refused" not in d else None
         if nt:  # its saved definition fails the never-sum check: not run, its stored figures not trusted
             d = defs[cid] = {**d, "sum_refused": nt}
@@ -286,17 +288,66 @@ def members(app, name: str) -> list[dict]:
                 calcs.no_sum({**d, "kpi": {**(d.get("kpi") or {}), "rollup": "mean"}}, unit)
             except calcs.CalcError as exc:
                 d = defs[cid] = {**d, "sum_refused": f"{calcs.NOT_TRUSTED} ({exc})"}
-        if (d.get("kpi") or {}).get("rollup", "sum") == "sum" and why:
-            # saved before the check, or written by a script: a % (a temperature, a pressure) is never added up over
-            # days or sites; it is averaged, and the KPI says so, and why (acceptance run 2: "Zone comfort 4335.4 %")
-            d = {**d, "kpi": {**(d.get("kpi") or {}), "rollup": "mean",
-                              "rollup_note": f"{unit or 'no-unit'} figures aren't added up ({why}): averaged over "
-                                             "days and sites, though the calc says sum"}}
         out.append({"uri": ha.ref_to_uri(r["id"].id), "calc": cid, "def": d, "saved": saved.get(cid), "site": site,
                     "equip": equip,
                     "unit": unit,
                     "target": ha.ref_to_uri(equip or site) if (equip or site) else None})
+    # the roll-up and the bound each is read by, from the KPI's one effective unit (kpi_rollup.resolve_members,
+    # #412): a sum of what doesn't add up (a %, a temperature, kW: saved before the check, or written by a script) is
+    # averaged, and one not declared is flagged; rollup_note says which, the one wording every surface shows
+    # (acceptance run 2: "Zone comfort 4335.4 %")
+    return kpi_rollup.resolve_members(out)
+
+
+def point_bounds(app) -> dict[str, tuple[str, str]]:
+    """{a KPI point's uri: (how its KPI is bounded: "refuse", the KPI's name)} for every member of a
+    percentage KPI that is bounded (kpi_rollup.rule), so what reads KPI points without the KPI views (a chart, table
+    or function tile: script.Console) applies the same bound. Kept with the membership it was made from."""
+    ms = membership(app)
+    memo = getattr(app, "_kpi_bounds", None)
+    if memo is not None and memo[0] is ms:
+        return memo[1]
+    out = {}
+    for n in ms:
+        for m in members(app, n):
+            b = kpi_rollup.bound(m["def"])
+            if b:
+                out[m["uri"]] = (b, n)
+    app._kpi_bounds = (ms, out)
     return out
+
+
+def bounded_record(app, rec: dict) -> dict:
+    """A KPI point's record as a tile may show it (bounded_read, for its current value): a curVal outside 0 to 100
+    that its KPI's bound refuses is taken off and the record marked notTrusted with the reason. Any other record as
+    it is."""
+    from baler import haystack_api as ha
+
+    b = point_bounds(app).get(ha.ref_to_uri(rec["id"].id)) if rec.get("point") is not None else None
+    v = _num(rec.get("curVal")) if b else None
+    if v is None or not kpi_rollup.outside(v):
+        return rec
+    out = {k: x for k, x in rec.items() if k != "curVal"}
+    out.setdefault("notTrusted", kpi_rollup.not_trusted(f"a figure of {b[1]}", v))
+    return out
+
+
+def bounded_read(app, uri: str, vals, refused: float | None = None):
+    """(a KPI point's values as a tile may show them, {mark: why} or None): a figure outside 0 to 100 of a KPI
+    whose bound refuses it is not a figure (NaN, or `refused`: a chart tile asks for inf, to tell it from no
+    data), not trusted, with the reason. Any other point, and values in range, as they are."""
+    import numpy as np
+
+    b = point_bounds(app).get(uri)
+    if not b or not isinstance(vals, np.ndarray) or vals.dtype.kind != "f" or not len(vals):
+        return vals, None
+    bad = (vals < -kpi_rollup.TOL) | (vals > 100 + kpi_rollup.TOL)
+    if not bad.any():
+        return vals, None
+    worst = float(vals[bad][np.argmax(np.abs(vals[bad] - 50))])
+    vals = vals.copy()
+    vals[bad] = np.nan if refused is None else refused
+    return vals, {"notTrusted": kpi_rollup.not_trusted(f"a figure of {b[1]}", worst)}
 
 
 MAX_DAYS = 5 * 366 + 1  # a range of about five years at most; a compare reads at most one year more before it
@@ -343,7 +394,7 @@ def member_days(conn, m: dict, days: list[tuple[str, int, int]], now_ms: int) ->
     s = calc_quality.settings(m["def"])
     rule = s["partial"]
     summed = OVER_TIME[(m["def"].get("kpi") or {}).get("rollup", "sum")] == "sum"
-    out = {"values": {}, "excluded": {}, "prorated": 0, "partial_included": 0, "partial": set()}
+    out = {"values": {}, "excluded": {}, "prorated": 0, "partial_included": 0, "partial": set(), "off_day": 0}
     if not days:
         return out
     a, b = days[0][1], days[-1][2]
@@ -354,6 +405,9 @@ def member_days(conn, m: dict, days: list[tuple[str, int, int]], now_ms: int) ->
         k = starts.get(int(t))
         v = _num(v)
         if k is None or v is None:
+            # a KPI is one value a site-local day, stamped at the day's start: a script's value stamped elsewhere is
+            # no day's figure. Counted, so the page says so and never reads "no whole day yet" over stored values
+            out["off_day"] += v is not None and m["calc"] is None
             continue
         cov, ok, n = q.get(int(t), (None, None, None))
         if calc_quality.is_partial(cov, ok, n, s):
@@ -384,7 +438,27 @@ def _fold(vals: list[float], how: str, better: str) -> float | None:
         return sum(vals)
     if how == "worst":
         return max(vals) if better == "lower" else min(vals)
+    if how in ("min", "max"):
+        return min(vals) if how == "min" else max(vals)
     return sum(vals) / len(vals)  # mean, and latest across members (each one's latest)
+
+
+def _across(rollup: str) -> str:
+    """How a site's members fold on one day (weighted and ratio are pooled apart, kpi_rollup.pooled)."""
+    return "mean" if rollup in ("area_mean", "latest", "weighted", "ratio", "none") else rollup
+
+
+def _weights(app, conn, k: dict, site: str | None, days, now_ms: int) -> dict | None:
+    """{target: {day: weight}} from the KPI this one is weighted by (or the ratio's denominator), at one site."""
+    name = kpi_rollup.weight_kpi(k)
+    if not name:
+        return None
+    return {m["target"]: member_days(conn, m, days, now_ms)["values"] for m in members(app, name) if m["site"] == site}
+
+
+def _dis(app, m: dict) -> str:
+    r = (app.backend.read_filter(f"id=={_hq.ref(m['equip'] or m['site'])}", 1) or [{}])[0]
+    return str(r.get("dis") or m["equip"] or m["site"])
 
 
 # ------------------------------------------------------------------ degree days
@@ -511,7 +585,7 @@ def _site_figures(app, conn, name, ms: list[dict], span: dict, view: _View, home
     days = _local_days(span["first"], span["last"], span["tz"], now_ms)
     row = {"days_in_range": len(days), "days_counted": 0, "excluded_days": 0, "excluded": {}, "prorated_days": 0,
            "partial_days_included": 0, "refused": [], "value": None, "rate": None, "unit": None, "status": None,
-           "goal": None}
+           "goal": None, "off_day": 0}
 
     def site_unit(u):
         cur = {m["unit"] for m in ms if _currency(m["unit"])}
@@ -519,6 +593,7 @@ def _site_figures(app, conn, name, ms: list[dict], span: dict, view: _View, home
             return next(iter(cur))  # a site's money stays in its own currency
         return u
     num_unit, home_num = site_unit(view.num_unit), site_unit(homev.num_unit)
+    wts = _weights(app, conn, k, ms[0]["site"], days, now_ms)
     members = []  # (member, its days, (scale, offset) to the view, to the KPI's own unit or None)
     for m in ms:
         if m["def"].get("sum_refused"):  # its own daily figures sum what doesn't add: left out, and why
@@ -534,6 +609,7 @@ def _site_figures(app, conn, name, ms: list[dict], span: dict, view: _View, home
         except units.UnitError:
             fh = None
         got = member_days(conn, m, days, now_ms)
+        row["off_day"] += got["off_day"]
         members.append((m, got, fv, fh))
         row["prorated_days"] += got["prorated"]
     excluded: dict[str, set] = {}
@@ -578,9 +654,27 @@ def _site_figures(app, conn, name, ms: list[dict], span: dict, view: _View, home
             if mine:
                 v = got["values"][mine[-1]]
                 last_view.append((v * fv[0] + fv[1], None if fh is None else v * fh[0] + fh[1]))
-        across = "mean" if rollup in ("area_mean", "latest") else "worst" if rollup == "worst" else rollup
+        across = _across(rollup)
         by_view = {day: _fold(vs, across, better) for day, vs in in_view.items()}
         by_home = {day: _fold(vs, across, better) for day, vs in in_home.items()}
+    by_w = None
+    unweighed: dict[str, list[str]] = {}  # why a day has no figure for want of a weight -> the days (kpi_rollup.weigh)
+    if wts is not None:  # pooled: each member's day weighed by the other KPI's figure for it (a ratio of totals)
+        by_w, wname = {}, kpi_rollup.weight_kpi(k)
+        for day in sorted(by_view):
+            # a member with no weight that day, or a zero one, contributes nothing and the day still counts
+            ps = [(got["values"][day], (wts.get(m["target"]) or {}).get(day), fv, fh)
+                  for m, got, fv, fh in members if day in got["values"]]
+            v, tw, wwhy = kpi_rollup.weigh([(v * f[0] + f[1], w) for v, w, f, _fh in ps], wname)
+            if wwhy:  # every weight zero or missing, or one negative: no figure that day, for its own reason
+                unweighed.setdefault(wwhy, []).append(day)
+                del by_view[day]
+                by_home.pop(day, None)
+                continue
+            by_view[day], by_w[day] = v, tw
+            if day in by_home:
+                by_home[day] = kpi_rollup.weigh([(v * f[0] + f[1], w) for v, w, _fv, f in ps if f is not None], wname)[0]
+    row["unweighed"] = unweighed
     row["excluded"] = {w: sorted(x) for w, x in excluded.items()}
     row["excluded_days"] = len(set().union(*excluded.values())) if excluded else 0
     row["days_counted"] = len(by_view)
@@ -635,6 +729,8 @@ def _site_figures(app, conn, name, ms: list[dict], span: dict, view: _View, home
             if not ls:
                 return None, None, None, None, "no days counted"
             val = sum(ls) / len(ls)
+        elif over == "weighted":
+            val = kpi_rollup.pooled([(dvals[x], by_w[x]) for x in sorted(dvals)])
         else:
             val = _fold(xs, over, better)
         val = val / den
@@ -642,6 +738,8 @@ def _site_figures(app, conn, name, ms: list[dict], span: dict, view: _View, home
         return val, rate, den, _unit_text(v.num_unit, v.norm, v.area_unit, d, False, v.dd_base), None
 
     val, rate, den, utext, why = figure(view, by_view, [x[0] for x in last_view])
+    if val is None and unweighed:  # no day could be weighed: the real reason, not "no days counted"
+        why = "; ".join(f"{len(x)} day{'' if len(x) == 1 else 's'} left out: {w}" for w, x in unweighed.items())
     row.update(value=_r(val), rate=_r(rate),
                unit=utext or _unit_text(num_unit, view.norm, view.area_unit, d, False, view.dd_base),
                rate_unit=_unit_text(num_unit, view.norm, view.area_unit, d, _per_day(d, view.norm), view.dd_base),
@@ -659,6 +757,41 @@ def _site_figures(app, conn, name, ms: list[dict], span: dict, view: _View, home
         shown = goal_in_view(g, band, homev, view, home_num, num_unit)
         if shown:
             row["goal"]["shown"] = {**shown, "unit": row["rate_unit"]}
+    # how many members the figure covers, and a figure that can't stand (#412)
+    row["members"], row["weight"] = len(ms), _r(sum(by_w.values())) if by_w else None
+    out_ = [(m, got) for m, got, _fv, _fh in members if not any(x in by_view for x in got["values"])]
+    row["members_counted"] = len(members) - len(out_)
+    row["not_counted"] = [{"point": m["uri"], "reason": "none of its days counted" if got["values"] or got["excluded"]
+                           else "no figure in this range"} for m, got in out_]
+    why, b = None, kpi_rollup.bound(d)
+    if k.get("refused"):  # no figure can be made (a roll-up that isn't one, no weight, no one unit): said, not raised
+        why = row["no_figure"] = k["refused"]
+    elif row["off_day"]:
+        # a script's values not stamped at the start of a site's day are no day's figure: a figure made of the
+        # rest would be wrong (hourly kWh: one hour a day counted), so the site has none (#412 review, H1)
+        why = row["no_figure"] = kpi_rollup.off_day(row["off_day"])
+    elif rollup == "none" and len(ms) > 1:  # no figure, said as such: never "good" (#412 review, M3)
+        why = row["no_figure"] = kpi_rollup.NOT_ROLLED.format(what=kpi_rollup.noun(d, 1))
+    elif b:
+        bad = next(((m, x, got["values"][x]) for m, got, _fv, _fh in members for x in sorted(got["values"])
+                    if x in by_view and kpi_rollup.outside(got["values"][x])), None)
+        off = bad[2] if bad else val if not view.norm and kpi_rollup.outside(val) else None
+        if off is not None:
+            # one member's day out of range: the roll-up that holds it is wrong, even where it lands in range
+            why = (kpi_rollup.not_trusted(f"{_dis(app, bad[0])} on {bad[1]}", bad[2]) if bad
+                   else kpi_rollup.not_trusted("the site's figure", val))
+            if k.get("bound_from") != "calc" and val is not None and not view.norm:
+                # nobody chose this bound on this calc (a % from before the bound, the library's, relative
+                # humidity): the last version showed a figure here, so the page says so, never just a dash; the
+                # number itself is not repeated (a figure that can't be trusted is never shown)
+                row["was_shown"] = True
+                why = f"{kpi_rollup.was_shown()}: {why.removeprefix('not trusted: ')}"
+            row["not_trusted"] = why
+    if why:
+        row.update(value=None, rate=None, not_shown=why, status=None, status_reason=why)
+        if row.get("goal"):  # nothing is judged against the goal: no figure stands
+            row["goal"] = {**row["goal"], "judged": None}
+    row["rollup_text"] = kpi_rollup.site_text(d, row)
     return row
 
 
@@ -761,8 +894,7 @@ def kpi(app, name: str, rng: str = "pastMonth", sites: list[str] | None = None, 
     rollups = {(m["def"].get("kpi") or {}).get("rollup", "sum") for m in ms}
     betters = {(m["def"].get("kpi") or {}).get("better", "lower") for m in ms}
     if len(rollups) > 1 or len(betters) > 1:
-        raise KpiError(f"the calcs named {name!r} fold up differently ({', '.join(sorted(rollups | betters))}): "
-                       "give them one rollup and one better")
+        raise KpiError(kpi_rollup.differ_text(name, ms))
     d = ms[0]["def"]
     view, system = view_of(app, d, normalise, units_arg, area_unit)
     h = home(d)
@@ -833,6 +965,11 @@ def kpi(app, name: str, rng: str = "pastMonth", sites: list[str] | None = None, 
             x.pop(k, None)
     return {"kpi": name, "range": rng, "rollup": next(iter(rollups)), "better": better, "over_time": OVER_TIME[next(iter(rollups))],
             "rollup_note": next((m["def"]["kpi"]["rollup_note"] for m in ms if (m["def"].get("kpi") or {}).get("rollup_note")), None),
+            # the routine note (nothing made differently from what was saved): a page says it once, with a count
+            "rollup_routine": not any((m["def"].get("kpi") or {}).get("rollup_note")
+                                      and not (m["def"].get("kpi") or {}).get("rollup_routine") for m in ms)
+            and any((m["def"].get("kpi") or {}).get("rollup_routine") for m in ms),
+            "bound": kpi_rollup.bound(d), "weight": (d.get("kpi") or {}).get("weight"),
             "partial_rule": sorted({calc_quality.settings(m["def"])["partial"] for m in ms}),
             "normalise": view.norm, "units": system, "unit": view.num_unit, "area_unit": view.area_unit,
             "dd_base": (None if not any(n in DD for n in view.norm) else
@@ -955,6 +1092,15 @@ def _marks(app, rows: list[dict], by_site: dict, spans: dict, now_ms: int) -> No
             x.update(calc_status.kpi_status(x, states))
             if x["data_status"] in ("failed", "waiting") and x.get("status"):
                 x["status"], x["status_reason"] = None, f"not judged: {x['data_status']}"
+            nc = x.get("not_counted")
+            if x.get("not_trusted") or x.get("no_figure"):  # a percentage out of 0 to 100, or a roll-up that can't be made (#412): no figure, and why
+                x.update(data_status="failed", data_says=x.get("not_trusted") or x["no_figure"], goal_result=None,
+                         goal_says="not judged: there is no trustworthy figure")
+            elif nc and x["data_status"] in ("good", "uncertain"):  # a member with no figure is said, not dropped
+                says = (f"{len(nc)} of {x['members']} {kpi_rollup.noun(by_site[x['site']][0]['def'], x['members'])} "
+                        f"not counted: {nc[0]['reason']}")
+                x.update(data_status="uncertain",
+                         data_says=says if x["data_status"] == "good" else f"{x['data_says']}; {says}")
             x["calcs"] = [{"id": m["calc"], **st} for m, (_n, st) in zip(sm, states)]
             if not sm:
                 continue
@@ -1024,6 +1170,21 @@ def portfolio(rows: list[dict], d: dict, view: _View, recs: dict, dropped: list[
     if out.get("status") and (out["by_data_status"]["failed"] or out["by_data_status"]["waiting"]):
         # some sites have no trustworthy figure: the portfolio's isn't judged against its goal either
         out["status"], out["status_reason"] = None, "not judged: " + out["says"].split(";")[0]
+    # how it was rolled up, in words made from the roll-up used; a percentage out of 0 to 100 is no figure (#412)
+    n = len(got) - len(left)
+    out["rollup_text"] = kpi_rollup.portfolio_text(d, rows, n)
+    b = kpi_rollup.bound(d)
+    out["bounded"] = b == "refuse"
+    off = next((v for v in (val, rate) if kpi_rollup.outside(v)), None) if b and not view.norm else None
+    if k.get("refused"):
+        out["not_shown"] = k["refused"]
+    elif off is not None:
+        why = kpi_rollup.not_trusted("the portfolio's figure", val)
+        if k.get("bound_from") != "calc":
+            out["was_shown"] = True
+            why = f"{kpi_rollup.was_shown()}: {why.removeprefix('not trusted: ')}"
+        out["not_trusted"] = out["not_shown"] = why
+        out.update(value=None, rate=None, status=None, status_reason=why, rollup_text=f"{why}. {out['rollup_text']}")
     return out
 
 
@@ -1043,6 +1204,14 @@ def _fold_sites(got: list[dict], rollup: str, better: str, view: _View, recs: di
             val = sum(r["value"] for r in got)
             rate = sum(r["rate"] for r in got)
         return val, rate, left
+    if rollup == "none":  # not rolled up: one site's figure is its own, several have no combined one
+        return (got[0]["value"], got[0]["rate"], left) if len(got) == 1 else (None, None, left)
+    if rollup in ("min", "max"):
+        pick = min if rollup == "min" else max
+        return pick(r["value"] for r in got), pick(r["rate"] for r in got), left
+    if rollup in ("weighted", "ratio"):  # by the other KPI's total at each site: the ratio of totals
+        return (kpi_rollup.pooled([(r["value"], r["weight"]) for r in got]),
+                kpi_rollup.pooled([(r["rate"], r["weight"]) for r in got]), left)
     if rollup == "area_mean":
         ws = []
         for r in got:
@@ -1087,11 +1256,12 @@ def every(app, rng: str = "pastMonth", sites: list[str] | None = None, normalise
         except KpiError as exc:  # this KPI can't be shown so (a unit that doesn't convert): said, the others go on
             out.append({"kpi": n, "error": str(exc)})
             continue
-        out.append({key: k[key] for key in ("kpi", "rollup", "rollup_note", "better", "normalise", "unit", "value_unit",
-                                            "rate_unit", "goal_unit", "portfolio", "library")}
+        out.append({key: k[key] for key in ("kpi", "rollup", "rollup_note", "rollup_routine", "bound", "better",
+                                            "normalise", "unit", "value_unit", "rate_unit", "goal_unit", "portfolio",
+                                            "library")}
                    | {"sites": len(k["sites"]), "excluded_days": k["portfolio"]["excluded_days"],
                       "site_marks": [{x2: r.get(x2) for x2 in ("site", "dis", "value", "data_status", "data_says",
-                                                               "goal_result", "goal_says", "explain")}
+                                                               "goal_result", "goal_says", "explain", "not_shown")}
                                      for r in k["sites"]]})
     out += _not_run(app, rng, sites, {x["kpi"] for x in out})
     return {"range": rng, "kpis": out, "read_ms": round((time.perf_counter() - t0) * 1000, 1)}
@@ -1142,7 +1312,8 @@ def _not_run(app, rng: str, sites: list[str] | None, listed: set[str]) -> list[d
         listed.add(d["name"])
         k = d.get("kpi") or {}
         out.append({"kpi": d["name"], "rollup": k.get("rollup", "sum"), "better": k.get("better", "lower"),
-                    "normalise": [], "unit": d.get("unit"), "value_unit": d.get("unit"), "rate_unit": None,
+                    "normalise": [], "unit": kpi_rollup.unit_name(d.get("unit")),
+                    "value_unit": kpi_rollup.unit_name(d.get("unit")), "rate_unit": None,
                     "goal_unit": None, "not_run": True, "sites": len(rows), "excluded_days": 0,
                     "portfolio": {"value": None, "rate": None, "marks": {}, **calc_status.rollup_says(rows)},
                     "site_marks": rows})

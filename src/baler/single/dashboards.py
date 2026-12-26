@@ -9,8 +9,9 @@ assemble and save them from the UI with no code.
     scope:  {"sites": [site ids], "equips": [equip ids]}   (empty = the whole portfolio)
     range:  a span word the console's his_read takes: "today", "yesterday", "pastWeek" (the last 7 days, the default),
             "lastWeek" (the previous calendar week), "pastMonth", "lastMonth", "2026-12", "2026-12-01..2026-12-07"
-    tiles:  {"type": "kpi",   "title", "name": <a kpi() name>, "fold": last|sum|mean|min|max,
-                              "rollup": sum|mean|min|max}
+    tiles:  {"type": "kpi",   "title", "name": <a kpi() name>}     the KPI's own figures, rolled up as its calc
+                              says (baler.single.kpis); a "fold" or "rollup" stored on a tile from before #412 is
+                              kept, never used, and said on the tile when it isn't the KPI's own
             {"type": "chart", "title", "filter": <Haystack filter>, "interval": "1h",
                               "fold": mean|sum|min|max, "by": site|point}
             {"type": "table", "title", "filter", "columns": [tags]}
@@ -113,7 +114,9 @@ def _his(pts):
 
 def _marks_of(pts):
     # each point's marks as its record carries them (the one place they are decided: baler.single.history's
-    # output_marks): a calc saved before the never-sum check (not_trusted), an output no calc computes now (retired)
+    # output_marks): a calc saved before the never-sum check (not_trusted), an output no calc computes now (retired);
+    # and a KPI point's figure outside its KPI's 0 to 100 bound, as the console's read marks it (kpis.bounded_record:
+    # not_trusted)
     out = {}
     for k, key in (("notTrusted", "not_trusted"), ("retired", "retired"), ("switchedOff", "switched_off")):
         if k in pts:
@@ -212,18 +215,47 @@ def _chart_tile(t):
         if bad:
             fold = "mean"
             note = f"{', '.join(bad)} figures aren't added up: averaged in each interval, though the tile folds by sum"
-    his = rollup(his.apply(pd.to_numeric, errors="coerce"), t.get("interval") or "1h", fold)
+    his = his.apply(pd.to_numeric, errors="coerce")
+    # a value its KPI's bound refuses reads as inf (the read, for a chart tile): never a figure, and the interval
+    # that holds one has none, for the point and for its site, as the KPI page gives the site none (#412). A point
+    # with no data in an interval is not a refusal: its site is averaged over the others there, as the page does
+    bad = his.apply(np.isinf)
+    interval = t.get("interval") or "1h"
+    his = rollup(his.mask(bad), interval, fold)
+    gone = (rollup(bad.astype(float).where(bad), interval, "max").reindex(index=his.index, columns=his.columns)
+            .fillna(0) > 0) if bad.values.any() else None
     if (t.get("by") or "site") == "site" and "siteRef" in pts:
         site_of = dict(zip(pts["id"], pts["siteRef"]))
         his = his.T.groupby(lambda c: site_of.get(c)).mean().T
+        if gone is not None:
+            his = his.mask(gone.T.groupby(lambda c: site_of.get(c)).max().T.reindex(index=his.index, columns=his.columns).fillna(False).astype(bool))
         marks = {}
         for pid, m in _marks_of(pts).items():
             for key, why in m.items():
                 marks.setdefault(SITE_DIS.get(site_of.get(pid), site_of.get(pid)), {}).setdefault(key, why)
         return _marked({**_chart(his, SITE_DIS), "fold": fold, "rollup_note": note}, marks)
-    labels = dict(zip(pts["id"], pts["dis"] if "dis" in pts else pts["id"]))
+    if gone is not None:
+        his = his.mask(gone)
+    labels = _labels(pts)
     marks = {labels.get(pid, pid): m for pid, m in _marks_of(pts).items()}
     return _marked({**_chart(his.iloc[:, :20], labels), "fold": fold, "rollup_note": note}, marks)
+
+def _labels(pts):
+    # each point's series label: its name, and where names repeat (a KPI's points all carry the KPI's name), its
+    # equip's or site's too, so each series, and its marks, are its own (#412)
+    dis = dict(zip(pts["id"], pts["dis"] if "dis" in pts else pts["id"]))
+    if len(set(dis.values())) == len(dis):
+        return dis
+    eqs = read_all("equip")
+    eq_dis = dict(zip(eqs["id"], eqs["dis"] if "dis" in eqs else eqs["id"])) if len(eqs) else {}
+    out = {}
+    for _, p in pts.iterrows():
+        own = p.get("equipRef") if isinstance(p.get("equipRef"), str) else p.get("siteRef")
+        where = eq_dis.get(own) or SITE_DIS.get(own) or own
+        out[p["id"]] = f"{dis[p['id']]} · {where}" if isinstance(where, str) and where else str(p["id"])
+    if len(set(out.values())) < len(out):
+        out = {pid: f"{v} ({pid})" for pid, v in out.items()}
+    return out
 
 def _marked(c, marks):
     # a series with a point not trusted (a calc saved before the never-sum check) or retired carries the mark
@@ -274,7 +306,10 @@ _DO = {"kpi": _kpi, "chart": _chart_tile, "table": _table_tile, "function": _fun
 result = []
 for _i, t in enumerate(TILES):
     try:
-        __tile__(_i)  # what this tile reads, and its marks, are this tile's (Console.run: tile_marks)
+        # what this tile reads, and its marks, are this tile's (Console.run: tile_marks). A chart, table or
+        # function tile reads KPI points under their KPI's bound; a KPI tile reads them as stored: its figures are
+        # the KPI views' own (_kpi_marks), and what it folds here is only what the tile showed before #412
+        __tile__(_i, t["type"] == "kpi", t["type"] == "chart")
         result.append(_DO[t["type"]](t) if t["type"] in _DO else {"kind": t["type"]})
     except Exception as exc:
         result.append({"kind": "error", "error": f"{type(exc).__name__}: {exc}"})
@@ -293,8 +328,12 @@ def _clean_tile(t: dict) -> dict:
         if not str(t.get("name") or "").strip():
             raise ValueError("a KPI tile needs the KPI's name")
         out["name"] = str(t["name"]).strip()
-        out["fold"] = t.get("fold") if t.get("fold") in FOLDS else "last"
-        out["rollup"] = t.get("rollup") if t.get("rollup") in ("sum", "mean", "min", "max") else "sum"
+        # a KPI tile shows the KPI's own figure (#412): nothing is defaulted. A setting an older tile carries is
+        # kept so the tile can say it is no longer used (kpi_rollup.old_setting)
+        if t.get("fold") in FOLDS:
+            out["fold"] = t["fold"]
+        if t.get("rollup") in ("sum", "mean", "min", "max"):
+            out["rollup"] = t["rollup"]
     elif kind in ("chart", "table"):
         if not str(t.get("filter") or "").strip():
             raise ValueError(f"a {kind} tile needs a filter")
@@ -596,6 +635,8 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
             r = {**r, "units_not_judged": not_judged()}  # (not "not_judged": the faults tile's list of equipment)
         if t["type"] == "kpi" and isinstance(r, dict) and r.get("kind") == "kpi":
             r = _kpi_marks(app, t, r, rng, s_arg)
+            if e_arg:  # the KPI is its sites': an equip filter doesn't make another figure of it, and the tile says so
+                r = {**r, "rollup_note": " ".join(x for x in (r.get("rollup_note"), EQUIPS_NOT_USED) if x)}
         if hide_rates:  # energy.redact: costs without the rates, charges or basis that give them away
             from baler.single import energy
 
@@ -636,57 +677,120 @@ def _kpi_members(app, tiles) -> dict:
 def _not_added_units(app) -> list:
     """The units of history points whose figures are never added up (calcs.may_sum, the one never-sum check: a %, a
     temperature, kW, a unit it doesn't know), as data for the tile program; None among them for no unit."""
-    from baler.single import calcs
+    from baler.single import kpi_rollup
 
     us = {r.get("unit") if isinstance(r.get("unit"), str) and r.get("unit") else None
           for r in app.backend.read_filter("point and his", None)}
-    return sorted((u for u in us if calcs.not_added(u)), key=lambda u: (u is None, u or ""))
+    # asked of the one decision (kpi_rollup.decide, #412): the tile program can't call it, so it gets the answer
+    return sorted((u for u in us if kpi_rollup.decide("sum", u)[1]), key=lambda u: (u is None, u or ""))
+
+
+EQUIPS_NOT_USED = ("The equip filter isn't applied to a KPI tile: it shows each site's KPI figure, as the KPI page "
+                   "does.")
 
 
 def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
-    """A KPI tile's rows with each site's data status (failed, uncertain, good, waiting) and goal result (within,
-    near, outside; none without a trustworthy figure), the roll-up of both in a sentence, and the days the KPI's
-    partial rule left out (baler.single.kpis), as the KPI views have them."""
-    from baler.single import kpis
+    """A KPI tile's data: the KPI's OWN figures (kpis.kpi, the function the KPI page and GET /kpis read; #412), each
+    site's value, data status and goal result, and the portfolio's figure as the total, rolled up as the KPI's calc
+    says. Nothing is folded here, and the tile's own fold and roll-up (settings from before #412) change no figure:
+    where a tile still carries one that isn't the KPI's, one line says it is no longer used. `r`, what the tile
+    program read, gives only what the KPI views don't hold: the marks of the points it read, the sites in scope
+    with no such KPI, and what the tile showed before, for a figure the bound now blanks."""
+    from baler.single import kpi_rollup, kpis
 
     try:
         k = kpis.kpi(app, t["name"], rng, sites)
     except kpis.KpiError as exc:
-        return {**r, "marks_error": str(exc)}
-    by = {x["site"]: x for x in k["sites"]}
-    rows = []
-    for row in r.get("rows") or []:
-        x = by.get(str(row.get("site")))
-        rows.append({**row, **({"status": x["status"], "goal": x["goal"], "excluded_days": x["excluded_days"],
-                                "days_counted": x["days_counted"], "explain": x.get("explain")}
-                               | {f: x.get(f) for f in ("data_status", "data_says", "goal_result", "goal_says",
-                                                         "switched_off_stale") if x.get(f) is not None}
-                               if x else {})})
+        # no KPI figure can be made (its calcs disagree, no one unit): the tile shows none either, and why
+        out = _tile_bounds({**r, "marks_error": str(exc)})
+        return {**out, "total": None, "counted": 0, "rollup_note": None, "rollup_words": "no figure",
+                "rows": [{**row, "value": None} for row in out.get("rows") or []]}
     p = k["portfolio"]
-    out = dict(r)
-    tiled = {str(row.get("site")): row for row in rows}
-    # what the KPI leaves out that the tile would otherwise show or drop silently: a stale switched-off site's row,
-    # a site gone with a deleted calc (a site the tile has a figure for, left out of the page's whole days, stays)
-    gone = [e for e in p["left_out"] if e["site"] not in tiled or tiled[e["site"]].get("switched_off_stale")]
-    if gone:
-        # the tile's total as the KPI's own: a switched-off calc's figure past its freshness budget is shown, never
-        # totalled as current (kpis.counted), and a site left out is named with why (review 7, HIGH-A addendum)
-        how = r.get("rollup") or "sum"
-        vals = [row["value"] for row in rows if kpis.counted(row) and "not_trusted" not in row]
-        out["total"] = (None if not vals else sum(vals) / len(vals) if how == "mean" else min(vals) if how == "min"
-                        else max(vals) if how == "max" else sum(vals))
-        out["counted"] = len(vals)
-        why = {e["site"]: e["reason"] for e in gone}
-        plain = [x for x in r.get("no_figure") or []]
-        for sid, reason in why.items():
-            dis = str((by.get(sid) or {}).get("dis") or next((e["dis"] for e in gone if e["site"] == sid), sid))
-            plain = [x for x in plain if x != dis]
-            plain.append(f"{dis} ({reason})")
-        out["no_figure"] = sorted(plain)
-    return {**out, "rows": rows, "excluded_days": p["excluded_days"],
-            "partial_rule": k["partial_rule"], "status": p.get("status"),
-            "marks": p["marks"], "goal_unit": k["goal_unit"], "rollup_says": p["says"],
-            "by_data_status": p["by_data_status"], "by_goal_result": p["by_goal_result"]}
+    was = {str(row.get("site")): row for row in r.get("rows") or []}
+    rows = []
+    for x in k["sites"]:
+        o = was.get(x["site"]) or {}
+        row = {"site": x["site"], "dis": x["dis"], "value": x["value"], "points": o.get("points", x["members"]),
+               "status": x["status"], "goal": x["goal"], "excluded_days": x["excluded_days"],
+               "days_counted": x["days_counted"], "explain": x.get("explain")}
+        row |= {f: x[f] for f in ("data_status", "data_says", "goal_result", "goal_says", "switched_off_stale",
+                                  "not_trusted", "not_shown") if x.get(f) is not None}
+        if o.get("not_trusted") and "not_trusted" not in row:
+            # its calc fails the never-sum check (output marks): the KPI views refuse it and show no figure, and so
+            # does the tile, with the mark
+            row["not_trusted"] = o["not_trusted"]
+        rows.append(row)
+    rows.sort(key=lambda x: str(x["dis"]))
+    have = {x["site"] for x in k["sites"]}
+    # sites the KPI leaves out that have no row (gone with a deleted calc), named with why; sites in scope with no
+    # such KPI are the tile program's (no_figure)
+    stale = {row["site"] for row in rows if row.get("switched_off_stale")}  # shown, never totalled: named with why
+    gone = [e for e in p["left_out"] if e["site"] not in have or e["site"] in stale]
+    plain = [x for x in r.get("no_figure") or [] if x not in {str(e["dis"]) for e in gone} | {str(x["dis"]) for x in rows}]
+    kd = {"kpi": {"rollup": k["rollup"], "better": k["better"], "weight": k.get("weight")}}
+    own = None if k.get("rollup_routine") else k["rollup_note"]
+    old = kpi_rollup.old_setting(t, kd, k["unit"], said="can't be added up" in (own or ""))
+    note = " ".join(x for x in (own, old) if x) or None
+    nt = list(dict.fromkeys([row["not_trusted"] for row in rows if row.get("not_trusted")]
+                            + ([p["not_trusted"]] if p.get("not_trusted") else []) + list(r.get("not_trusted") or [])))
+    out = {**r, "rows": rows, "total": p["value"], "unit": k["value_unit"] or r.get("unit"), "rollup": k["rollup"],
+           "counted": p["sites"], "no_figure": sorted(plain + [f"{e['dis']} ({e['reason']})" for e in gone]),
+           "rollup_note": note, "rollup_routine": bool(k.get("rollup_routine")),
+           "rollup_words": _across(k["rollup"], p["sites"], k["better"], k.get("weight"), len(k["sites"])),
+           # the KPI's own line where it isn't rolled up (it names the members: "see each zone")
+           "rollup_text": p["rollup_text"] if k["rollup"] == "none" else
+           kpi_rollup.tile_text(kd, p["sites"], max((x["days_in_range"] for x in k["sites"]), default=None),
+                                len(k["sites"])),
+           "excluded_days": p["excluded_days"],
+           "partial_rule": k["partial_rule"], "status": p.get("status"), "marks": p["marks"],
+           "goal_unit": k["goal_unit"], "rollup_says": p["says"], "by_data_status": p["by_data_status"],
+           "by_goal_result": p["by_goal_result"]}
+    out.pop("not_trusted", None)
+    if nt:
+        out["not_trusted"] = nt
+    if p.get("by_currency"):  # never added into one figure: each currency's total, said
+        out["total_says"] = p["note"] + ": " + "; ".join(f"{_fmt(float(v['value']))} {c}" for c, v in p["by_currency"].items()
+                                                         if v["value"] is not None)
+    elif p["value"] is None and p.get("not_shown") and p["not_shown"] not in nt:
+        out["total_says"] = p["not_shown"]
+    return out
+
+
+def _across(rollup: str, n: int, better: str = "lower", weight: str | None = None, of: int | None = None) -> str:
+    """A KPI tile's short line, in the roll-up's one wording (kpi_rollup.words): "averaged across 2 sites"."""
+    from baler.single import kpi_rollup
+
+    w = kpi_rollup.words(rollup, better or "lower", weight)
+    if rollup == "none":
+        return w
+    return f"{w} across {kpi_rollup.sites_of(n, of)}" if n else kpi_rollup.NO_SITE
+
+
+def _tile_bounds(r: dict) -> dict:
+    """A percentage tile's rows and total outside 0 to 100 are not figures: blanked, and marked not trusted with
+    the reason (#412). With no KPI to ask (its calcs disagree), the tile's unit decides."""
+    from baler.single import kpi_rollup
+
+    if r.get("unit") != "%":
+        return r
+    why, rows = [], []
+    for row in r.get("rows") or []:
+        if kpi_rollup.outside(row.get("value")):
+            w = kpi_rollup.not_trusted(str(row.get("dis")), row["value"])
+            why.append(w)
+            row = {**row, "value": None, "not_trusted": w}
+        rows.append(row)
+    out = {**r, "rows": rows}
+    if kpi_rollup.outside(r.get("total")):
+        why.insert(0, kpi_rollup.not_trusted("the total", r["total"]))
+        out["total"] = None
+    elif why and r.get("total") is not None:  # a total over a row that can't stand can't either
+        why.insert(0, "not trusted: the total holds a site whose figure is not trusted")
+        out["total"] = None
+    if why:
+        out["not_trusted"] = list(dict.fromkeys(why + list(r.get("not_trusted") or [])))
+        out["rollup_text"] = f"{why[0]}. {r.get('rollup_text') or ''}".strip()
+    return out
 
 
 def _period(v: dict) -> str:
@@ -842,7 +946,8 @@ ENERGY_ONLY = "(energy only: demand and fixed are billed monthly)"
 def _site_says(d: dict) -> list[str]:
     """A KPI tile's site that isn't good, as the page lists it: "<site>: <status>: <why>"."""
     return [f"{r['dis']}: {r['data_status']}: {r.get('data_says') or ''}".rstrip(": ")
-            for r in d.get("rows") or [] if r.get("data_status") and r["data_status"] != "good"]
+            for r in d.get("rows") or [] if r.get("data_status") and r["data_status"] != "good"
+            and r.get("data_says") not in (d.get("not_trusted") or [])]  # that reason is the tile's NOT TRUSTED line: once
 
 
 def _marks_error(d: dict) -> str | None:
@@ -858,6 +963,16 @@ def _energy_only(d: dict) -> str | None:
 def _no_figure(d: dict) -> str | None:
     gone = d.get("no_figure") or []
     return f"no figure: {', '.join(gone)}" if gone and d.get("rows") else None
+
+
+def _routine(v: dict) -> str | None:
+    """The routine roll-up note, once for the whole report with a count (never once a tile): the KPI tiles whose calc
+    was saved before roll-ups were declared, and is rolled up as it was saved."""
+    names = [str(t.get("title") or t.get("name")) for t in v.get("tiles") or [] if (t.get("data") or {}).get("rollup_routine")]
+    if not names:
+        return None
+    return (f"No roll-up was chosen for {len(names)} KPI{'' if len(names) == 1 else 's'}: {', '.join(names)}. Each is "
+            "rolled up the way its calc was saved; if one is wrong, save its calc with the roll-up you mean.")
 
 
 def provisional(v: dict) -> list[str]:
@@ -898,12 +1013,16 @@ def render_html(v: dict) -> str:
             if d.get("rows"):
                 n = d.get("counted", sum(1 for r in d["rows"] if r.get("value") is not None))
                 gone = d.get("no_figure") or []
-                out.append(f'<p class=note>{html.escape(d.get("rollup") or "")} of {n} site{"" if n == 1 else "s"}'
+                out.append(f'<p class=note>{html.escape(d.get("rollup_words") or _across(d.get("rollup") or "sum", n))}'
                            + (f' · no figure: {html.escape(", ".join(gone))}' if gone else "") + '</p>')
                 if d.get("rollup_note"):
                     out.append(f'<p class=note>{html.escape(d["rollup_note"])}</p>')
                 if d.get("rollup_says"):
                     out.append(f'<p class=note>{html.escape(d["rollup_says"])}</p>')
+                if d.get("rollup_text"):
+                    out.append(f'<p class=note>{html.escape(d["rollup_text"])}</p>')
+                if d.get("total_says"):
+                    out.append(f'<p class=note>{html.escape(d["total_says"])}</p>')
                 out.append(_html_table(["Site", "Value", "Data", "Goal"],
                                        [[r["dis"], _value_cell(r), _data_word(r), r.get("goal_result") or ""]
                                         for r in d["rows"]]))
@@ -963,6 +1082,8 @@ def render_html(v: dict) -> str:
             out += [f"<p class=note>{html.escape(x)}</p>" for x in _data_quality_lines(d)]
         out += [f'<p class=warn><b>{html.escape(label)}</b>: {html.escape(w)}</p>' for label, w in _tile_marks(d)]
         out.append("</section>")
+    if _routine(v):
+        out.append(f"<p class=note>{html.escape(_routine(v))}</p>")
     sites = v["scope"].get("sites") or []
     scope = f"{len(sites)} site{'s' if len(sites) != 1 else ''}" if sites else "all sites"
     return ("<!DOCTYPE html><html><head><meta charset=utf-8>"
@@ -997,6 +1118,10 @@ def render_text(v: dict) -> str:
                 lines.append(f"  {d['rollup_note']}")
             if d.get("rollup_says"):
                 lines.append(f"  {d['rollup_says']}")
+            if d.get("rollup_text"):
+                lines.append(f"  {d['rollup_text']}")
+            if d.get("total_says"):
+                lines.append(f"  {d['total_says']}")
             lines += [f"  {r['dis']}: {_fmt(r['value'])}" + (" NOT TRUSTED" if r.get("not_trusted") else "")
                       + (" SWITCHED OFF (STALE), not in the total" if r.get("switched_off_stale") else "")
                       + (f" [{_data_word(r)}]" if r.get("data_status") else "")
@@ -1036,6 +1161,8 @@ def render_text(v: dict) -> str:
             lines.append(f"  error: {d['error']}")
         lines += [f"  {label}: {w}" for label, w in _tile_marks(d)]
         lines.append("")
+    if _routine(v):
+        lines.append(_routine(v))
     return "\n".join(lines)
 
 

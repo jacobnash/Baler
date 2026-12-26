@@ -81,9 +81,10 @@ def live(tmp_path_factory):
         tok = requests.post(base + "/auth/login", json={"email": email_, "password": "correct-horse-9"}).json()["token"]
         return {"Authorization": f"Bearer {tok}"}
     h = hdr()
-    # a KPI per site, as a job would compute it
+    # a KPI per site, as a job would compute it: one value a site-local day, on the three days that last ended
+    # (#412: a KPI tile shows the KPI page's figure, which counts whole site-local days)
     r = requests.post(base + "/script/run", headers=h, json={"code": (
-        "idx = pd.date_range(end=pd.Timestamp.now(tz='UTC').floor('h'), periods=3, freq='h')\n"
+        "idx = pd.date_range(end=pd.Timestamp.now(tz='America/New_York').normalize() - pd.Timedelta(days=1), periods=3, freq='D')\n"
         "for _, s in read_all('site').iterrows():\n"
         "    kpi('Energy use', pd.Series([1.0, 2.0, 100.0 if s['dis'].startswith('River') else 40.0], index=idx),"
         " site=s, unit='kWh')\n")})
@@ -104,6 +105,16 @@ TILES = [
 ]
 
 
+def _page(base, h, name):
+    """The KPI page's figures (GET /kpis): each site's, and the portfolio's. A KPI tile shows these (#412)."""
+    k = requests.get(base + "/kpis", headers=h, params={"kpi": name, "range": "pastWeek"}).json()
+    return {s["dis"]: s["value"] for s in k["sites"]}, k["portfolio"]["value"]
+
+
+def _tile(k):
+    return {r["dis"]: r["value"] for r in k["rows"]}, k["total"]
+
+
 def test_a_portfolio_dashboard_rolls_up_and_a_site_picker_narrows_it(live):
     app, base, hdr, sites, _ = live
     h = hdr("op@example.com")  # an operator assembles it: no code
@@ -116,8 +127,10 @@ def test_a_portfolio_dashboard_rolls_up_and_a_site_picker_narrows_it(live):
 
     v = requests.get(base + f"/dashboards/{did}/data", headers=hdr("viewer@example.com")).json()
     kpi, chart, table, alarms = (t["data"] for t in v["tiles"])
-    assert kpi["kind"] == "kpi" and kpi["total"] == 140.0 and kpi["unit"] == "kWh", kpi
-    assert {r["dis"]: r["value"] for r in kpi["rows"]} == {"Riverside Hospital": 100.0, "Northgate Clinic": 40.0}
+    assert kpi["kind"] == "kpi" and kpi["total"] == 146.0 and kpi["unit"] == "kWh", kpi  # the days added up: the KPI's own
+    assert {r["dis"]: r["value"] for r in kpi["rows"]} == {"Riverside Hospital": 103.0, "Northgate Clinic": 43.0}
+    assert _tile(kpi) == _page(base, h, "Energy use")
+    assert "That setting is no longer used" in kpi["rollup_note"]  # the tile was saved to show each site's last day
     assert chart["kind"] == "chart" and {s["name"] for s in chart["series"]} == {"Riverside Hospital",
                                                                                 "Northgate Clinic"}, chart
     assert table["kind"] == "table" and table["columns"] == ["dis", "siteRef"] and len(table["rows"]) >= 2
@@ -128,7 +141,7 @@ def test_a_portfolio_dashboard_rolls_up_and_a_site_picker_narrows_it(live):
     one = requests.get(base + f"/dashboards/{did}/data", headers=h,
                        params={"sites": sites["Riverside Hospital"]}).json()
     kpi, chart, table, alarms = (t["data"] for t in one["tiles"])
-    assert kpi["total"] == 100.0 and [s["name"] for s in chart["series"]] == ["Riverside Hospital"]
+    assert kpi["total"] == 103.0 and [s["name"] for s in chart["series"]] == ["Riverside Hospital"]
     assert {r[1] for r in table["rows"]} == {"Riverside Hospital"} and alarms["rows"] == []
     assert requests.get(base + f"/dashboards/{did}", headers=h).json()["scope"] == {"sites": [], "equips": []}
 
@@ -182,7 +195,7 @@ def test_the_report_prints_and_emails_on_schedule(live, monkeypatch):
     msg = email.message_from_string(_Smtp.got[0], policy=email.policy.default)  # unfolds a long subject
     assert msg["To"] == "fm@example.com, cfo@example.com" and msg["Subject"].strip().startswith("PROVISIONAL: Weekly <energy> (pastWeek (20")  # QA B5: the word and the date it meant; pastWeek runs to now, so provisional (file 17 #15)
     parts = {p.get_content_type(): p.get_payload(decode=True).decode() for p in msg.walk() if not p.is_multipart()}
-    assert "140" in parts["text/plain"] and "<svg" in parts["text/html"]
+    assert "146" in parts["text/plain"] and "<svg" in parts["text/html"]
     again = dashboards.get(app, d["id"])
     assert again["last_report_error"] is None and again["next_report"] > d["next_report"]
 
@@ -213,12 +226,12 @@ def test_a_kpi_tile_lists_each_site_once_and_counts_sites_not_points(live):
     _app, base, hdr, _sites, _ = live
     h = hdr()
     r = requests.post(base + "/script/run", headers=h, json={"code": (
-        "idx = pd.date_range(end=pd.Timestamp.now(tz='UTC').floor('h'), periods=2, freq='h')\n"
+        "idx = pd.date_range(end=pd.Timestamp.now(tz='America/New_York').normalize() - pd.Timedelta(days=1), periods=2, freq='D')\n"
         "s = read_all('site')\n"
         "river = s[s['dis'].str.startswith('River')].iloc[0]\n"
         "eq = read_all('ahu and equip'); eq = eq[eq['siteRef'] == river['id']]\n"
         "for i, (_, e) in enumerate(eq.head(2).iterrows()):\n"
-        "    kpi('Comfort share', pd.Series([50.0, 100.0 - 10 * i], index=idx), equip=e, unit='%')\n"
+        "    kpi('Comfort share', pd.Series([100.0 - 10 * i] * 2, index=idx), equip=e, unit='%')\n"
         "len(eq)\n")})
     assert r.json()["ok"], r.text
     assert r.json()["value"] >= 2, "the fixture needs two AHUs at Riverside"
@@ -230,9 +243,10 @@ def test_a_kpi_tile_lists_each_site_once_and_counts_sites_not_points(live):
     by = {x["dis"]: x["value"] for x in k["rows"]}
     assert by == {"Riverside Hospital": 95.0}, by
     assert k["no_figure"] == ["Northgate Clinic"] and k["counted"] == 1 and k["total"] == 95.0, k
+    assert _tile(k) == _page(base, h, "Comfort share")
     rep = requests.get(base + f"/dashboards/{d}/report", headers=h)
     assert rep.status_code == 200, rep.text
-    assert "mean of 1 site" in rep.text and "no figure: Northgate Clinic" in rep.text
+    assert "averaged across 1 site" in rep.text and "no figure: Northgate Clinic" in rep.text
 
 
 def test_who_made_a_dashboard_is_not_shown_to_a_viewer(live):
@@ -286,7 +300,7 @@ def test_a_percent_kpi_is_averaged_never_added_on_the_tile_the_report_and_the_kp
     _app, base, hdr, _sites, _ = live
     h = hdr()
     r = requests.post(base + "/script/run", headers=h, json={"code": (
-        "idx = pd.date_range(end=pd.Timestamp.now(tz='UTC').floor('D'), periods=3, freq='D')\n"
+        "idx = pd.date_range(end=pd.Timestamp.now(tz='America/New_York').normalize() - pd.Timedelta(days=1), periods=3, freq='D')\n"
         "s = read_all('site')\n"
         "for i, (_, site) in enumerate(s.head(2).iterrows()):\n"
         "    kpi('Comfort pct', pd.Series([60.0 + 20 * i] * 3, index=idx), site=site, unit='%')\n"
@@ -299,9 +313,13 @@ def test_a_percent_kpi_is_averaged_never_added_on_the_tile_the_report_and_the_kp
     for t in tiles:
         k = t["data"]
         assert k["rollup"] == "mean" and k["total"] == 70.0, k
-    assert "averaged, though the tile says sum" in tiles[0]["data"]["rollup_note"]  # a saved tile's roll-up is sum
+        assert _tile(k) == _page(base, h, "Comfort pct")
+        assert "averaged over days and sites" in k["rollup_note"]  # the KPI's own note, as GET /kpis below
+    assert "That setting is no longer used" in tiles[0]["data"]["rollup_note"]  # a saved tile's roll-up is sum
+    assert "That setting is no longer used" not in tiles[1]["data"]["rollup_note"]
+    assert tiles[0]["data"]["rollup_note"].count("can't be added up") == 1  # said once, not again for the tile
     rep = requests.get(base + f"/dashboards/{d}/report", headers=h).text
-    assert "averaged, though the tile says sum" in rep and "70" in rep
+    assert "That setting is no longer used" in rep and "70" in rep
     k = requests.get(base + "/kpis", headers=h, params={"kpi": "Comfort pct", "range": "pastWeek"}).json()
     assert k["rollup"] == "mean" and "averaged over days and sites" in k["rollup_note"], k
     assert "%/day" not in (k["rate_unit"] or ""), k["rate_unit"]
@@ -314,7 +332,7 @@ def test_a_tile_that_folds_by_sum_never_adds_up_days_of_a_level_or_a_rate(live):
     _app, base, hdr, _sites, _ = live
     h = hdr()
     r = requests.post(base + "/script/run", headers=h, json={"code": (
-        "idx = pd.date_range(end=pd.Timestamp.now(tz='UTC').floor('D'), periods=3, freq='D')\n"
+        "idx = pd.date_range(end=pd.Timestamp.now(tz='America/New_York').normalize() - pd.Timedelta(days=1), periods=3, freq='D')\n"
         "s = read_all('site')\n"
         "for i, (_, site) in enumerate(s.head(2).iterrows()):\n"
         "    kpi('Fold pct', pd.Series([60.0 + 20 * i] * 3, index=idx), site=site, unit='%')\n"
@@ -330,10 +348,14 @@ def test_a_tile_that_folds_by_sum_never_adds_up_days_of_a_level_or_a_rate(live):
     for k in (pct, kw):
         assert sorted(x["value"] for x in k["rows"]) == [60.0, 80.0] and k["total"] == 70.0, k
         assert "over days" in (k["rollup_note"] or ""), k
-    assert sorted(x["value"] for x in kwh["rows"]) == [180.0, 240.0] and not kwh["rollup_note"], kwh
+    # kWh adds, over days and over sites: the KPI's own total, whatever the tile was saved to show (a mean, 210)
+    assert sorted(x["value"] for x in kwh["rows"]) == [180.0, 240.0] and kwh["total"] == 420.0, kwh
+    assert "can't be added up" not in kwh["rollup_note"] and "That setting is no longer used" in kwh["rollup_note"], kwh
+    for k, name in ((pct, "Fold pct"), (kw, "Fold kW"), (kwh, "Fold kWh")):
+        assert _tile(k) == _page(base, h, name)
     rep = requests.get(base + f"/dashboards/{d}/report", headers=h).text
-    assert rep.count("averaged, though the tile folds by sum") == 2, rep
-    assert "210.00 <small>%" not in rep and "210.00 <small>kW<" not in rep and "210.00 <small>kWh<" in rep
+    assert rep.count("That setting is no longer used") == 3 and rep.count("figures can") == 2, rep
+    assert "210.00 <small>%" not in rep and "210.00 <small>kW<" not in rep and "420.00 <small>kWh<" in rep
 
 
 def test_a_temperature_difference_kpi_sums_on_a_tile(live):
@@ -352,7 +374,7 @@ def test_a_temperature_difference_kpi_sums_on_a_tile(live):
     _app, base, hdr, _sites, _ = live
     h = hdr()
     r = requests.post(base + "/script/run", headers=h, json={"code": (
-        "idx = pd.date_range(end=pd.Timestamp.now(tz='UTC').floor('D'), periods=3, freq='D')\n"
+        "idx = pd.date_range(end=pd.Timestamp.now(tz='America/New_York').normalize() - pd.Timedelta(days=1), periods=3, freq='D')\n"
         "s = read_all('site')\n"
         "for i, (_, site) in enumerate(s.head(2).iterrows()):\n"
         "    kpi('Lift dF', pd.Series([60.0 + 20 * i] * 3, index=idx), site=site, unit='Δ°F')\n"
@@ -363,7 +385,9 @@ def test_a_temperature_difference_kpi_sums_on_a_tile(live):
     [t] = requests.get(base + f"/dashboards/{d}/data", headers=h).json()["tiles"]
     k = t["data"]
     assert sorted(x["value"] for x in k["rows"]) == [180.0, 240.0] and k["total"] == 420.0, k
-    assert k["rollup"] == "sum" and not k["rollup_note"], k
+    assert _tile(k) == _page(base, h, "Lift dF")
+    # no note that it was averaged, nor that the tile's setting is unused: only the KPI's own, that no calc declares it
+    assert k["rollup"] == "sum" and "can't be added up" not in k["rollup_note"] and "no longer used" not in k["rollup_note"], k
 
 
 def test_the_scheduled_report_is_stamped_provisional_when_its_figures_may_change(monkeypatch):
