@@ -1,9 +1,9 @@
 """A demo site whose history follows a control sequence, with faults planted
 at known times: the data the rule packs' first run is judged against.
 
-The benchmark dataset (scripts/bench/dataset.py) draws every point on its
-own from season, hour and noise, which is right for timing reads and wrong
-for fault rules: its heating and cooling valves overlap most of the year, so
+A synthetic dataset that draws every point on its own from season, hour
+and noise (as tests/synthetic_dataset.py does) is right for timing reads
+and wrong for fault rules: its heating and cooling valves overlap most of the year, so
 "heating and cooling at once" fires on every AHU. Here the points come from
 one simple simulation per site:
 

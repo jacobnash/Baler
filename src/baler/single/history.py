@@ -12,7 +12,6 @@ names, arguments and answers, over SQLite (baler.single.db):
   - `points`: id per uri, plus the newest sample (curVal), first ts and
     unit/label, kept on write so curVal and hisStart are one lookup.
 
-Choice and numbers: todo/single-node-log.md, "History store choice".
 Timestamps are epoch milliseconds throughout; values are float, bool, str
 or None (a null sample), as timeseries returns them.
 """

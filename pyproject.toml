@@ -41,7 +41,7 @@ export = ["pyarrow>=25.0.1"]
 # (pyrage) and any S3-compatible bucket (boto3). Only scripts/backup.py,
 # restore.py and restore_drill.py use them, on the host; off by default.
 offsite = ["boto3>=1.43.125", "pyrage>=1.4.0"]
-# Single-node Baler (python -m baler.single, todo/single-node-report.md): the
+# Single-node Baler (python -m baler.single): the
 # graph embedded in-process (pyoxigraph), history as compressed numpy chunks in
 # SQLite, and dataframes for the Python console. Needs openhay too (haystack).
 single = ["pyoxigraph>=0.5.13", "numpy>=2.0", "pandas>=2.3.3", "psutil>=6.0"]  # psutil: the console watchdog off Linux
@@ -86,8 +86,8 @@ ignore_missing_imports = true
 
 # The single-node packages (baler.single, baler.axon) came in without a mypy
 # pass: about 480 findings, mostly Optional narrowing and unannotated empty
-# containers. They are not checked until that typing pass is done; every other
-# module stays under the gate.
+# containers. Temporary: they are not checked until that typing pass is done
+# (issue #TBD, number to be added); every other module stays under the gate.
 [[tool.mypy.overrides]]
 # `mypy src/baler` names them single.* and axon.* (src/baler has no __init__.py).
 module = ["single", "single.*", "axon", "axon.*", "baler.single", "baler.single.*", "baler.axon", "baler.axon.*"]

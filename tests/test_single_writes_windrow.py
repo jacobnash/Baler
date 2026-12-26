@@ -3,9 +3,9 @@ device (bacpypes3, loopback UDP), windrow.api with its command channel on, conne
 single-node's embedded broker as a device account, and single-node Baler. Baler creates
 the connection over the command channel, ingests what Windrow publishes, overrides the
 setpoint for a while and relinquishes it, then changes the occupancy schedule and puts
-it back. Skipped where Windrow isn't installed (WINDROW_PYTHON, default
-/mnt/data/single-node/venv-windrow-work/bin/python: Windrow with bacpypes3 pinned and its
-renamed names fixed, branch baler-single-node; the release before that needs start-up shims)."""
+it back. Skipped where Windrow isn't installed (WINDROW_PYTHON: a python with Windrow,
+bacpypes3 pinned and its renamed names fixed, branch baler-single-node; the release before
+that needs start-up shims; skipped when unset)."""
 
 from __future__ import annotations
 
@@ -25,8 +25,8 @@ pytest.importorskip("amqtt")
 pytest.importorskip("pyoxigraph")
 requests = pytest.importorskip("requests")
 
-WINDROW_PY = os.environ.get("WINDROW_PYTHON", "/mnt/data/single-node/venv-windrow-work/bin/python")
-if not Path(WINDROW_PY).exists() or subprocess.run([WINDROW_PY, "-c", "import windrow, bacpypes3"],
+WINDROW_PY = os.environ.get("WINDROW_PYTHON", "")
+if not WINDROW_PY or not Path(WINDROW_PY).is_file() or subprocess.run([WINDROW_PY, "-c", "import windrow, bacpypes3"],
                                                    capture_output=True, check=False).returncode != 0:
     pytest.skip("Windrow isn't installed here", allow_module_level=True)
 

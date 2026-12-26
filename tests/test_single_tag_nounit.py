@@ -2,8 +2,7 @@
 `unit` used to preview, apply and change nothing: the record had no `unit` tag, and the Haystack read filled it
 from the unit stored with the history samples (haystack_api: `unit = rec.get("unit") or unit`). Now it reads with
 no unit everywhere - the record, the Haystack read (and curVal), hisRead and the tagging snapshot -
-the unit it had kept as srcUnit; undo and setting a unit again bring it back.
-(From /mnt/data/single-node/tagcount/repro_unit_remove.py.)"""
+the unit it had kept as srcUnit; undo and setting a unit again bring it back."""
 from __future__ import annotations
 
 import threading

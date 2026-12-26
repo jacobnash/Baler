@@ -8,8 +8,7 @@ if it exits (1 s, doubling to 60 s); stops it with the server. Nothing else
 to install or run, and its readings, tags, alarms and the command channel
 are the ones compose uses.
 
-Why a child and not a sidecar container (both were tried, see
-todo/single-node-report.md): the child is one install and one process tree,
+Why a child and not a sidecar container (both were tried): the child is one install and one process tree,
 shares the data directory and the broker on loopback, and needs no second
 image, network or credentials handed over by hand. A container is still
 documented for a Windrow on another host (a building's own network), which

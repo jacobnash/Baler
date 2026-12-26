@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import secrets
 import shutil
 import subprocess
@@ -36,7 +37,9 @@ LAYERS = ("namespace", "landlock", "env", "tempdir", "hook")
 ROUTES = ("/energy", "/kpis/peak")
 
 
-def log(path: Path, line: str) -> None:
+def log(path: Path | None, line: str) -> None:
+    if path is None:  # no --log and no BALER_SECCOMP_LOG: nothing to keep
+        return
     with open(path, "a") as f:
         f.write(f"{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%dT%H:%M:%SZ} {line}\n")
 
@@ -122,7 +125,8 @@ def main() -> int:
     p.add_argument("--image", default="baler-single:seccomp-test")
     p.add_argument("--base", required=True, help="a demo data directory, copied for each run, never used itself")
     p.add_argument("--work", required=True, help="where the fresh data directories go")
-    p.add_argument("--log", type=Path, default=Path("/mnt/data/single-node/soak/stopped.log"))
+    p.add_argument("--log", type=Path, default=Path(os.environ["BALER_SECCOMP_LOG"]) if os.environ.get("BALER_SECCOMP_LOG")
+                   else None, help="append each container start and stop here (default: BALER_SECCOMP_LOG, else none)")
     args = p.parse_args()
     results = one_profile(args, "baler", 18310, str(PROFILE)) + one_profile(args, "default", 18311, None)
     for ok, what in results:

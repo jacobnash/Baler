@@ -5,8 +5,8 @@ own API through Baler (reads for operators, changes for admins, never /write); a
 Windrow is started again.
 
 The live part runs Windrow's mock BACnet device on 127.0.0.1 only (no traffic off the
-box) and is skipped where Windrow isn't installed (BALER_WINDROW_PYTHON, default
-/mnt/data/single-node/venv-windrow-work/bin/python)."""
+box) and is skipped where Windrow isn't installed (BALER_WINDROW_PYTHON: a python with
+windrow and bacpypes3; skipped when unset)."""
 
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ requests = pytest.importorskip("requests")
 
 from baler.single import connectors
 
-WINDROW_PY = os.environ.get("BALER_WINDROW_PYTHON", "/mnt/data/single-node/venv-windrow-work/bin/python")
-HAVE_WINDROW = Path(WINDROW_PY).exists() and subprocess.run(
+WINDROW_PY = os.environ.get("BALER_WINDROW_PYTHON", "")
+HAVE_WINDROW = bool(WINDROW_PY) and Path(WINDROW_PY).is_file() and subprocess.run(
     [WINDROW_PY, "-c", "import windrow.api, bacpypes3"], capture_output=True, check=False).returncode == 0
 SPEC = [{"object_type": "analogValue", "instance": 1, "object_name": "Zone Air Temp", "description": "zone temp",
          "units": "degreesFahrenheit", "initial_value": 71.0, "behavior": "sensor"},

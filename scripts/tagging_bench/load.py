@@ -5,7 +5,7 @@ Baler's connectors bring points in.
 
 mode `today`: what the connectors carry at single-node 4223edd -
   * BACnet (through Windrow): one equip per device (Windrow's connection prefix), points with Windrow's
-    token tagger's markers (bacnet_tagger, read from the windrow-work checkout), bacnetObjectType, the unit
+    token tagger's markers (bacnet_tagger.py, from the Windrow checkout WINDROW_TAGGER names), bacnetObjectType, the unit
     Windrow maps, dis = the object name;
   * everything else (oBIX/Niagara, SQL, Modbus...): a raw point and its history, nothing else; the
     history's label is the point name and its unit is what the driver passed.
@@ -21,13 +21,15 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 import pandas as pd
 
-WINDROW_TAGGER = "/mnt/data/single-node/windrow-work/src/windrow/bacnet_tagger.py"
+# Windrow's src/windrow/bacnet_tagger.py, from a Windrow checkout (BACnet sites only)
+WINDROW_TAGGER = os.environ.get("WINDROW_TAGGER", "")
 
 
 def _slug(text) -> str:
@@ -35,6 +37,8 @@ def _slug(text) -> str:
 
 
 def _windrow():
+    if not WINDROW_TAGGER or not Path(WINDROW_TAGGER).is_file():
+        raise SystemExit("set WINDROW_TAGGER to a Windrow checkout's src/windrow/bacnet_tagger.py")
     spec = importlib.util.spec_from_file_location("wr_bacnet_tagger", WINDROW_TAGGER)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

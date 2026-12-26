@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Single-node Baler on free-threaded CPython 3.14 (no GIL): same app, same data
-# directory, ~3x the requests/s of the GIL build under concurrent clients
-# (todo/single-node-log.md, "Throughput"). One process still; the GIL build
+# directory, ~3x the requests/s of the GIL build under concurrent clients,
+# measured on our own load test. One process still; the GIL build
 # (docker/single.Dockerfile) is ~18% faster for a single client.
 #
 #   docker build -f docker/single-ft.Dockerfile -t baler-single:ft .

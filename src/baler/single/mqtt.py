@@ -27,9 +27,8 @@ The broker listens on loopback unless BALER_MQTT_HOST says otherwise: a
 broker on the building network is the installer's choice (in the container,
 `-e BALER_MQTT_HOST=0.0.0.0 -p 1883:1883`). There is no TLS listener yet.
 
-Measured (todo/single-node-log.md, "Live data"): 8,000 msg/s at QoS 0 and
-4,300 at QoS 1 through the embedded broker on nash-srv; a 500-point site
-polled every 5 s is ~100 msg/s.
+Measured: 8,000 msg/s at QoS 0 and 4,300 at QoS 1 through the embedded
+broker on one server; a 500-point site polled every 5 s is ~100 msg/s.
 
     BALER_MQTT_PORT   1883; 0 turns the broker off
     BALER_MQTT_HOST   the address it listens on (default 127.0.0.1)

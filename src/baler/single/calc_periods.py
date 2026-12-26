@@ -20,7 +20,7 @@ The engine brings them up to date as it does a series:
 A period a pass finds at the live edge is a live alarm (notified, in the alarm list); one found while
 catching up or rejudging the past is backfilled (fault history and cost only, never notified), unless it is
 still open now. The result is what one replay over the whole period gives, to the second: the identical
-check (check_identical, scripts/bench/calc_periods_bench.py) runs both and compares.
+check (check_identical) runs both and compares.
 """
 
 from __future__ import annotations

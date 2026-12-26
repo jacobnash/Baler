@@ -14,7 +14,7 @@ Single-node Baler's command line.
         the password is asked for; needs no data directory: baler.single.niagara_check)
 
 `import-records` takes Haystack records (Zinc, Haystack JSON, Hayson or
-Trio, or a JSON list of Hayson dicts as scripts/bench/dataset.py writes)
+Trio, or a JSON list of Hayson dicts)
 and loads them through Baler's own importer (baler.haystack_import), the
 same path the scale profile uses. The graph is opened by one process at a
 time: run it while the server is stopped.

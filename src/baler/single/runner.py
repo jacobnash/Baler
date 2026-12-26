@@ -13,7 +13,7 @@ allowlisted environment, its own empty temporary directory, a network namespace 
 kernel allows them, and a hook that also refuses sockets and ctypes. The console's workers keep the
 server's environment and the network, for an admin exploring data. Neither is a security boundary: the
 worker runs as the server's user (todo/codedoors-item8.md says what each attempt does), which is why the
-console, rules and calcs are admin-only (todo/single-node-report.md).
+console, rules and calcs are admin-only.
 
 Protocol on stdin/stdout, frames of 1 type byte + 4-byte length + body:
   server -> worker  b"J" pickle  (a job, or a reply to a data call; the

@@ -50,8 +50,8 @@ def axfn(name: str | None = None):
 # Haxall calls a native function's Fantom method by reflection (FantomFn.doCall:
 # method.callList), so a non-null argument whose type is not the parameter's
 # declared type fails before the function runs: an ArgErr ("argument type
-# mismatch").  haxall_sigs.json holds the declared types
-# (scripts/axon_measure/haxall_sigs.py); a function is checked when its
+# mismatch").  haxall_sigs.json holds the declared types, taken from
+# Haxall 4.0.6's own function signatures; a function is checked when its
 # Python parameters are as many as Haxall's.  Types not listed in _TYPES
 # (Obj, Expr, Spec, Row, ...) are not checked.
 
