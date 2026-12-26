@@ -14,6 +14,11 @@ REMOTE=https://github.com/jacobnash/Baler.git
 BRANCH=main
 CLONE=/var/lib/baler/src.git        # root-owned, mode 700, created by INSTALL.md
 
+# whatever environment sudo (or a misconfigured sudoers) let through, start over with an empty one
+if [ -z "${BALER_WRAPPER_CLEAN:-}" ]; then
+  exec env -i BALER_WRAPPER_CLEAN=1 PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C bash "$0" "$@"
+fi
+
 [ "$#" -eq 2 ] || { echo "usage: baler-deploy-single <sha> <version>" >&2; exit 2; }
 SHA=$1; VERSION=$2
 [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "bad sha" >&2; exit 2; }
@@ -40,7 +45,7 @@ g archive "$SHA" | tar -x -C "$tmp"
 
 # empty environment: nothing from the caller (BIND, DATA_DIR, ...) reaches deploy.sh. Signals are passed on
 # so a cancelled job makes deploy.sh roll back.
-env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C ROOT="$tmp" \
+env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C ROOT="$tmp" CLONE_GIT_DIR="$CLONE" \
   bash "$tmp/deploy/single/deploy.sh" "$SHA" "$VERSION" &
 pid=$!
 trap 'kill -TERM "$pid" 2>/dev/null || true' TERM INT HUP

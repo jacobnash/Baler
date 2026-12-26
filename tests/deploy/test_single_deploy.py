@@ -45,6 +45,7 @@ run)
     esac
   done
   [ -e "$S/run.label" ] && [ "$img" != oldimage ] && commit=$(cat "$S/run.label")
+  [ -e "$S/slow.old" ] && [ "$img" = oldimage ] && sleep 2
   echo "true $img $commit" > "$S/ct"
   [ "$img" != oldimage ] && echo new > "$data/graph/newdata"
   ;;
@@ -98,21 +99,33 @@ class Box:
         (self.repo / "docker" / "single.Dockerfile").write_text("FROM scratch\n")
         (self.repo / "docker" / "seccomp" / "baler.json").write_text("{}")
         sh("git", "init", "-q", str(self.repo)); git(self.repo, "add", "-A"); git(self.repo, "commit", "-qm", "x")
-        self.sha = git(self.repo, "rev-parse", "HEAD")
-        (self.stub / "ct").write_text("true oldimage oldcommit\n")
+        self.sha1 = git(self.repo, "rev-parse", "HEAD")
+        (self.repo / "docker" / "single.Dockerfile").write_text("FROM scratch\n# 2\n")
+        git(self.repo, "commit", "-qam", "second")
+        self.sha = git(self.repo, "rev-parse", "HEAD"); self.sha2 = self.sha
+        self.clone = root / "src.git"
+        sh("git", "clone", "-q", "--bare", str(self.repo), str(self.clone))
+        self.allow = root / "allow-downgrade"
+        (self.stub / "ct").write_text(f"true oldimage {self.sha1}\n")
         (self.stub / "log").write_text("")
         self.db_before = (self.data / "baler.db").read_bytes()
 
     def env(self, **extra):
         e = {"PATH": f"{self.bin}:{os.environ['PATH']}", "HOME": str(self.root), "STUB": str(self.stub), "ROOT": str(self.repo),
              "DATA_DIR": str(self.data), "BACKUP_DIR": str(self.backups), "SECCOMP_DIR": str(self.seccomp),
-             "MARKER": str(self.marker), "HEALTH_TIMEOUT": "3", "STOP_TIMEOUT": "1"}
+             "MARKER": str(self.marker), "CLONE_GIT_DIR": str(self.clone), "ALLOW_DOWNGRADE_FILE": str(self.allow), "HEALTH_TIMEOUT": "3", "STOP_TIMEOUT": "1"}
         e.update(extra)
         return e
 
     def deploy(self, **extra):
         return subprocess.run(["bash", str(SCRIPTS / "deploy.sh"), self.sha, "2026.12.26.1"], env=self.env(**extra),
                               text=True, capture_output=True, timeout=60)
+
+    def checkout(self, sha):
+        git(self.repo, "checkout", "-q", sha); self.sha = sha
+
+    def live_as(self, running, commit):
+        (self.stub / "ct").write_text(f"{running} oldimage {commit}\n"); self.db_before = (self.data / "baler.db").read_bytes()
 
     def log(self):
         return (self.stub / "log").read_text()
@@ -127,7 +140,7 @@ def box(tmp_path):
 
 
 def old_site_running(box):
-    return box.ct() == ["true", "oldimage", "oldcommit"]
+    return box.ct()[:2] == ["true", "oldimage"]
 
 
 def test_happy_path(box):
@@ -135,6 +148,8 @@ def test_happy_path(box):
     r = box.deploy()
     assert r.returncode == 0, r.stdout + r.stderr
     assert box.marker.read_text().strip() == box.sha
+    assert oct(box.marker.stat().st_mode & 0o777) == "0o644"
+    assert "docker stop " in box.log()
     assert box.ct()[:2] == ["true", f"baler-single:{box.sha[:12]}"]
     assert any((d / "baler.db").exists() for d in box.backups.iterdir() if d.is_dir())
 
@@ -157,12 +172,13 @@ def test_failed_snapshot_leaves_old_container_running(box):
     assert "docker stop " in box.log() and "docker start " in box.log()
 
 
-def test_failed_restore_copy_still_restarts_old_image_and_keeps_data(box):
+def test_failed_restore_leaves_the_site_down_and_the_data_alone(box):
     r = box.deploy(STUB_FAIL_RESTORE_CP="1")          # new image never gets healthy, and the restore copy fails
     assert r.returncode != 0
-    assert box.ct()[:2] == ["true", "oldimage"], (box.ct(), r.stdout)
+    assert box.ct() is None or box.ct()[1] != "oldimage", box.ct()   # the old image is NOT run on the failed data
     assert (box.data / "graph" / "newdata").exists()            # the failed deploy's data was not destroyed
-    assert "RESTORE FAILED" in r.stdout
+    last = r.stdout.strip().splitlines()[-1]
+    assert last.startswith("deploy: FINAL: SITE IS DOWN, restore failed; data kept in "), last
 
 
 def test_rollback_restores_snapshot_and_keeps_failed_data(box):
@@ -207,9 +223,81 @@ def test_rollback_does_not_remove_a_container_that_is_not_ours(box):
     assert box.ct()[2] == "somebody-else"
 
 
+def test_corrupt_but_valid_sqlite_fails_the_integrity_check(box):
+    db = sqlite3.connect(box.data / "baler.db"); db.execute("create table big(x)")
+    db.executemany("insert into big values (?)", [("row %d" % i * 20,) for i in range(500)]); db.commit(); db.close()
+    raw = bytearray((box.data / "baler.db").read_bytes())
+    assert raw[:16] == b"SQLite format 3\x00"
+    raw[8192:8192 + 600] = b"\xff" * 600
+    (box.data / "baler.db").write_bytes(bytes(raw))
+    r = box.deploy()
+    assert r.returncode != 0 and old_site_running(box), (box.ct(), r.stdout)
+    assert "docker rm " not in box.log() and "docker run " not in box.log()
+
+
+def test_stopped_previous_container_is_still_stopped_before_the_snapshot_and_left_stopped(box):
+    box.live_as("false", box.sha1)
+    (box.data / "baler.db").write_bytes(b"not a sqlite file" * 100)
+    r = box.deploy()
+    assert r.returncode != 0
+    assert "docker stop " in box.log()
+    assert "docker start " not in box.log() and box.ct()[0] == "false"
+    assert "left stopped" in r.stdout
+
+
+def test_downgrade_is_refused(box):
+    box.live_as("true", box.sha2); box.checkout(box.sha1)
+    (box.stub / "new.healthy").touch()
+    r = box.deploy()
+    assert r.returncode != 0 and "not an ancestor" in r.stderr
+    for verb in ("build", "stop", "rm", "run"):
+        assert f"docker {verb} " not in box.log()
+
+
+def test_downgrade_is_allowed_with_the_override_file_once(box):
+    box.live_as("true", box.sha2); box.checkout(box.sha1)
+    (box.stub / "new.healthy").touch()
+    box.allow.write_text(box.sha1 + "\n"); box.allow.chmod(0o600)
+    r = box.deploy()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not box.allow.exists()                       # used up
+    box.live_as("true", box.sha2)
+    assert box.deploy().returncode != 0                 # a second downgrade needs a new file
+
+
+def test_override_for_another_sha_does_not_count(box):
+    box.live_as("true", box.sha2); box.checkout(box.sha1)
+    box.allow.write_text(box.sha2 + "\n"); box.allow.chmod(0o600)
+    assert box.deploy().returncode != 0 and box.allow.exists()
+
+
+def test_upgrade_needs_no_override(box):
+    box.live_as("true", box.sha1)
+    (box.stub / "new.healthy").touch()
+    assert box.deploy().returncode == 0
+
+
+def test_second_signal_during_rollback_does_not_stop_it(box):
+    (box.stub / "slow.old").touch()                     # starting the old image takes 2 s: a window for the 2nd signal
+    p = subprocess.Popen(["bash", str(SCRIPTS / "deploy.sh"), box.sha, "2026.12.26.1"], env=box.env(HEALTH_TIMEOUT="30"),
+                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    for _ in range(100):
+        if "docker run" in box.log(): break
+        time.sleep(0.1)
+    time.sleep(0.3)
+    p.send_signal(signal.SIGTERM)
+    for _ in range(100):
+        if "docker logs" in box.log(): break           # the rollback has started
+        time.sleep(0.1)
+    p.send_signal(signal.SIGTERM); p.send_signal(signal.SIGINT)
+    out, _ = p.communicate(timeout=30)
+    assert old_site_running(box), (box.ct(), out)
+    assert out.strip().splitlines()[-1].startswith("deploy: FINAL: site is UP"), out
+
+
 # ---- the root wrapper ---------------------------------------------------------------------------------------
 
-GOOD = '#!/bin/bash\necho "ran-good BIND=${BIND-unset}" > "%s"\n'
+GOOD = '#!/bin/bash\necho "ran-good BIND=${BIND-unset} CLONE=${CLONE_GIT_DIR-unset}" > "%s"\n'
 EVIL = '#!/bin/bash\necho ran-evil > "%s"\n'
 
 
@@ -288,10 +376,55 @@ def test_callers_environment_does_not_reach_deploy_sh(wrap):
     git(wrap.checkout, "checkout", "-q", wrap.good)
     r = wrap.run(wrap.good, BIND="0.0.0.0")
     assert r.returncode == 0, r.stderr
-    assert wrap.sent.read_text().strip() == "ran-good BIND=unset"
+    assert wrap.sent.read_text().split()[:2] == ["ran-good", "BIND=unset"]
+    if not wrap.old:
+        assert wrap.sent.read_text().split()[2] == f"CLONE={wrap.clone}"
 
 
 def test_wrapper_takes_exactly_two_arguments(wrap):
     r = subprocess.run(["bash", str(wrap.wrapper), wrap.good, "2026.12.26.1", "extra"], text=True, capture_output=True,
                        env={"PATH": os.environ["PATH"]})
     assert r.returncode == 2
+
+
+def test_wrapper_refuses_a_commit_that_is_in_the_clone_but_not_on_main(wrap):
+    if wrap.old: pytest.skip("first version has no clone")
+    git(wrap.clone, "fetch", "-q", str(wrap.origin), "evil:refs/heads/evil")      # the object is in the clone
+    assert git(wrap.clone, "cat-file", "-t", wrap.evil) == "commit"
+    r = wrap.run(wrap.evil)
+    assert r.returncode != 0 and not wrap.sent.exists()
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o750, 0o770])
+def test_wrapper_refuses_a_clone_with_the_wrong_mode(wrap, mode):
+    if wrap.old: pytest.skip("first version has no clone")
+    wrap.clone.chmod(mode)
+    r = wrap.run(wrap.good)
+    assert r.returncode != 0 and not wrap.sent.exists()
+
+
+def test_wrapper_refuses_a_missing_clone(wrap):
+    if wrap.old: pytest.skip("first version has no clone")
+    shutil.rmtree(wrap.clone)
+    assert wrap.run(wrap.good).returncode != 0 and not wrap.sent.exists()
+
+
+def test_sigterm_to_the_wrapper_reaches_deploy_sh(wrap):
+    term = wrap.root / "got-term"; started = wrap.root / "started"
+    body = ('#!/bin/bash\ntrap \'echo x > "%s"; exit 143\' TERM\necho x > "%s"\nsleep 8 & wait\n' % (term, started)) + "# %s\n"
+    git(wrap.checkout, "checkout", "-q", wrap.good)
+    wrap.commit(body, "slow"); slow = git(wrap.origin, "rev-parse", "HEAD")
+    git(wrap.checkout, "fetch", "-q", "origin"); git(wrap.checkout, "checkout", "-q", slow)
+    if wrap.old: git(wrap.checkout, "update-ref", "refs/remotes/origin/main", slow)
+    p = subprocess.Popen(["bash", str(wrap.wrapper), slow, "2026.12.26.1"], env={"PATH": f"{wrap.bin}:{os.environ['PATH']}", "HOME": str(wrap.root)},
+                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    for _ in range(100):
+        if started.exists(): break
+        time.sleep(0.1)
+    assert started.exists()
+    p.send_signal(signal.SIGTERM)
+    for _ in range(50):
+        if term.exists(): break
+        time.sleep(0.1)
+    assert term.exists(), "deploy.sh never saw the SIGTERM sent to the wrapper"
+    p.communicate(timeout=20)

@@ -36,6 +36,8 @@ DOCKERFILE=${DOCKERFILE:-docker/single.Dockerfile}         # relative to ROOT
 ROOT=${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 DRY_RUN=${DRY_RUN:-0}
 FORCE=${FORCE:-0}
+CLONE_GIT_DIR=${CLONE_GIT_DIR:-}         # root-owned bare clone of main (the wrapper passes it): ancestry checks
+ALLOW_DOWNGRADE_FILE=${ALLOW_DOWNGRADE_FILE:-/var/lib/baler/allow-downgrade}
 
 SHA=${1:?usage: deploy.sh <40-hex-sha> [version]}
 [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "deploy: '$SHA' is not a full commit sha" >&2; exit 2; }
@@ -81,6 +83,36 @@ if [ "$FORCE" != 1 ] && [ "$DRY_RUN" != 1 ] && [ "$PREV_COMMIT" = "$SHA" ] && [ 
   log "$SHA is already live and healthy; nothing to do (FORCE=1 to redeploy)"
   exit 0
 fi
+
+# ---- no silent downgrades: the live commit must be an ancestor of the new one --------------------------------
+# No container or no commit label = a first deploy. A deliberate downgrade (or a live commit that is not in
+# main's history, e.g. the hand-started site) is allowed only when ALLOW_DOWNGRADE_FILE holds exactly this sha
+# (a file owned by the caller, not writable by others); it is removed once used.
+override_ok() {
+  local f=$ALLOW_DOWNGRADE_FILE
+  [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %u "$f")" = "$(id -u)" ] && [ -z "$(find "$f" -maxdepth 0 -perm /022)" ] \
+    && [ "$(tr -d '\n' < "$f")" = "$SHA" ]
+}
+check_not_downgrade() {
+  if [ -z "$PREV_IMAGE" ] || [ -z "$PREV_COMMIT" ] || [ "$PREV_COMMIT" = "<no value>" ]; then
+    log "first deploy (no live container or commit label)"; return 0
+  fi
+  [ "$PREV_COMMIT" = "$SHA" ] && return 0
+  if [ -z "$CLONE_GIT_DIR" ]; then log "warning: CLONE_GIT_DIR not set; the live commit's ancestry is not checked"; return 0; fi
+  if [[ $PREV_COMMIT =~ ^[0-9a-f]{7,40}$ ]] && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 \
+       git --git-dir="$CLONE_GIT_DIR" merge-base --is-ancestor "$PREV_COMMIT" "$SHA" 2>/dev/null; then
+    return 0
+  fi
+  if override_ok; then
+    log "live commit $PREV_COMMIT is not an ancestor of $SHA; allowed by $ALLOW_DOWNGRADE_FILE"
+    if [ "$DRY_RUN" != 1 ]; then rm -f -- "$ALLOW_DOWNGRADE_FILE"; fi
+    return 0
+  fi
+  echo "deploy: refusing: live commit $PREV_COMMIT is not an ancestor of $SHA (a downgrade or a different history)." >&2
+  echo "deploy: to allow it, write exactly $SHA into $ALLOW_DOWNGRADE_FILE (root-owned) and run again. Nothing was changed." >&2
+  exit 5
+}
+check_not_downgrade
 
 # ---- helpers ---------------------------------------------------------------------------------------------
 start_container() {  # <image> <seccomp-file> <commit>
@@ -142,8 +174,9 @@ snapshot() {  # <dest>
 # Restore through a side directory, then swap with mv. The failed data is kept, never deleted.
 FAILED_DATA=""
 restore_data() {  # <snapshot dir>
-  local d=$1 r="$DATA_DIR.restore" failed item
+  local d=$1 r="$DATA_DIR.restore" failed item n=1
   failed="$DATA_DIR.failed-$(date -u +%Y%m%dT%H%M%SZ)"
+  while [ -e "$failed" ]; do n=$((n + 1)); failed="$DATA_DIR.failed-$(date -u +%Y%m%dT%H%M%SZ)-$n"; done
   rm -rf "$r"
   mkdir "$r" && chown --reference="$DATA_DIR" "$r" && chmod --reference="$DATA_DIR" "$r" || { rm -rf "$r"; return 1; }
   # everything in the data dir that the snapshot does not replace (tls, ...), then the snapshot's own files
@@ -177,7 +210,9 @@ rollback() {
   if restore_data "$SNAP"; then
     data_state="data restored from $SNAP, failed data kept at $FAILED_DATA"
   else
-    data_state="RESTORE FAILED, data left as the failed deploy wrote it; snapshot is $SNAP"
+    # never run the previous image on what the failed deploy wrote
+    log "FINAL: SITE IS DOWN, restore failed; data kept in $DATA_DIR (as the failed deploy left it) and the snapshot in $SNAP"
+    return
   fi
   sec="$SECCOMP_DIR/baler-$PREV_COMMIT.json"
   [ -f "$sec" ] || sec="$SECCOMP_DIR/baler-$SHA.json"   # hand-started predecessor: no copy of its profile
@@ -190,14 +225,19 @@ rollback() {
 abort() {
   local rc=${1:-1}
   [ "$rc" -ne 0 ] || rc=1
-  trap - ERR INT TERM HUP
+  trap - ERR
+  trap '' INT TERM HUP      # a second signal must not interrupt the rollback
   set +e
   log "FAILED (exit $rc) in phase $PHASE"
   case $PHASE in
     stopped)
-      run docker start "$NAME"
-      if wait_healthy; then log "FINAL: site is UP on the previous version ($PREV_COMMIT); data untouched"
-      else log "FINAL: SITE IS DOWN: $NAME did not restart; data untouched in $DATA_DIR"; fi ;;
+      if [ "$PREV_RUNNING" = true ]; then
+        run docker start "$NAME"
+        if wait_healthy; then log "FINAL: site is UP on the previous version ($PREV_COMMIT); data untouched"
+        else log "FINAL: SITE IS DOWN: $NAME did not restart; data untouched in $DATA_DIR"; fi
+      else
+        log "FINAL: $NAME was not running before and is left stopped; data untouched in $DATA_DIR"
+      fi ;;
     swapped) rollback ;;
   esac
   exit "$rc"
@@ -215,7 +255,7 @@ trap 'abort $?' ERR
 trap 'abort 130' INT
 trap 'abort 143' TERM
 trap 'abort 129' HUP
-if [ "$PREV_RUNNING" = true ]; then
+if [ -n "$PREV_IMAGE" ]; then     # whenever a previous container exists, running or not: the copy must be cold
   PHASE=stopped
   run docker stop -t "$STOP_TIMEOUT" "$NAME"
 fi
@@ -229,6 +269,7 @@ trap - ERR INT TERM HUP
 PHASE=done
 
 run bash -c 'printf "%s\n" "$1" > "$2"' _ "$SHA" "$MARKER"
+run chmod 644 "$MARKER"
 
 # ---- housekeeping, only after a good smoke check; never fails the deploy -----------------------------------
 prune_backups() {

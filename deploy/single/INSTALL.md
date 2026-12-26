@@ -84,6 +84,18 @@ Steps marked **sudo** need root. The rest run as any user.
 Caddy and DNS are untouched: Caddy already sends `timberdoodle.nash.engineering` to `127.0.0.1:8080`, where
 `baler-live` publishes. The old multi-service stack must stay stopped (same port).
 
+## Downgrades and the first deploy
+`deploy.sh` refuses to replace a live container whose `baler.commit` label is not an ancestor of the new sha
+(checked in the root-owned clone). No container, or no label, counts as a first deploy and is allowed. Two
+cases need the override: a deliberate rollback to an older commit, and the very first deploy if the hand-started
+`baler-live` carries a commit that is not in `main`'s history (for example the `single-node` branch was
+squash-merged). Then, as root, with the sha the refusal message prints:
+```
+echo <the new 40-hex sha> | sudo tee /var/lib/baler/allow-downgrade && sudo chmod 600 /var/lib/baler/allow-downgrade
+```
+The file must be root-owned, not writable by others, and hold exactly that sha; it is deleted when used. A
+refusal changes nothing (the deploy exits 5 before the build).
+
 ## What happens to the old pieces
 - `deploy/nash-srv/setup-runner.sh`: its runner provisioning stays valid. Its wrapper section (step 3 inside)
   is **retired**: do not re-run it for the wrapper (it would reinstall the old `baler-deploy.sh` and its sudoers
