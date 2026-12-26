@@ -1090,6 +1090,8 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
                 self.wfile = _NoBody(self.wfile)
 
         def send_header(self, keyword, value):
+            if any(c in str(value) for c in "\r\n"):  # never a second header, or a body, out of one value
+                raise ValueError(f"line break in the {keyword} header")
             if keyword.lower() == "connection":
                 self._said_connection = True
             elif keyword.lower() == "content-length":

@@ -15,6 +15,7 @@ import datetime as dt
 import hashlib
 import ipaddress
 import os
+import re
 import socket
 import ssl
 import threading
@@ -136,6 +137,9 @@ def check(cert: Path, key: Path, now: dt.datetime | None = None, log=print) -> d
     return i | {"renewed": False}
 
 
+_HOST_HEADER = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(?::[0-9]*)?")
+
+
 def redirect_server(host: str, port: int, https_port: int):
     """Plain HTTP on `port` answering every request with 308 to the same path on HTTPS (F2), so an old
     bookmark or a typed http:// lands on the server. 308 keeps a POST a POST."""
@@ -145,8 +149,10 @@ def redirect_server(host: str, port: int, https_port: int):
         protocol_version = "HTTP/1.1"
 
         def _go(self):
-            where = (self.headers.get("Host") or host).rsplit(":", 1)[0] if not (self.headers.get("Host") or "").startswith("[") \
-                else (self.headers.get("Host") or "").rsplit("]", 1)[0] + "]"
+            # the host the client asked for, if it is one (a name, IPv4 or [IPv6], and a port): a Host header is the
+            # client's, and one folded over two lines would otherwise carry a line break into Location
+            m = _HOST_HEADER.fullmatch(self.headers.get("Host") or "")
+            where = m.group(1) if m else (f"[{host}]" if ":" in host else host)
             target = f"https://{where}{'' if https_port == 443 else f':{https_port}'}{self.path}"
             self.send_response(308)
             self.send_header("Location", target)
