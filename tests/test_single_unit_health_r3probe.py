@@ -18,7 +18,12 @@ from baler.single import (
     rule_packs,
 )
 
-CODE = "w = raw.rolling('12h')\nw.count().gt(600)"
+# Out of memory for certain, not by the machine's luck: a frame spanning two days or more (the three-day catch-up
+# below, judged as one frame; the first pass's frames span under two) asks for 8 GB at once, far past the worker's cap
+# (RLIMIT_DATA at BALER_SCRIPT_MEM_MB, 1024 MB; the parent's RSS watchdog behind it). The real worker meets a real
+# MemoryError and the engine takes it from there: its words, the halved batches, the suspect retry, the switch-off.
+# (The rolling 12 h count alone ran out of memory on some machines and not others: CI, one maths thread, did not.)
+CODE = "w = raw.rolling('12h')\nif len(raw) and (raw.index[-1] - raw.index[0]).days >= 2:\n    bytearray(8 << 30)\nw.count().gt(600)"
 
 def test_oom_one_frame_reads_failed(tmp_path):
     app = C.build(tmp_path, 64)
@@ -45,6 +50,7 @@ def test_oom_one_frame_reads_failed(tmp_path):
             print("pass1", r.get("id"), (r["error"] or "")[:160])
         gb, go = calcs.get(app, big), calcs.get(app, other)
         print("big health", gb["enabled"], gb["health"]["state"], (gb["health"].get("says") or "")[:150])
+        assert not gb["enabled"] and "memory" in (gb["health"].get("says") or ""), gb["health"]  # (CODE: certain)
         print("other health", go["enabled"], go["health"]["state"], go.get("last_run_at"))
         js = words()
         mine = {k[1]: v for k, v in js.items() if k[0] == f"calc:{big}"}
