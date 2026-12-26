@@ -265,3 +265,6 @@ def test_state_colours_hold_up_for_colour_blind_users():
     assert ".sev::before, .calc-state::before { content: var(--g, none);" in css
     assert ".mv-total b::after { content: var(--g, none);" in css
     assert "var(--text-faint)" not in css.split("* { box-sizing")[1], "faint text is under 4.5:1"
+    # the plain hover must not out-rank the primary button's own: its label was 1.2:1 on the hover grey
+    assert "button:hover:not(:disabled):where(:not(.link, .data-mark)) { background: var(--bg-hover); }" in css
+    assert "button.primary:hover:not(:disabled) { background: var(--accent-hover); }" in css
