@@ -573,12 +573,27 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
     else:
         results = [{} for _ in tiles]
     out = []
+    caveat: list = []  # #403: open alarms and fault hours count only what rules found: units not judged, said
+
+    def not_judged():
+        if not caveat:
+            from baler.single import unit_health
+
+            try:
+                caveat.append(unit_health.caveat(app, s_arg, e_arg, time.time()))
+            except Exception as exc:  # noqa: BLE001 - unreadable is not judged, never left unsaid
+                caveat.append({"words": f"whether the units in scope are judged can't be read ({type(exc).__name__}: "
+                                        f"{exc}): what rules would have found may be missing here"})
+        return caveat[0]
+
     for t, r in zip(tiles, results):
         if t["type"] in SERVER_TILES:
             try:
                 r = SERVER_TILES[t["type"]](app, s_arg, e_arg, rng)
             except Exception as exc:  # noqa: BLE001 - one tile's failure stays in that tile
                 r = {"kind": "error", "error": f"{type(exc).__name__}: {exc}"}
+        if isinstance(r, dict) and r.get("kind") in ("alarms", "faults") and not_judged():
+            r = {**r, "units_not_judged": not_judged()}  # (not "not_judged": the faults tile's list of equipment)
         if t["type"] == "kpi" and isinstance(r, dict) and r.get("kind") == "kpi":
             r = _kpi_marks(app, t, r, rng, s_arg)
         if hide_rates:  # energy.redact: costs without the rates, charges or basis that give them away
@@ -765,6 +780,8 @@ def _tile_marks(d: dict) -> list[tuple[str, str]]:
     """A tile's own marks the kind's lines don't already say (_carry_marks): not trusted for a table or a function
     tile's value; retired and switched off for any kind."""
     out = [("NOT TRUSTED", w) for w in _not_trusted(d)] if d.get("kind") not in ("kpi", "chart") else []
+    if (d.get("units_not_judged") or {}).get("words"):  # the alarms and faults tiles: units in scope not judged (#403)
+        out.append(("NOT JUDGED", d["units_not_judged"]["words"]))
     for key, label in (("retired", "RETIRED"), ("switched_off", "SWITCHED OFF")):
         v = d.get(key)
         out += [(label, w) for w in (v if isinstance(v, list) else [v] if v else [])]
@@ -854,6 +871,8 @@ def provisional(v: dict) -> list[str]:
         d, name = t.get("data") or {}, t.get("title") or t.get("name") or t["type"]
         if d.get("kind") == "energy" and _energy_warnings(d):
             why.append(f"{name}: energy data doubtful")
+        if (d.get("units_not_judged") or {}).get("words"):
+            why.append(f"{name}: {d['units_not_judged']['words']}")
         if d.get("kind") == "kpi":
             bad = sorted({r.get("data_status") for r in d.get("rows") or []} & {"uncertain", "failed"})
             if bad:

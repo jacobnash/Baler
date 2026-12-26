@@ -32,6 +32,7 @@ from test_single_findings import (  # noqa: F401 - fixtures
     alarm,
     app,
     only,
+    rules_ran,
     uri,
     write,
 )
@@ -182,7 +183,9 @@ def test_a_finding_raised_on_a_dead_sensor_keeps_the_unit_not_judged(app):  # no
     assert "Fault now" not in p["state_word"], p["state_word"]
 
 
-def test_a_finding_raised_by_hand_never_changes_the_units_judged_state(app):  # noqa: F811 - fixtures
+def test_a_finding_raised_by_hand_is_never_healthy_and_never_a_rules_fault(app):  # noqa: F811 - fixtures
+    # #403 rule 6: an open human complaint is not "healthy": the unit reads with that finding. It is no rule's
+    # fault either (OP-6): its own part of the census, "open finding, raised by hand"
     fx.sync(app, NOW)
     before = _ahu1(app, NOW)
     assert before["state"] == "healthy", before
@@ -190,10 +193,12 @@ def test_a_finding_raised_by_hand_never_changes_the_units_judged_state(app):  # 
     f, _ = fx.raise_finding(app, {"equip": "@" + EQ["alpha.ahu1"], "title": "Belt squeals"}, OPERATOR, _everything(),
                             now=NOW)
     after = _ahu1(app, NOW)
-    assert after["state"] == "healthy", after
-    assert after["words"] == f"Healthy · raised by hand: F-{f['number']} (new; no rule judges it)", after
+    assert after["state"] == "open_finding", after
+    assert after["words"] == f"Open finding F-{f['number']}, raised by hand (new; no rule judges it)", after
     m = fm.morning(app, ADMIN, SITE["alpha"], NOW, record=False)
-    assert m["totals"] == totals and m["totals"]["fault"] == 0, (totals, m["totals"])
+    assert m["totals"] == {**totals, "healthy": totals["healthy"] - 1, "open_finding": totals["open_finding"] + 1}, (
+        totals, m["totals"])
+    assert m["totals"]["fault"] == 0, m["totals"]
     assert [x["id"] for x in m["top"]] == [f["id"]], m["top"]  # Today lists it among the findings, by hand
 
 
@@ -291,6 +296,7 @@ def live(app):  # noqa: F811 - fixtures
     with app.pool.connection() as conn:
         conn.execute("INSERT INTO rules (id, name, filter, code, created_at, pack_rule) VALUES "
                      "('r-cold', 'Discharge too cold', 'discharge', 'held(his.lt(50), 30)', 0, NULL)")
+    rules_ran(app)
     alarm(app, "r-hc", "alpha.ahu1.hv", t - 3 * H)
     alarm(app, "r-hc", "alpha.ahu2.dat", t - 2 * H)
     alarm(app, "r-hc", "zulu.ahu1.dat", t - 2 * H)

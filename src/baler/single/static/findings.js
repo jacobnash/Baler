@@ -125,7 +125,8 @@
   function totalsBlock(m) {
     const t = m.totals;
     const cell = (k, label) => h("span", { class: `mv-total mv-${k}` }, h("b", {}, String(t[k])), ` ${label}`);
-    return card("All units", h("p", { class: "mv-totals" }, cell("fault", "fault"), cell("healthy", "healthy"),
+    return card("All units", h("p", { class: "mv-totals" }, cell("fault", "fault"), cell("fault_earlier", "fault earlier, not now"),
+      cell("open_finding", "open finding, raised by hand"), cell("healthy", "healthy"),
       cell("not_judged", "not judged"), cell("not_reporting", "not reporting"), cell("out_of_service", "out of service"),
       h("span", { class: "muted" }, ` = ${t.units} units`)),
     h("details", {}, h("summary", { class: "small" }, "Every unit"),

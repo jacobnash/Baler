@@ -79,6 +79,7 @@ baler = ["_data/*", "_data/**/*", "single/static/*"]
 testpaths = ["tests"]
 markers = [
     "integration: requires live docker-compose services (oxigraph, postgres, mosquitto, jaeger)",
+    "slow: takes a minute or more (a site at scale); deselect with -m 'not slow'",
 ]
 
 [tool.mypy]

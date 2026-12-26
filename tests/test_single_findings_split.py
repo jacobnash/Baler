@@ -13,7 +13,18 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from test_single_findings import EQ, NOW, OPERATOR, D, H, alarm, app, uri, write  # noqa: F401 - fixtures
+from test_single_findings import (  # noqa: F401 - fixtures
+    EQ,
+    NOW,
+    OPERATOR,
+    D,
+    H,
+    alarm,
+    app,
+    rules_ran,
+    uri,
+    write,
+)
 from test_single_findings_judgeable import ADMIN
 
 from baler.single import alarms as al
@@ -36,6 +47,7 @@ def _rule(app, rule):  # noqa: F811 - fixtures
         conn.execute("INSERT INTO rules (id, name, filter, code, created_at, form, lookback_min) VALUES "
                      "(?,?,?,?,0,'frame',?)", (rule["id"], rule["name"], rule["filter"], rule["code"],
                                                rule["lookback_min"]))
+    rules_ran(app)
 
 
 def _run(app, rule, t):  # noqa: F811 - fixtures

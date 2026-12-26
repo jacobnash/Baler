@@ -684,6 +684,7 @@ def run(app, cid: int, d: dict, now_ms: int | None = None, deadline: float | Non
     rows, errors, behind = redone, [], False
     partial: dict[str, str] = {}
     judged_now = None
+    newest_err = None  # a step of the run's newest judged moment that raised for every target ("*"): its error
     edge = judged.get("*", now)
     # a point that failed at the last pass (its worker died, its chunk raised): tried again only at its retry time
     # (review r2 M1: it was halved down to on every pass, forever); until then not judged, and said so
@@ -721,6 +722,10 @@ def run(app, cid: int, d: dict, now_ms: int | None = None, deadline: float | Non
         # What is stored for them stays, the span is recorded against each (the calc is degraded, not failed), and
         # each is listed as unchecked while any of its time is not judged (calc_unchecked.unchecked_targets)
         failed = res.get("failed") or {}
+        # the calc_unchecked table holds what the latest run could not check (#403 integrate, delta review): a "*"
+        # span of this run's that raised and reaches the span's end b. Each span overwrites it: only the last span
+        # judged, the run's newest moment, counts (a target's own: `partial`, below)
+        newest_err = next((m for k, _x, y, m, _n in bad if k == calc_failed.ERROR and y >= b), None)
         with app.pool.connection() as conn, conn.transaction():
             # the calc's own records here go and are recorded again (bad); of a point's own, only its "error" ones
             # where it was judged now (review r2 L2: every target's went, "absent" too, and only "*" came back).
@@ -772,8 +777,16 @@ def run(app, cid: int, d: dict, now_ms: int | None = None, deadline: float | Non
                                  "params_hash) VALUES (?, ?, ?, ?, ?, ?)",
                                  [(cid, stage, t, x, y, hashes.get(t, "")) for t, x, y in marked])
                 conn.execute("UPDATE calc_stage SET dirty_seen = ? WHERE calc_id = ? AND version = ?", (top, cid, stage))
+    whole_unchecked = None
+    if stage is None and not errors and newest_err is not None:
+        # its newest moment raised for every target: none of them checked now. The row stays until a run judges the
+        # newest moment again (calc_engine.tick clears "*" after a run that judged and reported none of this)
+        whole_unchecked = f"its newest step raised: {newest_err}"
+        with app.pool.connection() as conn, conn.transaction():
+            calc_unchecked.settle(conn, cid, version, {calc_unchecked.ALL: whole_unchecked}, ())
     return {"targets": len(uris), "rows": rows, "skipped": [], "errors": errors, "behind": behind,
             "catchup": first or any(b - a > 86400 for a, b in spans),
+            **({"whole_unchecked": whole_unchecked} if whole_unchecked else {}),
             **({"partial": {"not_judged": len(partial), "error": next(iter(partial.values()))}} if partial else {})}
 
 

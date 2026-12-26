@@ -123,9 +123,10 @@ _COMFORT_RULES = ("vav_zone_sp", "vav_zone_cold", "vav_zone_hot", "vav_occupied_
 
 
 class FindingError(ValueError):
-    def __init__(self, msg: str, status: int = 400):
+    def __init__(self, msg: str, status: int = 400, code: str | None = None):
         super().__init__(msg)
         self.status = status
+        self.code = code  # a refusal that is about not being judged: its unit_health.REASONS code
 
 
 # ------------------------------------------------------------------ small helpers
@@ -1000,6 +1001,35 @@ def _silences(t, after: float, quiet: float) -> list[tuple]:
     return out
 
 
+def rule_gaps(app, f: dict, a: float, b: float) -> list[dict]:
+    """The times in [a, b] a rule finding's own rule did not judge its unit (unit_health.unjudged: its run history),
+    each {"start", "end", "code", "words"}, latest last; [] for a finding no rule judges."""
+    from baler.single import unit_health
+
+    if f.get("kind") != "rule" or not f.get("rule_id") or f["rule_id"] == NOT_REPORTING:
+        return []
+    name = (all_rules(app).get(f["rule_id"]) or {}).get("name")
+    return unit_health.unjudged(app, f["rule_id"], unit_health._unit_uris(app, f["subject"]), a, b, name,
+                                site_tz(app, f["site"] or None))
+
+
+def _refusal_code(cs: dict) -> str | None:
+    """The REASONS code a verify refused for not being judged carries: not judged now (its own), or waiting after the
+    clock restarted on time its rule did not judge (the restart's code); None for a refusal that is not about it."""
+    if cs.get("status") == "not_judged":
+        return cs.get("code")
+    if cs.get("status") != "ready":
+        return (cs.get("restarted") or {}).get("code")
+    return None
+
+
+def restarted_words(r: dict, data: str = "its data stopped") -> str:
+    """Why the clear-period clock restarted, in words: its rule did not judge it (and why), or its data stopped."""
+    if r.get("why"):
+        return f"its rule did not judge it {r['since_local']} to {r['until_local']} ({r['why']})"
+    return f"{data} {r['since_local']} to {r['until_local']}"
+
+
 def clear_check(app, f: dict, rep: dict, now: float, known: list[tuple] = (), seen: tuple | None = None) -> dict:
     """Where a fixed finding stands: waiting (n of N days clear), not judged since (A5), conditions not seen, the
     fault still on, or ready (propose verified). A day the fault was on is never a clear day. Never changes the
@@ -1014,7 +1044,7 @@ def clear_check(app, f: dict, rep: dict, now: float, known: list[tuple] = (), se
     pts = _snap_points(app, f["id"])
     j = judgeable(app, f, now, checking=True)
     if not j.ok and not j.restarts and not j.on:  # A5: the clock is stopped, never advanced, while it can't be judged
-        return {**base0, "status": "not_judged", "since": j.since, "since_local": j.since_local,
+        return {**base0, "status": "not_judged", "since": j.since, "since_local": j.since_local, "code": j.code,
                 "reason": f"{j.reason}: the clear-period clock is stopped"}
     if f["rule_id"] and f["rule_id"] != NOT_REPORTING:
         # backfilled ones too: a fault judged later over a gap still means the fix didn't hold
@@ -1077,6 +1107,15 @@ def clear_check(app, f: dict, rep: dict, now: float, known: list[tuple] = (), se
         restarted = {"since": a, "until": b, "since_local": local(a, tz) if a else "before the fix was reported",
                      "until_local": local(b, tz)}
         first_day = max(first_day, datetime.fromtimestamp(b, ZoneInfo(tz)).date().isoformat())
+    # #403: a day is a clear day only if the finding's rule ran and judged it that day (its run history: no failure,
+    # no gap longer than a run's window, no span that could not check its points). Time it did not judge restarts
+    # the clock, as data that stopped does: the clear days are consecutive days the rule judged clear
+    gaps = rule_gaps(app, f, since, now)
+    if gaps and (not restarted or gaps[-1]["end"] >= restarted["until"]):
+        g = gaps[-1]
+        restarted = {"since": g["start"], "until": g["end"], "since_local": local(g["start"], tz),
+                     "until_local": local(g["end"], tz), "code": g["code"], "why": g["words"]}
+        first_day = max(first_day, datetime.fromtimestamp(g["end"], ZoneInfo(tz)).date().isoformat())
     today = datetime.fromtimestamp(now, ZoneInfo(tz)).date().isoformat()
     good = [d for d in good if first_day < d < today]
     seen = {("weekend" if datetime.fromisoformat(d).weekday() >= 5 else "weekday") for d in good}
@@ -1095,8 +1134,8 @@ def clear_check(app, f: dict, rep: dict, now: float, known: list[tuple] = (), se
                 "reason": "conditions not seen since the fix: no clear " + " or ".join(sorted(need - seen)) + " yet"}
     if restarted:
         return {**base, "status": "waiting",
-                "reason": f"clear-period clock restarted: its data stopped {restarted['since_local']} to "
-                          f"{restarted['until_local']}; {len(good)} of {cfg['clear_days']} days clear since"}
+                "reason": f"clear-period clock restarted: {restarted_words(restarted)}; {len(good)} of "
+                          f"{cfg['clear_days']} days clear since"}
     return {**base, "status": "waiting"}
 
 
@@ -1164,8 +1203,8 @@ def _check_fixed(app, rep: dict, now: float) -> int:
                 restart = bool(r2 and (old.get("restarted") or {}).get("until") != r2["until"])
                 if restart:  # one history line per gap: this one, not a "check" repeating it
                     event(conn, f["id"], SYSTEM, "clock restarted", "fixed", "fixed",
-                          note=f"clear-period clock restarted: data stopped {r2['since_local']} to "
-                               f"{r2['until_local']}", detail=r2, now=now)
+                          note=f"clear-period clock restarted: {restarted_words(r2, 'data stopped')}", detail=r2,
+                          now=now)
                 if snap:  # the proposal's event first, stamped; then its snapshot, linked to it (snapshots())
                     ev = event(conn, f["id"], SYSTEM, "verified proposed", "fixed", "fixed",
                                note=f"clear {st['days_clear']} days with {st['coverage']:.0%} coverage: confirm to "
@@ -1310,12 +1349,21 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
             # behaviour: a person confirms it after looking at the equipment.
             j = judgeable(app, f, now)
             if not j.ok:
-                cs = {"status": "not_judged", "reason": f"{j.words}: {j.clock}"}
+                cs = {"status": "not_judged", "reason": f"{j.words}: {j.clock}", "code": j.code}
+            elif cs.get("status") == "ready":
+                # #403: the clear streak since the clock last (re)started holds no time its rule did not judge,
+                # including time since the check said ready
+                gaps = rule_gaps(app, f, max(f["fixed_at"] or now, (cs.get("restarted") or {}).get("until") or 0), now)
+                if gaps:
+                    cs = {"status": "not_judged", "code": gaps[-1]["code"],
+                          "reason": "its rule did not judge it for part of the clear period: " + "; ".join(
+                              g["words"] for g in gaps[-3:])}
         if st != "fixed" or cs.get("status") not in ("ready", "manual"):
             raise FindingError("\"verified\" is confirmed once the data shows the fault stayed clear: Baler proposes it "
                                "(this one is " + (WORDS[st].lower() if st != "fixed" else
                                                   cs.get("reason") or f"{cs.get('days_clear', 0)} of "
-                                                  f"{cs.get('of', '?')} days clear") + ")", 409)
+                                                  f"{cs.get('of', '?')} days clear") + ")", 409,
+                               code=_refusal_code(cs) if st == "fixed" else None)
         corr = f["correction"] or {}
         same = (actor.get("sub") and actor["sub"] == corr.get("recorded_sub")) or (
             not corr.get("recorded_sub") and actor["who"] == corr.get("recorded_by"))  # a link holder has no account
@@ -1746,6 +1794,11 @@ class Judgeable:
     on: bool = False
     partial: str | None = None
     persists: str | None = None  # fixed, and the fault on since (on): the one sentence every surface says
+    code: str | None = None  # not ok: why, as a unit_health.REASONS code (its own rule's, or finding_not_judged)
+
+    def __post_init__(self):
+        if not self.ok and self.code is None:
+            object.__setattr__(self, "code", "finding_not_judged")
 
     @property
     def clock(self) -> str | None:
@@ -1781,13 +1834,38 @@ def judgeable(app, f: dict, now: float, checking: bool = False) -> Judgeable:
     clock's days and its "ready") and every surface (the list, the finding page, Today and its unit cards, the
     hand-off, the export, the PDF) takes its answer from here, through public()'s "judgeable" field or by calling it;
     none reads data_gap, last_seen, occurring or check_state for this itself. Default-deny: an error, a point it
-    can't find, or a clear check that hasn't run is not judgeable. A finding raised by hand (no rule judges it) and a
-    closed one are ok: nothing here judges them. checking: the hourly clear check itself asks (it reads every reading
-    since the fix, so neither its own staleness nor a gap between checks applies)."""
+    can't find, a clear check that hasn't run, or a rule that could not check its unit as of now (unit_health) is
+    not judgeable. A finding raised by hand (no rule judges it) is ok: nothing here judges it. A closed one is
+    judged as it would be open: closing it is an action, and an action never changes a health claim (#406).
+    checking: the hourly clear check itself asks (it reads every reading since the fix, so neither its own staleness
+    nor a gap between checks applies)."""
     if f.get("kind") == "manual":
         return Judgeable(True, reason="raised by hand: a person judges it")
+    # its own rule must have checked its unit as of now (unit_health, the one definition, #403): a rule that
+    # failed, didn't run or ran too long ago is not judged, whatever the finding's state or any action on it. The
+    # hourly clear check (checking) asks it too: a clock never runs while the rule doesn't (and clear_check reads
+    # the rule's run history for each clear day, unit_health.unjudged)
+    from baler.single import unit_health
+
+    try:
+        miss = unit_health.finding_missed(app, f, now)
+    except Exception:  # default-deny
+        log.exception("findings: the rule's run on %s", f.get("id"))
+        miss = ("its rule's last run could not be read", None, "finding_not_judged")
+    if miss:
+        why, at, code = miss
+        if f.get("occurring"):  # a stored open fault its rule didn't judge now: never "Fault now" (rule 1)
+            # ONE wording for a stored fault that can't be judged now, whatever the cause (#403 integration): as
+            # data that stopped says it ("not judged since <time> ..."), so every surface, and Today's ranking and
+            # census that key on "Not judged", read it the same
+            loc = local(at, site_tz(app, f["site"] or None))
+            w = f"not judged since {loc}: {why}" if loc else f"not judged: {why}"
+            return Judgeable(False, at, loc, why, w, code=code)
+        return Judgeable(False, reason=why, words=f"not judged: {why}", code=code)
     if f.get("state") in CLOSED:
-        return Judgeable(True, reason=WORDS[f["state"]].lower())
+        # an action never changes a health claim (#406): a closed finding's health words are the ones its data
+        # gives, as they were before it was closed, never "not happening now" from the closing alone
+        f = {**f, "state": "new"}
     tz = site_tz(app, f["site"] or None)
     try:
         # SWAP POINT: today the input is the finding's points' last readings (data_gap); it becomes
@@ -2083,7 +2161,7 @@ def register(app) -> None:
                                       (query.get("state") or ["open"])[0], limit=limit, offset=offset,
                                       kind=(query.get("kind") or [None])[0]))
         except FindingError as exc:
-            send_json(h, exc.status, {"error": str(exc)})
+            send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
 
     @app.route("POST", "/findings")
     def post_new(h, app, path, query, body):
@@ -2093,7 +2171,7 @@ def register(app) -> None:
         try:
             f, created = raise_finding(app, json_body(h), actor_of(app, claims), access.scope(app, claims))
         except FindingError as exc:
-            send_json(h, exc.status, {"error": str(exc)})
+            send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
             return
         send_json(h, 201 if created else 200, {**public(app, f, claims), "created": created})
 
@@ -2117,7 +2195,7 @@ def register(app) -> None:
         try:
             send_json(h, 200, public(app, edit(app, f["id"], json_body(h), actor_of(app, claims)), claims))
         except FindingError as exc:
-            send_json(h, exc.status, {"error": str(exc)})
+            send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
 
     @app.route("POST", "/findings/",
                "/findings/{n}/(ack|assign|fixed|verify|wontfix|reopen|snooze|unsnooze|recompute)")
@@ -2132,4 +2210,4 @@ def register(app) -> None:
         try:
             send_json(h, 200, public(app, act(app, f["id"], parts[2], json_body(h), actor_of(app, claims)), claims))
         except FindingError as exc:
-            send_json(h, exc.status, {"error": str(exc)})
+            send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
