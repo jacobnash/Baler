@@ -108,6 +108,8 @@ REVIEWED = {
         ("single/db.py", "table"), ("schema.py", "TABLE"), ("single/edit.py", "table"), ("lifecycle/rows.py", "t.table"),
         # frozen.py: a frozen evidence table, refused by _owner() unless it is one of frozen.TABLES
         ("single/frozen.py", "table"),
+        # db._autoincrement: the rebuilt copy's name, made from the fixed table name ("<table>__autoincrement")
+        ("single/db.py", "new"),
     ],
     "the DDL of a frozen evidence table: frozen.ddl() refuses a table and owner column not in frozen.TABLES": [
         ("single/db.py", "frozen.ddl('finding_snapshots', 'finding_id')"),
