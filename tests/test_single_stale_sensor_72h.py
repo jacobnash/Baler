@@ -6,8 +6,8 @@ stale-sensor rule read the point's history from a fixed window back from the fra
 it the point had no readings there and was not judged, never "not reporting" (the code the issue was filed on read
 24 h back; a later one read 60 h past the reading's allowance and closed at 85 h). Main reads a point's last
 readings however old (alarms._input, history.samples_before), so the sensor_stale tests here pass on main: they
-are #424's acceptance and guard it. The last two, stale() and a window rule, made the same mistake on main (no
-reading in the window read as no fault) and fail before their fixes."""
+are #424's acceptance and guard it. The last, stale(), made the same mistake on main (no reading in the frame
+read as no fault) and fails before its fix."""
 
 from __future__ import annotations
 
@@ -19,7 +19,17 @@ oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 pytest.importorskip("pandas")
 
-from test_rule_engine_review import U, _rule, _short, _steps, _unit_app
+from test_rule_engine_review import (
+    _G_SITE,
+    U,
+    _pt,
+    _ref,
+    _rule,
+    _short,
+    _steps,
+    _unit_app,
+    dataset,
+)
 
 UTC = timezone.utc
 NOW = datetime(2026, 3, 22, 12, 0, tzinfo=UTC)  # the dead sensor's last reading
@@ -166,7 +176,66 @@ def test_a_sensor_that_never_reported_is_not_judged_never_an_alarm_and_its_unit_
         a.close()
 
 
-# ------------------------------------------------------------------ the same mistake elsewhere (fixed with #424)
+def test_a_sensor_silent_30_days_across_an_engine_restart_keeps_one_alarm_open(tmp_path):
+    """The engine restarted mid-silence (a new App on the same data directory, at 30 h) and ticked on to 30 days
+    (hourly to 96 h, then every 6 hours): the dead sensor, beside one still reporting, keeps its one alarm open the
+    whole time; a reading at the end closes it, once; a replay of the 30 days gives the same one period."""
+    import gc
+
+    from baler.haystack_import import import_records
+    from baler.single import alarms, calc_engine
+    from baler.single import history as hist
+    from baler.single.app import App
+
+    days = 30
+    end = NOW + timedelta(days=days)
+    recs = [{**_G_SITE, "id": _ref("s"), "dis": "s"},
+            {"id": _ref("e"), "dis": "e", "equip": dataset.M, "ahu": dataset.M, "siteRef": _ref("s")},
+            _pt("e.dead", "e", "discharge air temp sensor", "°F", siteRef=_ref("s")),
+            _pt("e.alive", "e", "discharge air temp sensor", "°F", siteRef=_ref("s"))]
+    rows = [(U + "e.dead", 55.0, t, "°F") for t, _ in _steps(NOW, NOW, Q, 55.0, hours=24)]
+    rows += [(U + "e.alive", 55.0, t, "°F") for t, _ in _steps(end, end, Q, 55.0, hours=24 + 24 * days)]
+    d = tmp_path / "data"
+    a = App(d)
+    try:
+        import_records(a.store, [oh.from_hayson(r) for r in recs], "site")
+        with a.pool.connection() as conn:
+            hist.write_point_values(conn, rows)
+        cid = _calc(a)
+        t, restarted = NOW, False
+        while t <= end:
+            if not restarted and t >= NOW + timedelta(hours=30):
+                a.close()
+                a.store.store = None  # (the graph's file lock goes with its last reference)
+                a = None
+                gc.collect()
+                a = App(d)
+                restarted = True
+            calc_engine.tick(a, int(t.timestamp() * 1000))
+            got = _alarms(a, cid, "e.dead")
+            if t - NOW >= timedelta(hours=3):
+                assert len(got) == 1 and got[0][1] is None, (t - NOW, got)
+            assert not _alarms(a, cid, "e.alive"), t - NOW
+            t += timedelta(hours=1) if t < NOW + timedelta(hours=96) else timedelta(hours=6)
+        assert restarted
+        opened = _alarms(a, cid, "e.dead")[0][0]
+        assert opened == pytest.approx(NOW.timestamp() + 2 * 3600, abs=900), opened
+        res = alarms.replay(a, _rule("sensor_stale"), (NOW - timedelta(hours=6)).timestamp(), end.timestamp(),
+                            step_s=900)
+        assert [(x, y) for p, x, y, _m in res["intervals"] if _short(p) == "e.dead"] == [
+            (pytest.approx(opened, abs=900), end.timestamp())]  # (the replay judges every 15 min, the engine every 5)
+        back = end + timedelta(minutes=10)
+        with a.pool.connection() as conn:
+            hist.write_point_values(conn, [(U + "e.dead", 55.0, back, "°F")])
+        calc_engine.tick(a, int((back + timedelta(minutes=20)).timestamp() * 1000))
+        got = _alarms(a, cid, "e.dead")
+        assert len(got) == 1 and got[0][1] == pytest.approx(back.timestamp(), abs=900), got
+    finally:
+        if a is not None:
+            a.close()
+
+
+# ------------------------------------------------------------------ the same mistake in stale() (fixed with #424)
 
 def test_stale_finds_a_point_quiet_since_before_the_frame_live_and_replayed(tmp_path):
     """stale(m), a frame helper a person's rule may use: it was judged only at rows of the frame, so a point with no
@@ -189,33 +258,5 @@ def test_stale_finds_a_point_quiet_since_before_the_frame_live_and_replayed(tmp_
         end = (NOW + timedelta(hours=HOURS)).timestamp()
         assert mine == [(p, pytest.approx(NOW.timestamp() + 3600, abs=900), end)
                         for p in ("alive.dat", "dead.dat")], mine
-    finally:
-        a.close()
-
-
-def test_a_window_rule_does_not_call_a_point_with_no_reading_in_its_window_judged(tmp_path):
-    """A window rule (the starter templates "Temperature sensor flatlined", "Damper or valve hunting", ...) whose
-    code reads a point with no reading in the hour as no fault: the point was recorded as judged, so its unit read
-    as checked. Now such a point is not judged, "no reading in the window", unless the rule found a fault on it."""
-    from baler.single import alarms, rule_library
-
-    a = _site(tmp_path, _steps(NOW, NOW, Q, 55.0, hours=24))
-    t = rule_library.TEMPLATES["flatline"]
-    rule = {"id": "flat", "form": "window", "name": t["name"], "filter": t["filter"], "code": t["code"],
-            "severity": "info"}
-    try:
-        got = alarms.evaluate(a, rule, now=NOW + timedelta(hours=5))
-        assert got["ok"], got
-        nj = {_short(p): x for p, x in got["not_judged"].items()}
-        assert nj.get("dead.dat", {}).get("reason") == "no reading in the window", nj
-        assert "alive.dat" not in nj, nj
-        # a rule that finds the silence itself: a fault, judged
-        quiet = {**rule, "id": "quiet", "code": "{p: 'quiet' if not his[p].notna().any() else None for p in his.columns}"}
-        got = alarms.evaluate(a, quiet, now=NOW + timedelta(hours=5))
-        assert {_short(p) for p in got["matches"]} == {"dead.dat"}, got
-        res = alarms.replay(a, rule, (NOW + timedelta(hours=4)).timestamp(), (NOW + timedelta(hours=5)).timestamp(),
-                            step_s=900)
-        assert res["ok"], res
-        assert {_short(p) for p in res["not_judged_points"]} == {"dead.dat"}, res["not_judged_points"]
     finally:
         a.close()

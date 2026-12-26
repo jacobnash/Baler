@@ -13,7 +13,8 @@ backfill (all of it), so a year replays in one pass. A rule sees:
     sib(f)      the same equip's point matching filter f, lined up with his
     site_oat()  each point's site's outside air temperature (a sensor, else weather)
     held(c, m)  c true for the whole of the last m minutes
-    stale(m)    no stored sample in the last m minutes
+    stale(m)    no stored sample in the last m minutes, judged at the time the rule runs (a source that
+                delivers in batches: m longer than its batch interval)
     silent(m=None, factor=None)  the point's own reading no longer valid (m: this rule's floor, in minutes)
     reversals(m, deadband), changes(m)   direction / on-off changes in the last m minutes
     occupied()  the equip's occupancy sensor, true where occupied; with none, its air handler running (unknown: false)
