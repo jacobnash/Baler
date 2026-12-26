@@ -379,3 +379,33 @@ def test_alert_state_and_service_runtime_sql_against_postgres():
         row = next(r for r in errors.summary(conn) if r["service"] == "test-errors-sql")
         assert row["starts"] == 3 and row["errors"] == 1 and row["last_error"] == "ValueError: x"
         assert len(errors.recent_starts(conn)["test-errors-sql"]) == 3
+
+
+def test_cert_probe_needs_tls_1_2_and_verifies(monkeypatch):
+    """The probe's context refuses TLS 1.0/1.1 even where the build's
+    default would allow them, and stays a verifying one."""
+    import ssl
+
+    seen = {}
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def getpeercert(self):
+            return {"notAfter": "Jan  1 00:00:00 2030 GMT"}
+
+    class Ctx:
+        minimum_version = ssl.TLSVersion.TLSv1
+
+        def wrap_socket(self, sock, server_hostname=None):
+            seen.update(minimum=self.minimum_version, host=server_hostname)
+            return Conn()
+
+    monkeypatch.setattr(alerts.ssl, "create_default_context", Ctx)
+    monkeypatch.setattr(alerts.socket, "create_connection", lambda addr, timeout=None: Conn())
+    assert alerts.cert_not_after("a.example", 443) == datetime(2030, 1, 1, tzinfo=timezone.utc)
+    assert seen == {"minimum": ssl.TLSVersion.TLSv1_2, "host": "a.example"}

@@ -24,7 +24,7 @@ echo "docker $*" >> "$S/log"
 case "$1" in
 inspect)
   [ -e "$S/inspect.fail" ] && { echo "Error response from daemon: permission denied" >&2; exit 1; }
-  [ -e "$S/ct" ] || { echo "Error response from daemon: No such object: baler-live" >&2; exit 1; }
+  [ -e "$S/ct" ] || { if [ -e "$S/docker29" ]; then echo "error: no such object: baler-live" >&2; else echo "Error response from daemon: No such object: baler-live" >&2; fi; exit 1; }
   read -r run img commit < "$S/ct"
   case "$3" in
     *State.Running*Image*) echo "$run|$img|$commit" ;;
@@ -152,6 +152,19 @@ def test_happy_path(box):
     assert "docker stop " in box.log()
     assert box.ct()[:2] == ["true", f"baler-single:{box.sha[:12]}"]
     assert any((d / "baler.db").exists() for d in box.backups.iterdir() if d.is_dir())
+
+
+@pytest.mark.parametrize("flag", [None, "docker29"])
+def test_first_deploy_when_no_container_exists(box, flag):
+    """Docker 29 words the missing-container error in lower case ("error: no such object"); the rehearsal on the
+    server stopped at exit 4 on it. Either wording means absent, so this is a first deploy."""
+    (box.stub / "ct").unlink()
+    if flag:
+        (box.stub / flag).touch()
+    (box.stub / "new.healthy").touch()
+    r = box.deploy()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert box.ct()[:2] == ["true", f"baler-single:{box.sha[:12]}"]
 
 
 def test_failed_inspect_aborts_untouched(box):

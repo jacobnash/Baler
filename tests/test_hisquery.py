@@ -653,3 +653,28 @@ def test_match_entities_drops_dict_nodes_and_blank_subjects_after_the_query():
                 (BNode(), HAYSTACK.hasTag, Literal("point"))])
     assert h.match_entities(s, h.parse_query("point").filter) == ["urn:point:a"]
     assert "STR(?s)" not in h.compile_filter(h.parse_query("point").filter)
+
+
+@pytest.mark.parametrize("text, at", [
+    ("readAll(point).map(p=>p->equipRef->dis)", 19), ("readAll(point).map(p  =>  p)", 19), ("x.map((a, b) => a)", 6),
+    ("x.map(() =>1)", 6), ("9abc=>1", 1), ("_x=>1", 0), ("a==>b", None), ("a >= 1 and b <= 2", None), ("1=>2", None),
+    ("f(g(x)) => y", None), ("(=>", None), ("=>", None), ("a = > b", None), ("equipRef->dis == \"a=>b\"", 18),
+])
+def test_lambda_detection(text, at):
+    assert h._lambda_at(text) == at
+
+
+def test_a_long_query_is_refused_quickly():
+    """The lambda check is a single pass (it was quadratic in a long name),
+    and a query past MAX_QUERY_CHARS is refused before anything reads it."""
+    import time
+
+    t0 = time.monotonic()
+    for text in ("A" * 60_000, "(" * 60_000, "A" * 30_000 + " " * 30_000, "A" * 60_000 + "=", "(" + "a " * 30_000):
+        assert h._lambda_at(text) is None
+    assert h._lambda_at("(" + "x)" * 20_000 + "=>") is None and h._lambda_at("a=>" * 20_000) == 0
+    with pytest.raises(h.HisQueryError):
+        h.parse_query("A" * 60_000 + " =")
+    with pytest.raises(h.HisQueryError, match="limit is"):
+        h.parse_query("a" * (h.MAX_QUERY_CHARS + 1))
+    assert time.monotonic() - t0 < 5.0

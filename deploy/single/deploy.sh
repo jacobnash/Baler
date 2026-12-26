@@ -63,13 +63,13 @@ if [ "$DRY_RUN" != 1 ]; then
   flock -n 9 || { echo "deploy: another deploy holds the lock" >&2; exit 3; }
 fi
 
-# ---- what is live now. Only "No such object" means absent; any other docker error aborts untouched --------
+# ---- what is live now. Only "no such object" (any case: Docker 29 lower-cased it) means absent; any other docker error aborts untouched --------
 PREV_RUNNING=""; PREV_IMAGE=""; PREV_COMMIT=""
 out=""; rc=0
 out=$(docker inspect -f '{{.State.Running}}|{{.Image}}|{{index .Config.Labels "baler.commit"}}' "$NAME" 2>&1) || rc=$?
 if [ "$rc" -eq 0 ]; then
   IFS='|' read -r PREV_RUNNING PREV_IMAGE PREV_COMMIT <<<"$out"
-elif [[ $out == *"No such object"* ]]; then
+elif [[ ${out,,} == *"no such object"* ]]; then
   log "no container named $NAME yet"
 else
   echo "deploy: docker inspect $NAME failed (exit $rc): $out" >&2

@@ -7,7 +7,7 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
 import pytest
@@ -84,6 +84,74 @@ class FakeCommander:
 ])
 def test_local_routes(action, body, expect):
     assert edges._local_route(action, body) == expect
+
+
+@pytest.mark.parametrize("oid,segment", [
+    ("../../jobs", "..%2F..%2Fjobs"), ("d1/credential", "d1%2Fcredential"), ("d1?status=approved", "d1%3Fstatus%3Dapproved"),
+    ("d1#x", "d1%23x"), ("%2e%2e", "%252e%252e"), (7, "7"),
+])
+def test_an_id_from_the_request_is_one_path_segment(oid, segment):
+    """An id is request data: it can't walk to another Windrow route."""
+    assert edges._local_route("set_device_status", {"id": oid, "status": "ignored"})[1] == f"/devices/{segment}"
+    op = Opener()
+    e = edges.Edges(commander=FakeCommander(), local_url="http://windrow_api:8001", secret=SECRET, opener=op)
+    e.call("local", "local", "delete_connection", {"id": oid})
+    assert op.calls[0][:2] == ("DELETE", f"http://windrow_api:8001/connections/{segment}")
+
+
+@pytest.mark.parametrize("body", [{}, {"id": ""}, {"id": None}, {"id": "."}, {"id": ".."}])
+def test_an_action_on_one_object_needs_its_id(body):
+    op = Opener()
+    e = edges.Edges(commander=FakeCommander(), local_url="http://windrow_api:8001", secret=SECRET, opener=op)
+    with pytest.raises(edges.EdgeError, match="id is required") as exc:
+        e.call("local", "local", "get_job", body)
+    assert exc.value.status == 400 and op.calls == []
+
+
+def test_the_local_url_must_be_http():
+    op = Opener()
+    e = edges.Edges(commander=FakeCommander(), local_url="file:///etc", secret=SECRET, opener=op)
+    with pytest.raises(edges.EdgeError, match="WINDROW_API_URL"):
+        e.call("local", "local", "list_devices")
+    assert op.calls == []
+
+
+def test_a_redirect_from_the_local_windrow_is_not_followed():
+    """The gateway secret goes to the configured host only."""
+    seen = []
+
+    class Other(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("X-Gateway-Secret"))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"[]")
+
+        def log_message(self, *a):
+            pass
+
+    other = ThreadingHTTPServer(("127.0.0.1", 0), Other)
+
+    class Redirects(Other):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{other.server_address[1]}/devices")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    first = ThreadingHTTPServer(("127.0.0.1", 0), Redirects)
+    for srv in (other, first):
+        Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        e = edges.Edges(commander=FakeCommander(), local_url=f"http://127.0.0.1:{first.server_address[1]}", secret=SECRET)
+        with pytest.raises(edges.EdgeError, match="Windrow answered 302"):
+            e.call("local", "local", "list_devices")
+        assert seen == []
+    finally:
+        for srv in (other, first):
+            srv.shutdown()
+            srv.server_close()
 
 
 def test_local_call_carries_the_gateway_secret():
