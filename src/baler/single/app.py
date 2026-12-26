@@ -543,8 +543,10 @@ def _core_routes(app: App) -> None:
         # whether every layer that confines calc, rule, job and tile code is active here; which, why not and the
         # setting are for admins (GET /script/confinement)
         cc = {"codeConfinement": _confinement_word(app)}
-        send_json(h, 200, {"ok": True, "users": app.accounts.user_count(), "graphTriples": len(app.store), **stats,
-                           **mq, **ix, **calc, **cc})
+        from baler.single.version import build_version
+
+        send_json(h, 200, {"ok": True, "version": build_version(), "users": app.accounts.user_count(),
+                           "graphTriples": len(app.store), **stats, **mq, **ix, **calc, **cc})
 
     @app.route("GET", "/auth/setup")
     def setup_state(h, app, path, query, body):

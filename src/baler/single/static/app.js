@@ -3037,6 +3037,9 @@
       if (e.status !== 401) { localStorage.removeItem(TOKEN); showLogin(); }
     }
   }
+  // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
+  fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
+    .catch(() => {});
   window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, plural,
     role: () => (user || {}).role, me: () => user, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
   start();

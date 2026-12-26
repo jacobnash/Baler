@@ -33,6 +33,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM python:3.12-slim
 WORKDIR /app
+# The build this image is: GET /health and the UI header report it (BALER_VERSION, "dev" if unset).
+#   docker build --build-arg BALER_VERSION=$(git rev-parse --short HEAD) -f docker/single.Dockerfile .
+ARG BALER_VERSION=dev
+ENV BALER_VERSION=${BALER_VERSION}
 # jemalloc, not glibc malloc: under mixed load at 100k records glibc's per-thread arenas
 # fragmented to ~3.1 GB resident where jemalloc held ~1.2-1.3 GB, at the same throughput
 # (soak, 2026-12-21: Python's own heap grew <10 MB; malloc_trim recovered 0.24 GB of 3.2).
