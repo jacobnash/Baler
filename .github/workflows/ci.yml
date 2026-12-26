@@ -170,6 +170,19 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
+      # openhay: single-node test modules import it at module level, and this
+      # job collects every test file before it selects the integration ones.
+      # The same cached wheel the unit job builds.
+      - id: openhay
+        run: echo "sha=$(grep -oP 'openhay@\K[0-9a-f]{40}' pyproject.toml)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        id: openhay-wheel
+        with:
+          path: openhay-wheel
+          key: openhay-wheel-${{ steps.openhay.outputs.sha }}
+      - if: steps.openhay-wheel.outputs.cache-hit != 'true'
+        run: pip wheel --no-deps -w openhay-wheel "openhay @ git+https://github.com/jacobnash/openhay@${{ steps.openhay.outputs.sha }}#subdirectory=crates/openhay-py"
+      - run: pip install openhay-wheel/openhay-*.whl
       - run: pip install -e ".[dev,validate,export,offsite,single,mqtt]"
       # docker-container builder + Actions cache token: the type=gha layer
       # cache in .github/ci/build-app-image.sh needs both (#27)
