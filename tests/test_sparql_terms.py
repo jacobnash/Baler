@@ -388,3 +388,20 @@ def test_rendered_takes_only_one_term_as_written():
         with pytest.raises(sq.SparqlTermError):
             sq.rendered(bad)
     assert sq.data([("<urn:a>", "<urn:p>", '"x"')]) == '<urn:a> <urn:p> "x" .'
+
+
+def test_scheme_end_is_the_old_pattern_in_one_pass():
+    """Code scanning #73 #74: the scheme check is a scan to the first `:`,
+    the same answer as `[A-Za-z][A-Za-z0-9+.-]*:` matched at the start, and
+    a million-character name with no `:` costs one pass."""
+    import time
+
+    pattern = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+    rng = random.Random(7)
+    for _ in range(50_000):
+        s = "".join(rng.choice("aZ09+.-:/@ é") for _ in range(rng.randint(0, 8)))
+        m = pattern.match(s)
+        assert sq.scheme_end(s) == (m.end() if m else 0), s
+    t0 = time.perf_counter()
+    assert sq.scheme_end("A" * 1_000_000) == 0 and sq.scheme_end("A" * 1_000_000 + ":") == 1_000_001
+    assert time.perf_counter() - t0 < 1.0

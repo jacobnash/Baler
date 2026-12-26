@@ -240,6 +240,24 @@ def test_change_log_can_be_read_while_writes_append():
             t.join()
 
 
+def test_naming_a_write_is_linear_in_its_text():
+    """Code scanning #72: which records a write names was a findall whose
+    `[^>\\s]*` ran from every `<` to the end of the text, so a string value
+    of 20 000 unclosed `<urn:site:` took seconds per write. Now under a
+    tenth of a second, and the record written is still the one named."""
+    import time
+
+    from baler import sparql_terms as sq
+    from baler.single.graph import LocalStore
+
+    store = LocalStore()
+    value = sq.lit("<urn:site:" * 20_000)
+    t0 = time.perf_counter()
+    store.update(f"INSERT DATA {{ <urn:point:p1> <urn:x:note> {value} }}")
+    assert time.perf_counter() - t0 < 1.0
+    assert store.changes_snapshot()[-1][1] == frozenset({"urn:point:p1"})
+
+
 def test_canonical_hayson_in_batches_matches_one_pass(app, monkeypatch):
     """canonical_hayson works in batches so a 100k-record read doesn't build
     one 5 GB round trip (soak, 2026-12-21); a batch edge must change nothing."""

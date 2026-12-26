@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover - the scale profile's daemons without py
     _NamedNode = None  # type: ignore[assignment, misc]
 
 
-_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+_SCHEME_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-")
 _BAD_PCT = re.compile(r"%(?![0-9A-Fa-f]{2})")
 # C1 controls, surrogates, private use, and the non-characters: no ucschar holds them
 _NOT_UCSCHAR = re.compile(
@@ -55,15 +55,26 @@ _NOT_UCSCHAR = re.compile(
     "\U000cfffe\U000cffff\U000dfffe\U000dffff\U000efffe\U000effff]")
 
 
+def scheme_end(text: str) -> int:
+    """Where an IRI's scheme ends, just past its `:` (RFC 3986: a letter,
+    then letters, digits, + . -), or 0 when `text` doesn't start with one.
+    A scan up to the first `:`, not a pattern match: one pass, whatever
+    the caller sends."""
+    colon = text.find(":")
+    if colon < 1 or not (text[0].isascii() and text[0].isalpha()):
+        return 0
+    return colon + 1 if all(c in _SCHEME_CHARS for c in text[1:colon]) else 0
+
+
 def _rfc3987(uri: str) -> bool:
     """An approximation of RFC 3987's absolute IRI, for where Oxigraph's own
     check (pyoxigraph) isn't installed: a scheme, valid %HH escapes only, at
     most one #, [ ] only around an IP literal in the authority, and no code
     point that isn't a ucschar."""
-    m = _SCHEME.match(uri)
-    if not m or _BAD_PCT.search(uri) or uri.count("#") > 1 or _NOT_UCSCHAR.search(uri):
+    end = scheme_end(uri)
+    if not end or _BAD_PCT.search(uri) or uri.count("#") > 1 or _NOT_UCSCHAR.search(uri):
         return False
-    rest = uri[m.end():]
+    rest = uri[end:]
     if rest.startswith("//"):  # an authority: [userinfo@]host[:port], [ ] only around an IP literal
         authority = re.split(r"[/?#]", rest[2:], maxsplit=1)[0]
         userinfo, _, hostport = authority.rpartition("@")

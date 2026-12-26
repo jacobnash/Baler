@@ -1160,14 +1160,11 @@ class _Compiler:
         return self._flag(walk + leaf + f" FILTER(BOUND(?{end}) && {test})")
 
 
-_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
-
-
 def _uri(text: str) -> str:
     # A bare Haystack id (`@nope`, `@AHU-1`) is no absolute IRI, and Oxigraph refuses the
     # query outright (QA C5: "internal error: SyntaxError ... expected IRI"). It resolves the
     # way ingest files a bare id (ref_to_equip_uri), so an unknown one is simply not found.
-    uri = text if _SCHEME.match(text) else ref_to_equip_uri(text)
+    uri = text if sq.scheme_end(text) else ref_to_equip_uri(text)
     if not sq.is_iri(uri):
         raise HisQueryError(f"invalid characters in ref {text!r}")
     return uri

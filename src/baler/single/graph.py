@@ -24,7 +24,8 @@ _XSD_STRING = "http://www.w3.org/2001/XMLSchema#string"
 # The entities a write names: every write Baler makes binds its subjects to IRIs it spells out
 # (record_edit, tag_ingest, import, delete_record); a variable in one only reaches records that
 # hold a Ref to a named entity, which records.RecordIndex re-builds too.
-_ENTITY_IRI = re.compile(r"<(urn:(?:point|equip|site):[^>\s]*)>")
+# [^<>\s]: no IRI holds a `<`, and a run of `<urn:site:` that never closes is then read once, not once per `<`
+_ENTITY_IRI = re.compile(r"<(urn:(?:point|equip|site):[^<>\s]*)>")
 _CHANGES_KEPT = 4096
 
 
