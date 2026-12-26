@@ -2,6 +2,9 @@
 title: Public demo deploy (nash-srv)
 ---
 
+> **Retired.** The live site is now the single-node container; see [Single-node deploy, rollback and releases](/single-node-deploy). This page describes the old multi-service deploy, which `deploy.yml` no longer runs.
+
+
 Push to `main` and, once [CI](https://github.com/jacobnash/baler/actions/workflows/ci.yml)
 passes, [`.github/workflows/deploy.yml`](https://github.com/jacobnash/baler/blob/main/.github/workflows/deploy.yml)
 deploys the whole stack to `nash-srv` - a shared box that also runs a few
