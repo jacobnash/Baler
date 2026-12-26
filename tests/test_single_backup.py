@@ -103,3 +103,29 @@ def test_the_database_the_archive_and_a_restore_are_owner_only(data, tmp_path):
         assert tar.getmember("baler.db").mode & 0o077 == 0
     assert bk.restore(tmp_path / "b.tar.gz", tmp_path / "restored")["ok"]
     assert mode(tmp_path / "restored" / "baler.db") == 0o600
+
+
+@pytest.mark.parametrize("filtered", [True, False], ids=["data-filter", "older-python"])
+@pytest.mark.parametrize("kind", ["dotdot", "absolute", "symlink", "fifo"])
+def test_restore_refuses_a_member_that_is_not_a_plain_file_inside_the_directory(tmp_path, monkeypatch, kind, filtered):
+    """Code scanning #75: with tarfile's data filter (3.12, 3.10.12+, 3.11.4+)
+    or without it, an archive member that would land outside the data
+    directory, or that is a link or a device/FIFO, is refused and nothing of
+    the restore is left behind."""
+    if not filtered:
+        monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    elif not hasattr(tarfile, "data_filter"):
+        pytest.skip("this Python has no tarfile data filter")
+    bad = tmp_path / "bad.tar.gz"
+    with tarfile.open(bad, "w:gz") as tar:
+        tar.addfile(tarfile.TarInfo("manifest.json"), io.BytesIO(b""))
+        m = tarfile.TarInfo({"dotdot": "../escaped", "absolute": str(tmp_path / "escaped")}.get(kind, "graph"))
+        m.type = {"symlink": tarfile.SYMTYPE, "fifo": tarfile.FIFOTYPE}.get(kind, tarfile.REGTYPE)
+        m.linkname = str(tmp_path / "escaped") if kind == "symlink" else ""
+        tar.addfile(m, io.BytesIO(b""))
+    refused = (SystemExit, tarfile.FilterError) if filtered else SystemExit
+    if filtered and kind == "absolute":  # the data filter drops the leading /: inside, then the empty manifest fails
+        refused = ValueError
+    with pytest.raises(refused):
+        bk.restore(bad, tmp_path / "r" / "data")
+    assert not (tmp_path / "escaped").exists() and not (tmp_path / "r" / "data").exists()

@@ -119,11 +119,12 @@ def restore(archive: str | Path, data: str | Path) -> dict:
         with tarfile.open(archive, "r:*") as tar:
             if hasattr(tarfile, "data_filter"):  # 3.12, and 3.10.12+/3.11.4+
                 tar.extractall(data, filter="data")
-            else:  # older: refuse anything that would land outside `data`
-                for m in tar.getmembers():
-                    if m.name.startswith(("/", "..")) or ".." in Path(m.name).parts or m.issym() or m.islnk():
+            else:  # older: plain files and directories only, none of them landing outside `data`
+                members = tar.getmembers()
+                for m in members:
+                    if not (m.isfile() or m.isdir()) or m.name.startswith(("/", "..")) or ".." in Path(m.name).parts:
                         raise SystemExit(f"refusing archive member {m.name!r}")
-                tar.extractall(data)
+                tar.extractall(data, members=members)
         if (data / "baler.db").exists():
             os.chmod(data / "baler.db", 0o600)  # whatever the archive said: it holds keys
         manifest = json.loads((data / "manifest.json").read_text())
@@ -140,7 +141,7 @@ def restore(archive: str | Path, data: str | Path) -> dict:
         for k, v in manifest["counts"].items():
             if counts and counts.get(k) != v:
                 problems.append(f"{k}: backup says {v}, restored has {counts.get(k)}")
-    except Exception:
+    except BaseException:  # a refused member (SystemExit) too
         shutil.rmtree(data, ignore_errors=True)  # half a restore is not a data directory
         raise
     (data / "manifest.json").rename(data / "restored-from.json")
