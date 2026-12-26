@@ -6,8 +6,8 @@ notebooks), authenticated via Haystack's SCRAM handshake
 API key (POST /auth/api-keys). Lets
 Baler run passively alongside an existing Haxall/SkySpark deployment:
 pull its already-tagged data using nothing but a read-only API user, with no
-pod install and no change to the target system - contrast fantom-his-ext,
-which installs into the target Haxall/SkySpark process itself.
+pod install and no change to the target system. This is the only way Baler
+meets a Haxall or SkySpark system: nothing is installed on its side.
 
 This implements the current, standardized project-haystack.org spec (full
 RFC 5802 SCRAM-SHA-256: gs2 header "n,,", client/server nonce exchange,
@@ -30,6 +30,52 @@ from typing import Any
 import requests
 
 log = logging.getLogger(__name__)
+
+# QA C6 F1: a server closes a kept-alive connection it thinks idle just as the client reuses it; the request
+# fails before any answer. A read is safe to send again (once, on a fresh connection); a write never is: it
+# may have been applied, and pointWrite or invokeAction twice is not the same as once.
+READ_OPS = frozenset({"about", "read", "hisRead", "nav", "ops", "formats", "defs", "libs", "filetypes"})
+_OH_READS = {"about": "about", "read": "read", "read_ids": "read", "read_page": "read", "his_read": "hisRead",
+             "nav": "nav", "defs": "defs"}
+
+
+def _stale_requests(exc: Exception) -> bool:
+    """requests' error for a connection closed or reset before any response (not a refusal or a timeout)."""
+    import urllib3
+
+    return isinstance(exc, requests.ConnectionError) and bool(exc.args) and \
+        isinstance(exc.args[0], urllib3.exceptions.ProtocolError)
+
+
+def _stale_openhay(exc: Exception) -> bool:
+    """openhay's (reqwest's) error for the same: the request couldn't be sent on the pooled connection."""
+    return "error sending request" in str(exc) or "connection closed before message completed" in str(exc)
+
+
+class RetryingClient:
+    """An openhay Client whose reads go again once, on a fresh connection, when the server closed the
+    pooled one under them (F1); writes (hisWrite, pointWrite, invokeAction) are never sent twice."""
+
+    def __init__(self, client):
+        self._c = client
+        self.retries = 0
+
+    def __getattr__(self, name):
+        fn = getattr(self._c, name)
+        if name not in _OH_READS and name != "call":
+            return fn
+
+        def call(*a, **k):
+            try:
+                return fn(*a, **k)
+            except Exception as exc:
+                op = a[0] if name == "call" and a else _OH_READS.get(name)
+                if op not in READ_OPS or not _stale_openhay(exc):
+                    raise
+                self.retries += 1
+                log.info("haystack %s: the connection closed under the request (%s); sending it again", op, exc)
+                return fn(*a, **k)
+        return call
 
 
 class HaystackAuthError(RuntimeError):
@@ -197,6 +243,7 @@ class HaystackClient:
         self._password = password
         self._token = token
         self._session = requests.Session()
+        self.retries = 0  # reads sent again after the server closed the connection under them (F1)
         self._authenticated = False
         if token:
             self._session.headers["Authorization"] = f"Bearer {token}"
@@ -262,19 +309,27 @@ class HaystackClient:
         self._session.headers["Authorization"] = f"BEARER authToken={auth_token}"
         self._authenticated = True
 
+    def _send(self, method: str, op: str, **kw):
+        try:
+            return self._session.request(method, f"{self.base_url}/{op}", **kw)
+        except requests.ConnectionError as exc:
+            if op not in READ_OPS or not _stale_requests(exc):
+                raise
+            self.retries += 1
+            log.info("haystack %s: the connection closed under the request (%s); sending it again", op, exc)
+            return self._session.request(method, f"{self.base_url}/{op}", **kw)
+
     def _get(self, op: str, params: dict | None = None, _retry_on_401: bool = True) -> dict:
         if not self._authenticated:
             self._authenticate()
-        resp = self._session.get(f"{self.base_url}/{op}", params=params or {}, headers={"Accept": "application/json"})
+        resp = self._send("GET", op, params=params or {}, headers={"Accept": "application/json"})
         return self._check(resp, lambda: self._get(op, params, _retry_on_401=False), _retry_on_401)
 
     def _post(self, op: str, grid: dict, _retry_on_401: bool = True) -> dict:
         if not self._authenticated:
             self._authenticate()
-        resp = self._session.post(
-            f"{self.base_url}/{op}", json=grid,
-            headers={"Accept": "application/json", "Content-Type": "application/json"},
-        )
+        resp = self._send("POST", op, json=grid,
+                          headers={"Accept": "application/json", "Content-Type": "application/json"})
         return self._check(resp, lambda: self._post(op, grid, _retry_on_401=False), _retry_on_401)
 
     def _check(self, resp, retry, retry_on_401: bool) -> dict:
@@ -287,7 +342,13 @@ class HaystackClient:
             self._authenticated = False
             return retry()
         resp.raise_for_status()
-        return resp.json()
+        grid = resp.json()
+        meta = grid.get("meta") if isinstance(grid, dict) else None
+        if isinstance(meta, dict) and "err" in meta:
+            # Haystack answers a failed op with HTTP 200 and an error grid: returning its (empty)
+            # rows made a rejected hisRead look like a point with no history
+            raise HaystackError(f"{resp.url}: {_meta_text(meta.get('dis')) or 'error grid'}")
+        return grid
 
     def about(self) -> dict:
         row = self._get("about")["rows"][0]
@@ -342,8 +403,12 @@ class HaystackClient:
             after = page.after
 
     def his_read(self, id: str, range: str) -> list[dict]:
-        rows = self._get("hisRead", {"id": id, "range": range})["rows"]
-        return [{k: _decode_haystack_scalar(v) for k, v in row.items()} for row in rows]
+        grid = self._get("hisRead", {"id": id, "range": range})
+        meta = grid.get("meta") or {}
+        cut = _meta_text(meta.get("incomplete"))
+        if cut:  # a server that caps hisRead (Baler's hisLimit, a SkySpark limit) must not read as all of it
+            raise HaystackError(f"hisRead {id} {range}: the server cut the result short ({cut})")
+        return [{k: _decode_haystack_scalar(v) for k, v in row.items()} for row in grid["rows"]]
 
     def his_write(self, id: str, items: Iterable[tuple[datetime, Any]]) -> None:
         """Writes (timestamp, value) pairs to one point's history. `id` is

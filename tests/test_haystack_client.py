@@ -9,7 +9,7 @@ correct implementation, not just that it doesn't crash.
 test_about_against_a_real_running_haxall_instance is the one genuine e2e
 test: real network calls to a real Haxall/SkySpark server, skipped unless
 someone points it at one via the same HAXALL_OSS_URL/HAXALL_SU_USERNAME/
-HAXALL_SU_PASSWORD env vars e2e-haxall/ already uses (no Haxall instance is
+HAXALL_SU_PASSWORD env vars the CI conformance matrix uses (no Haxall instance is
 provisioned by this repo's docker-compose.yml).
 """
 
@@ -105,6 +105,23 @@ def test_read_and_his_read_reuse_the_authenticated_session():
 
 
 @pytest.mark.integration
+def test_an_error_grid_raises_instead_of_reading_as_no_rows():
+    """Haystack answers a failed op with HTTP 200 and an error grid; Haxall does for a
+    range it can't parse. Read as rows, it looked like a point with no history."""
+    from baler.haystack_client import HaystackError
+
+    server, _ = _make_fake_haxall_server(
+        {"hisRead": {"meta": {"ver": "3.0", "err": "m:", "dis": "sys::ParseErr: Invalid history range: x"},
+                     "rows": []}})
+    try:
+        client = HaystackClient(f"http://127.0.0.1:{server.server_address[1]}", TEST_USER, TEST_PASSWORD)
+        with pytest.raises(HaystackError, match="Invalid history range"):
+            client.his_read("@p1", "x")
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.integration
 def test_wrong_password_raises_a_clear_auth_error():
     server, _ = _make_fake_haxall_server()
     try:
@@ -137,7 +154,7 @@ HAXALL_SU_PASSWORD = os.environ.get("HAXALL_SU_PASSWORD", "")
 @pytest.mark.skipif(
     not HAXALL_SU_USERNAME,
     reason="requires a real running Haxall instance - set HAXALL_SU_USERNAME (and HAXALL_SU_PASSWORD, "
-    "HAXALL_OSS_URL if not localhost:8280) to the same env vars e2e-haxall/ uses to run this",
+    "HAXALL_OSS_URL if not localhost:8280) to the HAXALL_* env vars to run this",
 )
 def test_about_against_a_real_running_haxall_instance():
     client = HaystackClient(HAXALL_OSS_URL, HAXALL_SU_USERNAME, HAXALL_SU_PASSWORD)

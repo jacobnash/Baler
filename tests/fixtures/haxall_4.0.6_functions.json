@@ -1,0 +1,8953 @@
+{
+ "meta": {
+  "haxall_version": "4.0.6",
+  "haxall_commit": "0348eb71e25c8a2340a3f53d971d2cfb503bfe2d",
+  "how": "scripts/axon_measure/DumpFuncs.fan run in docker image haxall:side (every installed xeto lib's funcs), plus @Axon methods found in the v4.0.6 source without a xeto declaration; doc = first line of the function's doc (Haxall, AFL 3.0 - see HAXALL_LICENSE)",
+  "axon_source_funcs_outside_test_libs": 0,
+  "arr_sources": "entries declared only in a file whose header says All Rights Reserved are replaced by the function's @Axon declaration in an AFL .fan file, or dropped (scripts/axon_measure/haxall_functions.py)"
+ },
+ "functions": [
+  {
+   "name": "equals",
+   "lib": "axon",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Return if two values are equivalent.  Unlike the standard `==` operator",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isEmpty",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if a collection is empty: str, list, dict, or grid",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "size",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return number of items in str, list, or grid",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "get",
+   "lib": "axon",
+   "params": [
+    "val",
+    "key"
+   ],
+   "doc": "Get an item from a collection:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "getSafe",
+   "lib": "axon",
+   "params": [
+    "val",
+    "key"
+   ],
+   "doc": "Get an item from a str, list, or grid safely when an index is out of bounds:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "first",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Get the first item from an ordered collection or return null",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "last",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Get the last item from an ordered collection or return null",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "has",
+   "lib": "axon",
+   "params": [
+    "val",
+    "name"
+   ],
+   "doc": "If val is a Grid return if it has the given column name.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "missing",
+   "lib": "axon",
+   "params": [
+    "val",
+    "name"
+   ],
+   "doc": "If val is a Grid return if it does not have given column name.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "index",
+   "lib": "axon",
+   "params": [
+    "val",
+    "x",
+    "offset"
+   ],
+   "doc": "Return the first match of `x` in `val` searching forward, starting",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "indexr",
+   "lib": "axon",
+   "params": [
+    "val",
+    "x",
+    "offset"
+   ],
+   "doc": "Return the last match of `x` in `val` searching backward, starting",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "contains",
+   "lib": "axon",
+   "params": [
+    "val",
+    "x"
+   ],
+   "doc": "Return if `val` contains `x`:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "add",
+   "lib": "axon",
+   "params": [
+    "val",
+    "item"
+   ],
+   "doc": "Add item to the end of a list and return a new list.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "addAll",
+   "lib": "axon",
+   "params": [
+    "val",
+    "items"
+   ],
+   "doc": "Add all the items to the end of a list and return a new list.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "set",
+   "lib": "axon",
+   "params": [
+    "val",
+    "key",
+    "item"
+   ],
+   "doc": "Set a collection item and return a new collection.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "merge",
+   "lib": "axon",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Merge two Dicts together and return a new Dict.  Any tags",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "insert",
+   "lib": "axon",
+   "params": [
+    "val",
+    "index",
+    "item"
+   ],
+   "doc": "Insert an item into a list at the given index and return a new list.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "insertAll",
+   "lib": "axon",
+   "params": [
+    "val",
+    "index",
+    "items"
+   ],
+   "doc": "Insert a list of items at the given index and return a new list.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "remove",
+   "lib": "axon",
+   "params": [
+    "val",
+    "key"
+   ],
+   "doc": "Remove an item from a collection and return a new collection.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "stream",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Create new stream from given collection:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "streamCol",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "col"
+   ],
+   "doc": "Create a new stream for the cell values of the given column.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "collect",
+   "lib": "axon",
+   "params": [
+    "stream",
+    "to"
+   ],
+   "doc": "Collect stream into a in-memory list or grid.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "limit",
+   "lib": "axon",
+   "params": [
+    "stream",
+    "limit"
+   ],
+   "doc": "Truncate stream after given limit is reached.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "skip",
+   "lib": "axon",
+   "params": [
+    "stream",
+    "count"
+   ],
+   "doc": "Skip the given number of items in a stream.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "sort",
+   "lib": "axon",
+   "params": [
+    "val",
+    "sorter"
+   ],
+   "doc": "Sort a list or grid.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "sortDis",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Sort a grid by row display name - see [fan.haystack::Grid.sortDis]",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "sortr",
+   "lib": "axon",
+   "params": [
+    "val",
+    "sorter"
+   ],
+   "doc": "Reverse sort a list or grid.  This function works just",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "each",
+   "lib": "axon",
+   "params": [
+    "val",
+    "fn"
+   ],
+   "doc": "Iterate the items of a collection:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "eachWhile",
+   "lib": "axon",
+   "params": [
+    "val",
+    "fn"
+   ],
+   "doc": "Iterate the items of a collection until the given function returns",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "map",
+   "lib": "axon",
+   "params": [
+    "val",
+    "fn"
+   ],
+   "doc": "Map list, dict, or grid by applying the given mapping function.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "flatMap",
+   "lib": "axon",
+   "params": [
+    "val",
+    "fn"
+   ],
+   "doc": "Map each item in a list or grid to zero or more new items",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "find",
+   "lib": "axon",
+   "params": [
+    "val",
+    "fn"
+   ],
+   "doc": "Find the first matching item in a list or grid by",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "findAll",
+   "lib": "axon",
+   "params": [
+    "val",
+    "fn"
+   ],
+   "doc": "Find all the items in a list, dict, or grid by applying",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "filter",
+   "lib": "axon",
+   "params": [
+    "val",
+    "filter"
+   ],
+   "doc": "Apply a [filter](ph.doc::Filters) expression to a collection",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "all",
+   "lib": "axon",
+   "params": [
+    "val",
+    "fn"
+   ],
+   "doc": "Return if all the items in a list, dict, or grid match the",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "any",
+   "lib": "axon",
+   "params": [
+    "val",
+    "fn"
+   ],
+   "doc": "Return if any the items in a list, dict, or grid match the",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "reduce",
+   "lib": "axon",
+   "params": [
+    "val",
+    "init",
+    "fn"
+   ],
+   "doc": "Reduce a collection to a single value with the given reducer",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "moveTo",
+   "lib": "axon",
+   "params": [
+    "list",
+    "item",
+    "toIndex"
+   ],
+   "doc": "Find the given item in a list, and move it to the given index.  All",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "unique",
+   "lib": "axon",
+   "params": [
+    "val",
+    "key"
+   ],
+   "doc": "Return the unique items in a collection.  If val is a List",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "flatten",
+   "lib": "axon",
+   "params": [
+    "list"
+   ],
+   "doc": "Flatten a list to a single level.  If given a list of",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "gridRowsToDict",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "rowToKey",
+    "rowToVal"
+   ],
+   "doc": "Convert grid rows into a dict of name/val pairs.  The name/value",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "gridColsToDict",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "colToKey",
+    "colToVal"
+   ],
+   "doc": "Convert grid columns into a dict of name/val pairs.  The name/val",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "gridColKinds",
+   "lib": "axon",
+   "params": [
+    "grid"
+   ],
+   "doc": "Given a grid return the types used in each column as a grid",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "fold",
+   "lib": "axon",
+   "params": [
+    "val",
+    "fn"
+   ],
+   "doc": "Fold a list or stream into a single value using given folding function.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "foldCol",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "colName",
+    "fn"
+   ],
+   "doc": "Fold the values of the given column into a single value.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "foldCols",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "colSelector",
+    "newColName",
+    "fn"
+   ],
+   "doc": "Fold a set of columns in each row into a new folded column",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "foldStart",
+   "lib": "axon",
+   "params": [],
+   "doc": "The fold start marker value",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "foldEnd",
+   "lib": "axon",
+   "params": [],
+   "doc": "The fold end marker value",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "count",
+   "lib": "axon",
+   "params": [
+    "val",
+    "acc"
+   ],
+   "doc": "Fold multiple values into their total count",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "sum",
+   "lib": "axon",
+   "params": [
+    "val",
+    "acc"
+   ],
+   "doc": "Fold multiple values into their numeric sum.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "min",
+   "lib": "axon",
+   "params": [
+    "val",
+    "acc"
+   ],
+   "doc": "Compare two numbers and return the smaller one.  This function",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "max",
+   "lib": "axon",
+   "params": [
+    "val",
+    "acc"
+   ],
+   "doc": "Compare two numbers and return the larger one.  This function",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "avg",
+   "lib": "axon",
+   "params": [
+    "val",
+    "acc"
+   ],
+   "doc": "Fold multiple values into their standard average or arithmetic",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "spread",
+   "lib": "axon",
+   "params": [
+    "val",
+    "acc"
+   ],
+   "doc": "Fold multiple values to compute the difference between",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "marker",
+   "lib": "axon",
+   "params": [],
+   "doc": "Get the marker value singleton [fan.xeto::Marker.val]",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "none",
+   "lib": "axon",
+   "params": [],
+   "doc": "Get the none value singleton [fan.xeto::None.val]",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "removeMarker",
+   "lib": "axon",
+   "params": [],
+   "doc": "This method is for backward compatibility only - use [none()].",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "na",
+   "lib": "axon",
+   "params": [],
+   "doc": "Get NA not-available singleton [fan.haystack::NA.val]",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isTagName",
+   "lib": "axon",
+   "params": [
+    "n"
+   ],
+   "doc": "Return if the given string is legal tag name -",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toTagName",
+   "lib": "axon",
+   "params": [
+    "n"
+   ],
+   "doc": "Given arbitrary string, convert to a safe tag name -",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "names",
+   "lib": "axon",
+   "params": [
+    "dict"
+   ],
+   "doc": "Get the list of names used by a given dict",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "vals",
+   "lib": "axon",
+   "params": [
+    "dict"
+   ],
+   "doc": "Get the list of values used by a given dict",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "trap",
+   "lib": "axon",
+   "params": [
+    "val",
+    "name"
+   ],
+   "doc": "Function for the `->` operator.  If the given value is a dict,",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "meta",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Get the meta-data from a grid or col as a dict.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "cols",
+   "lib": "axon",
+   "params": [
+    "grid"
+   ],
+   "doc": "Get the columns from a grid as a list.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "col",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "name",
+    "checked"
+   ],
+   "doc": "Get a column by its name.  If not resolved then",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "colNames",
+   "lib": "axon",
+   "params": [
+    "grid"
+   ],
+   "doc": "Get the column names a list of strings.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "name",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "If val is a Col, get the column name.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "setMeta",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "meta"
+   ],
+   "doc": "Return new grid with grid level meta-data replaced by given",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "addMeta",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "meta"
+   ],
+   "doc": "Return new grid with additional grid level meta-data tags.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "join",
+   "lib": "axon",
+   "params": [
+    "a",
+    "b",
+    "joinColName"
+   ],
+   "doc": "Join two grids by column name.  Current implementation requires:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "joinAll",
+   "lib": "axon",
+   "params": [
+    "grids",
+    "joinColName"
+   ],
+   "doc": "Join a list of grids into a single grid.  See [Funcs.join].",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "addCol",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "col",
+    "fn"
+   ],
+   "doc": "Add a column to a grid by mapping each row to a new cell value.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "addCols",
+   "lib": "axon",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Add grid b as a new set of columns to grid a.  If b contains",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "renameCol",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "oldName",
+    "newName"
+   ],
+   "doc": "Return a new grid with the given column renamed.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "renameCols",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "mapping"
+   ],
+   "doc": "Return a new grid with multiple columns renamed.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "reorderCols",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "colNames"
+   ],
+   "doc": "Return a new grid with the columns reordered.  The given list",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "setColMeta",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "name",
+    "meta"
+   ],
+   "doc": "Return a new grid with column meta-data replaced by given meta dict.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "addColMeta",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "name",
+    "meta"
+   ],
+   "doc": "Return a new grid with additional column meta-data.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "removeCol",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "col"
+   ],
+   "doc": "Return a new grid with the given column removed.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "removeCols",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "cols"
+   ],
+   "doc": "Return a new grid with all the given columns removed.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "keepCols",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "cols"
+   ],
+   "doc": "Return a new grid with keeps the given columns, but removes",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "addRow",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "newRow"
+   ],
+   "doc": "Add an additional Dict row to the end of a grid.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "addRows",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "newRows"
+   ],
+   "doc": "Add an list of rows to the end of a grid.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "rowToList",
+   "lib": "axon",
+   "params": [
+    "row"
+   ],
+   "doc": "Get a grid row as a list of cells.  Sparse cells are included as null.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "colToList",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "col"
+   ],
+   "doc": "Get a column as a list of the cell values ordered by row.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "transpose",
+   "lib": "axon",
+   "params": [
+    "grid"
+   ],
+   "doc": "Perform a matrix transpose on the grid.  The cells of the",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "swizzleRefs",
+   "lib": "axon",
+   "params": [
+    "grid"
+   ],
+   "doc": "Given a grid of records, assign new ids and swizzle all internal",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "gridReplace",
+   "lib": "axon",
+   "params": [
+    "grid",
+    "from",
+    "to"
+   ],
+   "doc": "Replace every grid cell with the given `from` value with the `to` value.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "times",
+   "lib": "axon",
+   "params": [
+    "times",
+    "fn"
+   ],
+   "doc": "Call the specified function the given number",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isOdd",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an integer is an odd number.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isEven",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an integer is an even number.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "abs",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return absolute value of a number, if null return null",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isNaN",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if `val` is the Number representation of not-a-number",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "nan",
+   "lib": "axon",
+   "params": [],
+   "doc": "Return the Number representation of not-a-number",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "posInf",
+   "lib": "axon",
+   "params": [],
+   "doc": "Return the Number representation positive infinity",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "negInf",
+   "lib": "axon",
+   "params": [],
+   "doc": "Return the Number representation negative infinity",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "clamp",
+   "lib": "axon",
+   "params": [
+    "val",
+    "min",
+    "max"
+   ],
+   "doc": "Clamp the number val between the min and max.  If its less than min",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "today",
+   "lib": "axon",
+   "params": [],
+   "doc": "Return today's Date according to context's time zone",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "yesterday",
+   "lib": "axon",
+   "params": [],
+   "doc": "Return yesterday's Date according to context's time zone",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "now",
+   "lib": "axon",
+   "params": [],
+   "doc": "Return current DateTime according to context's time zone.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "nowUtc",
+   "lib": "axon",
+   "params": [],
+   "doc": "Return current DateTime in UTC.  This function will use a  cached",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "nowTicks",
+   "lib": "axon",
+   "params": [],
+   "doc": "Return current time as nanosecond ticks since 1 Jan 2000 UTC.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "occurred",
+   "lib": "axon",
+   "params": [
+    "ts",
+    "range"
+   ],
+   "doc": "Return if a timestamp is contained within a Date range.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "start",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Start value of a DateSpan, Span or a range.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "end",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "End value of a DateSpan, Span, or a range.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "thisWeek",
+   "lib": "axon",
+   "params": [],
+   "doc": "DateSpan for this week as `sun..sat` (uses locale start of week)",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "thisMonth",
+   "lib": "axon",
+   "params": [],
+   "doc": "DateSpan for this month as `1st..28-31`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "thisQuarter",
+   "lib": "axon",
+   "params": [],
+   "doc": "DateSpan for this 3 month quarter",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "thisYear",
+   "lib": "axon",
+   "params": [],
+   "doc": "DateSpan for this year `Jan-1..Dec-31`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "pastWeek",
+   "lib": "axon",
+   "params": [],
+   "doc": "DateSpan for last 7 days as `today-7days..today`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "pastMonth",
+   "lib": "axon",
+   "params": [],
+   "doc": "DateSpan for last 30days `today-30days..today`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "pastYear",
+   "lib": "axon",
+   "params": [],
+   "doc": "DateSpan for this past `today-365days..today`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "lastWeek",
+   "lib": "axon",
+   "params": [],
+   "doc": "DateSpan for week previous to this week `sun..sat` (uses locale start of week)",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "lastMonth",
+   "lib": "axon",
+   "params": [],
+   "doc": "DateSpan for month previous to this month `1..28-31`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "lastQuarter",
+   "lib": "axon",
+   "params": [],
+   "doc": "DateSpan for 3 month quarter previous to this quarter",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "lastYear",
+   "lib": "axon",
+   "params": [],
+   "doc": "DateSpan for year previous to this year `Jan-1..Dec-31`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "firstOfMonth",
+   "lib": "axon",
+   "params": [
+    "date"
+   ],
+   "doc": "Get the first day of given date's month.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "lastOfMonth",
+   "lib": "axon",
+   "params": [
+    "date"
+   ],
+   "doc": "Get the last day of the date's month.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toDateSpan",
+   "lib": "axon",
+   "params": [
+    "x"
+   ],
+   "doc": "Convert the following objects into a [fan.haystack::DateSpan]:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toSpan",
+   "lib": "axon",
+   "params": [
+    "x",
+    "tz"
+   ],
+   "doc": "Convert the following objects into a [fan.haystack::Span]:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toDateTimeSpan",
+   "lib": "axon",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Use [Funcs.toSpan]",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "numDays",
+   "lib": "axon",
+   "params": [
+    "span"
+   ],
+   "doc": "Number of whole days in a span",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "eachDay",
+   "lib": "axon",
+   "params": [
+    "dates",
+    "fn"
+   ],
+   "doc": "Iterate the days of a span.  The `dates` argument may be any object",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "eachMonth",
+   "lib": "axon",
+   "params": [
+    "dates",
+    "fn"
+   ],
+   "doc": "Iterate the months of a span.  The `dates` argument may be any object",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "year",
+   "lib": "axon",
+   "params": [
+    "d"
+   ],
+   "doc": "Get year as integer such as 2010 from date or datetime",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "month",
+   "lib": "axon",
+   "params": [
+    "d"
+   ],
+   "doc": "Get month as integer between 1 to 12 from date or datetime",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "day",
+   "lib": "axon",
+   "params": [
+    "d"
+   ],
+   "doc": "Get day of month as integer between 1 to 31 from date or datetime.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "hour",
+   "lib": "axon",
+   "params": [
+    "t"
+   ],
+   "doc": "Get hour of day as integer between 0 to 23 from time or datetime",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "minute",
+   "lib": "axon",
+   "params": [
+    "t"
+   ],
+   "doc": "Get minutes of the time as integer between 0 to 59 from time or datetime",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "second",
+   "lib": "axon",
+   "params": [
+    "t"
+   ],
+   "doc": "Get seconds of the time as integer between 0 to 59 from time or datetime",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "weekday",
+   "lib": "axon",
+   "params": [
+    "t"
+   ],
+   "doc": "Get weekday as integer from 0 to 6 of Date or DateTime.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isWeekend",
+   "lib": "axon",
+   "params": [
+    "t"
+   ],
+   "doc": "Does the given Date or DateTime fall on Sat or Sun",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isWeekday",
+   "lib": "axon",
+   "params": [
+    "t"
+   ],
+   "doc": "Does the given Date or DateTime fall on Mon, Tue, Wed, Thu, or Fri",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "tz",
+   "lib": "axon",
+   "params": [
+    "dt"
+   ],
+   "doc": "Get timezone as city name string in tzinfo database from datetime.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "dateTime",
+   "lib": "axon",
+   "params": [
+    "d",
+    "t",
+    "tz"
+   ],
+   "doc": "Construct a DateTime from a date, time, and timezone name.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "date",
+   "lib": "axon",
+   "params": [
+    "val",
+    "month",
+    "day"
+   ],
+   "doc": "If val is a DateTime: get date portion of the timestamp.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "time",
+   "lib": "axon",
+   "params": [
+    "val",
+    "minutes",
+    "secs"
+   ],
+   "doc": "If val is a DateTime: get time portion of the timestamp.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toTimeZone",
+   "lib": "axon",
+   "params": [
+    "val",
+    "tz"
+   ],
+   "doc": "Convert a DateTime or Span to another timezone:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "numDaysInMonth",
+   "lib": "axon",
+   "params": [
+    "month"
+   ],
+   "doc": "Get the number of days in a given month.  The month parameter may be:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isLeapYear",
+   "lib": "axon",
+   "params": [
+    "year"
+   ],
+   "doc": "Return if a year is a leap year. Year must be four digit Number such as 2020.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "dst",
+   "lib": "axon",
+   "params": [
+    "dt"
+   ],
+   "doc": "Return if a DateTime is in daylight saving time.  For the given DateTime",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "hoursInDay",
+   "lib": "axon",
+   "params": [
+    "dt"
+   ],
+   "doc": "Given a DateTime in a specific timezone, return the number of hours",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "dayOfYear",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Given a DateTime or Date, return the day of the year.  The result",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "weekOfYear",
+   "lib": "axon",
+   "params": [
+    "val",
+    "startOfWeek"
+   ],
+   "doc": "Given a DateTime or Date, return the week number of the year.  The",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "startOfWeek",
+   "lib": "axon",
+   "params": [],
+   "doc": "Return current locale's start of weekday.  Weekday is",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toJavaMillis",
+   "lib": "axon",
+   "params": [
+    "dt"
+   ],
+   "doc": "Given a DateTime return Number of milliseconds since Unix epoch.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "fromJavaMillis",
+   "lib": "axon",
+   "params": [
+    "millis",
+    "tz"
+   ],
+   "doc": "Given Number of milliseconds since Unix epoch return a DateTime.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isMetric",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Given an optional value return true if the SI metric system should be",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "unit",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Given a number return its unit string or null.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "unitsEq",
+   "lib": "axon",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Return if the two numbers have the same unit.  If either",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "to",
+   "lib": "axon",
+   "params": [
+    "val",
+    "unit"
+   ],
+   "doc": "Convert a number to the given unit.  If the units are not",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "as",
+   "lib": "axon",
+   "params": [
+    "val",
+    "unit"
+   ],
+   "doc": "Set the unit of a number.  Unlike [to()] function, no conversion of",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "def",
+   "lib": "axon",
+   "params": [
+    "symbol",
+    "checked"
+   ],
+   "doc": "Lookup a def by its symbol name (Str or Symbol).  If not",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "defs",
+   "lib": "axon",
+   "params": [],
+   "doc": "List all definitions in the context namespace as `Def[]`.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "tags",
+   "lib": "axon",
+   "params": [],
+   "doc": "List tag definitions in the context namespace as `Def[]`.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "terms",
+   "lib": "axon",
+   "params": [],
+   "doc": "List term definitions (tags and conjuncts) in the context namespace as `Def[]`.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "conjuncts",
+   "lib": "axon",
+   "params": [],
+   "doc": "List conjunct definitions in the context namespace as `Def[]`.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "supertypes",
+   "lib": "axon",
+   "params": [
+    "d"
+   ],
+   "doc": "Return declared supertypes of the given def.  The result",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "subtypes",
+   "lib": "axon",
+   "params": [
+    "d"
+   ],
+   "doc": "Return all declared subtypes of the given def.  This is",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "hasSubtypes",
+   "lib": "axon",
+   "params": [
+    "d"
+   ],
+   "doc": "Return if the given def has subtypes.",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "inheritance",
+   "lib": "axon",
+   "params": [
+    "d"
+   ],
+   "doc": "Return a flatten list of all supertypes of the given def.  This",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "associations",
+   "lib": "axon",
+   "params": [
+    "parent",
+    "association"
+   ],
+   "doc": "Return list of defs for given association on the parent.",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "implement",
+   "lib": "axon",
+   "params": [
+    "d"
+   ],
+   "doc": "Return list of tags to apply to implement the given def",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "reflect",
+   "lib": "axon",
+   "params": [
+    "dict"
+   ],
+   "doc": "Reflect the given subject dict into the list of its implemented `Def[]`",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "proto",
+   "lib": "axon",
+   "params": [
+    "parent",
+    "proto"
+   ],
+   "doc": "Generate a child prototype for the given parent dict.  This call",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "protos",
+   "lib": "axon",
+   "params": [
+    "parent"
+   ],
+   "doc": "Generate a list of children prototypes for the given parent",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "nsTimestamp",
+   "lib": "axon",
+   "params": [],
+   "doc": "Return timestamp of the current namespace",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "params",
+   "lib": "axon",
+   "params": [
+    "fn"
+   ],
+   "doc": "Given a function name reflect its parameters as rows",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "func",
+   "lib": "axon",
+   "params": [
+    "name",
+    "checked"
+   ],
+   "doc": "Find a top-level function by name or by reference and return its tags.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "funcs",
+   "lib": "axon",
+   "params": [
+    "filter"
+   ],
+   "doc": "Find all the top-levels functions in the current project",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "curFunc",
+   "lib": "axon",
+   "params": [],
+   "doc": "Get the current top-level function's tags.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "is",
+   "lib": "axon",
+   "params": [
+    "val",
+    "spec"
+   ],
+   "doc": "Return if the given instance inherits from the spec via nominal",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "debugType",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return a string of the given value's type.  No guarantee is made",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isNull",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is null",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isNonNull",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is not null",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isList",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a list type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isDict",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a dict type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isGrid",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a grid type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isHisGrid",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a grid that conforms to the [history grid shape](fan.haystack::Grid.isHisGrid)",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isBool",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a boolean type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isNumber",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a number type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isDuration",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a number type with a [time unit](fan.haystack::Number.isDuration)",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isRef",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a ref type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isStr",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a str type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isUri",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a Uri type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isDate",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a Date type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isTime",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a Time type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isDateTime",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a DateTime type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isFunc",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a function type",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isSpan",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if an object is a span",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isKeyword",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if given string is an Axon keyword",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toHex",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Convert a number to a hexadecimal string.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toRadix",
+   "lib": "axon",
+   "params": [
+    "val",
+    "radix",
+    "width"
+   ],
+   "doc": "Convert a number to its string representation in the given radix (base).",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toStr",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Convert an obj to its string representation",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toList",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "If val is a list return it, otherwise return `[val]`.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toGrid",
+   "lib": "axon",
+   "params": [
+    "val",
+    "meta"
+   ],
+   "doc": "Given an arbitrary object, translate it to a Grid via",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "colsToLocale",
+   "lib": "axon",
+   "params": [
+    "grid"
+   ],
+   "doc": "Localize column display names.  For each col which does not have",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toLocale",
+   "lib": "axon",
+   "params": [
+    "key"
+   ],
+   "doc": "Get the localized string for the given tag name or qualified name.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "localeUse",
+   "lib": "axon",
+   "params": [
+    "locale",
+    "expr"
+   ],
+   "doc": "Evaluate an expression within a specific locale.  This enables",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "dis",
+   "lib": "axon",
+   "params": [
+    "dict",
+    "name",
+    "def"
+   ],
+   "doc": "Get display string for dict or the given tag:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "relDis",
+   "lib": "axon",
+   "params": [
+    "parent",
+    "child"
+   ],
+   "doc": "Get a relative display name.  If the child display name",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "format",
+   "lib": "axon",
+   "params": [
+    "val",
+    "pattern"
+   ],
+   "doc": "Format an object using the current locale and specified format",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseBool",
+   "lib": "axon",
+   "params": [
+    "val",
+    "checked"
+   ],
+   "doc": "Parse a Str into a Bool, legal formats are \"true\" or \"false.  If invalid",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseInt",
+   "lib": "axon",
+   "params": [
+    "val",
+    "radix",
+    "checked"
+   ],
+   "doc": "Parse a Str into a integer number using the specified radix.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseFloat",
+   "lib": "axon",
+   "params": [
+    "val",
+    "checked"
+   ],
+   "doc": "Parse a Str into a Float.  Representations for infinity and",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseNumber",
+   "lib": "axon",
+   "params": [
+    "val",
+    "checked"
+   ],
+   "doc": "Parse a Str into a number with an option unit.  If invalid",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseUri",
+   "lib": "axon",
+   "params": [
+    "val",
+    "checked"
+   ],
+   "doc": "Parse a string into a Uri instance.  If the string cannot be parsed",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseDate",
+   "lib": "axon",
+   "params": [
+    "val",
+    "pattern",
+    "checked"
+   ],
+   "doc": "Parse a Str into a Date.  If the string cannot be parsed into a valid",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseTime",
+   "lib": "axon",
+   "params": [
+    "val",
+    "pattern",
+    "checked"
+   ],
+   "doc": "Parse a Str into a Time.  If the string cannot be parsed into a valid",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseDateTime",
+   "lib": "axon",
+   "params": [
+    "val",
+    "pattern",
+    "tz",
+    "checked"
+   ],
+   "doc": "Parse a Str into a DateTime.  If the string cannot be parsed into a valid",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseRef",
+   "lib": "axon",
+   "params": [
+    "val",
+    "dis",
+    "checked"
+   ],
+   "doc": "Parse a Str into a Ref.  If the string is not a valid Ref identifier",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseSymbol",
+   "lib": "axon",
+   "params": [
+    "val",
+    "checked"
+   ],
+   "doc": "Parse a Str into a Symbol.  If the string is not a valid Symbol",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseFilter",
+   "lib": "axon",
+   "params": [
+    "val",
+    "checked"
+   ],
+   "doc": "Parse a filter string into a [Filter](fan.haystack::Filter) instance.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseSearch",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Parse a search string into a [Filter](fan.haystack::Filter) instance.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "filterToFunc",
+   "lib": "axon",
+   "params": [
+    "filter"
+   ],
+   "doc": "Convert a [filter](ph.doc::Filters) expression to a function",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseUnit",
+   "lib": "axon",
+   "params": [
+    "val",
+    "checked"
+   ],
+   "doc": "Parse a Str into a standardized unit name.  If the val is not",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "xstr",
+   "lib": "axon",
+   "params": [
+    "type",
+    "val"
+   ],
+   "doc": "Construct decoded [fan.haystack::XStr] instance",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "upper",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Convert a char number or str to ASCII upper case.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "lower",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Convert a char number or str to ASCII lower case.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isSpace",
+   "lib": "axon",
+   "params": [
+    "num"
+   ],
+   "doc": "Is number is whitespace char: space \\t \\n \\r \\f",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isAlpha",
+   "lib": "axon",
+   "params": [
+    "num"
+   ],
+   "doc": "Is number an ASCII alpha char: isUpper||isLower",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isAlphaNum",
+   "lib": "axon",
+   "params": [
+    "num"
+   ],
+   "doc": "Is number an ASCII alpha-numeric char: isAlpha||isDigit",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isUpper",
+   "lib": "axon",
+   "params": [
+    "num"
+   ],
+   "doc": "Is number an ASCII uppercase alphabetic char: A-Z",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isLower",
+   "lib": "axon",
+   "params": [
+    "num"
+   ],
+   "doc": "Is number an ASCII lowercase alphabetic char: a-z",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "isDigit",
+   "lib": "axon",
+   "params": [
+    "num",
+    "radix"
+   ],
+   "doc": "Is number a digit in the specified radix.  A decimal radix of",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toChar",
+   "lib": "axon",
+   "params": [
+    "num"
+   ],
+   "doc": "Convert a unicode char number into a single char string",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "split",
+   "lib": "axon",
+   "params": [
+    "val",
+    "sep",
+    "opts"
+   ],
+   "doc": "Split a string by the given separator and trim whitespace.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "capitalize",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return this string with the first character converted to",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "decapitalize",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return this string with the first character converted to",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "trim",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Trim whitespace from the beginning and end of the string.  For the purposes",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "trimStart",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Trim whitespace only from the beginning of the string.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "trimEnd",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Trim whitespace only from the end of the string.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "startsWith",
+   "lib": "axon",
+   "params": [
+    "val",
+    "sub"
+   ],
+   "doc": "Return if Str starts with the specified Str.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "endsWith",
+   "lib": "axon",
+   "params": [
+    "val",
+    "sub"
+   ],
+   "doc": "Return if Str ends with the specified Str.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "replace",
+   "lib": "axon",
+   "params": [
+    "val",
+    "from",
+    "to"
+   ],
+   "doc": "String replace of all occurrences of `from` with `to`.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "padl",
+   "lib": "axon",
+   "params": [
+    "val",
+    "width",
+    "char"
+   ],
+   "doc": "Pad string to the left.  If size is less than width, then",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "padr",
+   "lib": "axon",
+   "params": [
+    "val",
+    "width",
+    "char"
+   ],
+   "doc": "Pad string to the right.  If size is less than width, then add",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "concat",
+   "lib": "axon",
+   "params": [
+    "list",
+    "sep"
+   ],
+   "doc": "Concatenate a list of items into a string.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "reMatches",
+   "lib": "axon",
+   "params": [
+    "regex",
+    "s"
+   ],
+   "doc": "Return if regular expression matches entire region of `s`.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "reFind",
+   "lib": "axon",
+   "params": [
+    "regex",
+    "s"
+   ],
+   "doc": "Find the first match of regular expression in `s`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "reFindAll",
+   "lib": "axon",
+   "params": [
+    "regex",
+    "s"
+   ],
+   "doc": "Find all matches of the regular expression in `s`.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "reGroups",
+   "lib": "axon",
+   "params": [
+    "regex",
+    "s"
+   ],
+   "doc": "Return a list of the substrings captured by matching the given",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriScheme",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Get the scheme of a Uri as a string or null",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriHost",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Get the host Uri as a string or null",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriPort",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Get the port of a Uri as a Number or null",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriName",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Get the name Str of a Uri (last item in path).",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriPath",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Get the path segments of a Uri as a list of Strs.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriPathStr",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Get the path a Uri as a string.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriBasename",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Get the basename (last name in path without extension) of a Uri as a string.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriExt",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Get the URI extension of a Uri as a string or null.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriIsDir",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if the URI path ends in a slash.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriFrag",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if the fragment identifier portion of the a URI after hash symbol",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriQueryStr",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return if the query portion of the a URI after question mark",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriPlusSlash",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Adding trailing slash to the URI.  See [fan.sys::Uri.plusSlash]",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriEncode",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Return the percent encoded string for this Uri according to RFC 3986.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "uriDecode",
+   "lib": "axon",
+   "params": [
+    "val",
+    "checked"
+   ],
+   "doc": "Parse an ASCII percent encoded string into a Uri according to RFC 3986.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "refGen",
+   "lib": "axon",
+   "params": [],
+   "doc": "Generate a new unique Ref identifier",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "refDis",
+   "lib": "axon",
+   "params": [
+    "ref"
+   ],
+   "doc": "Given a ref return [fan.xeto::Ref.dis]",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "refProjName",
+   "lib": "axon",
+   "params": [
+    "ref",
+    "checked"
+   ],
+   "doc": "Given an absolute ref, return its project name.  If the ref",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "coord",
+   "lib": "axon",
+   "params": [
+    "lat",
+    "lng"
+   ],
+   "doc": "Construct a Coord from two Numbers in decimal degrees",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "coordLat",
+   "lib": "axon",
+   "params": [
+    "coord"
+   ],
+   "doc": "Latitude of a Coord as a Number",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "coordLng",
+   "lib": "axon",
+   "params": [
+    "coord"
+   ],
+   "doc": "Longitude of a Coord as a Number",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "coordDist",
+   "lib": "axon",
+   "params": [
+    "c1",
+    "c2"
+   ],
+   "doc": "Compute the great-circle distance between two Coords.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "noop",
+   "lib": "axon",
+   "params": [],
+   "doc": "Do nothing no-op",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "echo",
+   "lib": "axon",
+   "params": [
+    "x"
+   ],
+   "doc": "Write the str represenation of `x` to stdout and return `x`.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "dump",
+   "lib": "axon",
+   "params": [
+    "x"
+   ],
+   "doc": "Dump respresentation of `x` standard out.  Return `x` as result.",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "eval",
+   "lib": "axon",
+   "params": [
+    "expr"
+   ],
+   "doc": "Evaluate an Axon string expression.  The evaluation happens in a new",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "evalToFunc",
+   "lib": "axon",
+   "params": [
+    "expr"
+   ],
+   "doc": "Evalate an Axon string expression to a function.  Typically the",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "evalOrReadAll",
+   "lib": "axon",
+   "params": [
+    "expr"
+   ],
+   "doc": "Evaluate an expression as Axon or a readAll filter",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "call",
+   "lib": "axon",
+   "params": [
+    "func",
+    "args"
+   ],
+   "doc": "Reflectively call a function with the given arguments.  The func",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "callByName",
+   "lib": "axon",
+   "params": [
+    "func",
+    "args"
+   ],
+   "doc": "Reflectively call a function with arguments by name.  The func",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "toAxonCode",
+   "lib": "axon",
+   "params": [
+    "val"
+   ],
+   "doc": "Convert a scalar, list, or dict value to its Axon code representation.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "parseAst",
+   "lib": "axon",
+   "params": [
+    "src"
+   ],
+   "doc": "Parse Axon source code into an abstract syntax tree modeled as a",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "trace",
+   "lib": "axon",
+   "params": [
+    "opts"
+   ],
+   "doc": "Dump current context stack to standard out.",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "traceToGrid",
+   "lib": "axon",
+   "params": [
+    "opts"
+   ],
+   "doc": "Dump current context stack to a grid",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "checkSyntax",
+   "lib": "axon",
+   "params": [
+    "src"
+   ],
+   "doc": "Given an axon expression, validate the syntax.  If there are no errors",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/axon/funcs.xeto"
+  },
+  {
+   "name": "read",
+   "lib": "hx",
+   "params": [
+    "filter",
+    "checked"
+   ],
+   "doc": "Read from database the first record which matches [filter](ph.doc::Filters).",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "readById",
+   "lib": "hx",
+   "params": [
+    "id",
+    "checked"
+   ],
+   "doc": "Read a record from database by `id`.  If not found",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "readByIdPersistentTags",
+   "lib": "hx",
+   "params": [
+    "id",
+    "checked"
+   ],
+   "doc": "Given record id, read only the persistent tags from Folio.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "readByIdTransientTags",
+   "lib": "hx",
+   "params": [
+    "id",
+    "checked"
+   ],
+   "doc": "Given record id, read only the transient tags from Folio.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "readLink",
+   "lib": "hx",
+   "params": [
+    "id"
+   ],
+   "doc": "Read a record Dict by its id for hyperlinking in a UI.  Unlike other",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "readByIds",
+   "lib": "hx",
+   "params": [
+    "ids",
+    "checked"
+   ],
+   "doc": "Read a list of record ids into a grid.  The rows in the",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "readAll",
+   "lib": "hx",
+   "params": [
+    "filter",
+    "opts"
+   ],
+   "doc": "Read all records from the database which match the [filter](ph.doc::Filters).",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "readByIdsStream",
+   "lib": "hx",
+   "params": [
+    "ids",
+    "checked"
+   ],
+   "doc": "Read a list of ids as a stream of Dict records.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "readAllStream",
+   "lib": "hx",
+   "params": [
+    "filter"
+   ],
+   "doc": "Read all records which match filter as stream of Dict records.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "readAllTagNames",
+   "lib": "hx",
+   "params": [
+    "filter"
+   ],
+   "doc": "Return the intersection of all tag names used by all the records",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "readAllTagVals",
+   "lib": "hx",
+   "params": [
+    "filter",
+    "tagName"
+   ],
+   "doc": "Return the range of all the values mapped to a given",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "readCount",
+   "lib": "hx",
+   "params": [
+    "filter"
+   ],
+   "doc": "Return the number of records which match the given filter expression.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "diff",
+   "lib": "hx",
+   "params": [
+    "orig",
+    "changes",
+    "flags"
+   ],
+   "doc": "Construct a modification \"diff\" used by [Funcs.commit].  The orig should",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "commit",
+   "lib": "hx",
+   "params": [
+    "diffs"
+   ],
+   "doc": "Commit one or more diffs to the folio database.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "passwordSet",
+   "lib": "hx",
+   "params": [
+    "key",
+    "val"
+   ],
+   "doc": "Store a password key/val pair into current project's password",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "stripUncommittable",
+   "lib": "hx",
+   "params": [
+    "val",
+    "opts"
+   ],
+   "doc": "Strip any tags which cannot be persistently committed to Folio.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "toRecId",
+   "lib": "hx",
+   "params": [
+    "val"
+   ],
+   "doc": "Coerce a value to a Ref identifier:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "toRecIdList",
+   "lib": "hx",
+   "params": [
+    "val"
+   ],
+   "doc": "Coerce a value to a list of Ref identifiers:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "toRec",
+   "lib": "hx",
+   "params": [
+    "val"
+   ],
+   "doc": "Coerce a value to a record Dict:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "toRecList",
+   "lib": "hx",
+   "params": [
+    "val"
+   ],
+   "doc": "Coerce a value to a list of record Dicts:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "sysMeta",
+   "lib": "hx",
+   "params": [],
+   "doc": "Return system meta as dict",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "projMeta",
+   "lib": "hx",
+   "params": [],
+   "doc": "Return current project meta as dict",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "sysMetaUpdate",
+   "lib": "hx",
+   "params": [
+    "newMeta"
+   ],
+   "doc": "Update system meta",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "projMetaUpdate",
+   "lib": "hx",
+   "params": [
+    "newMeta"
+   ],
+   "doc": "Update current project meta",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "projSync",
+   "lib": "hx",
+   "params": [
+    "timeout"
+   ],
+   "doc": "Block until all folio/project message queues are fully processed.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "libs",
+   "lib": "hx",
+   "params": [
+    "opts"
+   ],
+   "doc": "Return grid of runtime xeto libs and current status:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "libReload",
+   "lib": "hx",
+   "params": [],
+   "doc": "Reload all the xeto libraries in project",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "libAdd",
+   "lib": "hx",
+   "params": [
+    "names",
+    "opts"
+   ],
+   "doc": "Enable one or more Xeto libs by name:",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "libRemove",
+   "lib": "hx",
+   "params": [
+    "names",
+    "opts"
+   ],
+   "doc": "Disable or more Xeto libs by name:",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "libDigest",
+   "lib": "hx",
+   "params": [],
+   "doc": "Get the current project's lib namespace digest",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "exts",
+   "lib": "hx",
+   "params": [
+    "opts"
+   ],
+   "doc": "Return grid of exts:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "extWebRoutes",
+   "lib": "hx",
+   "params": [],
+   "doc": "Report installed web routes as grid",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "extSettings",
+   "lib": "hx",
+   "params": [
+    "name",
+    "checked"
+   ],
+   "doc": "Return ext settings dict for given dotted lib name:",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "extSettingsUpdate",
+   "lib": "hx",
+   "params": [
+    "name",
+    "changes"
+   ],
+   "doc": "Update ext settings for given dotted lib name:",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "companionReadByName",
+   "lib": "hx",
+   "params": [
+    "name",
+    "checked"
+   ],
+   "doc": "Read a companion spec or instance by name - see [fan.hx::ProjCompanion.readByName].",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "companionAdd",
+   "lib": "hx",
+   "params": [
+    "rec"
+   ],
+   "doc": "Add new spec or instance to companion lib - see [fan.hx::ProjCompanion.add].",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "companionUpdate",
+   "lib": "hx",
+   "params": [
+    "rec"
+   ],
+   "doc": "Update existing spec or instance in companion lib - see [fan.hx::ProjCompanion.update].",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "companionRemove",
+   "lib": "hx",
+   "params": [
+    "id"
+   ],
+   "doc": "Remove a spec or instance from companion lib - see [fan.hx::ProjCompanion.remove].",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "companionParse",
+   "lib": "hx",
+   "params": [
+    "xeto",
+    "meta"
+   ],
+   "doc": "Parse xeto source to its companion lib AST representation - see [fan.hx::ProjCompanion.parse].",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "companionPrint",
+   "lib": "hx",
+   "params": [
+    "rec"
+   ],
+   "doc": "Print companion AST rec representation back a Xeto string - see [fan.hx::ProjCompanion.print].",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "companionStatus",
+   "lib": "hx",
+   "params": [
+    "opts"
+   ],
+   "doc": "Return grid of the companion lib records and their per-rec compile status:",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "companionParseAxon",
+   "lib": "hx",
+   "params": [
+    "name",
+    "axon",
+    "meta"
+   ],
+   "doc": "Create func companion lib AST representation - see [fan.hx::ProjCompanion.parseAxon].",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "isWatched",
+   "lib": "hx",
+   "params": [
+    "rec"
+   ],
+   "doc": "Return if given record is under at least one watch.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "watchOpen",
+   "lib": "hx",
+   "params": [
+    "grid",
+    "dis"
+   ],
+   "doc": "Open a new watch on a grid of records.  The `dis` parameter",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "watchPoll",
+   "lib": "hx",
+   "params": [
+    "watchId"
+   ],
+   "doc": "Poll an open watch and return all the records which have changed",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "watchAdd",
+   "lib": "hx",
+   "params": [
+    "watchId",
+    "grid"
+   ],
+   "doc": "Add a grid of recs to an existing watch and return the grid passed in.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "watchRemove",
+   "lib": "hx",
+   "params": [
+    "watchId",
+    "grid"
+   ],
+   "doc": "Remove a grid of recs from an existing watch and return grid passed in.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "watchClose",
+   "lib": "hx",
+   "params": [
+    "watchId"
+   ],
+   "doc": "Close an open watch by id.  If the watch does not exist or",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "observables",
+   "lib": "hx",
+   "params": [],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "subscriptions",
+   "lib": "hx",
+   "params": [],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "isSteadyState",
+   "lib": "hx",
+   "params": [],
+   "doc": "Return [fan.hx::Runtime.isSteadyState]",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "about",
+   "lib": "hx",
+   "params": [],
+   "doc": "Return [about](op:about) dict",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "sysInfo",
+   "lib": "hx",
+   "params": [],
+   "doc": "Return SysInfo debug",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "sysConfig",
+   "lib": "hx",
+   "params": [],
+   "doc": "Return SysConfig debug",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "context",
+   "lib": "hx",
+   "params": [],
+   "doc": "Get the current context as a Dict with the following tags:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "pods",
+   "lib": "hx",
+   "params": [],
+   "doc": "Return list of installed Fantom pods",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "tzdb",
+   "lib": "hx",
+   "params": [],
+   "doc": "Return the installed timezone database as Grid with following columns:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "unitdb",
+   "lib": "hx",
+   "params": [],
+   "doc": "Return the installed unit database as Grid with following columns:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "threadDump",
+   "lib": "hx",
+   "params": [],
+   "doc": "Debug dump of all threads",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx/funcs.xeto"
+  },
+  {
+   "name": "quit",
+   "lib": "hx.axonsh",
+   "params": [],
+   "doc": "Exit the shell.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.axonsh/funcs.xeto"
+  },
+  {
+   "name": "showTrace",
+   "lib": "hx.axonsh",
+   "params": [
+    "flag"
+   ],
+   "doc": "Set the show error trace flag.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.axonsh/funcs.xeto"
+  },
+  {
+   "name": "help",
+   "lib": "hx.axonsh",
+   "params": [
+    "func"
+   ],
+   "doc": "Print help summary or help on a specific command.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.axonsh/funcs.xeto"
+  },
+  {
+   "name": "helpAll",
+   "lib": "hx.axonsh",
+   "params": [],
+   "doc": "Print help summary of every function",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.axonsh/funcs.xeto"
+  },
+  {
+   "name": "print",
+   "lib": "hx.axonsh",
+   "params": [
+    "val",
+    "opts"
+   ],
+   "doc": "Pretty print the given value.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.axonsh/funcs.xeto"
+  },
+  {
+   "name": "scope",
+   "lib": "hx.axonsh",
+   "params": [],
+   "doc": "Print the variables in scope",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.axonsh/funcs.xeto"
+  },
+  {
+   "name": "load",
+   "lib": "hx.axonsh",
+   "params": [
+    "uri",
+    "opts"
+   ],
+   "doc": "Load the in-memory database from an Uri.  The uri must be have http/https",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.axonsh/funcs.xeto"
+  },
+  {
+   "name": "unloadAll",
+   "lib": "hx.axonsh",
+   "params": [],
+   "doc": "Unload all the data from the in-memory database.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.axonsh/funcs.xeto"
+  },
+  {
+   "name": "refreshDisAll",
+   "lib": "hx.axonsh",
+   "params": [],
+   "doc": "Backdoor hook to refresh ref dis",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.axonsh/funcs.xeto"
+  },
+  {
+   "name": "cloneResubscribe",
+   "lib": "hx.clone",
+   "params": [
+    "cloneSets"
+   ],
+   "doc": "Force a re-subscription of one or more client side clone sets.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "cloneServerDebug",
+   "lib": "hx.clone",
+   "params": [],
+   "doc": "Return debug grid of server side subscribed clone sets",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "cloneServerDetails",
+   "lib": "hx.clone",
+   "params": [
+    "set"
+   ],
+   "doc": "Return debug grid of server side subscribed clone sets",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "cloneClientDetails",
+   "lib": "hx.clone",
+   "params": [
+    "set"
+   ],
+   "doc": "Return debug grid of server side subscribed clone sets",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "cloneServerDebugRecs",
+   "lib": "hx.clone",
+   "params": [
+    "set"
+   ],
+   "doc": "Return debug grid of clone set recs for given server clone set id",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "cloneClientDebugRecs",
+   "lib": "hx.clone",
+   "params": [
+    "set"
+   ],
+   "doc": "Return debug grid of clone set recs for given client clone set id",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "cloneReadOrphans",
+   "lib": "hx.clone",
+   "params": [],
+   "doc": "Read orphaned clones from the database as a grid.  A clone is considered",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "cloneRemoveOrphans",
+   "lib": "hx.clone",
+   "params": [
+    "recs"
+   ],
+   "doc": "Remove clone recs which no longer have a reference to a valid cloneSet.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "cloneDiff",
+   "lib": "hx.clone",
+   "params": [
+    "diff"
+   ],
+   "doc": "Backdoor hook to add bypass flag to modify a clone record.",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "cloneSyncHis",
+   "lib": "hx.clone",
+   "params": [
+    "points",
+    "span"
+   ],
+   "doc": "Perform remote sync of history data for given clone points.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "cloneClientDebug",
+   "lib": "hx.clone",
+   "params": [],
+   "doc": "Return debug grid of client side subscribed clone sets",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "cloneClientDebugRoutes",
+   "lib": "hx.clone",
+   "params": [],
+   "doc": "Return debug grid of client side routes from the sets",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterReadAll",
+   "lib": "hx.cluster",
+   "params": [],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterStatus",
+   "lib": "hx.cluster",
+   "params": [],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterLocal",
+   "lib": "hx.cluster",
+   "params": [
+    "opts"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterDebug",
+   "lib": "hx.cluster",
+   "params": [
+    "nodeRef"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterNew",
+   "lib": "hx.cluster",
+   "params": [
+    "trio"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterEdit",
+   "lib": "hx.cluster",
+   "params": [
+    "nodeDict"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterClose",
+   "lib": "hx.cluster",
+   "params": [
+    "nodeRefs"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterDelete",
+   "lib": "hx.cluster",
+   "params": [
+    "nodeRefs"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterEnable",
+   "lib": "hx.cluster",
+   "params": [
+    "nodeRefs"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterDisable",
+   "lib": "hx.cluster",
+   "params": [
+    "nodeRefs"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterApprove",
+   "lib": "hx.cluster",
+   "params": [
+    "nodeRefs"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterRestartHub",
+   "lib": "hx.cluster",
+   "params": [],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "clusterDebugView",
+   "lib": "hx.cluster",
+   "params": [],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "validateNodeIdStr",
+   "lib": "hx.cluster",
+   "params": [
+    "x"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "validateNodeUri",
+   "lib": "hx.cluster",
+   "params": [
+    "x"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "validateNodePubKey",
+   "lib": "hx.cluster",
+   "params": [
+    "x"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": null
+  },
+  {
+   "name": "connPoints",
+   "lib": "hx.conn",
+   "params": [
+    "conn",
+    "checked"
+   ],
+   "doc": "Return the points for a connector as list of dicts.  The `conn`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connPing",
+   "lib": "hx.conn",
+   "params": [
+    "conn"
+   ],
+   "doc": "Perform a ping on the given connector and return a future.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connClose",
+   "lib": "hx.conn",
+   "params": [
+    "conn"
+   ],
+   "doc": "Force the given connector closed and return a future.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connLearn",
+   "lib": "hx.conn",
+   "params": [
+    "conn",
+    "arg"
+   ],
+   "doc": "Perform a learn on the given connector and return a future.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connSyncCur",
+   "lib": "hx.conn",
+   "params": [
+    "points"
+   ],
+   "doc": "Perform a remote sync of current values for the given points.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connSyncHis",
+   "lib": "hx.conn",
+   "params": [
+    "points",
+    "span"
+   ],
+   "doc": "Perform a remote sync of history data for the given points.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connDetails",
+   "lib": "hx.conn",
+   "params": [
+    "obj"
+   ],
+   "doc": "Return debug details for a connector or a connector point.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connPointsVia",
+   "lib": "hx.conn",
+   "params": [
+    "points",
+    "libOrConn"
+   ],
+   "doc": "Select a group of points explicitly via specific connector library",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connTraceIsEnabled",
+   "lib": "hx.conn",
+   "params": [
+    "conn"
+   ],
+   "doc": "Return true or false if given connector has its tracing enabled.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connTraceEnable",
+   "lib": "hx.conn",
+   "params": [
+    "conn"
+   ],
+   "doc": "Enable tracing on the given connector.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connTraceDisable",
+   "lib": "hx.conn",
+   "params": [
+    "conn"
+   ],
+   "doc": "Disable tracing on the given connector.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connTraceClear",
+   "lib": "hx.conn",
+   "params": [
+    "conn"
+   ],
+   "doc": "Clear the trace log for the given connector.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connTraceDisableAll",
+   "lib": "hx.conn",
+   "params": [],
+   "doc": "Disable tracing on every connector in the database.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connTrace",
+   "lib": "hx.conn",
+   "params": [
+    "conn",
+    "opts"
+   ],
+   "doc": "Read a connector trace log as a grid.  If tracing is not enabled",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "connPointsInWatch",
+   "lib": "hx.conn",
+   "params": [
+    "conn"
+   ],
+   "doc": "Get the internal list of pointsInWatch for debugging",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.conn/funcs.xeto"
+  },
+  {
+   "name": "cryptoGenSelfSignedCert",
+   "lib": "hx.crypto",
+   "params": [
+    "alias",
+    "subjectDn",
+    "opts"
+   ],
+   "doc": "Generate a self-signed certificate and store it in the keystore with",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoLocal",
+   "lib": "hx.crypto",
+   "params": [
+    "type"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoCheckAction",
+   "lib": "hx.crypto",
+   "params": [
+    "dict"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoReadAllKeys",
+   "lib": "hx.crypto",
+   "params": [],
+   "doc": "Read keystore as a grid",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoTrustUri",
+   "lib": "hx.crypto",
+   "params": [
+    "dict"
+   ],
+   "doc": "Add certificate chain for a URI to the trust store.",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoCheckUri",
+   "lib": "hx.crypto",
+   "params": [
+    "uri"
+   ],
+   "doc": "Retrieve certificate chain for a URI without adding to trust store.",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoEntryDelete",
+   "lib": "hx.crypto",
+   "params": [
+    "aliases"
+   ],
+   "doc": "Delete a list of entries",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoEntryRename",
+   "lib": "hx.crypto",
+   "params": [
+    "dict"
+   ],
+   "doc": "Rename a key",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoShowPub",
+   "lib": "hx.crypto",
+   "params": [
+    "obj"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoAddCert",
+   "lib": "hx.crypto",
+   "params": [
+    "alias",
+    "pem",
+    "force"
+   ],
+   "doc": "Add a private key and cert chain entry.",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoEstGetCaCerts",
+   "lib": "hx.crypto",
+   "params": [
+    "server"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoEstEnroll",
+   "lib": "hx.crypto",
+   "params": [
+    "dict"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "cryptoEstReenroll",
+   "lib": "hx.crypto",
+   "params": [
+    "alias"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.crypto/funcs.xeto"
+  },
+  {
+   "name": "dockerListImages",
+   "lib": "hx.docker",
+   "params": [],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.docker/funcs.xeto"
+  },
+  {
+   "name": "dockerListContainers",
+   "lib": "hx.docker",
+   "params": [],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.docker/funcs.xeto"
+  },
+  {
+   "name": "dockerDeleteContainer",
+   "lib": "hx.docker",
+   "params": [
+    "id"
+   ],
+   "doc": "Kill and remove a container.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.docker/funcs.xeto"
+  },
+  {
+   "name": "dockerRun",
+   "lib": "hx.docker",
+   "params": [
+    "image",
+    "config"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.docker/funcs.xeto"
+  },
+  {
+   "name": "energyStarPing",
+   "lib": "hx.energystar",
+   "params": [
+    "conn"
+   ],
+   "doc": "Asynchronously ping energy star connector to verify connectivity",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarPropertyList",
+   "lib": "hx.energystar",
+   "params": [
+    "conn"
+   ],
+   "doc": "Read properties as grid with following columns:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarPropertyRead",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "propertyId"
+   ],
+   "doc": "Read the given property and return as Dict.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarPropertyMetrics",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "propertyId",
+    "month",
+    "metrics"
+   ],
+   "doc": "Read a list of metrics for a specific property.  The month to be",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarPropertyPush",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "site"
+   ],
+   "doc": "Create or update a property in Portfolio Manager from a local site record.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarPropertyPull",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "propertyId"
+   ],
+   "doc": "Create or update a local site record from a property in Portfolio Manager.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarPropertyDelete",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "propertyId"
+   ],
+   "doc": "Delete the property identified by the given property id string from",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarCustomerList",
+   "lib": "hx.energystar",
+   "params": [
+    "conn"
+   ],
+   "doc": "Read list of customers that you are connected with as grid",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarMeterList",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "propertyId"
+   ],
+   "doc": "Read meters for given property as grid with following columns:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarMeterRead",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "meterId"
+   ],
+   "doc": "Read the given meter and return as Dict.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarMeterPush",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "point"
+   ],
+   "doc": "Create or update a meter in Portfolio Manager from a local meter point record.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarMeterPull",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "site",
+    "meterId"
+   ],
+   "doc": "Create or update a local meter point record from a meter in Portfolio Manager.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarMeterDelete",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "meterId"
+   ],
+   "doc": "Delete the meter identified by the given meter id string from",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarPropertyAssociationsPush",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "site"
+   ],
+   "doc": "This function recreates the list of property/meter associations in",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarUsageRead",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "meterId",
+    "limit"
+   ],
+   "doc": "Read consumption data for given meter.  Return grid with cols:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarUsageWrite",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "meterId",
+    "usage"
+   ],
+   "doc": "Write consumption data to portfolio manager for given meter.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarUsageDelete",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "consumptionDataId"
+   ],
+   "doc": "Delete the given usage item from portfolio manager",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarOnsiteRenewableDetailWrite",
+   "lib": "hx.energystar",
+   "params": [
+    "conn",
+    "meterId",
+    "detail"
+   ],
+   "doc": "Write onsite green power renewable details.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarHisPull",
+   "lib": "hx.energystar",
+   "params": [
+    "proxies",
+    "range"
+   ],
+   "doc": "Pull energy star usage into the given mapped meter points history.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarHisPush",
+   "lib": "hx.energystar",
+   "params": [
+    "proxies",
+    "range"
+   ],
+   "doc": "Push the daily rollup consumption of mapped meter points to",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarCreateAccount",
+   "lib": "hx.energystar",
+   "params": [
+    "info"
+   ],
+   "doc": "Create an account from Dict with following tags:",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppPropertiesList",
+   "lib": "hx.energystar",
+   "params": [],
+   "doc": "",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppPropertiesDetails",
+   "lib": "hx.energystar",
+   "params": [
+    "siteArg"
+   ],
+   "doc": "",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppPropertyPush",
+   "lib": "hx.energystar",
+   "params": [
+    "siteArg"
+   ],
+   "doc": "",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppPropertyPull",
+   "lib": "hx.energystar",
+   "params": [
+    "siteArg"
+   ],
+   "doc": "",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppPropertyDelete",
+   "lib": "hx.energystar",
+   "params": [
+    "siteArg"
+   ],
+   "doc": "",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppMetersSites",
+   "lib": "hx.energystar",
+   "params": [],
+   "doc": "",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppMetersInSite",
+   "lib": "hx.energystar",
+   "params": [
+    "siteId"
+   ],
+   "doc": "",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppMeterDetails",
+   "lib": "hx.energystar",
+   "params": [
+    "pointArg"
+   ],
+   "doc": "",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppMeterPush",
+   "lib": "hx.energystar",
+   "params": [
+    "meterArg"
+   ],
+   "doc": "",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppMeterAssoc",
+   "lib": "hx.energystar",
+   "params": [
+    "meterArg"
+   ],
+   "doc": "",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppMeterPull",
+   "lib": "hx.energystar",
+   "params": [
+    "meterArg"
+   ],
+   "doc": "",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "energyStarAppMeterDelete",
+   "lib": "hx.energystar",
+   "params": [
+    "meterArg"
+   ],
+   "doc": "",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/conn/hxEnergystar/fan/EnergyStarFuncs.fan"
+  },
+  {
+   "name": "fileUnmount",
+   "lib": "hx.file",
+   "params": [
+    "path"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.file/funcs.xeto"
+  },
+  {
+   "name": "fileMountNew",
+   "lib": "hx.file",
+   "params": [
+    "fileMountDict"
+   ],
+   "doc": "New action",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.file/funcs.xeto"
+  },
+  {
+   "name": "fileMounts",
+   "lib": "hx.file",
+   "params": [],
+   "doc": "List all mounts recursively, but only show user-defined mounts",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.file/funcs.xeto"
+  },
+  {
+   "name": "fileMount",
+   "lib": "hx.file",
+   "params": [
+    "path"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.file/funcs.xeto"
+  },
+  {
+   "name": "fileMountRemove",
+   "lib": "hx.file",
+   "params": [
+    "path"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.file/funcs.xeto"
+  },
+  {
+   "name": "fileMountDelete",
+   "lib": "hx.file",
+   "params": [
+    "mountRefs"
+   ],
+   "doc": "Delete action",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.file/funcs.xeto"
+  },
+  {
+   "name": "haystackPing",
+   "lib": "hx.haystack",
+   "params": [
+    "conn"
+   ],
+   "doc": "Deprecated - use [connPing()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "haystackLearn",
+   "lib": "hx.haystack",
+   "params": [
+    "conn",
+    "arg"
+   ],
+   "doc": "Deprecated - use [connLearn()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "haystackSyncCur",
+   "lib": "hx.haystack",
+   "params": [
+    "points"
+   ],
+   "doc": "Deprecated - use [connSyncCur()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "haystackSyncHis",
+   "lib": "hx.haystack",
+   "params": [
+    "points",
+    "span"
+   ],
+   "doc": "Deprecated - use [connSyncHis()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "haystackCall",
+   "lib": "hx.haystack",
+   "params": [
+    "conn",
+    "op",
+    "req",
+    "checked"
+   ],
+   "doc": "Perform Haystack HTTP API call to given Str op name and with",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "haystackReadById",
+   "lib": "hx.haystack",
+   "params": [
+    "conn",
+    "id",
+    "checked"
+   ],
+   "doc": "Perform Haystack HTTP API call to read a record by its unique",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "haystackReadByIds",
+   "lib": "hx.haystack",
+   "params": [
+    "conn",
+    "ids",
+    "checked"
+   ],
+   "doc": "Perform Haystack HTTP API call to read a list of records by their",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "haystackRead",
+   "lib": "hx.haystack",
+   "params": [
+    "conn",
+    "filter",
+    "checked"
+   ],
+   "doc": "Perform Haystack REST API call to read single entity with filter.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "haystackReadAll",
+   "lib": "hx.haystack",
+   "params": [
+    "conn",
+    "filter"
+   ],
+   "doc": "Perform Haystack REST API call to read all entities with filter.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "haystackHisRead",
+   "lib": "hx.haystack",
+   "params": [
+    "conn",
+    "id",
+    "range"
+   ],
+   "doc": "Perform Haystack REST API \"hisRead\" call to read history",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "haystackInvokeAction",
+   "lib": "hx.haystack",
+   "params": [
+    "conn",
+    "id",
+    "action",
+    "args"
+   ],
+   "doc": "Invoke a remote action on the given Haystack connector",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "haystackEval",
+   "lib": "hx.haystack",
+   "params": [
+    "conn",
+    "expr",
+    "opts"
+   ],
+   "doc": "Evaluate an Axon expression in a remote server over",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.haystack/funcs.xeto"
+  },
+  {
+   "name": "httpSiteUri",
+   "lib": "hx.http",
+   "params": [],
+   "doc": "Primary HTTP or HTTPS Uri configured via `siteUri` in HTTP settings",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.http/funcs.xeto"
+  },
+  {
+   "name": "ioRandom",
+   "lib": "hx.io",
+   "params": [
+    "size"
+   ],
+   "doc": "Generate randomized series of bytes which can be used as an input I/O handle.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioCharset",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "charset"
+   ],
+   "doc": "Configure an I/O handle to use the specified charset.  The handle",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioAppend",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Convert a handle to append mode.  Writes will append to the end",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioDir",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Read a directory listing, return a grid with cols:",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioInfo",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Get information about a file handle and return a Dict with the",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioCreate",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Create a directory or empty file with the given I/O handle.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioDelete",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Delete a file or a directory as mapped by the given I/O handle.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioCopy",
+   "lib": "hx.io",
+   "params": [
+    "from",
+    "to",
+    "opts"
+   ],
+   "doc": "Copy a file or directory to the new specified location.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioMove",
+   "lib": "hx.io",
+   "params": [
+    "from",
+    "to"
+   ],
+   "doc": "Move or rename a file or directory.  Both handles must reference",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioReadStr",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Read an I/O handle into memory as a string.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteStr",
+   "lib": "hx.io",
+   "params": [
+    "str",
+    "handle"
+   ],
+   "doc": "Write a string to an I/O handle.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioReadLines",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "opts"
+   ],
+   "doc": "Read an I/O handle into memory as a list of string lines.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioEachLine",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "fn"
+   ],
+   "doc": "For each line of the given source stream call the given function",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioStreamLines",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Read a stream of lines.  Lines are processed according to",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteLines",
+   "lib": "hx.io",
+   "params": [
+    "lines",
+    "handle"
+   ],
+   "doc": "Write a list of string lines separated with \"\\n\" character.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioReadTrio",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Read a [Trio](ph.doc::Trio) file into memory as a list of Dicts.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteTrio",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle",
+    "opts"
+   ],
+   "doc": "Write dicts to a [Trio](ph.doc::Trio) file.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioReadZinc",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Read a [Zinc](ph.doc::Zinc) file into memory as a Haystack data type.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteZinc",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle"
+   ],
+   "doc": "Write a Grid to the [Zinc](ph.doc::Zinc) format.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioReadXeto",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "opts"
+   ],
+   "doc": "Read a Xeto data file into memory as a Haystack data type.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteXeto",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle",
+    "opts"
+   ],
+   "doc": "Write value to a Xeto text format file.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioReadCsv",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "opts"
+   ],
+   "doc": "Read a CSV (comma separated values) file into memory as a Grid.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioStreamCsv",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "opts"
+   ],
+   "doc": "Read a stream of dicts from a comma separated value file.  This",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioEachCsv",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "opts",
+    "fn"
+   ],
+   "doc": "Iterate the rows of a CSV file (comma separated values) and callback",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteCsv",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle",
+    "opts"
+   ],
+   "doc": "Write a grid to a [CSV](ph.doc::Csv) (comma separated values) file.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteExcel",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle"
+   ],
+   "doc": "Write an Excel XLS file, where `val` may be:",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioReadJson",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "opts"
+   ],
+   "doc": "Read a JSON file into memory. This function can used to read any",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioReadJsonGrid",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "opts"
+   ],
+   "doc": "Read a JSON file formatted as a standardized Haystack grid",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteJson",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle",
+    "opts"
+   ],
+   "doc": "Write an Axon data structure to JSON. By default,",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteHtml",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle",
+    "opts"
+   ],
+   "doc": "Write an Axon data structure to HTML. The `val` must be an",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteXml",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle"
+   ],
+   "doc": "Write a grid to an [XML](hx.doc.haxall::Xml) file.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteTurtle",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle"
+   ],
+   "doc": "Write an Axon data structure to RDF [Turtle](doc.xeto::Rdf) format.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteJsonLd",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle"
+   ],
+   "doc": "Write an Axon data structure to RDF [JSON-LD](doc.xeto::Rdf) format.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioZipDir",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Read a zip file's entry listing, return a grid with cols:",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioZipEntry",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "path"
+   ],
+   "doc": "Return a I/O handle which may be used to read from a zip",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioGzip",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Wrap an I/O handle to GZIP compress/uncompress.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioFromBase64",
+   "lib": "hx.io",
+   "params": [
+    "s"
+   ],
+   "doc": "Return an I/O handle to decode from a base64 string.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioToBase64",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "opts"
+   ],
+   "doc": "Encode an I/O handle into a base64 string.  The default behavior",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioToHex",
+   "lib": "hx.io",
+   "params": [
+    "handle"
+   ],
+   "doc": "Encode an I/O handle into hexidecimal string.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioCrc",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "algorithm"
+   ],
+   "doc": "Generate a cycle reduancy check code as a Number.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioDigest",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "algorithm"
+   ],
+   "doc": "Generate a one-way hash of the given I/O handle.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioHmac",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "algorithm",
+    "key"
+   ],
+   "doc": "Generate an HMAC message authentication as specified by RFC 2104.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioPbk",
+   "lib": "hx.io",
+   "params": [
+    "algorithm",
+    "password",
+    "salt",
+    "iterations",
+    "keyLen"
+   ],
+   "doc": "Generate a password based cryptographic key. See [fan.sys::Buf.pbk].",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioSkip",
+   "lib": "hx.io",
+   "params": [
+    "handle",
+    "opts"
+   ],
+   "doc": "Apply a skipping operation to an input I/O handle.  The",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWritePdf",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle",
+    "opts"
+   ],
+   "doc": "Render data to a PDF file.  The grid meta \"view\" tag determines",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioWriteSvg",
+   "lib": "hx.io",
+   "params": [
+    "val",
+    "handle",
+    "opts"
+   ],
+   "doc": "Render data to an SVG file.  Pass `size` option to specify",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioExport",
+   "lib": "hx.io",
+   "params": [
+    "req",
+    "handle"
+   ],
+   "doc": "Export a view to the given file handle - see [hx.doc.fresco::Export].",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "ioHttp",
+   "lib": "hx.io",
+   "params": [
+    "uri",
+    "method",
+    "headers",
+    "body",
+    "fn"
+   ],
+   "doc": "Make an HTTP request and process the response in a callback.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.io/funcs.xeto"
+  },
+  {
+   "name": "pi",
+   "lib": "hx.math",
+   "params": [],
+   "doc": "Return constant for pi: 3.141592653589793",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "remainder",
+   "lib": "hx.math",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Return the remainder or modulo of division: `a % b`.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "ceil",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return the smallest whole number greater than or equal to val.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "floor",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return the largest whole number less than or equal to val.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "round",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Returns the nearest whole number to val.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "exp",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return e raised to val.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "logE",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return natural logarithm to the base e of val.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "log10",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return base 10 logarithm of val.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "pow",
+   "lib": "hx.math",
+   "params": [
+    "val",
+    "exp"
+   ],
+   "doc": "Return val raised to the specified power.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "sqrt",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return square root of val.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "random",
+   "lib": "hx.math",
+   "params": [
+    "range"
+   ],
+   "doc": "Return random integer within given inclusive range.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "bitNot",
+   "lib": "hx.math",
+   "params": [
+    "a"
+   ],
+   "doc": "Bitwise not: `~a`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "bitAnd",
+   "lib": "hx.math",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Bitwise and: `a & b`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "bitOr",
+   "lib": "hx.math",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Bitwise or: `a | b`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "bitXor",
+   "lib": "hx.math",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Bitwise xor: `a ^ b`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "bitShiftr",
+   "lib": "hx.math",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Bitwise right shift: `a >> b`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "bitShiftl",
+   "lib": "hx.math",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Bitwise left shift: `a << b`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "acos",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return the arc cosine.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "asin",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return the arc sine.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "atan",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return the arc tangent.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "atan2",
+   "lib": "hx.math",
+   "params": [
+    "y",
+    "x"
+   ],
+   "doc": "Converts rectangular coordinates (x, y) to polar (r, theta).",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "cos",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return the cosine of angle in radians.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "cosh",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return the hyperbolic cosine.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "sin",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return sine of angle in radians.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "sinh",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return hyperbolic sine.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "tan",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return tangent of angle in radians.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "tanh",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Return hyperbolic tangent.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "toDegrees",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Convert angle in radians to an angle in degrees.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "toRadians",
+   "lib": "hx.math",
+   "params": [
+    "val"
+   ],
+   "doc": "Convert angle in degrees to an angle in radians.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "mean",
+   "lib": "hx.math",
+   "params": [
+    "val",
+    "acc"
+   ],
+   "doc": "Fold a sample of numbers into their standard average or arithmetic",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "median",
+   "lib": "hx.math",
+   "params": [
+    "val",
+    "acc"
+   ],
+   "doc": "Fold a sample of numbers into their median value which is the",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "rootMeanSquareErr",
+   "lib": "hx.math",
+   "params": [
+    "val",
+    "acc",
+    "nDegrees"
+   ],
+   "doc": "Fold a sample of numbers into their RMSE (root mean square error).",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "meanBiasErr",
+   "lib": "hx.math",
+   "params": [
+    "val",
+    "acc",
+    "nDegrees"
+   ],
+   "doc": "Fold a sample of numbers into their MBE (mean bias error).",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "standardDeviation",
+   "lib": "hx.math",
+   "params": [
+    "val",
+    "acc"
+   ],
+   "doc": "Fold a series of numbers into the standard deviation of a *sample*:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "quantile",
+   "lib": "hx.math",
+   "params": [
+    "percent",
+    "method"
+   ],
+   "doc": "Computes the p*th* quantile of a list of numbers, according to the specified interpolation method.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "quantileFold",
+   "lib": "hx.math",
+   "params": [
+    "val",
+    "acc",
+    "perc",
+    "method"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "toMatrix",
+   "lib": "hx.math",
+   "params": [
+    "obj",
+    "opts"
+   ],
+   "doc": "Convert a general grid to an optimized matrix grid.  Matrixs are two",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "matrixTranspose",
+   "lib": "hx.math",
+   "params": [
+    "m"
+   ],
+   "doc": "Transpose the given matrix which is any value accepted by [Funcs.toMatrix].",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "matrixDeterminant",
+   "lib": "hx.math",
+   "params": [
+    "m"
+   ],
+   "doc": "Return the determinant as a unitless Number for the given matrix which",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "matrixInverse",
+   "lib": "hx.math",
+   "params": [
+    "m"
+   ],
+   "doc": "Return the inverse of the given matrix which is any value accepted by [Funcs.toMatrix].",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "matrixAdd",
+   "lib": "hx.math",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Add two matrices together and return new matrix.  The parameters may",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "matrixSub",
+   "lib": "hx.math",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Subtract two matrices and return new matrix.  The parameters may",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "matrixMult",
+   "lib": "hx.math",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Multiply two matrices and return new matrix.  The parameters may",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "matrixFitLinearRegression",
+   "lib": "hx.math",
+   "params": [
+    "y",
+    "x"
+   ],
+   "doc": "Given a matrix of y coordinates and a matrix of multiple x coordinates",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "fitLinearRegression",
+   "lib": "hx.math",
+   "params": [
+    "grid",
+    "opts"
+   ],
+   "doc": "Given a grid of x, y coordinates compute the best fit linear",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.math/funcs.xeto"
+  },
+  {
+   "name": "modbusPing",
+   "lib": "hx.modbus",
+   "params": [
+    "conn"
+   ],
+   "doc": "Deprecated - use [connPing()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.modbus/funcs.xeto"
+  },
+  {
+   "name": "modbusLearn",
+   "lib": "hx.modbus",
+   "params": [
+    "conn",
+    "arg"
+   ],
+   "doc": "Deprecated - use [connLearn()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.modbus/funcs.xeto"
+  },
+  {
+   "name": "modbusSyncCur",
+   "lib": "hx.modbus",
+   "params": [
+    "points"
+   ],
+   "doc": "Deprecated - use [connSyncCur()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.modbus/funcs.xeto"
+  },
+  {
+   "name": "modbusRead",
+   "lib": "hx.modbus",
+   "params": [
+    "conn",
+    "regs"
+   ],
+   "doc": "Read a point value for given register name on connector instance.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.modbus/funcs.xeto"
+  },
+  {
+   "name": "modbusWrite",
+   "lib": "hx.modbus",
+   "params": [
+    "conn",
+    "reg",
+    "val"
+   ],
+   "doc": "Write a value to given register name on connecter instance.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.modbus/funcs.xeto"
+  },
+  {
+   "name": "modbusRegMap",
+   "lib": "hx.modbus",
+   "params": [
+    "name"
+   ],
+   "doc": "Return given register map contents. Do not include the file extension in the name.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.modbus/funcs.xeto"
+  },
+  {
+   "name": "modbusRegMaps",
+   "lib": "hx.modbus",
+   "params": [],
+   "doc": "List installed register maps including source.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.modbus/funcs.xeto"
+  },
+  {
+   "name": "modbusRegMapList",
+   "lib": "hx.modbus",
+   "params": [],
+   "doc": "List installed register maps.",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.modbus/funcs.xeto"
+  },
+  {
+   "name": "modbusRegMapSave",
+   "lib": "hx.modbus",
+   "params": [
+    "name",
+    "src"
+   ],
+   "doc": "Save a regiser map.",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.modbus/funcs.xeto"
+  },
+  {
+   "name": "modbusRegMapMove",
+   "lib": "hx.modbus",
+   "params": [
+    "oldName",
+    "newName"
+   ],
+   "doc": "Rename a register map.",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.modbus/funcs.xeto"
+  },
+  {
+   "name": "modbusRegMapDelete",
+   "lib": "hx.modbus",
+   "params": [
+    "names"
+   ],
+   "doc": "Delete a register map.",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.modbus/funcs.xeto"
+  },
+  {
+   "name": "mqttPublish",
+   "lib": "hx.mqtt",
+   "params": [
+    "conn",
+    "topic",
+    "payload",
+    "cfg"
+   ],
+   "doc": "Publish an MQTT message to the given topic on the broker. Currently, the payload",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.mqtt/funcs.xeto"
+  },
+  {
+   "name": "obixPing",
+   "lib": "hx.obix",
+   "params": [
+    "conn"
+   ],
+   "doc": "Deprecated - use [connPing()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.obix/funcs.xeto"
+  },
+  {
+   "name": "obixSyncCur",
+   "lib": "hx.obix",
+   "params": [
+    "points"
+   ],
+   "doc": "Deprecated - use [connSyncCur()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.obix/funcs.xeto"
+  },
+  {
+   "name": "obixSyncHis",
+   "lib": "hx.obix",
+   "params": [
+    "points",
+    "span"
+   ],
+   "doc": "Deprecated - use [connSyncHis()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.obix/funcs.xeto"
+  },
+  {
+   "name": "obixLearn",
+   "lib": "hx.obix",
+   "params": [
+    "conn",
+    "arg"
+   ],
+   "doc": "Deprecated - use [connLearn()]",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.obix/funcs.xeto"
+  },
+  {
+   "name": "obixReadObj",
+   "lib": "hx.obix",
+   "params": [
+    "conn",
+    "uri"
+   ],
+   "doc": "Read one Uri from an obixConn.  The object is returned",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.obix/funcs.xeto"
+  },
+  {
+   "name": "obixReadHis",
+   "lib": "hx.obix",
+   "params": [
+    "conn",
+    "uri",
+    "span"
+   ],
+   "doc": "Synchronously query a `obix::History` for its timestamp/value pairs.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.obix/funcs.xeto"
+  },
+  {
+   "name": "obixWriteObj",
+   "lib": "hx.obix",
+   "params": [
+    "conn",
+    "uri",
+    "arg"
+   ],
+   "doc": "Write an object as identified by given uri.  The following",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.obix/funcs.xeto"
+  },
+  {
+   "name": "obixInvoke",
+   "lib": "hx.obix",
+   "params": [
+    "conn",
+    "uri",
+    "arg"
+   ],
+   "doc": "Invoke an `obix:op` operation as identified by given uri.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.obix/funcs.xeto"
+  },
+  {
+   "name": "obixSyncHisGroup",
+   "lib": "hx.obix",
+   "params": [
+    "group",
+    "range"
+   ],
+   "doc": "Ancient function left around just in case anybody ever used it",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.obix/funcs.xeto"
+  },
+  {
+   "name": "platformReboot",
+   "lib": "hx.platform",
+   "params": [],
+   "doc": "Reboot the operating system and runtime process",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform/funcs.xeto"
+  },
+  {
+   "name": "platformRestart",
+   "lib": "hx.platform",
+   "params": [],
+   "doc": "Restart runtime process, but do not reboot operating system",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform/funcs.xeto"
+  },
+  {
+   "name": "platformShutdown",
+   "lib": "hx.platform",
+   "params": [],
+   "doc": "Shutdown operating system and runtime process",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform/funcs.xeto"
+  },
+  {
+   "name": "platformInfo",
+   "lib": "hx.platform",
+   "params": [],
+   "doc": "Return grid of summary information used to populate UI.",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform/funcs.xeto"
+  },
+  {
+   "name": "platformNetworkInterfaceGet",
+   "lib": "hx.platform.network",
+   "params": [
+    "name"
+   ],
+   "doc": "Get the status and configuration for a given IP interface by name.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform.network/funcs.xeto"
+  },
+  {
+   "name": "platformNetworkInterfaceSet",
+   "lib": "hx.platform.network",
+   "params": [
+    "config"
+   ],
+   "doc": "Write the configure of an IP interface.  The config must",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform.network/funcs.xeto"
+  },
+  {
+   "name": "platformNetworkInfo",
+   "lib": "hx.platform.network",
+   "params": [],
+   "doc": "Return grid of summary information used to populate UI.",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform.network/funcs.xeto"
+  },
+  {
+   "name": "platformSerialPorts",
+   "lib": "hx.platform.serial",
+   "params": [],
+   "doc": "List serial ports available and current status",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform.serial/funcs.xeto"
+  },
+  {
+   "name": "platformTimeSet",
+   "lib": "hx.platform.time",
+   "params": [
+    "ts"
+   ],
+   "doc": "Set the system clock time.  It is recommended to restart after.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform.time/funcs.xeto"
+  },
+  {
+   "name": "platformTimeNtpServersGet",
+   "lib": "hx.platform.time",
+   "params": [],
+   "doc": "Get the list of network time protocol server addresses as",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform.time/funcs.xeto"
+  },
+  {
+   "name": "platformTimeNtpServersSet",
+   "lib": "hx.platform.time",
+   "params": [
+    "addresses"
+   ],
+   "doc": "Set the list of network time protocol server addresses as",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform.time/funcs.xeto"
+  },
+  {
+   "name": "platformTimeInfo",
+   "lib": "hx.platform.time",
+   "params": [],
+   "doc": "Return grid of summary information used to populate UI.",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.platform.time/funcs.xeto"
+  },
+  {
+   "name": "toSites",
+   "lib": "hx.point",
+   "params": [
+    "recs"
+   ],
+   "doc": "Map a set of recs to to a grid of [sites](ph::PhEntity.site).  The `recs`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "toSpaces",
+   "lib": "hx.point",
+   "params": [
+    "recs"
+   ],
+   "doc": "Map a set of recs to to a grid of [spaces](ph::PhEntity.space).  The `recs`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "toEquips",
+   "lib": "hx.point",
+   "params": [
+    "recs"
+   ],
+   "doc": "Map a set of recs to to a grid of [equips](ph::PhEntity.equip).  The `recs`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "toDevices",
+   "lib": "hx.point",
+   "params": [
+    "recs"
+   ],
+   "doc": "Map a set of recs to to a grid of [devices](ph::PhEntity.device).  The `recs`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "toPoints",
+   "lib": "hx.point",
+   "params": [
+    "recs"
+   ],
+   "doc": "Map a set of recs to to a grid of [points](ph::PhEntity.point).  The `recs`",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "toOccupied",
+   "lib": "hx.point",
+   "params": [
+    "rec",
+    "checked"
+   ],
+   "doc": "Given a [ph::PhEntity.site], [ph::PhEntity.space], [ph::PhEntity.equip], or [ph::PhEntity.point] rec, get its [ph::PhEntity.occupied]",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "equipToPoints",
+   "lib": "hx.point",
+   "params": [
+    "equip"
+   ],
+   "doc": "Given a `equip` record Dict, return a grid of its points.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointEmergencyOverride",
+   "lib": "hx.point",
+   "params": [
+    "point",
+    "val"
+   ],
+   "doc": "User level-1 manual override of writable point.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointEmergencyAuto",
+   "lib": "hx.point",
+   "params": [
+    "point"
+   ],
+   "doc": "User level-1 manual auto (override release) of writable point.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointOverride",
+   "lib": "hx.point",
+   "params": [
+    "point",
+    "val",
+    "duration"
+   ],
+   "doc": "User level-8 manual override of writable point.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointAuto",
+   "lib": "hx.point",
+   "params": [
+    "point"
+   ],
+   "doc": "User level-8 manual auto (override release) of writable point.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointSetDef",
+   "lib": "hx.point",
+   "params": [
+    "point",
+    "val"
+   ],
+   "doc": "Set the relinquish default value (level-17) of writable point.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointWrite",
+   "lib": "hx.point",
+   "params": [
+    "point",
+    "val",
+    "level",
+    "who",
+    "opts"
+   ],
+   "doc": "Set a writable point's priority array value at the given level.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointOverrideCommand",
+   "lib": "hx.point",
+   "params": [
+    "point",
+    "val",
+    "level",
+    "duration"
+   ],
+   "doc": "Issue a point override command based on current user's access",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointWriteArray",
+   "lib": "hx.point",
+   "params": [
+    "point"
+   ],
+   "doc": "Return the current priority array state of a writable point.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointConvert",
+   "lib": "hx.point",
+   "params": [
+    "pt",
+    "convert",
+    "val"
+   ],
+   "doc": "Evaluate a [point conversion](hx.point::doc#point-conversion). First",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointDetails",
+   "lib": "hx.point",
+   "params": [
+    "point"
+   ],
+   "doc": "Get debug string for point including writables and his collection.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointThermistorTables",
+   "lib": "hx.point",
+   "params": [],
+   "doc": "Return grid of thermistor table names as grid with one `name` column",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "enumDefs",
+   "lib": "hx.point",
+   "params": [],
+   "doc": "Return grid of current enum defs defined by [enumMeta](doc#enum-meta).",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "enumDef",
+   "lib": "hx.point",
+   "params": [
+    "id",
+    "checked"
+   ],
+   "doc": "Return definition of given enum def defined by [enumMeta](doc#enum-meta).",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "matchPointVal",
+   "lib": "hx.point",
+   "params": [
+    "val",
+    "match"
+   ],
+   "doc": "Return if a point value matches a given critera:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "hisCollectWriteAll",
+   "lib": "hx.point",
+   "params": [
+    "timeout"
+   ],
+   "doc": "Write all hisCollect items buffered in memory to the historian.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "hisCollectReset",
+   "lib": "hx.point",
+   "params": [
+    "timeout"
+   ],
+   "doc": "Force history collector to recreate its watch",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "pointExtSync",
+   "lib": "hx.point",
+   "params": [],
+   "doc": "Legacy support",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.point/funcs.xeto"
+  },
+  {
+   "name": "py",
+   "lib": "hx.py",
+   "params": [
+    "opts"
+   ],
+   "doc": "Create a new [fan.hxPy::PySession] instance. Options:",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.py/funcs.xeto"
+  },
+  {
+   "name": "pyTimeout",
+   "lib": "hx.py",
+   "params": [
+    "py",
+    "val"
+   ],
+   "doc": "Set the timeout for [pyEval()].",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.py/funcs.xeto"
+  },
+  {
+   "name": "pyInit",
+   "lib": "hx.py",
+   "params": [
+    "py",
+    "fn"
+   ],
+   "doc": "Initialize the python session by calling the given func to do any one-time",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.py/funcs.xeto"
+  },
+  {
+   "name": "pyDefine",
+   "lib": "hx.py",
+   "params": [
+    "py",
+    "name",
+    "val"
+   ],
+   "doc": "Define a variable to be available to python code running in the session.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.py/funcs.xeto"
+  },
+  {
+   "name": "pyExec",
+   "lib": "hx.py",
+   "params": [
+    "py",
+    "code"
+   ],
+   "doc": "Execute the given python code in the session and return the python session.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.py/funcs.xeto"
+  },
+  {
+   "name": "pyEval",
+   "lib": "hx.py",
+   "params": [
+    "py",
+    "stmt"
+   ],
+   "doc": "Evalue the given python statement in the session, and return the result.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.py/funcs.xeto"
+  },
+  {
+   "name": "xetoEnvDebug",
+   "lib": "hx.repo",
+   "params": [],
+   "doc": "Debug dump of the server side XetoEnv including its",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libRepos",
+   "lib": "hx.repo",
+   "params": [],
+   "doc": "List configured remote repos as a grid.  The result grid",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libRepoAdd",
+   "lib": "hx.repo",
+   "params": [
+    "name",
+    "uri"
+   ],
+   "doc": "Add a new remote repo configuration.  The name must be a valid",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libRepoRemove",
+   "lib": "hx.repo",
+   "params": [
+    "name"
+   ],
+   "doc": "Remove a remote repo configuration by name.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libRepoPing",
+   "lib": "hx.repo",
+   "params": [
+    "repo"
+   ],
+   "doc": "Ping a remote repo and return metadata.  If repo is null",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libRepoLogin",
+   "lib": "hx.repo",
+   "params": [
+    "repo",
+    "token"
+   ],
+   "doc": "Save an authentication token for a remote repo.  The token",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libRepoLogout",
+   "lib": "hx.repo",
+   "params": [
+    "repo"
+   ],
+   "doc": "Remove the authentication token for a remote repo.  If repo",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libSearch",
+   "lib": "hx.repo",
+   "params": [
+    "repo",
+    "query"
+   ],
+   "doc": "Search a remote repo for libs matching the query string.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libVersions",
+   "lib": "hx.repo",
+   "params": [
+    "repo",
+    "lib",
+    "opts"
+   ],
+   "doc": "List available versions for a lib from a remote repo.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libInstall",
+   "lib": "hx.repo",
+   "params": [
+    "repo",
+    "libs",
+    "opts"
+   ],
+   "doc": "Install one or more libs from a remote repo to disk.  The libs",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libUpdate",
+   "lib": "hx.repo",
+   "params": [
+    "libs",
+    "opts"
+   ],
+   "doc": "Update one or more installed libs from their origin repo.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libUninstall",
+   "lib": "hx.repo",
+   "params": [
+    "libs"
+   ],
+   "doc": "Uninstall one or more libs from disk.  The libs argument",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "libFetch",
+   "lib": "hx.repo",
+   "params": [
+    "repo",
+    "lib",
+    "version",
+    "handle"
+   ],
+   "doc": "Fetch a xetolib zip for a specific lib and version from a remote",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.repo/funcs.xeto"
+  },
+  {
+   "name": "sedonaPing",
+   "lib": "hx.sedona",
+   "params": [
+    "conn"
+   ],
+   "doc": "Deprecated - use [connPing()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sedona/funcs.xeto"
+  },
+  {
+   "name": "sedonaSyncCur",
+   "lib": "hx.sedona",
+   "params": [
+    "points"
+   ],
+   "doc": "Deprecated - use [connSyncCur()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sedona/funcs.xeto"
+  },
+  {
+   "name": "sedonaLearn",
+   "lib": "hx.sedona",
+   "params": [
+    "conn",
+    "arg"
+   ],
+   "doc": "Deprecated - use [connLearn()]",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sedona/funcs.xeto"
+  },
+  {
+   "name": "sedonaReadComp",
+   "lib": "hx.sedona",
+   "params": [
+    "conn",
+    "compId"
+   ],
+   "doc": "Synchronously read the current state of the component",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sedona/funcs.xeto"
+  },
+  {
+   "name": "sedonaWrite",
+   "lib": "hx.sedona",
+   "params": [
+    "conn",
+    "addr",
+    "val"
+   ],
+   "doc": "Synchronously write a property",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sedona/funcs.xeto"
+  },
+  {
+   "name": "sedonaDiscover",
+   "lib": "hx.sedona",
+   "params": [],
+   "doc": "Discover function for sedona.",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sedona/funcs.xeto"
+  },
+  {
+   "name": "sedonaKitManifests",
+   "lib": "hx.sedona",
+   "params": [],
+   "doc": "List installed kit manifests",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sedona/funcs.xeto"
+  },
+  {
+   "name": "sedonaKitManifestUpload",
+   "lib": "hx.sedona",
+   "params": [
+    "uris"
+   ],
+   "doc": "Upload kit manifests as list of URIs to io/upload/ directory",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sedona/funcs.xeto"
+  },
+  {
+   "name": "sedonaKitManifestView",
+   "lib": "hx.sedona",
+   "params": [
+    "id"
+   ],
+   "doc": "Display kit manifest file",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sedona/funcs.xeto"
+  },
+  {
+   "name": "sedonaDeleteKitManifests",
+   "lib": "hx.sedona",
+   "params": [
+    "ids"
+   ],
+   "doc": "Delete given kit manifests.",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sedona/funcs.xeto"
+  },
+  {
+   "name": "sessionCountByUser",
+   "lib": "hx.session",
+   "params": [],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.session/funcs.xeto"
+  },
+  {
+   "name": "sessionDetails",
+   "lib": "hx.session",
+   "params": [],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.session/funcs.xeto"
+  },
+  {
+   "name": "sessionLogout",
+   "lib": "hx.session",
+   "params": [
+    "sessionRefs"
+   ],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.session/funcs.xeto"
+  },
+  {
+   "name": "sessions",
+   "lib": "hx.session",
+   "params": [],
+   "doc": "Function represents the signature of a computation with",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.session/funcs.xeto"
+  },
+  {
+   "name": "sqlPing",
+   "lib": "hx.sql",
+   "params": [
+    "conn"
+   ],
+   "doc": "Deprecated - use [connPing()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sql/funcs.xeto"
+  },
+  {
+   "name": "sqlSyncHis",
+   "lib": "hx.sql",
+   "params": [
+    "points",
+    "span"
+   ],
+   "doc": "Deprecated - use [connSyncHis()]",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sql/funcs.xeto"
+  },
+  {
+   "name": "sqlDebugDrivers",
+   "lib": "hx.sql",
+   "params": [],
+   "doc": "Return plain text report on JDBC drivers installed.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sql/funcs.xeto"
+  },
+  {
+   "name": "sqlTables",
+   "lib": "hx.sql",
+   "params": [
+    "conn"
+   ],
+   "doc": "Query the tables defined for the database.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sql/funcs.xeto"
+  },
+  {
+   "name": "sqlQuery",
+   "lib": "hx.sql",
+   "params": [
+    "conn",
+    "sql"
+   ],
+   "doc": "Execute a SQL query and return the result as a grid.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sql/funcs.xeto"
+  },
+  {
+   "name": "sqlExecute",
+   "lib": "hx.sql",
+   "params": [
+    "conn",
+    "sql"
+   ],
+   "doc": "Execute a SQL statement and if applicable return a result.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sql/funcs.xeto"
+  },
+  {
+   "name": "sqlInsert",
+   "lib": "hx.sql",
+   "params": [
+    "data",
+    "conn",
+    "table"
+   ],
+   "doc": "Insert a record or grid of records into the given table.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.sql/funcs.xeto"
+  },
+  {
+   "name": "task",
+   "lib": "hx.task",
+   "params": [
+    "id",
+    "checked"
+   ],
+   "doc": "Lookup a task by id which is any value supported by [toRecId()].",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "tasks",
+   "lib": "hx.task",
+   "params": [
+    "opts"
+   ],
+   "doc": "List the current tasks as a grid.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskIsRunning",
+   "lib": "hx.task",
+   "params": [],
+   "doc": "Is the current context running asynchrounsly inside a task",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskCur",
+   "lib": "hx.task",
+   "params": [
+    "checked"
+   ],
+   "doc": "Return current task if running within the context of an asynchronous",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskRun",
+   "lib": "hx.task",
+   "params": [
+    "expr",
+    "msg"
+   ],
+   "doc": "Run the given expression asynchronously in an ephemeral task.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskRestart",
+   "lib": "hx.task",
+   "params": [
+    "task"
+   ],
+   "doc": "Restart a task.  This kills the tasks and discards any",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskCancel",
+   "lib": "hx.task",
+   "params": [
+    "task"
+   ],
+   "doc": "Set cancel flag for the given task.  Cancelling a task sets an",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskProgress",
+   "lib": "hx.task",
+   "params": [
+    "progress"
+   ],
+   "doc": "Update the current running task's progress data with given dict.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskBalance",
+   "lib": "hx.task",
+   "params": [
+    "tasks"
+   ],
+   "doc": "Given a list of one or more tasks, return the next task to use",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskSend",
+   "lib": "hx.task",
+   "params": [
+    "task",
+    "msg"
+   ],
+   "doc": "Asynchronously send a message to the given task for processing.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskSendLater",
+   "lib": "hx.task",
+   "params": [
+    "task",
+    "dur",
+    "msg"
+   ],
+   "doc": "Schedule a message for delivery after the specified period of",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskSendWhenComplete",
+   "lib": "hx.task",
+   "params": [
+    "task",
+    "future",
+    "msg"
+   ],
+   "doc": "Schedule a message for delivery after the given future has completed.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskLocalGet",
+   "lib": "hx.task",
+   "params": [
+    "name",
+    "def"
+   ],
+   "doc": "Get a task local variable by name or def if not defined.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskLocalSet",
+   "lib": "hx.task",
+   "params": [
+    "name",
+    "val"
+   ],
+   "doc": "Set a task local variable. The name must be a valid tag name. Must",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskLocalRemove",
+   "lib": "hx.task",
+   "params": [
+    "name"
+   ],
+   "doc": "Remove a task local variable by name. Must be running in a task",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "futureGet",
+   "lib": "hx.task",
+   "params": [
+    "future",
+    "timeout"
+   ],
+   "doc": "Block current thread until a future's result is ready.  A null",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "futureCancel",
+   "lib": "hx.task",
+   "params": [
+    "future"
+   ],
+   "doc": "Cancel a future.  If the message is still queued then its",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "futureState",
+   "lib": "hx.task",
+   "params": [
+    "future"
+   ],
+   "doc": "Return current state of a future as one of the following strings:",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "futureIsComplete",
+   "lib": "hx.task",
+   "params": [
+    "future"
+   ],
+   "doc": "Return if a future has completed or is still pending a result.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "futureWaitFor",
+   "lib": "hx.task",
+   "params": [
+    "future",
+    "timeout"
+   ],
+   "doc": "Block until a future transitions to a completed state (ok,",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "futureWaitForAll",
+   "lib": "hx.task",
+   "params": [
+    "futures",
+    "timeout"
+   ],
+   "doc": "Block on a list of futures until they all transition to a completed",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskSleep",
+   "lib": "hx.task",
+   "params": [
+    "dur"
+   ],
+   "doc": "Sleep for the given duration.  If not currently running in",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskRunAction",
+   "lib": "hx.task",
+   "params": [
+    "taskIds"
+   ],
+   "doc": "Send empty message to tasks",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskCancelAction",
+   "lib": "hx.task",
+   "params": [
+    "taskIds"
+   ],
+   "doc": "Implementation for taskSendAction Axon wrapper",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskSendAction",
+   "lib": "hx.task",
+   "params": [
+    "taskIds",
+    "msg"
+   ],
+   "doc": "Implementation for taskSendAction Axon wrapper",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskDebugDetails",
+   "lib": "hx.task",
+   "params": [
+    "task"
+   ],
+   "doc": "Return plaintext grid for task's debug details",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskDebugPool",
+   "lib": "hx.task",
+   "params": [],
+   "doc": "Return plaintext grid for pool debug",
+   "nodoc": true,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskRefreshUser",
+   "lib": "hx.task",
+   "params": [],
+   "doc": "Refresh the user account used for tasks",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "taskTestAdjunct",
+   "lib": "hx.task",
+   "params": [],
+   "doc": "White-box testing for adjunct",
+   "nodoc": true,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.task/funcs.xeto"
+  },
+  {
+   "name": "specLib",
+   "lib": "hx.xeto",
+   "params": [
+    "name",
+    "checked"
+   ],
+   "doc": "Load or lookup a Xeto library by its string or ref name.  Return",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specLibs",
+   "lib": "hx.xeto",
+   "params": [
+    "filter"
+   ],
+   "doc": "List Xeto libraries as a list of their [dict](fan.xeto::Lib) representation.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "spec",
+   "lib": "hx.xeto",
+   "params": [
+    "qname",
+    "checked"
+   ],
+   "doc": "Load or lookup a Xeto spec by its string or ref qname.  Return",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specs",
+   "lib": "hx.xeto",
+   "params": [
+    "scope",
+    "filter"
+   ],
+   "doc": "List Xeto specs as a list of their [dict](fan.xeto::Spec) representation.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "instance",
+   "lib": "hx.xeto",
+   "params": [
+    "qname",
+    "checked"
+   ],
+   "doc": "Load or lookup a instance from a Xeto library by its string or ref qname",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "instances",
+   "lib": "hx.xeto",
+   "params": [
+    "scope",
+    "filter"
+   ],
+   "doc": "Lookup instances from Xeto libs as a list of dicts.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "instantiate",
+   "lib": "hx.xeto",
+   "params": [
+    "spec",
+    "opts"
+   ],
+   "doc": "Create the default instance for a given spec.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specx",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Compute the extended type spec by merging all meta and slots from",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specParent",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Parent spec which contains given spec and scopes its name.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specName",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Return simple name of spec.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specQName",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Return fully qualified name of the spec:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specType",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Data type of the spec.  Returns the spec itself if given a top-level type.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specBase",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Base spec from which the given spec directly inherits.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specMeta",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Get the spec's effective declared meta-data as dict.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specMetaOwn",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Get the spec's own declared meta-data as dict.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specMembersOwn",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Get the spec's declared children slots and globals as dict of Specs.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specMembers",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Get the effective children slots and globals as a dict of Specs.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specMember",
+   "lib": "hx.xeto",
+   "params": [
+    "spec",
+    "name",
+    "checked"
+   ],
+   "doc": "Get the effective child slot or global member.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specSlotsOwn",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Get the spec's declared children slots as dict of Specs.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specSlots",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Get the effective children slots as a dict of Specs.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specSlot",
+   "lib": "hx.xeto",
+   "params": [
+    "spec",
+    "name",
+    "checked"
+   ],
+   "doc": "Get the effective child slot.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specGlobalsOwn",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Get the spec's declared children globals as dict of Specs.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specGlobals",
+   "lib": "hx.xeto",
+   "params": [
+    "spec"
+   ],
+   "doc": "Get the effective children globals as a dict of Specs.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specGlobal",
+   "lib": "hx.xeto",
+   "params": [
+    "spec",
+    "name",
+    "checked"
+   ],
+   "doc": "Get the effective global slot.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specOf",
+   "lib": "hx.xeto",
+   "params": [
+    "val",
+    "checked"
+   ],
+   "doc": "Return the Xeto spec of the given value.  Raise exception",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specIs",
+   "lib": "hx.xeto",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Return if spec `a` inherits from spec `b` based on nominal typing.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specFits",
+   "lib": "hx.xeto",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Return if spec `a` fits spec `b` based on structural typing.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "choiceOf",
+   "lib": "hx.xeto",
+   "params": [
+    "instance",
+    "choice",
+    "checked"
+   ],
+   "doc": "Given a choice spec, return the most specific choice subtype",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "fits",
+   "lib": "hx.xeto",
+   "params": [
+    "val",
+    "spec",
+    "opts"
+   ],
+   "doc": "Return if the given instance fits the spec via structural typing.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "specFitsExplain",
+   "lib": "hx.xeto",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Return a grid explaining why spec `a` does not fit `b`.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "fitsExplain",
+   "lib": "hx.xeto",
+   "params": [
+    "recs",
+    "spec",
+    "opts"
+   ],
+   "doc": "Return grid which explains how data fits the given spec.  This",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "fitsMatchAll",
+   "lib": "hx.xeto",
+   "params": [
+    "recs",
+    "specs",
+    "opts"
+   ],
+   "doc": "Match dict recs against specs to find all the specs that fit.  The recs",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "query",
+   "lib": "hx.xeto",
+   "params": [
+    "subject",
+    "spec",
+    "checked"
+   ],
+   "doc": "Evaluate a relationship query and return record dict.  If no matches",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "queryAll",
+   "lib": "hx.xeto",
+   "params": [
+    "subject",
+    "spec",
+    "opts"
+   ],
+   "doc": "Evaluate a relationship query and return grid of results.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "queryNamed",
+   "lib": "hx.xeto",
+   "params": [
+    "subject",
+    "spec",
+    "opts"
+   ],
+   "doc": "Evaluate a relationship query and return the named constraints",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xeto/funcs.xeto"
+  },
+  {
+   "name": "xmlRead",
+   "lib": "hx.xml",
+   "params": [
+    "handle"
+   ],
+   "doc": "Parse an XML document from an I/O handle and return root element.",
+   "nodoc": false,
+   "admin": true,
+   "axon_src": false,
+   "file": "src/xeto/hx.xml/funcs.xeto"
+  },
+  {
+   "name": "xmlName",
+   "lib": "hx.xml",
+   "params": [
+    "node"
+   ],
+   "doc": "Get the unqualified local name of an element or attribute:",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xml/funcs.xeto"
+  },
+  {
+   "name": "xmlQname",
+   "lib": "hx.xml",
+   "params": [
+    "node"
+   ],
+   "doc": "Get the qualified local name of an element or attribute",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xml/funcs.xeto"
+  },
+  {
+   "name": "xmlPrefix",
+   "lib": "hx.xml",
+   "params": [
+    "node"
+   ],
+   "doc": "Get the namespace prefix of an element or attribute.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xml/funcs.xeto"
+  },
+  {
+   "name": "xmlNs",
+   "lib": "hx.xml",
+   "params": [
+    "node"
+   ],
+   "doc": "Get the namespace URI of an element or attribute.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xml/funcs.xeto"
+  },
+  {
+   "name": "xmlVal",
+   "lib": "hx.xml",
+   "params": [
+    "node"
+   ],
+   "doc": "If node is an attribute, then return its value string.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xml/funcs.xeto"
+  },
+  {
+   "name": "xmlAttr",
+   "lib": "hx.xml",
+   "params": [
+    "elem",
+    "name",
+    "checked"
+   ],
+   "doc": "Get an attribute from an element by its non-qualified local name.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xml/funcs.xeto"
+  },
+  {
+   "name": "xmlAttrs",
+   "lib": "hx.xml",
+   "params": [
+    "elem"
+   ],
+   "doc": "Get list of all an elements attributes.",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xml/funcs.xeto"
+  },
+  {
+   "name": "xmlElem",
+   "lib": "hx.xml",
+   "params": [
+    "elem",
+    "name",
+    "checked"
+   ],
+   "doc": "Find an element by its non-qualified local name. If there are",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xml/funcs.xeto"
+  },
+  {
+   "name": "xmlElems",
+   "lib": "hx.xml",
+   "params": [
+    "elem"
+   ],
+   "doc": "Get the children elements. If this element contains",
+   "nodoc": false,
+   "admin": false,
+   "axon_src": false,
+   "file": "src/xeto/hx.xml/funcs.xeto"
+  },
+  {
+   "name": "brioConstDump",
+   "lib": null,
+   "params": null,
+   "doc": null,
+   "nodoc": null,
+   "admin": null,
+   "axon_src": false,
+   "file": "src/core/haystack/fan/Brio.fan",
+   "note": "@Axon method with no xeto declaration"
+  },
+  {
+   "name": "dockerStopContainers",
+   "lib": null,
+   "params": null,
+   "doc": null,
+   "nodoc": null,
+   "admin": null,
+   "axon_src": false,
+   "file": "src/ext/hxDocker/fan/DockerFuncs.fan",
+   "note": "@Axon method with no xeto declaration"
+  },
+  {
+   "name": "obixPointList",
+   "lib": null,
+   "params": null,
+   "doc": null,
+   "nodoc": null,
+   "admin": null,
+   "axon_src": false,
+   "file": "src/conn/hxObix/fan/ObixFuncs.fan",
+   "note": "@Axon method with no xeto declaration"
+  },
+  {
+   "name": "specAst",
+   "lib": null,
+   "params": null,
+   "doc": null,
+   "nodoc": null,
+   "admin": null,
+   "axon_src": false,
+   "file": "src/ext/hxXeto/fan/XetoFuncs.fan",
+   "note": "@Axon method with no xeto declaration"
+  },
+  {
+   "name": "specAstOwn",
+   "lib": null,
+   "params": null,
+   "doc": null,
+   "nodoc": null,
+   "admin": null,
+   "axon_src": false,
+   "file": "src/ext/hxXeto/fan/XetoFuncs.fan",
+   "note": "@Axon method with no xeto declaration"
+  },
+  {
+   "name": "toGridIterator",
+   "lib": null,
+   "params": null,
+   "doc": null,
+   "nodoc": null,
+   "admin": null,
+   "axon_src": false,
+   "file": "src/core/axon/fan/lib/AxonFuncs.fan",
+   "note": "@Axon method with no xeto declaration"
+  }
+ ]
+}

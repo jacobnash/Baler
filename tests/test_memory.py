@@ -7,6 +7,7 @@ database.
 import uuid
 
 import pytest
+from oxi_store import make_store
 from rdflib import RDF, SKOS, Literal
 
 from baler import (
@@ -18,7 +19,7 @@ from baler import (
     model_step,
 )
 from baler.ingest import ingest_tags
-from baler.store import BRICK, TD, Store
+from baler.store import BRICK, TD
 
 VOCAB = brick_vocab.load()
 
@@ -118,7 +119,7 @@ CHW = _mem(ex("fbf/chiller-1/CHW-SUP-TEM-7", "Chilled_Water_Supply_Temperature_S
 
 
 def test_agreeing_memory_classifies_without_a_model_call():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/chiller-3/chw_sup_temp", "°F")
     model = FakeModel("Zone_Air_Temperature_Sensor")
     [d] = model_step.run(store, [(uri, "point")], model, vocab=VOCAB, recall=memory.recall_for(CHW))
@@ -128,7 +129,7 @@ def test_agreeing_memory_classifies_without_a_model_call():
 
 
 def test_the_model_agreeing_with_memorys_suggestion_needs_no_re_ask():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/chiller-3/CHW-SUP-TEM-9", "°F")
     one = _mem(ex("fbf/chiller-1/CHW-SUP-TEM-7", "Chilled_Water_Supply_Temperature_Sensor", "°F"))  # suggests, can't accept alone
     model = FakeModel("Chilled_Water_Supply_Temperature_Sensor")
@@ -139,7 +140,7 @@ def test_the_model_agreeing_with_memorys_suggestion_needs_no_re_ask():
 
 
 def test_the_model_disagreeing_with_memory_is_asked_again_as_before():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/chiller-3/CHW-SUP-TEM-9", "°F")
     one = _mem(ex("fbf/chiller-1/CHW-SUP-TEM-7", "Chilled_Water_Supply_Temperature_Sensor", "°F"))
     model = FakeModel("Chilled_Water_Return_Temperature_Sensor", "Chilled_Water_Supply_Temperature_Sensor")
@@ -149,7 +150,7 @@ def test_the_model_disagreeing_with_memory_is_asked_again_as_before():
 
 
 def test_memory_respects_the_veto():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/chiller-3/chw_sup_temp", "%RH")
     # a (mistaken) memory that agrees confidently, for a point whose unit says humidity
     wrong = _mem(ex("fbf/chiller-1/CHW-SUP-TEM-7", "Chilled_Water_Supply_Temperature_Sensor", "%RH"),
@@ -159,7 +160,7 @@ def test_memory_respects_the_veto():
 
 
 def test_summary_counts_memory_classified_points():
-    store = Store()
+    store = make_store()
     uri = _point(store, "fbf/chiller-3/chw_sup_temp", "°F")
     store.add_entity(uri, BRICK.Chilled_Water_Supply_Temperature_Sensor)
     store.add_relationship(uri, SKOS.definition, Literal("memory-classified: x"))
@@ -198,7 +199,7 @@ def test_an_accepted_proposal_becomes_an_example_in_its_own_org():
         props = mapping_proposals.MemoryProposals()
         props.propose(entity_uri=uri, pattern="p", candidates=[{"brick_class": "Chilled_Water_Supply_Temperature_Sensor", "reason": "r"}],
                       refused_because="x", evidence={"label": uri[len("urn:point:"):], "values": {"unit": "°F"}}, asks=[])
-        store = Store()
+        store = make_store()
         _point(store, uri[len("urn:point:"):], "°F")
         mapping_review.decide(props, store, conn, [props.list()[0]["id"]], "accept", {"sub": "u", "email": "e"},
                               brick_class="Chilled_Water_Supply_Temperature_Sensor")

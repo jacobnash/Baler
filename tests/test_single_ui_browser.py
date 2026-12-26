@@ -1,0 +1,190 @@
+"""Single-node's screens in a real (headless Chromium) browser: first-run
+setup, a trend, a rule's alarm acknowledged, a console grid
+(tests/e2e/single_ui_smoke.js). Skips where Node and Playwright aren't
+installed."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+oh = pytest.importorskip("openhay")
+pytest.importorskip("pyoxigraph")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "bench"))
+import dataset
+
+SCRIPT = Path(__file__).resolve().parent / "e2e" / "single_ui_smoke.js"
+
+
+def _playwright() -> bool:
+    if not shutil.which("node"):
+        return False
+    r = subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False)
+    return r.returncode == 0
+
+
+@pytest.mark.skipif(not _playwright(), reason="needs node with the playwright package")
+def test_daily_screens_in_a_browser(tmp_path):
+    from baler.haystack_import import import_records
+    from baler.single import history
+    from baler.single.app import App, make_server
+
+    app = App(tmp_path / "data", graph_in_memory=True)  # no users: the first-run screen
+    rows = [oh.from_hayson(r) for r in json.loads(json.dumps(dataset.records(dataset.SMALL)))]
+    import_records(app.store, rows, "site")
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    start = now - timedelta(days=2)
+    ts = [start + timedelta(minutes=15 * i) for i in range(int((now - start).total_seconds() // 900))]
+    pts = {r["bid"]: r for r in dataset.point_records(dataset.SMALL)}
+    with app.pool.connection() as conn:
+        for bid in ("s1.ahu1.dat", "s1.ahu1.datsp"):
+            vals = dataset.series(pts[bid], dataset.timestamps(dataset.YEAR_START, dataset.YEAR_START + (now - start)))
+            history.write_point_values(conn, [(f"urn:point:haystack/site/{bid}", float(v), t, "°F")
+                                              for t, v in zip(ts, vals.tolist())])
+        # a day ago, six hours of the outside air damper hunting at 12 minutes, trended every minute
+        t0 = now - timedelta(hours=30)
+        history.write_point_values(conn, [
+            ("urn:point:haystack/site/s1.ahu1.oad",
+             round(40 + 15 * math.sin(2 * math.pi * i / 12) * (60 <= i < 420) + 0.5 * math.sin(i * 1.7), 2),
+             t0 + timedelta(minutes=i), "%") for i in range(480)])
+        # the meters, for the Energy tab: six days, so a week's baseline has whole days to fit (QA B6 leaves
+        # partial days out of it)
+        mts = [now - timedelta(days=6) + timedelta(minutes=15 * i) for i in range(6 * 96)]
+        for bid, kw in (("s1.mtr1.kw", 100.0), ("s2.mtr1.kw", 50.0)):
+            history.write_point_values(conn, [(f"urn:point:haystack/site/{bid}", kw, t, "kW") for t in mts])
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    hooks: list[bytes] = []
+
+    class Hook(BaseHTTPRequestHandler):  # the webhook a notification target posts to
+        def do_POST(self):
+            hooks.append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    hook = ThreadingHTTPServer(("127.0.0.1", 0), Hook)
+    threading.Thread(target=hook.serve_forever, daemon=True).start()
+    try:
+        env = {**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}",
+               "HOOK": f"http://127.0.0.1:{hook.server_address[1]}/hook",
+               "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
+        r = subprocess.run(["node", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=300, check=False)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 25, r.stdout
+        assert [json.loads(b)["event"] for b in hooks] == ["test"]
+    finally:
+        hook.shutdown()
+        srv.shutdown()
+        app.close()
+
+
+@pytest.mark.skipif(not _playwright(), reason="needs node with the playwright package")
+def test_each_role_is_shown_what_it_can_use(tmp_path):
+    """tests/e2e/single_ui_roles.js: the controls each role sees, a viewer's way to a fault's
+    evidence from a dashboard, and New dashboard leaving the open one alone."""
+    from baler.haystack_import import import_records
+    from baler.single import dashboards, history, rule_packs
+    from baler.single.app import App, make_server
+
+    app = App(tmp_path / "data", graph_in_memory=True)
+    rows = [oh.from_hayson(r) for r in json.loads(json.dumps(dataset.records(dataset.SMALL)))]
+    import_records(app.store, rows, "site")
+    pw = "roles-pass-2026"
+    for role in ("admin", "operator", "viewer"):
+        app.accounts.create_user(f"{role}@example.com", pw, role)
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    t0 = now - timedelta(hours=30)
+    with app.pool.connection() as conn:  # the outside air damper hunting at 12 minutes, trended every minute
+        history.write_point_values(conn, [
+            ("urn:point:haystack/site/s1.ahu1.oad",
+             round(40 + 15 * math.sin(2 * math.pi * i / 12) * (60 <= i < 420) + 0.5 * math.sin(i * 1.7), 2),
+             t0 + timedelta(minutes=i), "%") for i in range(480)])
+    rule_packs.apply(app, ["ahu_valve_hunting"], backfill_days=3)
+    dash = dashboards.save(app, {"name": "Roles overview", "range": "pastWeek",
+                                 "tiles": [{"type": "faults", "title": "Faults"}]}, None)
+    from baler.single import sources
+
+    sources.save(app, {"name": "Old SkySpark", "url": "http://127.0.0.1:9/api", "username": "reader",
+                       "password": "x", "since": "2026-01-01"})
+    assert sources.run(app, sources.sources(app, with_password=True)[0])["ok"] is False  # nothing listens on port 9
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        env = {**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}", "PASS": pw, "DASH": str(dash["id"]),
+               "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
+        r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_roles.js"))], env=env, capture_output=True, text=True,
+                           timeout=300, check=False)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 12, r.stdout
+    finally:
+        srv.shutdown()
+        app.close()
+
+
+@pytest.mark.skipif(not _playwright(), reason="needs node with the playwright package")
+def test_a_new_webhook_row_is_shown_with_its_secret_whatever_order_the_replies_arrive_in(tmp_path):
+    """tests/e2e/single_ui_notify_order.js (QA C6 F3): the Alarms tab's own list request, held so
+    it lands after the new target is made but reaches the page first, or is answered before and
+    reaches the page last. Before the fix the first showed the row with no secret beside it and
+    the second took the new row away."""
+    from baler.single.app import App, make_server
+
+    app = App(tmp_path / "data", graph_in_memory=True)
+    pw = "notify-pass-2026"
+    app.accounts.create_user("admin@example.com", pw, "admin")
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        env = {**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}", "PASS": pw}
+        r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_notify_order.js"))], env=env, capture_output=True,
+                           text=True, timeout=300, check=False)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 4, r.stdout
+    finally:
+        srv.shutdown()
+        app.close()
+
+
+@pytest.mark.skipif(not _playwright(), reason="needs node with the playwright package")
+def test_a_late_reply_never_undoes_what_a_panel_last_showed(tmp_path):
+    """tests/e2e/single_ui_reply_order.js (the sweep after QA C6 F3): the overrides list after a
+    relinquish, an alarm acknowledged during a refresh, and the site calendar after the site is
+    changed, and a record's save coming back after another record was selected, each with the older
+    reply held until the panel has redrawn. Before the shared check, each showed the older state: the
+    override in force again, the alarm unacknowledged, the first site's calendar under the second
+    site's name, the pane switched back to the saved record."""
+    from baler.haystack_import import import_records
+    from baler.single.app import App, make_server
+
+    app = App(tmp_path / "data", graph_in_memory=True)
+    recs = json.loads(json.dumps(dataset.records(dataset.SMALL)))
+    for r in recs:
+        if r["id"]["val"] == "s1.ahu1.dat":
+            r["writable"] = {"_kind": "marker"}
+    import_records(app.store, [oh.from_hayson(r) for r in recs], "site")
+    pw = "order-pass-2026"
+    app.accounts.create_user("admin@example.com", pw, "admin")
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        env = {**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}", "PASS": pw}
+        r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_reply_order.js"))], env=env, capture_output=True,
+                           text=True, timeout=300, check=False)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 8, r.stdout
+    finally:
+        srv.shutdown()
+        app.close()

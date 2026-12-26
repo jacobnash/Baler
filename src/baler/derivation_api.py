@@ -32,6 +32,7 @@ from baler import (
     sandbox,
     tracing,
 )
+from baler._paths import data_path
 from baler.http_handler_base import BaseAPIHandler, respond_json
 from baler.remote_store import RemoteStore
 from baler.schemas import Derivation
@@ -40,7 +41,7 @@ from baler.timeseries import connect_pool
 
 tracer = tracing.get_tracer(__name__)
 
-OPENAPI_SPEC_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "derivation-api-openapi.yaml")
+OPENAPI_SPEC_PATH = data_path("derivation-api-openapi.yaml")
 
 # Guards read-modify-write on derivations.json against concurrent requests
 # within this one process - same documented, accepted gap as fault_api.py's

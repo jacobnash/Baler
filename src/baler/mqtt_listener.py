@@ -528,7 +528,8 @@ def make_on_message(store, ts_conn, batcher: ReadingBatcher | None = None, retai
             batcher.put(msg, msg.topic, binary_state(value), ts, flag)
             return True
         ingest_reading(store, ts_conn, msg.topic, binary_state(value), ts, quality=flag)
-        if prio is not None and direct_priorities.observe(f"urn:point:{msg.topic}", prio, ts):
+        # compose's change log (Postgres); single-node keeps the array itself (baler.single.writes.note_priority)
+        if prio is not None and not hasattr(ts_conn, "history") and direct_priorities.observe(f"urn:point:{msg.topic}", prio, ts):
             priority_arrays.record(ts_conn, direct_priorities.take())
         return False
 

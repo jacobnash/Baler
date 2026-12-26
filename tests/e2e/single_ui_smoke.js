@@ -1,0 +1,424 @@
+// Headless browser smoke test of single-node's four daily screens, run by
+// tests/test_single_ui_browser.py against a fresh server: first-run admin
+// setup, a trend chart with data, a rule that fires and an alarm
+// acknowledged, a console query that returns a grid, Axon converted in the console. Fails (exit 1) on any
+// missed step, page error or request to another origin.
+const { chromium } = require("playwright");
+const BASE = process.env.BASE;
+const SHOTS = process.env.SHOTS || "";
+const T = 60000;
+
+function check(cond, what) { if (!cond) throw new Error("check failed: " + what); console.log("ok", what); }
+
+(async () => {
+  const b = await chromium.launch();
+  const p = await b.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
+  const errs = [], external = [];
+  p.on("pageerror", e => errs.push("pageerror " + e));
+  let dropping = false;  // step 17 drops requests on purpose; the browser logs each as a console error
+  p.on("console", m => { if (m.type() === "error" && !(dropping && /ERR_FAILED/.test(m.text()))) errs.push(m.text()); });
+  // the UI uses its own dialogs: a native alert, confirm or prompt is a failure
+  p.on("dialog", d => { errs.push(`native ${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
+  p.on("request", r => { if (!r.url().startsWith(BASE)) external.push(r.url()); });
+  try {
+    // 1. first run: the login screen offers to create the admin
+    await p.goto(BASE + "/");
+    await p.waitForSelector("#view-login:not([hidden])");
+    await p.waitForFunction(() => document.querySelector("#login-title").textContent.includes("Create"));
+    await p.fill("[name=email]", "admin@example.com");
+    await p.fill("[name=password]", "smoke-pass-2026");
+    await p.fill("[name=confirm]", "smoke-pass-2026");
+    await p.click("#login-submit");
+    await p.waitForSelector("#view-today:not([hidden])", { timeout: T });  // a sign-in lands on Today
+    await p.click("a[data-tab=points]");
+    await p.waitForSelector("#view-points:not([hidden])", { timeout: T });
+    check((await p.textContent("#who")).includes("admin@example.com"), "first-run admin created and logged in");
+
+    // 2. point browser: site > equip > point, a trend with samples
+    await p.waitForSelector("#tree > ul > li");
+    await p.click("#tree > ul > li:first-child > .node");
+    await p.waitForSelector("#tree > ul > li:first-child > ul > li .node");
+    await p.click('#tree .node:has-text("AHU-1")');
+    await p.waitForSelector(".node.point");
+    await p.click('.node.point:has-text("Discharge Air Temp"):not(:has-text("Setpoint"))');
+    await p.click('[data-range="7d"]');  // "today" in the site's zone can be minutes old
+    await p.waitForFunction(() => /[1-9]\d* samples/.test(document.querySelector("#chart-msg").textContent), null, { timeout: T });
+    const n = await p.evaluate(() => { const c = document.querySelector("#chart"); return c._chart ? c._chart.series.reduce((a, s) => a + s.t.length, 0) : 0; });
+    check(n > 0, `trend chart drawn with ${n} samples`);
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-trend.png" });
+
+    // 3. alarms: a rule from the form, run now, the alarm acknowledged
+    await p.click("a[data-tab=alarms]");
+    await p.click("#rule-new");
+    await p.fill("#rule-form [name=name]", "DAT high (smoke)");
+    await p.fill("#rule-form [name=filter]", "discharge and air and temp and sensor");
+    await p.fill("#rule-form [name=code]", "latest > 0");
+    await p.selectOption("#rule-form [name=severity]", "critical");
+    await p.click("#rule-form button[type=submit]");
+    await p.waitForFunction(() => document.querySelector("#rule-form-msg").textContent.includes("saved"), null, { timeout: T });
+    await p.click('.rule button:has-text("Run now")');
+    await p.waitForFunction(() => document.querySelectorAll(".alarm").length > 0, null, { timeout: T });
+    const open = await p.$$eval(".alarm", l => l.length);
+    await p.click(".alarm button.ack");
+    await p.waitForFunction(() => /acked/.test(document.querySelector("#alarm-list").textContent), null, { timeout: T });
+    const acked = await p.evaluate(async () => {
+      const r = await fetch("/alarms?state=all", { headers: { Authorization: "Bearer " + localStorage.getItem("baler.token") } });
+      const j = await r.json(); return (j.alarms || j).filter(a => a.acked_at && a.acked_by).length;
+    });
+    check(open > 0 && acked === 1, `rule fired ${open} alarm(s); one acknowledged, by a named user, per the API`);
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-alarms.png" });
+
+    // 4. console: Python returns a grid, shown as a table
+    await p.click("a[data-tab=console]");
+    await p.waitForSelector("#view-console:not([hidden])");
+    await p.fill("#code", "read_all('ahu')[['dis']]");
+    await p.click("#run");
+    await p.waitForFunction(() => !document.querySelector("#run").disabled && document.querySelector("#run-info").textContent
+      && !/running/.test(document.querySelector("#run-info").textContent), null, { timeout: 90000 });
+    const rows = await p.$$eval("#out table tbody tr", l => l.length);
+    check(rows >= 2, `console query returned a grid of ${rows} rows`);
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-console.png" });
+
+    // 5. the console's "From Axon": Axon in, console Python out, and it runs
+    await p.fill("#code", "readAll(ahu).keepCols([\"id\", \"dis\"])");
+    await p.click("#from-axon");
+    await p.waitForFunction(() => document.querySelector("#code").value.includes("read_all("), null, { timeout: T });
+    await p.click("#run");
+    await p.waitForFunction(() => !document.querySelector("#run").disabled && document.querySelector("#run-info").textContent
+      && !/running/.test(document.querySelector("#run-info").textContent), null, { timeout: 90000 });
+    const axonRows = await p.$$eval("#out table tbody tr", l => l.length);
+    check(axonRows === rows, `Axon converted to ${await p.inputValue("#code")} and returned the same ${axonRows} rows`);
+
+    // 6. API keys: made once, works as a Bearer token, refused once revoked
+    await p.click("#tab-keys");
+    await p.fill("#key-form input[name=name]", "smoke key");
+    await p.selectOption("#key-form select[name=role]", "viewer");
+    await p.click("#key-form button[type=submit]");
+    await p.waitForSelector("#key-new:not([hidden])", { timeout: T });
+    const key = await p.inputValue("#key-value");
+    // from outside the page: the 401 is the point, not a page error
+    const status = async (k) => (await p.request.get(BASE + "/auth/me", { headers: { Authorization: "Bearer " + k } })).status();
+    check(await status(key) === 200, "a new API key authenticates");
+    await p.click("#key-list button[data-revoke]");
+    await p.click("#ui-dialog-ok");
+    await p.waitForFunction(() => /revoked/.test(document.querySelector("#key-list").textContent), null, { timeout: T });
+    check(await status(key) === 401, "the revoked key is refused at once");
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-keys.png" });
+
+    // 7. a scheduled job: saved from the Jobs tab, run now, computes a derived point
+    await p.click("a[data-tab=jobs]");
+    await p.fill("#job-form input[name=name]", "smoke job");
+    await p.fill("#job-form input[name=schedule]", "every 1h");
+    await p.fill("#job-form textarea[name=code]",
+      "pts = read_all('discharge and air and temp and sensor')\n" +
+      "his = his_read(list(pts['id']), last_run or '2000-01-01', now)\n" +
+      "derive('Smoke mean discharge', his.mean(axis=1))\nprint(f'{len(his)} rows')");
+    await p.click("#job-form button[type=submit]");
+    await p.waitForSelector('#job-list tr[data-job="smoke job"]', { timeout: T });
+    await p.click('#job-list tr[data-job="smoke job"] button[data-run]');
+    await p.waitForFunction(() => /smoke job: ok/.test(document.querySelector("#job-out").textContent), null, { timeout: T });
+    await p.waitForFunction(() => /ok: \d+ rows/.test(document.querySelector('#job-list tr[data-job="smoke job"]').textContent),
+      null, { timeout: T });
+    const derived = await p.evaluate(async () => {
+      const tok = localStorage.getItem("baler.token");
+      const r = await fetch("/api/read?filter=" + encodeURIComponent('derived and dis=="Smoke mean discharge"'),
+        { headers: { Accept: "application/json", Authorization: "Bearer " + tok } });
+      return r.json();
+    });
+    check(derived.rows.length === 1, "a job saved and run from the Jobs tab wrote a derived point");
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-jobs.png" });
+
+    // 8. alarm notifications: a webhook target added from the Alarms tab, its Test reaches the receiver
+    await p.click("a[data-tab=alarms]");
+    await p.waitForSelector("#notify:not([hidden])", { timeout: T });
+    await p.fill("#notify-form input[name=name]", "smoke hook");
+    await p.fill("#notify-form input[name=target]", process.env.HOOK);
+    await p.click("#notify-form button[type=submit]");
+    await p.waitForSelector('#notify-list tr[data-target="smoke hook"]', { timeout: T });
+    const secretShown = /secret \(shown once\)/.test(await p.textContent("#notify-secret"));
+    await p.click('#notify-list tr[data-target="smoke hook"] button[data-test]');
+    await p.waitForFunction(() => /Test sent to smoke hook/.test(document.querySelector("#notify-msg").textContent),
+      null, { timeout: T });
+    check(secretShown, "a webhook target added from the Alarms tab, its secret shown once, and its test sent");
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-notify.png" });
+
+    // 9. a starter rule from the library becomes an ordinary rule
+    await p.waitForSelector("#rule-lib:not([hidden]) #rule-lib-pick option[value=dat_deviation]", { timeout: T, state: "attached" });
+    await p.selectOption("#rule-lib-pick", "dat_deviation");
+    await p.click("#rule-lib-add");
+    await p.waitForFunction(() => /Discharge air temperature off setpoint/.test(document.querySelector("#rule-list").textContent),
+      null, { timeout: T });
+    check(true, "a starter rule added from the library shows in the rule list");
+
+    // 10. a dashboard assembled without code: KPI per site + roll-up, a chart, a table; the site picker narrows it
+    const made = await p.evaluate(async () => {  // a KPI per site, as a job would write it
+      const r = await fetch("/script/run", { method: "POST", headers: { "Content-Type": "application/json",
+        Authorization: "Bearer " + localStorage.getItem("baler.token") }, body: JSON.stringify({ code:
+        "idx = pd.date_range(end=pd.Timestamp.now(tz='UTC').floor('h'), periods=2, freq='h')\n" +
+        "for _, s in read_all('site').iterrows():\n" +
+        "    kpi('Smoke energy', pd.Series([1.0, 70.0 if s['dis'].startswith('River') else 30.0], index=idx), site=s, unit='kWh')\n" }) });
+      return (await r.json()).ok;
+    });
+    await p.click("a[data-tab=dash]");
+    await p.click("#dash-new");
+    await p.fill("#dash-form input[name=name]", "Smoke portfolio");
+    await p.fill("#dash-form input[name=range]", "pastWeek");
+    await p.waitForSelector('#dash-form select[name=t_kpi] option', { state: "attached", timeout: T });
+    await p.selectOption("#dash-form select[name=t_type]", "kpi");
+    await p.selectOption("#dash-form select[name=t_kpi]", "Smoke energy");
+    await p.click("#tile-add-btn");
+    await p.selectOption("#dash-form select[name=t_type]", "chart");
+    await p.fill("#dash-form input[name=t_title]", "Discharge air");
+    await p.fill("#dash-form input[name=t_filter]", "discharge and air and temp and sensor");
+    await p.click("#tile-add-btn");
+    await p.selectOption("#dash-form select[name=t_type]", "table");
+    await p.fill("#dash-form input[name=t_title]", "AHUs");
+    await p.fill("#dash-form input[name=t_filter]", "ahu");
+    await p.click("#tile-add-btn");
+    await p.click("#dash-form button[type=submit]");
+    await p.waitForSelector("#dash-tiles .tile-kpi .kpi-big", { timeout: T });
+    await p.waitForFunction(() => document.querySelector("#tile-chart-1") && document.querySelector("#tile-chart-1")._chart,
+      null, { timeout: T });
+    const kpiAll = await p.textContent("#dash-tiles .tile-kpi .kpi-big");
+    const ahuRows = await p.$$eval("#dash-tiles .tile-table tbody tr", (l) => l.length);
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-dashboard.png", fullPage: true });
+    check(made && /^100\b/.test(kpiAll.trim()) && ahuRows >= 2,
+      `a dashboard built in the UI shows a KPI rolled up across sites (${kpiAll.trim()}), a chart and a table`);
+    const north = await p.$eval("#dash-sites", (s) => [...s.options].find((o) => o.text === "Northgate Clinic").value);
+    await p.selectOption("#dash-sites", [north]);
+    await p.click("#dash-apply");
+    await p.waitForFunction(() => /^30\b/.test(document.querySelector("#dash-tiles .tile-kpi .kpi-big").textContent.trim()),
+      null, { timeout: T });
+    const link = await p.evaluate(() => location.hash);
+    const popup = p.waitForEvent("popup");
+    await p.click("#dash-print");
+    const rep = await popup;
+    await rep.waitForFunction(() => /Smoke portfolio/.test(document.body ? document.body.textContent : ""), null, { timeout: T });
+    const repText = await rep.textContent("body");
+    await rep.close();
+    check(link.includes("sites=") && /Northgate Clinic/.test(repText) && !/Riverside Hospital/.test(repText),
+      "the site picker narrows the dashboard to one site, the link keeps it, and the report shows that site");
+
+    // 11. fault history: the step-3 rule given a cost per hour; its alarm shows as hours, cost and a timeline bar
+    await p.click("a[data-tab=alarms]");
+    await p.click('.rule:has-text("DAT high (smoke)") button:has-text("Edit")');
+    await p.fill("#rule-form [name=cost_per_hour]", "20");
+    await p.click("#rule-form button[type=submit]");
+    await p.waitForFunction(() => document.querySelector("#rule-form-msg").textContent.includes("saved"), null, { timeout: T });
+    await p.click("#alarms-refresh");
+    const row = '#faults-list tr[data-fault^="DAT high (smoke)|"]';
+    await p.waitForFunction((sel) => { const r = document.querySelector(sel); return r && r.cells[4].textContent !== ""; },
+      row, { timeout: T });
+    const segs = await p.$$eval(row + " .timeline .seg", (l) => l.length);
+    const cells = await p.$$eval(row + " td", (l) => l.map((td) => td.textContent));
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-faults.png", fullPage: true });
+    check(segs >= 1 && /AHU/.test(cells[1]) && cells[4] !== "",
+      `fault history shows the rule's alarm per equip with hours, cost and a timeline (${cells.slice(0, 5).join(" | ")})`);
+
+    // 12. the same rule over stored history: tested over 30 days before saving anything, then backfilled
+    await p.click("#rule-history");
+    await p.waitForFunction(() => /in fault/.test((document.querySelector("#rule-history-msg") || {}).textContent || ""),
+      null, { timeout: T });
+    const tested = await p.textContent("#rule-history-msg");
+    await p.click("#rule-backfill");
+    await p.waitForFunction(() => /Backfilled \d+ faults/.test((document.querySelector("#rule-history-msg") || {}).textContent || ""),
+      null, { timeout: T });
+    await p.waitForFunction(() => /\(backfilled\)/.test(document.querySelector("#faults-list").textContent), null, { timeout: T });
+    const alarmCount = await p.$$eval(".alarm", (l) => l.length);
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-backfill.png", fullPage: true });
+    check(/1 equip in fault/.test(tested) && alarmCount === 1,
+      `a rule tested over 30 days of history (${tested.replace(/\s+/g, " ").trim()}), then backfilled into fault history, not the alarm list`);
+
+    // 13. energy: a default tariff added, the portfolio's kWh and cost per site, a baseline compared
+    await p.click("a[data-tab=energy]");
+    await p.waitForSelector("#en-admin:not([hidden])", { timeout: T });
+    await p.fill("#tariff-form input[name=name]", "Smoke flat");
+    await p.fill("#tariff-form input[name=energy_rate]", "0.1");
+    await p.check("#tariff-form input[name=default]");
+    await p.click("#tariff-form button[type=submit]");
+    await p.waitForSelector('#tariff-list tr[data-tariff="Smoke flat"]', { timeout: T });
+    await p.selectOption("#en-range", "pastWeek");
+    await p.click("#en-show");
+    await p.waitForFunction(() => { const r = document.querySelector('#en-table tr[data-site="Riverside Hospital"]');
+      return r && r.cells[4].textContent !== "–"; }, null, { timeout: T });
+    const num = (x) => Number(x.replace(/,/g, ""));
+    const er = await p.$$eval('#en-table tr[data-site="Riverside Hospital"] td', (l) => l.map((td) => td.textContent));
+    const nr = await p.$$eval('#en-table tr[data-site="Northgate Clinic"] td', (l) => l.map((td) => td.textContent));
+    await p.selectOption("#bl-site", { label: "Riverside Hospital" });
+    await p.fill("#bl-period", "pastWeek");
+    await p.click("#bl-run");
+    await p.waitForSelector("#bl-result", { timeout: T });
+    const bl = await p.textContent("#bl-result");
+    const blOut = await p.textContent("#bl-out");
+    const blFails = await p.$$eval('#bl-checks tr.fails td:first-child', (l) => l.map((td) => td.textContent));
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-energy.png", fullPage: true });
+    check(num(er[2]) > 0 && Math.abs(num(er[4]) - num(er[2]) * 0.1) < 0.02 * num(er[2]) * 0.1 + 0.01
+      && Math.abs(num(er[2]) - 2 * num(nr[2])) < 0.01 * num(er[2])
+      && /^Not reliable enough to report savings: baseline days \d \(needs ≥ 14\)/.test(bl) && /Model: /.test(blOut) && blFails.includes("baseline days"),
+      `energy per site from its meter with a default tariff (${er[0]} ${er[2]} kWh, cost ${er[4]}); a week's baseline: "${bl.slice(0, 70)}"`);
+
+    // 14. first run of the rule packs: the banner offers the rules that fit, they're switched on and run over history
+    await p.click("a[data-tab=alarms]");
+    await p.waitForSelector("#packs-banner:not([hidden])", { timeout: T });
+    const offer = await p.textContent("#packs-banner-text");
+    await p.click("#packs-open");
+    await p.waitForSelector('#packs-list details[data-pack="ahu"]', { timeout: T });
+    const ticked = await p.$$eval("#packs-list input[data-rule]:checked", (l) => l.length);
+    await p.selectOption("#packs-days", "30");
+    await p.click("#packs-apply");
+    await p.waitForFunction(() => document.querySelector("#packs-msg").dataset.done === "1", null, { timeout: 120000 });
+    const applied = await p.textContent("#packs-msg");
+    await p.waitForFunction(() => /AHU discharge air off setpoint/.test(document.querySelector("#rule-list, .rules")
+      ? document.body.textContent : ""), null, { timeout: T });
+    const faultRows = await p.$$eval("#faults-list tr[data-fault]", (l) => l.length);
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-packs.png", fullPage: true });
+    check(/^\d+ rules apply/.test(offer.trim()) && ticked > 0 && new RegExp(`^${ticked} rules on`).test(applied)
+      && !/failed/.test(applied) && faultRows >= 1,
+      `first run: "${offer.trim()}"; ${applied.trim()}; fault history has ${faultRows} rows`);
+
+    // 15. records by hand: a site, an AHU stamped from a template, its tags edited, its points bulk-edited, history kept
+    await p.click("a[data-tab=points]");
+    await p.click("#rec-new-site");
+    await p.fill("#rec-site-name", "Smoke Annex");
+    await p.click("#rec-site-create");
+    await p.waitForSelector('#tree .node:has-text("Smoke Annex")', { timeout: T });
+    await p.click('#tree .node:has-text("Smoke Annex")');
+    await p.click("#rec-add-equip");
+    await p.selectOption("#rec-tpl", { label: "Air handler (15 points)" });
+    await p.fill("#rec-equip-name", "AHU-X");
+    await p.click("#rec-equip-create");
+    await p.waitForFunction(() => /with 15 points/.test((document.querySelector("#rec-msg") || {}).textContent || ""), null, { timeout: T });
+    await p.waitForFunction(() => document.querySelector("#point-title").textContent === "AHU-X", null, { timeout: T });
+    await p.click("#rec-edit");
+    await p.fill("#rec-add-tags", 'critical floor:"2"');
+    await p.click("#rec-save");
+    await p.waitForFunction(() => /saved: critical, floor/.test((document.querySelector("#rec-msg") || {}).textContent || ""), null, { timeout: T });
+    const tagText = await p.textContent("#tags");
+    await p.fill("#search", 'point and equipRef->dis=="AHU-X"');
+    await p.click("#search-form button[type=submit]");
+    await p.waitForSelector("#rec-bulk:not([hidden])", { timeout: T });
+    const bulkLabel = await p.textContent("#rec-bulk");
+    await p.click("#rec-bulk");
+    await p.fill("#bulk-set", "commissioned");
+    await p.click("#bulk-preview");
+    await p.waitForFunction(() => /would change/.test(document.querySelector("#rec-msg").textContent), null, { timeout: T });
+    const preview = await p.textContent("#rec-msg");
+    await p.click("#bulk-apply");
+    await p.waitForFunction(() => document.querySelector("#rec-msg").dataset.done === "1", null, { timeout: T });
+    const bulkDone = await p.textContent("#rec-msg");
+    await p.fill("#search", 'equip and dis=="AHU-X"');
+    await p.click("#search-form button[type=submit]");
+    await p.click('#tree .node:has-text("AHU-X")');
+    await p.click("#rec-history");
+    await p.waitForSelector("#rec-history-table", { timeout: T });
+    const histRows = await p.$$eval("#rec-history-table tr", (l) => l.map((r) => r.textContent));
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-records.png", fullPage: true });
+    check(/critical/.test(tagText) && /floor/.test(tagText) && /Edit all 15 matches/.test(bulkLabel)
+      && /^15 records would change/.test(preview) && /changed 15 records/.test(bulkDone)
+      && histRows.length >= 2 && histRows.every((r) => /admin@example\.com/.test(r)),
+      `a site made by hand, an AHU stamped from a template (15 points), tags edited, 15 points bulk-edited (${bulkDone}), ${histRows.length} history rows`);
+
+    // 15b. deleting the AHU takes its 15 points with it, after saying so, and the site stops listing it
+    await p.click('#tree .node:has-text("AHU-X")');
+    await p.waitForFunction(() => document.querySelector("#point-title").textContent === "AHU-X", null, { timeout: T });
+    await p.click('#rec-tools button.danger:has-text("Delete")');
+    await p.waitForSelector("#ui-dialog[open]", { timeout: T });
+    const delAsk = await p.textContent("#ui-dialog");
+    await p.click("#ui-dialog-ok");
+    await p.waitForFunction(() => /deleted AHU-X/.test(document.body.textContent), null, { timeout: T });
+    const after = await p.evaluate(async () => {
+      const get = async (f) => (await (await fetch("/api/read?filter=" + encodeURIComponent(f), {
+        headers: { Authorization: "Bearer " + localStorage.getItem("baler.token"), Accept: "application/json" } })).json()).rows;
+      const site = (await get('site and dis=="Smoke Annex"'))[0];
+      return { parts: JSON.stringify(site.brickHasPart || []), equips: (await get('equip and dis=="AHU-X"')).length,
+               points: (await get('point and dis->startsWith("AHU-X")')).length };
+    });
+    check(/and the 15 records under it/.test(delAsk) && !/AHU-X/.test(after.parts) && after.equips === 0 && after.points === 0,
+      `delete AHU-X: "${delAsk.trim().slice(0, 90)}"; the site lists no part by that id, ${after.equips} equips and ${after.points} points left`);
+
+    // 16. evidence for a hunting fault: the outside air damper planted at 12 minutes; trend, spectrum and words
+    await p.click("a[data-tab=alarms]");
+    await p.waitForSelector('#faults-list tr[data-fault^="AHU valve or damper hunting"] .evidence-open', { timeout: T });
+    await p.click('#faults-list tr[data-fault^="AHU valve or damper hunting"] .evidence-open');
+    await p.waitForSelector("#evidence-spectrum .peak-label", { timeout: T });
+    await p.waitForFunction(() => document.querySelector("#evidence-trend canvas.base"), null, { timeout: T });
+    const evVerdict = await p.textContent("#evidence-verdict");
+    const evWords = await p.textContent(".evidence-words");
+    const evPeak = await p.textContent("#evidence-spectrum .peak-label");
+    // a fault with more than one occurrence offers each; the smoke data has one
+    const occ = await p.$$eval("#evidence-occ option", (l) => l.length);
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-evidence.png", fullPage: true });
+    check(/^Hunting/.test(evVerdict) && /Oscillating every 12 min, ±\d/.test(evWords) && /cycles/.test(evWords)
+      && /^peak 1[12]|^peak 12/.test(evPeak) && occ === 0,
+      `evidence: ${evVerdict.trim()}; ${evWords.trim().slice(0, 120)}; spectrum "${evPeak}"`);
+
+    // 17. QA fixes. (a) the alarm list opens on what is open now; cleared alarms only under "all"; an empty state
+    const rules = await p.evaluate(async () => (await (await fetch("/rules",
+      { headers: { Authorization: "Bearer " + localStorage.getItem("baler.token") } })).json()));
+    const smokeRule = (rules.rules || rules.data || rules).find((r) => r.name === "DAT high (smoke)");
+    await p.evaluate(async (r) => {
+      const H = { Authorization: "Bearer " + localStorage.getItem("baler.token"), "Content-Type": "application/json" };
+      await fetch("/rules", { method: "POST", headers: H, body: JSON.stringify({ ...r, code: "latest < -1000" }) });
+      await fetch(`/rules/${r.id}/run`, { method: "POST", headers: H });
+    }, smokeRule);
+    await p.click("a[data-tab=points]");
+    await p.click("a[data-tab=alarms]");
+    const def = await p.$eval("input[name=alarm-state]:checked", (e) => e.value);
+    await p.waitForFunction(() => /open ·|^\d+ open/.test(document.querySelector("#alarms-info").textContent), null, { timeout: T });
+    const openRows = await p.$$eval("#alarm-list .alarm", (l) => l.map((e) => e.className));
+    await p.check("input[name=alarm-state][value=all]");
+    await p.waitForFunction(() => /shown/.test(document.querySelector("#alarms-info").textContent), null, { timeout: T });
+    const allClosed = await p.$$eval("#alarm-list .alarm.closed", (l) => l.length);
+    await p.route("**/alarms?state=open", (r) => r.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
+    await p.check("input[name=alarm-state][value=open]");
+    await p.waitForSelector("#alarms-empty", { timeout: T });
+    const emptyText = await p.textContent("#alarms-empty");
+    await p.unroute("**/alarms?state=open");
+    check(def === "open" && openRows.every((c) => !/closed/.test(c)) && allClosed >= 1 && /Nothing is in alarm/.test(emptyText),
+      `alarms open on "open now" (${openRows.length} open, none cleared); "all" adds ${allClosed} cleared; empty: "${emptyText}"`);
+
+    // (b) a site's tool bar: real buttons only, no "null"
+    await p.click("a[data-tab=points]");
+    await p.fill("#search", "site");
+    await p.click("#search-form button[type=submit]");
+    await p.click("#tree .node >> nth=0");
+    await p.waitForSelector("#rec-tools #rec-edit", { timeout: T });
+    const bar = await p.textContent("#rec-tools");
+    check(!/null|undefined/.test(bar) && /Add equipment here/.test(bar), `site tool bar reads "${bar.replace(/\s+/g, " ")}"`);
+
+    // (c) saved functions: the list survives a dropped request (it retries), and Save as function uses the in-page form
+    let drops = 0;
+    dropping = true;
+    await p.route("**/script/functions", (r) => (r.request().method() === "GET" && drops++ < 1 ? r.abort() : r.continue()));
+    await p.click("a[data-tab=console]");
+    await p.fill("#code", "def smoke_twice(x):\n    return 2 * x\n");
+    await p.click("#fn-save");
+    await p.waitForSelector("#ui-dialog[open] [data-field=name]", { timeout: T });
+    const fnName = await p.inputValue("#ui-dialog [data-field=name]");
+    await p.fill("#ui-dialog [data-field=doc]", "doubles x");
+    await p.click("#ui-dialog-ok");
+    await p.waitForFunction(() => /smoke_twice/.test(document.querySelector("#fn-list").textContent), null, { timeout: T });
+    const fnText = await p.textContent("#fn-list");
+    await p.unroute("**/script/functions");
+    dropping = false;
+    check(drops >= 1 && fnName === "smoke_twice" && /doubles x/.test(fnText) && !/fetch|error/i.test(fnText),
+      `Save as function through the page's own form saved ${fnName}; the list loaded after ${drops} dropped request(s)`);
+
+    // (d) rule packs open from the Rules heading at any time; a fast rule says which of its points trend too coarsely
+    await p.click("a[data-tab=alarms]");
+    await p.click("#packs-browse");
+    await p.waitForSelector('#packs-list input[data-rule="ahu_dat_hunting"]', { timeout: T });
+    const coarse = await p.textContent('#packs-list tr:has(input[data-rule="ahu_dat_hunting"])');
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-packs.png", fullPage: true });
+    check(/\d+ too coarse/.test(coarse), `rule packs from the Rules heading; the DAT hunting rule says "${(coarse.match(/\d+ too coarse/) || [""])[0]}"`);
+
+    check(errs.length === 0, "no page errors: " + JSON.stringify(errs));
+    check(external.length === 0, "no requests to other origins: " + JSON.stringify(external));
+  } catch (e) {
+    console.error("FAIL", e.message, JSON.stringify(errs));
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-fail.png", fullPage: true }).catch(() => {});
+    await b.close();
+    process.exit(1);
+  }
+  await b.close();
+})();

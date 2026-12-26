@@ -6,12 +6,13 @@ in-memory graph, storage and the ops_api routes against live services.
 import uuid
 
 import pytest
+from oxi_store import make_store
 from rdflib import RDF, SKOS, Literal, URIRef
 
 from baler import conventions as cv
 from baler import mapping_eval
 from baler.ingest import ingest_equip_tags, ingest_tags, link_point_to_equip
-from baler.store import BRICK, TD, Store
+from baler.store import BRICK, TD
 
 CRYPTIC = "fbf/{equip_type:ahu}-{equip_id:1}/{point:DIS-AIR-TEM}-{ignore:12}"
 WORDS = "fbf/{equip_type:ahu}-{equip_id:1}/{point:DischargeAirTemp}"
@@ -65,7 +66,7 @@ def test_preview_ranks_unknown_codes_by_how_many_points_they_settle():
 
 
 def _site():
-    store = Store()
+    store = make_store()
     for eq, pts in {"fbf/ahu-1": ["SAT-1", "RAT-2", "MYSTERY-3"], "fbf/ahu-2": ["SAT-4"]}.items():
         e = ingest_equip_tags(store, eq, {})
         for p in pts:

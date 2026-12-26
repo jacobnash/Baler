@@ -96,10 +96,9 @@ jobs:
             echo "docs-site/ unchanged since $(cat "$marker") - skipping the docs build"
             exit 0
           fi
-          cd docs-site
-          npm ci
-          npm run build
-          cp -r dist/. /var/www/timberdoodle-docs/
+          # the same script CI's docs job runs (#350)
+          bash .github/ci/build-docs.sh
+          cp -r docs-site/dist/. /var/www/timberdoodle-docs/
           git rev-parse HEAD > "$marker"
 
   # Post-deploy verification (#178, docs-site/pages/post-deploy-verify.mdx):

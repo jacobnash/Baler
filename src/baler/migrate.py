@@ -34,6 +34,7 @@ from __future__ import annotations
 import sys
 import time
 
+from baler import sparql_terms as sq
 from baler import tracing
 
 tracer = tracing.get_tracer(__name__)
@@ -89,7 +90,7 @@ def _count(store, sparql: str) -> int:
 
 
 def _graph_size(store, graph: str) -> int:
-    return _count(store, f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph}> {{ ?s ?p ?o }} }}")
+    return _count(store, f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH {sq.iri(graph)} {{ ?s ?p ?o }} }}")
 
 
 def migrate_graph(store) -> dict:

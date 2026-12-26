@@ -19,10 +19,11 @@ import pytest
 oh = pytest.importorskip("openhay")
 vectors = pytest.importorskip("openhay.vectors")
 
+from oxi_store import make_store
+
 from baler import hisquery
 from baler.haystack_import import _row
 from baler.ingest import haystack_ref_to_equip_uri, ingest_haystack_equip_tags
-from baler.store import Store
 
 V = vectors.load("haxall/testHaystack-4.0.6")
 
@@ -31,7 +32,7 @@ KNOWN_GAPS: dict[str, str] = {}
 
 
 def _store_for(records):
-    store = Store()
+    store = make_store()
     by_uri = {}
     for hay in records:
         rec = oh.from_hayson(hay)

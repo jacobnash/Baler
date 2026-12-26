@@ -80,3 +80,89 @@ rules:
     brick_class: Relative_Humidity_Sensor  # verified: generic (no zone/outside prefix) - Brick.ttl subClassOf Humidity_Sensor; a weatherStation's "weather air humidity sensor" point has no zone/outside marker so the more specific rules above correctly don't match it
   - tags: [air, temp, sensor]
     brick_class: Air_Temperature_Sensor  # verified: generic ancestor of the zone/discharge/return/mixed/outside rules above - those all stay more specific (larger tag set) and still win the tie-break; only fires for temp points with none of those location markers, e.g. a weatherStation's plain "weather air temp sensor" point
+  #
+  # Pressure points (QA C10: with no rule, the fallback filed a duct static
+  # pressure under Discharge_Air_Temperature_Sensor). Every marker is a real
+  # Haystack def (pressure: phScience quantity; filter: phIoT); the classes are
+  # Brick's canonical names (Discharge_Air_Static_Pressure_* are aliases of
+  # the Supply_Air_ ones). Haystack has no `static` or `differential` marker,
+  # so a duct static pressure is `discharge air pressure`, as the demo tags it.
+  - tags: [discharge, air, pressure, sensor]
+    brick_class: Supply_Air_Static_Pressure_Sensor  # verified: Brick.ttl, alias Discharge_Air_Static_Pressure_Sensor; subClassOf Air_Static_Pressure_Sensor
+  - tags: [discharge, air, pressure, sp]
+    brick_class: Supply_Air_Static_Pressure_Setpoint  # verified: Brick.ttl, alias Discharge_Air_Static_Pressure_Setpoint; subClassOf Static_Pressure_Setpoint
+  - tags: [filter, pressure, sensor]
+    brick_class: Filter_Differential_Pressure_Sensor  # verified: Brick.ttl subClassOf Differential_Pressure_Sensor - a filter's pressure is always across it
+  - tags: [water, pressure, sensor]
+    brick_class: Water_Pressure_Sensor  # verified: Brick.ttl subClassOf Pressure_Sensor
+  - tags: [pressure, sensor]
+    brick_class: Pressure_Sensor  # verified: Brick.ttl subClassOf Sensor; the generic fallback for any other pressure sensor
+  - tags: [pressure, sp]
+    brick_class: Pressure_Setpoint  # verified: Brick.ttl subClassOf Setpoint
+  #
+  # Water temperatures (follow-up to QA C10: a `chilled water leaving temp sensor`
+  # used to become Zone_Air_Temperature_Sensor_Chilled_Leaving_Water by the
+  # fallback). Haystack names a pipe's ends `leaving`/`entering`; Brick names a
+  # loop's `Supply`/`Return` (chilled, hot) and a condenser's Leaving/Entering.
+  - tags: [chilled, water, leaving, temp, sensor]
+    brick_class: Chilled_Water_Supply_Temperature_Sensor  # verified: Brick.ttl subClassOf Chilled_Water_Temperature_Sensor, Supply_Water_Temperature_Sensor
+  - tags: [chilled, water, entering, temp, sensor]
+    brick_class: Chilled_Water_Return_Temperature_Sensor  # verified: Brick.ttl subClassOf Chilled_Water_Temperature_Sensor, Return_Water_Temperature_Sensor
+  - tags: [hot, water, leaving, temp, sensor]
+    brick_class: Hot_Water_Supply_Temperature_Sensor  # verified: Brick.ttl subClassOf Supply_Water_Temperature_Sensor
+  - tags: [hot, water, entering, temp, sensor]
+    brick_class: Hot_Water_Return_Temperature_Sensor  # verified: Brick.ttl subClassOf Return_Water_Temperature_Sensor
+  - tags: [condenser, water, leaving, temp, sensor]
+    brick_class: Leaving_Condenser_Water_Temperature_Sensor  # verified: Brick.ttl subClassOf Condenser_Water_Temperature_Sensor
+  - tags: [condenser, water, entering, temp, sensor]
+    brick_class: Entering_Condenser_Water_Temperature_Sensor  # verified: Brick.ttl subClassOf Condenser_Water_Temperature_Sensor
+  - tags: [chilled, water, temp, sensor]
+    brick_class: Chilled_Water_Temperature_Sensor  # verified: Brick.ttl subClassOf Water_Temperature_Sensor
+  - tags: [condenser, water, temp, sensor]
+    brick_class: Condenser_Water_Temperature_Sensor  # verified: Brick.ttl subClassOf Water_Temperature_Sensor
+  - tags: [water, temp, sensor]
+    brick_class: Water_Temperature_Sensor  # verified: Brick.ttl subClassOf Temperature_Sensor; any other water temperature
+
+# Demo and common plant points that had no rule (QA C10 follow-up, Dec 22). Before C10 these fell back
+# under the wrong class (an airflow as Discharge_Air_Temperature_Sensor_Flow, a pump's run status as
+# Fan_Status, a fan's speed as Wind_Speed_Sensor); after C10 most fell to unmapped. Markers checked against
+# the haystack-defs (occupied, enable, run: phIoT misc; volt: phScience misc; pf: phIoT elec; naturalGas:
+# phIoT substance; flow, speed: phScience quantity).
+  - tags: [discharge, air, flow, sensor]
+    brick_class: Discharge_Air_Flow_Sensor  # verified: Brick.ttl subClassOf Air_Flow_Sensor
+  - tags: [discharge, air, flow, sp]
+    brick_class: Discharge_Air_Flow_Setpoint  # verified: Brick.ttl subClassOf Air_Flow_Setpoint
+  - tags: [air, flow, sensor]
+    brick_class: Air_Flow_Sensor  # verified: Brick.ttl subClassOf Flow_Sensor
+  - tags: [air, flow, sp]
+    brick_class: Air_Flow_Setpoint  # verified: Brick.ttl subClassOf Flow_Setpoint
+  - tags: [naturalGas, flow, sensor]
+    brick_class: Natural_Gas_Flow_Sensor  # verified: Brick.ttl subClassOf Flow_Sensor
+  - tags: [flow, sensor]
+    brick_class: Flow_Sensor  # verified: Brick.ttl subClassOf Sensor; any other flow (a boiler's `gas flow`)
+  - tags: [discharge, air, temp, sp]
+    brick_class: Discharge_Air_Temperature_Setpoint  # verified: Brick.ttl subClassOf Air_Temperature_Setpoint
+  - tags: [chilled, water, leaving, temp, sp]
+    brick_class: Leaving_Chilled_Water_Temperature_Setpoint  # verified: Brick.ttl (the current name; Supply_Chilled_... is deprecated)
+  - tags: [hot, water, leaving, temp, sp]
+    brick_class: Leaving_Hot_Water_Temperature_Setpoint  # verified: Brick.ttl (the current name; Supply_Hot_... is deprecated)
+  - tags: [speed, sensor]
+    brick_class: Speed_Sensor  # verified: Brick.ttl subClassOf Sensor; a fan's or a pump's (Brick has no fan or pump speed sensor of its own)
+  - tags: [fan, speed, cmd]
+    brick_class: Fan_Speed_Command  # verified: Brick.ttl subClassOf Fan_Command
+  - tags: [enable, cmd]
+    brick_class: Enable_Command  # verified: Brick.ttl subClassOf Command
+  - tags: [run, sensor]
+    brick_class: Run_Status  # verified: Brick.ttl subClassOf Start_Stop_Status; a fan's run stays Fan_Status (more specific)
+  - tags: [occupied, sensor]
+    brick_class: Occupancy_Sensor  # verified: Brick.ttl subClassOf Sensor
+  - tags: [elec, power, sensor]
+    brick_class: Electric_Power_Sensor  # verified: as `elec demand sensor` above; meters tag it either way
+  - tags: [elec, volt, sensor]
+    brick_class: Voltage_Sensor  # verified: Brick.ttl subClassOf Sensor
+  - tags: [elec, pf, sensor]
+    brick_class: Power_Factor_Sensor  # verified: Brick.ttl subClassOf Sensor
+  - tags: [heat, cmd]
+    brick_class: Heating_Command  # verified: Brick.ttl subClassOf Command; `heat` is phIoT misc (a heating process): an RTU's heat stage
+  - tags: [cool, cmd]
+    brick_class: Cooling_Command  # verified: Brick.ttl subClassOf Command; `cool` is phIoT misc: an RTU's cooling stage

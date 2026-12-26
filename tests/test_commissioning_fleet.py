@@ -18,6 +18,7 @@ import pytest
 import requests
 import test_commissioning_openapi as api
 from conftest import assert_matches_schema, load_spec
+from oxi_store import make_store
 from rdflib import RDF, Literal, URIRef
 
 from baler.commissioning import active, db, fleet, inventory, runner
@@ -47,7 +48,7 @@ def sts(equip: str) -> str:
 
 def build_store(n_ahu: int, per_ahu: int) -> Store:
     """Fan-powered terminal units, each fed by one of n_ahu AHUs."""
-    s = Store()
+    s = make_store()
     g = s.graph
     for a in range(n_ahu):
         g.add((URIRef(ahu(a)), RDF.type, BRICK["Air_Handling_Unit"]))

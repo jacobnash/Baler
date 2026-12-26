@@ -5,11 +5,12 @@ when they contain something visible. Checked on rdflib and Oxigraph."""
 from __future__ import annotations
 
 import pytest
+from oxi_store import make_store
 from rdflib import RDF, Literal, URIRef
 
 from baler import hisquery
 from baler.scope import Scope, scope_for
-from baler.store import BRICK, HAYSTACK, Store
+from baler.store import BRICK, HAYSTACK
 
 A_PT = "urn:point:fbf/a/ahu-1/sat"
 A_EQ = "urn:equip:fbf/a/ahu-1"
@@ -20,7 +21,7 @@ SITE_B = "urn:location:site-b"
 
 @pytest.fixture(scope="module")
 def store():
-    s = Store()
+    s = make_store()
     g = s.graph
     g.add((URIRef(A_EQ), BRICK.hasPoint, URIRef(A_PT)))
     g.add((URIRef(A_PT), BRICK.isPointOf, URIRef(A_EQ)))

@@ -71,7 +71,7 @@ def test_real_classification_rules_produce_structurally_valid_brick_instances():
     classification rules produce output Brick itself considers valid. If
     this ever goes red, that's a genuine finding about the rules, not a
     reason to weaken the test."""
-    store = Store()
+    store = Store()  # rdflib on purpose: pyshacl validates an rdflib Graph
     rules = load_rules()
     for rule in rules:
         point_uri = ingest_tags(store, f"shacl-test:{rule['brick_class']}", {t: True for t in rule["tags"]})

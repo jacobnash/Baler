@@ -1134,3 +1134,942 @@ brick:Zone a owl:Class,
         sh:NodeShape ;
     rdfs:subClassOf brick:Location ;
     skos:definition "(1) a separately controlled heated or cooled space. (2) one occupied space or several occupied spaces with similar occupancy category, occupant density, zone air distribution effectiveness, and zone primary airflow per unit area. (3) space or group of spaces within a building for which the heating, cooling, or lighting requirements are sufficiently similar that desired conditions can be maintained throughout by a single controlling device."@en .
+
+# Pressure points (QA C10), extracted the same way: the classes and their chain to Sensor/Setpoint.
+brick:Filter_Differential_Pressure_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Differential_Pressure_Sensor ;
+    skos:definition "Measures the difference in pressure on either side of a filter"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Differential ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Filter ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Pressure ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Differential,
+        tag:Filter,
+        tag:Point,
+        tag:Pressure,
+        tag:Sensor ;
+    brick:hasQuantity brick:Differential_Pressure .
+
+brick:Supply_Air_Static_Pressure_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Air_Static_Pressure_Sensor ;
+    owl:equivalentClass brick:Discharge_Air_Static_Pressure_Sensor ;
+    skos:definition "The static pressure of air within supply regions of an HVAC system"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Air ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Discharge ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Pressure ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Static ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Supply ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Air,
+        tag:Discharge,
+        tag:Point,
+        tag:Pressure,
+        tag:Sensor,
+        tag:Static,
+        tag:Supply ;
+    brick:hasQuantity qudtqk:StaticPressure ;
+    brick:hasSubstance brick:Discharge_Air,
+        brick:Supply_Air .
+
+brick:Supply_Air_Static_Pressure_Setpoint a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Static_Pressure_Setpoint ;
+    owl:equivalentClass brick:Discharge_Air_Static_Pressure_Setpoint ;
+    skos:definition "Sets static pressure of supply air"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Air ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Discharge ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Pressure ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Setpoint ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Static ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Supply ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Air,
+        tag:Discharge,
+        tag:Point,
+        tag:Pressure,
+        tag:Setpoint,
+        tag:Static,
+        tag:Supply ;
+    brick:hasQuantity qudtqk:StaticPressure ;
+    brick:hasSubstance brick:Discharge_Air,
+        brick:Supply_Air .
+
+brick:Water_Pressure_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Pressure_Sensor ;
+    skos:definition "Measures the pressure exerted by water in a system."@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Pressure ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Water ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Point,
+        tag:Pressure,
+        tag:Sensor,
+        tag:Water ;
+    brick:hasQuantity qudtqk:Pressure .
+
+brick:Air_Static_Pressure_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Static_Pressure_Sensor ;
+    skos:definition "Measures the pressure exerted by the air in a system, not influenced by its motion."@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Air ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Pressure ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Static ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Air,
+        tag:Point,
+        tag:Pressure,
+        tag:Sensor,
+        tag:Static ;
+    brick:hasQuantity qudtqk:Pressure .
+
+brick:Differential_Pressure_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Pressure_Sensor ;
+    skos:definition "Measures the difference between two applied pressures"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Differential ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Pressure ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Differential,
+        tag:Point,
+        tag:Pressure,
+        tag:Sensor ;
+    brick:hasQuantity brick:Differential_Pressure .
+
+brick:Pressure_Setpoint a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Setpoint ;
+    skos:definition "Sets pressure"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Pressure ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Setpoint ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Point,
+        tag:Pressure,
+        tag:Setpoint ;
+    brick:hasQuantity qudtqk:Pressure .
+
+brick:Static_Pressure_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Pressure_Sensor ;
+    skos:definition "Measures resistance to airflow in a heating and cooling system's components and duct work"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Pressure ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Static ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Point,
+        tag:Pressure,
+        tag:Sensor,
+        tag:Static ;
+    brick:hasQuantity qudtqk:Pressure .
+
+brick:Static_Pressure_Setpoint a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Pressure_Setpoint ;
+    skos:definition "Sets static pressure"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Pressure ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Setpoint ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Static ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Point,
+        tag:Pressure,
+        tag:Setpoint,
+        tag:Static ;
+    brick:hasQuantity qudtqk:StaticPressure .
+
+brick:Pressure_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Sensor ;
+    skos:definition "Measure the amount of force acting on a unit area"@en ;
+    sh:property [ a sh:PropertyShape ;
+            sh:class rec:DoubleValueObservation ;
+            sh:maxCount 1 ;
+            sh:name "last known value" ;
+            sh:nodeKind sh:IRI ;
+            sh:path brick:lastKnownValue ] ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Pressure ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Point,
+        tag:Pressure,
+        tag:Sensor ;
+    brick:hasQuantity qudtqk:Pressure .
+
+# Water temperatures (QA C10 follow-up), extracted the same way: the classes and their chain to Sensor/Setpoint.
+brick:Chilled_Water_Return_Temperature_Sensor a owl:Class ;
+    rdfs:subClassOf brick:Chilled_Water_Temperature_Sensor,
+        brick:Return_Water_Temperature_Sensor ;
+    owl:deprecated true ;
+    brick:deprecatedInVersion "1.3.0" ;
+    brick:deprecationMitigationMessage "Swapped supply/return for entering/leaving with water-related points" ;
+    brick:isReplacedBy brick:Entering_Chilled_Water_Temperature_Sensor .
+
+brick:Chilled_Water_Supply_Temperature_Sensor a owl:Class ;
+    rdfs:subClassOf brick:Chilled_Water_Temperature_Sensor,
+        brick:Supply_Water_Temperature_Sensor ;
+    owl:deprecated true ;
+    brick:deprecatedInVersion "1.3.0" ;
+    brick:deprecationMitigationMessage "Swapped supply/return for entering/leaving with water-related points" ;
+    brick:isReplacedBy brick:Leaving_Chilled_Water_Temperature_Sensor .
+
+brick:Entering_Condenser_Water_Temperature_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Condenser_Water_Temperature_Sensor ;
+    skos:definition "Measures the temperature of the entering condenser water"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Condenser ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Entering ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Temperature ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Water ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Condenser,
+        tag:Entering,
+        tag:Point,
+        tag:Sensor,
+        tag:Temperature,
+        tag:Water ;
+    brick:hasQuantity qudtqk:Temperature ;
+    brick:hasSubstance brick:Entering_Condenser_Water .
+
+brick:Hot_Water_Return_Temperature_Sensor a owl:Class ;
+    rdfs:subClassOf brick:Return_Water_Temperature_Sensor ;
+    owl:deprecated true ;
+    brick:deprecatedInVersion "1.3.0" ;
+    brick:deprecationMitigationMessage "Swapped supply/return for entering/leaving with water-related points" ;
+    brick:isReplacedBy brick:Entering_Hot_Water_Temperature_Sensor .
+
+brick:Hot_Water_Supply_Temperature_Sensor a owl:Class ;
+    rdfs:subClassOf brick:Supply_Water_Temperature_Sensor ;
+    owl:deprecated true ;
+    brick:deprecatedInVersion "1.3.0" ;
+    brick:deprecationMitigationMessage "Swapped supply/return for entering/leaving with water-related points" ;
+    brick:isReplacedBy brick:Leaving_Hot_Water_Temperature_Sensor .
+
+brick:Leaving_Condenser_Water_Temperature_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Condenser_Water_Temperature_Sensor ;
+    skos:definition "Measures the temperature of the leaving condenser water"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Condenser ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Leaving ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Temperature ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Water ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Condenser,
+        tag:Leaving,
+        tag:Point,
+        tag:Sensor,
+        tag:Temperature,
+        tag:Water ;
+    brick:hasQuantity qudtqk:Temperature ;
+    brick:hasSubstance brick:Leaving_Condenser_Water .
+
+brick:Chilled_Water_Temperature_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Water_Temperature_Sensor ;
+    skos:definition "Measures the temperature of chilled water"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Chilled ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Temperature ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Water ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Chilled,
+        tag:Point,
+        tag:Sensor,
+        tag:Temperature,
+        tag:Water ;
+    brick:hasQuantity qudtqk:Temperature ;
+    brick:hasSubstance brick:Chilled_Water .
+
+brick:Condenser_Water_Temperature_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Water_Temperature_Sensor ;
+    skos:definition "Measures the temperature of condenser water"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Condenser ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Temperature ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Water ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Condenser,
+        tag:Point,
+        tag:Sensor,
+        tag:Temperature,
+        tag:Water ;
+    brick:hasQuantity qudtqk:Temperature ;
+    brick:hasSubstance brick:Condenser_Water .
+
+brick:Return_Water_Temperature_Sensor a owl:Class ;
+    rdfs:subClassOf brick:Water_Temperature_Sensor ;
+    owl:deprecated true ;
+    brick:deprecatedInVersion "1.3.0" ;
+    brick:deprecationMitigationMessage "Swapped supply/return for entering/leaving with water-related points" ;
+    brick:isReplacedBy brick:Entering_Water_Temperature_Sensor .
+
+brick:Supply_Water_Temperature_Sensor a owl:Class ;
+    rdfs:subClassOf brick:Water_Temperature_Sensor ;
+    owl:deprecated true ;
+    brick:deprecatedInVersion "1.3.0" ;
+    brick:deprecationMitigationMessage "Swapped supply/return for entering/leaving with water-related points" ;
+    brick:isReplacedBy brick:Leaving_Water_Temperature_Sensor .
+
+brick:Water_Temperature_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Temperature_Sensor ;
+    skos:definition "Measures the temperature of water"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Temperature ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Water ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Point,
+        tag:Sensor,
+        tag:Temperature,
+        tag:Water ;
+    brick:hasQuantity qudtqk:Temperature ;
+    brick:hasSubstance brick:Water .
+
+# Flows, setpoints, statuses and meter points (QA C10 follow-up, demo points), extracted the same way: the classes and their chain to Sensor/Setpoint.
+brick:Discharge_Air_Flow_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Air_Flow_Sensor ;
+    owl:equivalentClass brick:Supply_Air_Flow_Sensor ;
+    skos:definition "Measures the rate of flow of discharge air"@en ;
+    brick:aliasOf brick:Supply_Air_Flow_Sensor .
+
+brick:Discharge_Air_Flow_Setpoint a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Air_Flow_Setpoint ;
+    owl:equivalentClass brick:Supply_Air_Flow_Setpoint ;
+    skos:definition "Sets discharge air flow"@en ;
+    brick:aliasOf brick:Supply_Air_Flow_Setpoint .
+
+brick:Discharge_Air_Temperature_Setpoint a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Air_Temperature_Setpoint ;
+    owl:equivalentClass brick:Supply_Air_Temperature_Setpoint ;
+    skos:definition "Sets temperature of discharge air"@en ;
+    brick:aliasOf brick:Supply_Air_Temperature_Setpoint .
+
+brick:Enable_Command a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Command ;
+    skos:definition "Commands that enable functionality"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Command ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Enable ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Command,
+        tag:Enable,
+        tag:Point .
+
+brick:Fan_Speed_Command a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Fan_Command ;
+    skos:definition "Controls the speed of fans"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Command ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Fan ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Speed ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Command,
+        tag:Fan,
+        tag:Point,
+        tag:Speed .
+
+brick:Leaving_Chilled_Water_Temperature_Setpoint a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Chilled_Water_Temperature_Setpoint,
+        brick:Leaving_Water_Temperature_Setpoint ;
+    skos:definition "Temperature setpoint for leaving chilled water"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Chilled ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Leaving ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Setpoint ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Temperature ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Water ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Chilled,
+        tag:Leaving,
+        tag:Point,
+        tag:Setpoint,
+        tag:Temperature,
+        tag:Water ;
+    brick:hasQuantity qudtqk:Temperature .
+
+brick:Leaving_Hot_Water_Temperature_Setpoint a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Hot_Water_Temperature_Setpoint,
+        brick:Leaving_Water_Temperature_Setpoint ;
+    skos:definition "Temperature setpoint for leaving hot water"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Hot ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Leaving ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Setpoint ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Temperature ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Water ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Hot,
+        tag:Leaving,
+        tag:Point,
+        tag:Setpoint,
+        tag:Temperature,
+        tag:Water ;
+    brick:hasQuantity qudtqk:Temperature .
+
+brick:Natural_Gas_Flow_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Flow_Sensor ;
+    skos:definition "Measures the rate of flow of natural gas"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Flow ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Gas ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Natural ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Flow,
+        tag:Gas,
+        tag:Natural,
+        tag:Point,
+        tag:Sensor ;
+    brick:hasQuantity qudtqk:VolumeFlowRate ;
+    brick:hasSubstance brick:Natural_Gas .
+
+brick:Occupancy_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Sensor ;
+    skos:definition "Detects occupancy of some space or area"@en ;
+    sh:property [ a sh:PropertyShape ;
+            sh:class rec:BooleanValueObservation ;
+            sh:maxCount 1 ;
+            sh:name "last known value" ;
+            sh:nodeKind sh:IRI ;
+            sh:path brick:lastKnownValue ] ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Occupancy ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Occupancy,
+        tag:Point,
+        tag:Sensor ;
+    brick:hasQuantity brick:Occupancy .
+
+brick:Power_Factor_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Sensor ;
+    skos:definition "Sensors measuring power Factor, under periodic conditions, is the ratio of the absolute value of the active power (P) to the apparent power (S)."@en ;
+    sh:property [ a sh:PropertyShape ;
+            sh:class rec:DoubleValueObservation ;
+            sh:maxCount 1 ;
+            sh:name "last known value" ;
+            sh:nodeKind sh:IRI ;
+            sh:path brick:lastKnownValue ] ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Factor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Power ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Factor,
+        tag:Point,
+        tag:Power,
+        tag:Sensor ;
+    brick:hasQuantity qudtqk:PowerFactor .
+
+brick:Run_Status a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Start_Stop_Status ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Run ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Status ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Point,
+        tag:Run,
+        tag:Status .
+
+brick:Voltage_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Sensor ;
+    skos:definition "Measures the voltage of an electrical device or object"@en ;
+    sh:property [ a sh:PropertyShape ;
+            sh:class rec:VoltageObservation ;
+            sh:maxCount 1 ;
+            sh:name "last known value" ;
+            sh:nodeKind sh:IRI ;
+            sh:path brick:lastKnownValue ] ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Voltage ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Point,
+        tag:Sensor,
+        tag:Voltage ;
+    brick:hasQuantity qudtqk:Voltage .
+
+brick:Air_Flow_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Flow_Sensor ;
+    skos:definition "Measures the rate of flow of air"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Air ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Flow ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Air,
+        tag:Flow,
+        tag:Point,
+        tag:Sensor ;
+    brick:hasQuantity qudtqk:VolumeFlowRate ;
+    brick:hasSubstance brick:Air .
+
+brick:Air_Flow_Setpoint a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Flow_Setpoint ;
+    skos:definition "Sets air flow"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Air ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Flow ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Setpoint ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Air,
+        tag:Flow,
+        tag:Point,
+        tag:Setpoint ;
+    brick:hasQuantity qudtqk:VolumeFlowRate ;
+    brick:hasSubstance brick:Air .
+
+brick:Flow_Sensor a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Sensor ;
+    skos:definition "Measures the rate of flow of some substance"@en ;
+    sh:property [ a sh:PropertyShape ;
+            sh:class rec:VolumeFlowRateObservation ;
+            sh:maxCount 1 ;
+            sh:name "last known value" ;
+            sh:nodeKind sh:IRI ;
+            sh:path brick:lastKnownValue ] ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Flow ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Sensor ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Flow,
+        tag:Point,
+        tag:Sensor ;
+    brick:hasQuantity qudtqk:VolumeFlowRate .
+
+# RTU heat and cool commands and the RTU itself (QA C10 follow-up, the demo office), extracted the same way: the classes and their chain to Sensor/Setpoint.
+brick:Cooling_Command a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Command ;
+    skos:definition "Controls the amount of cooling to be delivered (typically as a proportion of total cooling output)"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Command ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Cool ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Command,
+        tag:Cool,
+        tag:Point .
+
+brick:Heating_Command a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Command ;
+    skos:definition "Controls the amount of heating to be delivered (typically as a proportion of total heating output)"@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:Command ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Heat ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Point ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:Command,
+        tag:Heat,
+        tag:Point .
+
+brick:Rooftop_Unit a owl:Class,
+        sh:NodeShape ;
+    rdfs:subClassOf brick:Air_Handling_Unit ;
+    owl:equivalentClass brick:RTU ;
+    skos:definition "Packaged air conditioner mounted on a roof, the conditioned air being discharged directly into the rooms below or through a duct system."@en ;
+    sh:rule [ a sh:TripleRule ;
+            sh:object tag:AHU ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Equipment ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:RTU ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ],
+        [ a sh:TripleRule ;
+            sh:object tag:Rooftop ;
+            sh:predicate brick:hasTag ;
+            sh:subject sh:this ] ;
+    brick:hasAssociatedTag tag:AHU,
+        tag:Equipment,
+        tag:RTU,
+        tag:Rooftop .

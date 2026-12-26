@@ -1,0 +1,308 @@
+Haxall test cases in haxall_axon_cases.json
+============================================
+
+tests/fixtures/haxall_axon_cases.json holds Axon expressions and expected values
+extracted from the test sources of Haxall 4.0.6
+(https://github.com/haxall/haxall, tag v4.0.6, commit 0348eb71e25c8a2340a3f53d971d2cfb503bfe2d),
+licensed under the Academic Free License version 3.0 (see HAXALL_LICENSE).
+haxall_4.0.6_functions.json lists Haxall 4.0.6's function declarations
+(names, parameters, first line of each doc) from the same release.
+
+Each source file a case came from, with its copyright notice as it appears
+in that file:
+
+src/ext/hxIO/test/HttpTest.fan
+    Copyright (c) 2025, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/ext/hxIO/test/IOTest.fan
+    Copyright (c) 2010, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/ext/hxMath/test/MathTest.fan
+    Copyright (c) 2010, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/ext/hxPoint/test/PointRecSetTest.fan
+    Copyright (c) 2022, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/ext/hxTask/test/TaskTest.fan
+    Copyright (c) 2020, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testAxon/fan/CoreLibTest.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testAxon/fan/EvalTest.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testAxon/fan/FantomTest.fan
+    Copyright (c) 2025, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testAxon/fan/HxCoreLibTest.fan
+    Copyright (c) 2021, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testAxon/fan/OptimizeTest.fan
+    Copyright (c) 2019, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testAxon/fan/StreamTest.fan
+    Copyright (c) 2019, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testHx/fan/ApiTest.fan
+    Copyright (c) 2021, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testHx/fan/ExtTest.fan
+    Copyright (c) 2021, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testHx/fan/HxFuncsTest.fan
+    Copyright (c) 2021, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testHx/fan/NamespaceTest.fan
+    Copyright (c) 2021, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testHx/fan/RuntimeTest.fan
+    Copyright (c) 2021, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testXeto/fan/AxonTest.fan
+    Copyright (c) 2023, Brian Frank
+    Licensed under the Academic Free License version 3.0
+
+Ported Haxall parser and parser tests
+=====================================
+
+src/baler/axon/tokenizer.py, parser.py and syntax.py port Haxall 4.0.6's
+Axon tokenizer and parser, and tests/test_axon_parser.py ports its parser
+tests (same release and commit as above; Academic Free License 3.0, copy in
+src/baler/axon/HAXALL_LICENSE):
+src/core/axon/fan/parser/Tokenizer.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/parser/Parser.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/parser/Token.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/Block.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/Call.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/DefineVar.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/Expr.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/ExprType.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/Fn.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/Literal.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/Operators.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/TopFn.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/TopName.fan
+    Copyright (c) 2023, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/Var.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testAxon/fan/TokenizerTest.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testAxon/fan/EvalTest.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testAxon/fan/ParseTest.fan
+    Copyright (c) 2026, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/test/testAxon/fan/ResolveTest.fan
+    Copyright (c) 2025, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+
+src/baler/axon/haxall_units.txt is etc/sys/units.txt from the Haxall 4.0.6
+image (haxall:side), unchanged (sha256
+537878afc66ba01857a619f16bd1829b20b2249dddc3fd92b849c0c680693771): the Fantom
+unit database, Copyright (c) Brian Frank and Andy Frank, and the Fantom
+contributors; Licensed under the Academic Free License version 3.0. The
+parser uses it so unit literals are valid exactly when Haxall 4.0.6 says so.
+
+The symbol rules in tokenizer.py (symbol_error) follow Haxall 4.0.6's
+src/core/haystack/fan/Symbol.fan
+    Copyright (c) 2019, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+
+axon_parse_baseline.json holds, per Haxall case and corpus function, only a
+SHA-256 of the syntax tree Haxall 4.0.6's parser produced (or its error
+type and error line) and the function's id (source, file, name); no code text.
+
+Ported Axon runtime sources
+===========================
+
+src/baler/axon/rt.py, src/baler/axon/haystack_io.py and src/baler/axon/lib/*.py
+(core, data, grid, io, misc, more, text, uri) port parts of these Haxall 4.0.6 sources (same release and
+commit as above; Academic Free License 3.0, copy in
+src/baler/axon/HAXALL_LICENSE); each module's docstring names the files it
+ports.  Each file, with its copyright notice as it appears in that file:
+
+src/core/axon/fan/AxonContext.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/Operators.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/ast/Fn.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/lib/AxonFuncs.fan
+    Copyright (c) 2016, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/parser/ExprToFilter.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/stream/Collectors.fan
+    Copyright (c) 2019, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/stream/GridStreams.fan
+    Copyright (c) 2019, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/stream/MStream.fan
+    Copyright (c) 2019, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/stream/SourceStreams.fan
+    Copyright (c) 2019, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/stream/TerminalStreams.fan
+    Copyright (c) 2019, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/axon/fan/stream/TransformStreams.fan
+    Copyright (c) 2019, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/Number.fan
+    Copyright (c) 2010, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/NumberFormat.fan
+    Copyright (c) 2019, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/Filter.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/Etc.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/DictUtil.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/Fold.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/Grid.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/GridBuilder.fan
+    Copyright (c) 2014, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/TrioWriter.fan
+    Copyright (c) 2010, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/HaystackTokenizer.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/ZincReader.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/TrioReader.fan
+    Copyright (c) 2010, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/Kind.fan
+    Copyright (c) 2009, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/fan/Coord.fan
+    Copyright (c) 2012, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/core/haystack/locale/en.props
+    Copyright (c) 2016, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/core/xeto/fan/Dict.fan
+    Copyright (c) 2023, Brian Frank
+    Licensed under the Academic Free License version 3.0
+src/core/xetom/fan/env/MEnv.fan
+    Copyright (c) 2025, Brian Frank
+    Licensed under the Academic Free License version 3.0
+src/core/hxm/fan/HxFuncs.fan
+    Copyright (c) 2021, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/ext/hxMath/fan/MathFuncs.fan
+    Copyright (c) 2010, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/ext/hxPoint/fan/PointFuncs.fan
+    Copyright (c) 2012, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+    (toPoints: its doc comment only; the function is written from that documentation)
+src/ext/hxIO/fan/IOFuncs.fan
+    Copyright (c) 2010, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+src/ext/hxIO/fan/IOHandle.fan
+    Copyright (c) 2010, SkyFoundry LLC
+    Licensed under the Academic Free License version 3.0
+
+and these Fantom 1.0.83 sources (https://github.com/fantom-lang/fantom,
+buildVersion 1.0.83; Academic Free License 3.0, Copyright (c) Brian Frank and
+Andy Frank):
+
+src/sys/java/fan/sys/DateTimeStr.java
+    Copyright (c) 2010, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/FanNum.java
+    Copyright (c) 2006, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/FanInt.java
+    Copyright (c) 2006, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/FanFloat.java
+    Copyright (c) 2006, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/FanBool.java
+    Copyright (c) 2006, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/FanStr.java
+    Copyright (c) 2006, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/List.java
+    Copyright (c) 2006, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/Map.java
+    Copyright (c) 2006, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/Uri.java
+    Copyright (c) 2006, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/Unit.java
+    Copyright (c) 2008, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/DateTime.java
+    Copyright (c) 2006, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/InStream.java
+    Copyright (c) 2006, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/sys/java/fan/sys/StrInStream.java
+    Copyright (c) 2006, Brian Frank and Andy Frank
+    Licensed under the Academic Free License version 3.0
+src/util/fan/JsonOutStream.fan
+    Copyright (c) 2008, Kevin McIntire
+    Licensed under the Academic Free License version 3.0
+src/sys/locale/en.props
+    (no notice in the file; part of Fantom 1.0.83 under its LICENSE, the
+    Academic Free License 3.0)
+src/sys/locale/en-US.props
+    (no notice in the file; part of Fantom 1.0.83 under its LICENSE, the
+    Academic Free License 3.0)
+
+Java's HashMap iteration order and Double.toString (two-digit minimum) are
+reproduced from their documented behaviour; no JDK code is copied.

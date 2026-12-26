@@ -8,11 +8,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from oxi_store import make_store
 from rdflib import RDF, Literal, URIRef
 
 from baler import brick_vocab, equip_inference, mapping_eval, model_step
 from baler.ingest import ingest_equip_tags, ingest_tags, link_point_to_equip
-from baler.store import BRICK, TD, Store
+from baler.store import BRICK, TD
 
 VOCAB = brick_vocab.load()
 CHILLER_POINTS = ["Chilled_Water_Supply_Temperature_Sensor", "Chilled_Water_Return_Temperature_Sensor", "Run_Status",
@@ -65,7 +66,7 @@ class Says:
 
 
 def test_equipment_candidates_include_what_the_point_set_says():
-    store = Store()
+    store = make_store()
     e = _equip_with(store, "site/unit-7", CHILLER_POINTS)
     [d] = model_step.run(store, [(e, "equip")], None, vocab=VOCAB)
     points = [c for c in d.candidates if c["source"] == "points"]
@@ -73,7 +74,7 @@ def test_equipment_candidates_include_what_the_point_set_says():
 
 
 def test_the_cx_check_vetoes_an_agreed_equipment_class_its_points_contradict():
-    store = Store()
+    store = make_store()
     e = _equip_with(store, "site/ahu-9", ["Supply_Air_Temperature_Sensor", "Return_Air_Temperature_Sensor"])
     [d] = model_step.run(store, [(e, "equip")], Says("Air_Handling_Unit"), vocab=VOCAB)
     assert d.accepted is None and d.refused_because.startswith("vetoed: Cx expects")
@@ -81,7 +82,7 @@ def test_the_cx_check_vetoes_an_agreed_equipment_class_its_points_contradict():
 
 
 def test_unlinked_points_are_grouped_by_their_topics_parent():
-    store = Store()
+    store = make_store()
     for t in ("site/dev-12/AI-1", "site/dev-12/AI-2", "site/dev-13/AI-1"):
         u = ingest_tags(store, t, {})
         store.add_many([(u, TD.sourceTopic, Literal(t))])
@@ -92,7 +93,7 @@ def test_unlinked_points_are_grouped_by_their_topics_parent():
 
 
 def test_accepting_a_grouping_creates_the_equipment_and_links_its_points():
-    store = Store()
+    store = make_store()
     pts = []
     for t in ("site/dev-12/AI-1", "site/dev-12/AI-2"):
         u = ingest_tags(store, t, {})

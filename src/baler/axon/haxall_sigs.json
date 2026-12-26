@@ -1,0 +1,2311 @@
+{
+"_as": [
+"Number?",
+"Obj?"
+],
+"_echo": [
+"Obj?"
+],
+"_equals": [
+"Obj?",
+"Obj?"
+],
+"_is": [
+"Obj?",
+"Spec"
+],
+"_toStr": [
+"Obj?"
+],
+"_trap": [
+"Obj?",
+"Str"
+],
+"about": [],
+"abs": [
+"Number?"
+],
+"acos": [
+"Number"
+],
+"add": [
+"Obj?",
+"Obj?"
+],
+"addAll": [
+"Obj?",
+"Obj?"
+],
+"addCol": [
+"Grid",
+"Obj?",
+"Fn"
+],
+"addColMeta": [
+"Obj",
+"Str",
+"Dict"
+],
+"addCols": [
+"Grid",
+"Grid"
+],
+"addMeta": [
+"Obj",
+"Dict"
+],
+"addRow": [
+"Grid",
+"Dict"
+],
+"addRows": [
+"Grid",
+"Obj"
+],
+"all": [
+"Obj",
+"Fn"
+],
+"any": [
+"Obj",
+"Fn"
+],
+"asin": [
+"Number"
+],
+"associations": [
+"Obj",
+"Obj"
+],
+"atan": [
+"Number"
+],
+"atan2": [
+"Number",
+"Number"
+],
+"avg": [
+"Obj?",
+"Obj?"
+],
+"bitAnd": [
+"Number",
+"Number"
+],
+"bitNot": [
+"Number"
+],
+"bitOr": [
+"Number",
+"Number"
+],
+"bitShiftl": [
+"Number",
+"Number"
+],
+"bitShiftr": [
+"Number",
+"Number"
+],
+"bitXor": [
+"Number",
+"Number"
+],
+"brioConstDump": [],
+"call": [
+"Obj",
+"Obj?[]?"
+],
+"callByName": [
+"Obj",
+"Dict"
+],
+"capitalize": [
+"Str"
+],
+"ceil": [
+"Number"
+],
+"checkSyntax": [
+"Str"
+],
+"choiceOf": [
+"Obj",
+"Spec",
+"Bool"
+],
+"clamp": [
+"Number",
+"Number",
+"Number"
+],
+"col": [
+"Grid",
+"Str",
+"Bool"
+],
+"colNames": [
+"Grid"
+],
+"colToList": [
+"Grid",
+"Obj"
+],
+"collect": [
+"Obj?",
+"Fn?"
+],
+"cols": [
+"Grid"
+],
+"colsToLocale": [
+"Grid"
+],
+"commit": [
+"Obj"
+],
+"companionAdd": [
+"Dict"
+],
+"companionParse": [
+"Str",
+"Dict?"
+],
+"companionParseAxon": [
+"Str",
+"Str",
+"Dict?"
+],
+"companionPrint": [
+"Dict"
+],
+"companionReadByName": [
+"Str",
+"Bool"
+],
+"companionRemove": [
+"Obj"
+],
+"companionStatus": [
+"Dict?"
+],
+"companionUpdate": [
+"Dict"
+],
+"concat": [
+"List",
+"Str"
+],
+"conjuncts": [],
+"connClose": [
+"Obj"
+],
+"connDetails": [
+"Obj"
+],
+"connLearn": [
+"Obj",
+"Obj?"
+],
+"connPing": [
+"Obj"
+],
+"connPoints": [
+"Obj",
+"Bool"
+],
+"connPointsInWatch": [
+"Obj"
+],
+"connPointsVia": [
+"Obj",
+"Obj"
+],
+"connSyncCur": [
+"Obj"
+],
+"connSyncHis": [
+"Obj",
+"Obj?"
+],
+"connTrace": [
+"Obj",
+"Dict?"
+],
+"connTraceClear": [
+"Obj"
+],
+"connTraceDisable": [
+"Obj"
+],
+"connTraceDisableAll": [],
+"connTraceEnable": [
+"Obj"
+],
+"connTraceIsEnabled": [
+"Obj"
+],
+"contains": [
+"Obj",
+"Obj?"
+],
+"context": [],
+"coord": [
+"Number",
+"Number"
+],
+"coordDist": [
+"Coord",
+"Coord"
+],
+"coordLat": [
+"Coord"
+],
+"coordLng": [
+"Coord"
+],
+"cos": [
+"Number"
+],
+"cosh": [
+"Number"
+],
+"count": [
+"Obj",
+"Obj?"
+],
+"cryptoAddCert": [
+"Str",
+"Str",
+"Bool"
+],
+"cryptoCheckAction": [
+"Obj"
+],
+"cryptoCheckUri": [
+"Uri"
+],
+"cryptoEntryDelete": [
+"Obj?"
+],
+"cryptoEntryRename": [
+"Obj"
+],
+"cryptoEstEnroll": [
+"Obj"
+],
+"cryptoEstGetCaCerts": [
+"Uri",
+"Dict"
+],
+"cryptoEstReenroll": [
+"Str"
+],
+"cryptoGenSelfSignedCert": [
+"Str",
+"Str",
+"Dict"
+],
+"cryptoLocal": [
+"Str?"
+],
+"cryptoReadAllKeys": [],
+"cryptoShowPub": [
+"Obj"
+],
+"cryptoTrustUri": [
+"Obj"
+],
+"curFunc": [],
+"date": [
+"Obj",
+"Number?",
+"Number?"
+],
+"dateTime": [
+"Date",
+"Time",
+"Str?"
+],
+"day": [
+"Obj"
+],
+"dayOfYear": [
+"Obj"
+],
+"debugType": [
+"Obj?"
+],
+"decapitalize": [
+"Str"
+],
+"def": [
+"Obj",
+"Bool"
+],
+"defs": [],
+"diff": [
+"Dict?",
+"Dict?",
+"Dict?"
+],
+"dis": [
+"Dict?",
+"Str?",
+"Str"
+],
+"dockerDeleteContainer": [
+"Obj"
+],
+"dockerListContainers": [],
+"dockerListImages": [],
+"dockerRun": [
+"Str",
+"Obj"
+],
+"dst": [
+"DateTime"
+],
+"dump": [
+"Obj?"
+],
+"each": [
+"Obj",
+"Fn"
+],
+"eachDay": [
+"Obj",
+"Fn"
+],
+"eachMonth": [
+"Obj",
+"Fn"
+],
+"eachWhile": [
+"Obj",
+"Fn"
+],
+"end": [
+"Obj?"
+],
+"endsWith": [
+"Str",
+"Str"
+],
+"energyStarAppMeterAssoc": [
+"Obj?"
+],
+"energyStarAppMeterDelete": [
+"Obj?"
+],
+"energyStarAppMeterDetails": [
+"Obj?"
+],
+"energyStarAppMeterPull": [
+"Obj?"
+],
+"energyStarAppMeterPush": [
+"Obj?"
+],
+"energyStarAppMetersInSite": [
+"Ref"
+],
+"energyStarAppMetersSites": [],
+"energyStarAppPropertiesDetails": [
+"Obj?"
+],
+"energyStarAppPropertiesList": [],
+"energyStarAppPropertyDelete": [
+"Obj?"
+],
+"energyStarAppPropertyPull": [
+"Obj?"
+],
+"energyStarAppPropertyPush": [
+"Obj?"
+],
+"energyStarCreateAccount": [
+"Dict"
+],
+"energyStarCustomerList": [
+"Obj?"
+],
+"energyStarHisPull": [
+"Obj",
+"Obj?"
+],
+"energyStarHisPush": [
+"Obj",
+"Obj?"
+],
+"energyStarMeterDelete": [
+"Obj?",
+"Str"
+],
+"energyStarMeterList": [
+"Obj?",
+"Str"
+],
+"energyStarMeterPull": [
+"Obj?",
+"Obj",
+"Str"
+],
+"energyStarMeterPush": [
+"Obj?",
+"Obj"
+],
+"energyStarMeterRead": [
+"Obj?",
+"Str"
+],
+"energyStarOnsiteRenewableDetailWrite": [
+"Obj?",
+"Str",
+"Dict"
+],
+"energyStarPing": [
+"Obj"
+],
+"energyStarPropertyAssociationsPush": [
+"Obj?",
+"Obj"
+],
+"energyStarPropertyDelete": [
+"Obj?",
+"Str"
+],
+"energyStarPropertyList": [
+"Obj?"
+],
+"energyStarPropertyMetrics": [
+"Obj?",
+"Str",
+"Obj?",
+"Dict"
+],
+"energyStarPropertyPull": [
+"Obj?",
+"Str"
+],
+"energyStarPropertyPush": [
+"Obj?",
+"Obj"
+],
+"energyStarPropertyRead": [
+"Obj?",
+"Str"
+],
+"energyStarUsageDelete": [
+"Obj?",
+"Str"
+],
+"energyStarUsageRead": [
+"Obj?",
+"Str",
+"Number?"
+],
+"energyStarUsageWrite": [
+"Obj?",
+"Str",
+"Grid"
+],
+"enumDef": [
+"Str",
+"Bool"
+],
+"enumDefs": [],
+"equipToPoints": [
+"Obj"
+],
+"eval": [
+"Str"
+],
+"evalOrReadAll": [
+"Str"
+],
+"evalToFunc": [
+"Str"
+],
+"exp": [
+"Number"
+],
+"extSettings": [
+"Str",
+"Bool"
+],
+"extSettingsUpdate": [
+"Str",
+"Dict"
+],
+"extWebRoutes": [],
+"exts": [
+"Dict?"
+],
+"fileMount": [
+"Uri"
+],
+"fileMountNew": [
+"Obj"
+],
+"fileMountRemove": [
+"Uri"
+],
+"fileMounts": [],
+"fileUnmount": [
+"Uri"
+],
+"filter": [
+"Expr",
+"Expr"
+],
+"filterToFunc": [
+"Expr"
+],
+"find": [
+"Obj",
+"Fn"
+],
+"findAll": [
+"Obj",
+"Fn"
+],
+"first": [
+"Obj?"
+],
+"firstOfMonth": [
+"Date"
+],
+"fitLinearRegression": [
+"Grid",
+"Dict?"
+],
+"fits": [
+"Obj?",
+"Spec?",
+"Dict?"
+],
+"fitsExplain": [
+"Obj?",
+"Spec?",
+"Dict?"
+],
+"fitsMatchAll": [
+"Obj?",
+"Obj?",
+"Dict?"
+],
+"flatMap": [
+"Obj",
+"Fn"
+],
+"flatten": [
+"List"
+],
+"floor": [
+"Number"
+],
+"fold": [
+"Obj?",
+"Fn"
+],
+"foldCol": [
+"Grid",
+"Str",
+"Fn"
+],
+"foldCols": [
+"Grid",
+"Obj",
+"Str",
+"Fn"
+],
+"foldEnd": [],
+"foldStart": [],
+"format": [
+"Obj?",
+"Str?"
+],
+"fromJavaMillis": [
+"Number",
+"Str?"
+],
+"func": [
+"Obj",
+"Bool"
+],
+"funcs": [
+"Expr"
+],
+"futureCancel": [
+"Future"
+],
+"futureGet": [
+"Future",
+"Number?"
+],
+"futureIsComplete": [
+"Future"
+],
+"futureState": [
+"Future"
+],
+"futureWaitFor": [
+"Future",
+"Number?"
+],
+"futureWaitForAll": [
+"Future[]",
+"Number?"
+],
+"get": [
+"Obj?",
+"Obj?"
+],
+"getSafe": [
+"Obj?",
+"Obj?"
+],
+"gridColKinds": [
+"Grid"
+],
+"gridColsToDict": [
+"Grid",
+"Fn",
+"Fn"
+],
+"gridReplace": [
+"Grid",
+"Obj?",
+"Obj?"
+],
+"gridRowsToDict": [
+"Grid",
+"Fn",
+"Fn"
+],
+"has": [
+"Obj?",
+"Str"
+],
+"hasSubtypes": [
+"Obj"
+],
+"haystackCall": [
+"Obj",
+"Str",
+"Obj?",
+"Bool"
+],
+"haystackEval": [
+"Expr",
+"Expr",
+"Expr"
+],
+"haystackHisRead": [
+"Obj",
+"Obj",
+"Obj?"
+],
+"haystackInvokeAction": [
+"Obj",
+"Obj",
+"Str",
+"Dict?"
+],
+"haystackLearn": [
+"Obj",
+"Obj?"
+],
+"haystackPing": [
+"Obj"
+],
+"haystackRead": [
+"Expr",
+"Expr",
+"Expr"
+],
+"haystackReadAll": [
+"Expr",
+"Expr"
+],
+"haystackReadById": [
+"Obj",
+"Obj",
+"Bool"
+],
+"haystackReadByIds": [
+"Obj",
+"Obj[]",
+"Bool"
+],
+"haystackSyncCur": [
+"Obj"
+],
+"haystackSyncHis": [
+"Obj",
+"Obj?"
+],
+"hisCollectReset": [
+"Number?"
+],
+"hisCollectWriteAll": [
+"Number?"
+],
+"hour": [
+"Obj"
+],
+"hoursInDay": [
+"DateTime"
+],
+"httpSiteUri": [],
+"implement": [
+"Obj"
+],
+"index": [
+"Obj",
+"Obj",
+"Number"
+],
+"indexr": [
+"Obj",
+"Obj",
+"Number"
+],
+"inheritance": [
+"Obj"
+],
+"insert": [
+"Obj?",
+"Number",
+"Obj?"
+],
+"insertAll": [
+"Obj?",
+"Number",
+"Obj?"
+],
+"instance": [
+"Obj",
+"Bool"
+],
+"instances": [
+"Expr",
+"Expr"
+],
+"instantiate": [
+"Spec",
+"Dict?"
+],
+"ioAppend": [
+"Obj?"
+],
+"ioCharset": [
+"Obj?",
+"Str"
+],
+"ioCopy": [
+"Obj?",
+"Obj?",
+"Dict"
+],
+"ioCrc": [
+"Obj?",
+"Str"
+],
+"ioCreate": [
+"Obj?"
+],
+"ioDelete": [
+"Obj?"
+],
+"ioDigest": [
+"Obj?",
+"Str"
+],
+"ioDir": [
+"Obj?"
+],
+"ioEachCsv": [
+"Obj?",
+"Dict?",
+"Fn"
+],
+"ioEachLine": [
+"Obj?",
+"Fn"
+],
+"ioExport": [
+"Dict",
+"Obj?"
+],
+"ioFromBase64": [
+"Str"
+],
+"ioGzip": [
+"Obj?"
+],
+"ioHmac": [
+"Obj?",
+"Str",
+"Obj?"
+],
+"ioHttp": [
+"Uri",
+"Str",
+"Dict?",
+"Obj?",
+"Fn"
+],
+"ioInfo": [
+"Obj?"
+],
+"ioMove": [
+"Obj?",
+"Obj?"
+],
+"ioPbk": [
+"Str",
+"Str",
+"Obj?",
+"Number",
+"Number"
+],
+"ioRandom": [
+"Number"
+],
+"ioReadCsv": [
+"Obj?",
+"Dict?"
+],
+"ioReadJson": [
+"Obj?",
+"Dict?"
+],
+"ioReadJsonGrid": [
+"Obj?",
+"Dict?"
+],
+"ioReadLines": [
+"Obj?",
+"Dict?"
+],
+"ioReadStr": [
+"Obj?"
+],
+"ioReadTrio": [
+"Obj?"
+],
+"ioReadXeto": [
+"Obj?",
+"Obj?"
+],
+"ioReadZinc": [
+"Obj?"
+],
+"ioSkip": [
+"Obj?",
+"Dict"
+],
+"ioStreamCsv": [
+"Obj?",
+"Dict?"
+],
+"ioStreamLines": [
+"Obj?"
+],
+"ioToBase64": [
+"Obj?",
+"Dict?"
+],
+"ioToHex": [
+"Obj?"
+],
+"ioWriteCsv": [
+"Obj?",
+"Obj?",
+"Dict?"
+],
+"ioWriteExcel": [
+"Obj?",
+"Obj?"
+],
+"ioWriteHtml": [
+"Obj?",
+"Obj?",
+"Dict"
+],
+"ioWriteJson": [
+"Obj?",
+"Obj?",
+"Dict?"
+],
+"ioWriteJsonLd": [
+"Obj?",
+"Obj?"
+],
+"ioWriteLines": [
+"Str[]",
+"Obj?"
+],
+"ioWritePdf": [
+"Obj?",
+"Obj?",
+"Dict"
+],
+"ioWriteStr": [
+"Str",
+"Obj?"
+],
+"ioWriteSvg": [
+"Obj?",
+"Obj?",
+"Dict"
+],
+"ioWriteTrio": [
+"Obj?",
+"Obj?",
+"Dict?"
+],
+"ioWriteTurtle": [
+"Obj?",
+"Obj?"
+],
+"ioWriteXeto": [
+"Obj?",
+"Obj?",
+"Obj?"
+],
+"ioWriteXml": [
+"Obj?",
+"Obj?"
+],
+"ioWriteZinc": [
+"Obj?",
+"Obj?"
+],
+"ioZipDir": [
+"Obj?"
+],
+"ioZipEntry": [
+"Obj?",
+"Uri"
+],
+"isAlpha": [
+"Number"
+],
+"isAlphaNum": [
+"Number"
+],
+"isBool": [
+"Obj?"
+],
+"isDate": [
+"Obj?"
+],
+"isDateTime": [
+"Obj?"
+],
+"isDict": [
+"Obj?"
+],
+"isDigit": [
+"Number",
+"Number"
+],
+"isDuration": [
+"Obj?"
+],
+"isEmpty": [
+"Obj?"
+],
+"isEven": [
+"Number"
+],
+"isFunc": [
+"Obj?"
+],
+"isGrid": [
+"Obj?"
+],
+"isHisGrid": [
+"Obj?"
+],
+"isKeyword": [
+"Str"
+],
+"isLeapYear": [
+"Number"
+],
+"isList": [
+"Obj?"
+],
+"isLower": [
+"Number"
+],
+"isMetric": [
+"Obj?"
+],
+"isNaN": [
+"Obj?"
+],
+"isNonNull": [
+"Obj?"
+],
+"isNull": [
+"Obj?"
+],
+"isNumber": [
+"Obj?"
+],
+"isOdd": [
+"Number"
+],
+"isRef": [
+"Obj?"
+],
+"isSpace": [
+"Number"
+],
+"isSpan": [
+"Obj?"
+],
+"isSteadyState": [],
+"isStr": [
+"Obj?"
+],
+"isTagName": [
+"Str"
+],
+"isTime": [
+"Obj?"
+],
+"isUpper": [
+"Number"
+],
+"isUri": [
+"Obj?"
+],
+"isWatched": [
+"Obj"
+],
+"isWeekday": [
+"Obj"
+],
+"isWeekend": [
+"Obj"
+],
+"join": [
+"Grid",
+"Grid",
+"Str"
+],
+"joinAll": [
+"Grid[]",
+"Str"
+],
+"keepCols": [
+"Obj",
+"Obj[]"
+],
+"last": [
+"Obj?"
+],
+"lastMonth": [],
+"lastOfMonth": [
+"Date"
+],
+"lastQuarter": [],
+"lastWeek": [],
+"lastYear": [],
+"libAdd": [
+"Obj",
+"Dict?"
+],
+"libDigest": [],
+"libFetch": [
+"Str?",
+"Str",
+"Str",
+"Obj"
+],
+"libInstall": [
+"Str?",
+"Obj",
+"Dict?"
+],
+"libReload": [],
+"libRemove": [
+"Obj",
+"Dict?"
+],
+"libRepoAdd": [
+"Str",
+"Uri"
+],
+"libRepoLogin": [
+"Str?",
+"Str"
+],
+"libRepoLogout": [
+"Str?"
+],
+"libRepoPing": [
+"Str?"
+],
+"libRepoRemove": [
+"Str"
+],
+"libRepos": [],
+"libSearch": [
+"Str?",
+"Str"
+],
+"libUninstall": [
+"Obj"
+],
+"libUpdate": [
+"Obj",
+"Dict?"
+],
+"libVersions": [
+"Str?",
+"Str",
+"Dict?"
+],
+"libs": [
+"Dict?"
+],
+"limit": [
+"Obj?",
+"Number"
+],
+"localeUse": [
+"Expr",
+"Expr"
+],
+"log10": [
+"Number"
+],
+"logE": [
+"Number"
+],
+"lower": [
+"Obj"
+],
+"map": [
+"Obj",
+"Fn"
+],
+"marker": [],
+"matchPointVal": [
+"Obj?",
+"Obj?"
+],
+"matrixAdd": [
+"Obj",
+"Obj"
+],
+"matrixDeterminant": [
+"Obj"
+],
+"matrixFitLinearRegression": [
+"Obj",
+"Obj"
+],
+"matrixInverse": [
+"Obj"
+],
+"matrixMult": [
+"Obj",
+"Obj"
+],
+"matrixSub": [
+"Obj",
+"Obj"
+],
+"matrixTranspose": [
+"Obj"
+],
+"max": [
+"Obj?",
+"Obj?"
+],
+"mean": [
+"Obj?",
+"Obj?"
+],
+"meanBiasErr": [
+"Obj?",
+"Obj?",
+"Number"
+],
+"median": [
+"Obj?",
+"Obj?"
+],
+"merge": [
+"Obj?",
+"Obj?"
+],
+"meta": [
+"Obj?"
+],
+"min": [
+"Obj?",
+"Obj?"
+],
+"minute": [
+"Obj"
+],
+"missing": [
+"Obj?",
+"Str"
+],
+"modbusLearn": [
+"Obj",
+"Obj?"
+],
+"modbusPing": [
+"Obj"
+],
+"modbusRead": [
+"Obj",
+"Obj"
+],
+"modbusRegMap": [
+"Str"
+],
+"modbusRegMapDelete": [
+"Obj"
+],
+"modbusRegMapList": [],
+"modbusRegMapMove": [
+"Str",
+"Str"
+],
+"modbusRegMapSave": [
+"Str",
+"Str"
+],
+"modbusRegMaps": [],
+"modbusSyncCur": [
+"Obj"
+],
+"modbusWrite": [
+"Obj",
+"Str",
+"Obj"
+],
+"month": [
+"Obj"
+],
+"moveTo": [
+"Obj[]",
+"Obj?",
+"Number"
+],
+"mqttPublish": [
+"Obj",
+"Str",
+"Obj",
+"Dict"
+],
+"na": [],
+"name": [
+"Obj?"
+],
+"names": [
+"Dict"
+],
+"nan": [],
+"negInf": [],
+"none": [],
+"noop": [],
+"now": [],
+"nowTicks": [],
+"nowUtc": [],
+"nsTimestamp": [],
+"numDays": [
+"Obj?"
+],
+"numDaysInMonth": [
+"Obj?"
+],
+"obixInvoke": [
+"Obj",
+"Obj",
+"Obj?"
+],
+"obixLearn": [
+"Obj",
+"Obj?"
+],
+"obixPing": [
+"Obj"
+],
+"obixPointList": [
+"Obj",
+"Uri"
+],
+"obixReadHis": [
+"Obj",
+"Uri",
+"Obj?"
+],
+"obixReadObj": [
+"Obj",
+"Uri"
+],
+"obixSyncCur": [
+"Obj"
+],
+"obixSyncHis": [
+"Obj",
+"Obj?"
+],
+"obixSyncHisGroup": [
+"Str",
+"Obj?"
+],
+"obixWriteObj": [
+"Obj",
+"Obj",
+"Obj?"
+],
+"observables": [],
+"occurred": [
+"Obj?",
+"Obj?"
+],
+"padl": [
+"Str",
+"Number",
+"Str"
+],
+"padr": [
+"Str",
+"Number",
+"Str"
+],
+"params": [
+"Fn"
+],
+"parseAst": [
+"Str"
+],
+"parseBool": [
+"Str",
+"Bool"
+],
+"parseDate": [
+"Str",
+"Str",
+"Bool"
+],
+"parseDateTime": [
+"Str",
+"Str",
+"Str",
+"Bool"
+],
+"parseFilter": [
+"Str",
+"Bool"
+],
+"parseFloat": [
+"Str",
+"Bool"
+],
+"parseInt": [
+"Str",
+"Number",
+"Bool"
+],
+"parseNumber": [
+"Str",
+"Bool"
+],
+"parseRef": [
+"Str",
+"Obj?",
+"Bool"
+],
+"parseSearch": [
+"Str"
+],
+"parseSymbol": [
+"Str",
+"Bool"
+],
+"parseTime": [
+"Str",
+"Str",
+"Bool"
+],
+"parseUnit": [
+"Str",
+"Bool"
+],
+"parseUri": [
+"Str",
+"Bool"
+],
+"passwordSet": [
+"Obj",
+"Str?",
+"Dict?"
+],
+"pastMonth": [],
+"pastWeek": [],
+"pastYear": [],
+"pi": [],
+"platformInfo": [],
+"platformNetworkInfo": [],
+"platformNetworkInterfaceGet": [
+"Str"
+],
+"platformNetworkInterfaceSet": [
+"Dict"
+],
+"platformReboot": [],
+"platformRestart": [],
+"platformSerialPorts": [],
+"platformShutdown": [],
+"platformTimeInfo": [],
+"platformTimeNtpServersGet": [],
+"platformTimeNtpServersSet": [
+"Str[]"
+],
+"platformTimeSet": [
+"DateTime"
+],
+"pods": [],
+"pointAuto": [
+"Obj"
+],
+"pointConvert": [
+"Obj?",
+"Str",
+"Obj?"
+],
+"pointDetails": [
+"Obj"
+],
+"pointEmergencyAuto": [
+"Obj"
+],
+"pointEmergencyOverride": [
+"Obj",
+"Obj?"
+],
+"pointExtSync": [],
+"pointOverride": [
+"Obj",
+"Obj?",
+"Number?"
+],
+"pointOverrideCommand": [
+"Obj",
+"Obj?",
+"Number",
+"Number?"
+],
+"pointSetDef": [
+"Obj",
+"Obj?"
+],
+"pointThermistorTables": [],
+"pointWrite": [
+"Obj",
+"Obj?",
+"Number?",
+"Obj?",
+"Dict?"
+],
+"pointWriteArray": [
+"Obj"
+],
+"posInf": [],
+"pow": [
+"Number",
+"Number"
+],
+"projMeta": [],
+"projMetaUpdate": [
+"Obj"
+],
+"projSync": [
+"Number?"
+],
+"proto": [
+"Dict",
+"Dict"
+],
+"protos": [
+"Dict"
+],
+"py": [
+"Dict?"
+],
+"pyDefine": [
+"PySession",
+"Str",
+"Obj?"
+],
+"pyEval": [
+"PySession",
+"Str"
+],
+"pyExec": [
+"PySession",
+"Str"
+],
+"pyInit": [
+"PySession",
+"Fn"
+],
+"pyTimeout": [
+"PySession",
+"Number?"
+],
+"quantile": [
+"Number",
+"Str"
+],
+"quantileFold": [
+"Obj?",
+"Obj?",
+"Number",
+"Str"
+],
+"query": [
+"Obj",
+"Spec",
+"Bool"
+],
+"queryAll": [
+"Obj",
+"Spec",
+"Dict?"
+],
+"queryNamed": [
+"Obj",
+"Spec",
+"Dict?"
+],
+"random": [
+"Obj?"
+],
+"reFind": [
+"Obj",
+"Str"
+],
+"reFindAll": [
+"Obj",
+"Str"
+],
+"reGroups": [
+"Obj",
+"Str"
+],
+"reMatches": [
+"Obj",
+"Str"
+],
+"read": [
+"Expr",
+"Expr"
+],
+"readAll": [
+"Expr",
+"Expr?"
+],
+"readAllStream": [
+"Expr"
+],
+"readAllTagNames": [
+"Expr"
+],
+"readAllTagVals": [
+"Expr",
+"Expr"
+],
+"readById": [
+"Ref?",
+"Bool"
+],
+"readByIdPersistentTags": [
+"Ref",
+"Bool"
+],
+"readByIdTransientTags": [
+"Ref",
+"Bool"
+],
+"readByIds": [
+"Ref[]",
+"Bool"
+],
+"readByIdsStream": [
+"Ref[]",
+"Bool"
+],
+"readCount": [
+"Expr"
+],
+"readLink": [
+"Ref?"
+],
+"reduce": [
+"Obj",
+"Obj?",
+"Fn"
+],
+"refDis": [
+"Ref"
+],
+"refGen": [],
+"refProjName": [
+"Ref",
+"Bool"
+],
+"reflect": [
+"Dict"
+],
+"relDis": [
+"Obj",
+"Obj"
+],
+"remainder": [
+"Number",
+"Number"
+],
+"remove": [
+"Obj?",
+"Obj?"
+],
+"removeCol": [
+"Obj",
+"Obj"
+],
+"removeCols": [
+"Obj",
+"Obj[]"
+],
+"removeMarker": [],
+"renameCol": [
+"Grid",
+"Str",
+"Str"
+],
+"renameCols": [
+"Grid",
+"Dict"
+],
+"reorderCols": [
+"Obj",
+"Str[]"
+],
+"replace": [
+"Str",
+"Str",
+"Str"
+],
+"rootMeanSquareErr": [
+"Obj?",
+"Obj?",
+"Number"
+],
+"round": [
+"Number"
+],
+"rowToList": [
+"Row"
+],
+"second": [
+"Obj"
+],
+"sedonaDeleteKitManifests": [
+"Obj[]"
+],
+"sedonaDiscover": [],
+"sedonaKitManifestUpload": [
+"Uri[]"
+],
+"sedonaKitManifestView": [
+"Obj"
+],
+"sedonaKitManifests": [],
+"sedonaLearn": [
+"Obj",
+"Obj?"
+],
+"sedonaPing": [
+"Obj"
+],
+"sedonaReadComp": [
+"Obj",
+"Number"
+],
+"sedonaSyncCur": [
+"Obj"
+],
+"sedonaWrite": [
+"Obj",
+"Str",
+"Obj?"
+],
+"sessionCountByUser": [],
+"sessionDetails": [],
+"sessionLogout": [
+"Obj?"
+],
+"sessions": [],
+"set": [
+"Obj?",
+"Obj?",
+"Obj?"
+],
+"setColMeta": [
+"Obj",
+"Str",
+"Dict"
+],
+"setMeta": [
+"Obj",
+"Dict"
+],
+"sin": [
+"Number"
+],
+"sinh": [
+"Number"
+],
+"size": [
+"Obj?"
+],
+"skip": [
+"Obj?",
+"Number"
+],
+"sort": [
+"Obj",
+"Obj?"
+],
+"sortDis": [
+"Grid"
+],
+"sortr": [
+"Obj",
+"Obj?"
+],
+"spec": [
+"Obj",
+"Bool"
+],
+"specAst": [
+"Spec"
+],
+"specAstOwn": [
+"Spec"
+],
+"specBase": [
+"Spec"
+],
+"specFits": [
+"Spec",
+"Spec"
+],
+"specFitsExplain": [
+"Spec",
+"Spec"
+],
+"specGlobal": [
+"Spec",
+"Str",
+"Bool"
+],
+"specGlobals": [
+"Spec"
+],
+"specGlobalsOwn": [
+"Spec"
+],
+"specIs": [
+"Spec",
+"Spec"
+],
+"specLib": [
+"Obj",
+"Bool"
+],
+"specLibs": [
+"Expr"
+],
+"specMember": [
+"Spec",
+"Str",
+"Bool"
+],
+"specMembers": [
+"Spec"
+],
+"specMembersOwn": [
+"Spec"
+],
+"specMeta": [
+"Spec"
+],
+"specMetaOwn": [
+"Spec"
+],
+"specName": [
+"Spec"
+],
+"specOf": [
+"Obj?",
+"Bool"
+],
+"specParent": [
+"Spec"
+],
+"specQName": [
+"Spec"
+],
+"specSlot": [
+"Spec",
+"Str",
+"Bool"
+],
+"specSlots": [
+"Spec"
+],
+"specSlotsOwn": [
+"Spec"
+],
+"specType": [
+"Spec"
+],
+"specs": [
+"Expr",
+"Expr"
+],
+"specx": [
+"Spec"
+],
+"split": [
+"Str",
+"Str?",
+"Dict?"
+],
+"spread": [
+"Obj?",
+"Obj?"
+],
+"sqlDebugDrivers": [],
+"sqlExecute": [
+"Obj",
+"Str"
+],
+"sqlInsert": [
+"Obj?",
+"Obj",
+"Str"
+],
+"sqlPing": [
+"Obj"
+],
+"sqlQuery": [
+"Obj",
+"Str"
+],
+"sqlSyncHis": [
+"Obj",
+"Obj?"
+],
+"sqlTables": [
+"Obj"
+],
+"sqrt": [
+"Number"
+],
+"standardDeviation": [
+"Obj?",
+"Obj?"
+],
+"start": [
+"Obj?"
+],
+"startOfWeek": [],
+"startsWith": [
+"Str",
+"Str"
+],
+"stream": [
+"Obj?"
+],
+"streamCol": [
+"Grid",
+"Obj"
+],
+"stripUncommittable": [
+"Obj",
+"Obj?"
+],
+"subscriptions": [],
+"subtypes": [
+"Obj"
+],
+"sum": [
+"Obj?",
+"Obj?"
+],
+"supertypes": [
+"Obj"
+],
+"swizzleRefs": [
+"Grid"
+],
+"sysConfig": [],
+"sysInfo": [],
+"sysMeta": [],
+"sysMetaUpdate": [
+"Obj"
+],
+"tags": [],
+"tan": [
+"Number"
+],
+"tanh": [
+"Number"
+],
+"task": [
+"Obj?",
+"Bool"
+],
+"taskBalance": [
+"Obj"
+],
+"taskCancel": [
+"Obj"
+],
+"taskCancelAction": [
+"Obj"
+],
+"taskCur": [
+"Bool"
+],
+"taskDebugDetails": [
+"Obj"
+],
+"taskDebugPool": [],
+"taskIsRunning": [],
+"taskLocalGet": [
+"Str",
+"Obj?"
+],
+"taskLocalRemove": [
+"Str"
+],
+"taskLocalSet": [
+"Str",
+"Obj?"
+],
+"taskProgress": [
+"Obj?"
+],
+"taskRefreshUser": [],
+"taskRestart": [
+"Obj"
+],
+"taskRun": [
+"Expr",
+"Expr"
+],
+"taskRunAction": [
+"Obj"
+],
+"taskSend": [
+"Obj",
+"Obj?"
+],
+"taskSendAction": [
+"Obj",
+"Str"
+],
+"taskSendLater": [
+"Obj",
+"Number",
+"Obj?"
+],
+"taskSendWhenComplete": [
+"Obj",
+"Future",
+"Obj?"
+],
+"taskSleep": [
+"Number"
+],
+"taskTestAdjunct": [],
+"tasks": [
+"Dict?"
+],
+"terms": [],
+"thisMonth": [],
+"thisQuarter": [],
+"thisWeek": [],
+"thisYear": [],
+"threadDump": [],
+"time": [
+"Obj",
+"Number?",
+"Number"
+],
+"times": [
+"Number",
+"Fn"
+],
+"to": [
+"Number?",
+"Obj?"
+],
+"toAxonCode": [
+"Obj?"
+],
+"toChar": [
+"Number"
+],
+"toDateSpan": [
+"Obj?"
+],
+"toDateTimeSpan": [
+"Obj?",
+"Obj?"
+],
+"toDegrees": [
+"Number"
+],
+"toDevices": [
+"Obj?"
+],
+"toEquips": [
+"Obj?"
+],
+"toGrid": [
+"Obj?",
+"Dict?"
+],
+"toHex": [
+"Number"
+],
+"toJavaMillis": [
+"DateTime"
+],
+"toList": [
+"Obj?"
+],
+"toLocale": [
+"Str"
+],
+"toMatrix": [
+"Obj",
+"Dict"
+],
+"toOccupied": [
+"Obj?",
+"Bool"
+],
+"toPoints": [
+"Obj?"
+],
+"toRadians": [
+"Number"
+],
+"toRadix": [
+"Number",
+"Number",
+"Number?"
+],
+"toRec": [
+"Obj?"
+],
+"toRecId": [
+"Obj?"
+],
+"toRecIdList": [
+"Obj?"
+],
+"toRecList": [
+"Obj?"
+],
+"toSites": [
+"Obj?"
+],
+"toSpaces": [
+"Obj?"
+],
+"toSpan": [
+"Obj?",
+"Str?"
+],
+"toTagName": [
+"Str"
+],
+"toTimeZone": [
+"Obj",
+"Str"
+],
+"today": [],
+"trace": [
+"Dict?"
+],
+"traceToGrid": [
+"Dict?"
+],
+"transpose": [
+"Grid"
+],
+"trim": [
+"Str"
+],
+"trimEnd": [
+"Str"
+],
+"trimStart": [
+"Str"
+],
+"tz": [
+"DateTime?"
+],
+"tzdb": [],
+"unique": [
+"Obj",
+"Obj?"
+],
+"unit": [
+"Number?"
+],
+"unitdb": [],
+"unitsEq": [
+"Number?",
+"Number?"
+],
+"upper": [
+"Obj"
+],
+"uriBasename": [
+"Uri"
+],
+"uriDecode": [
+"Str",
+"Bool"
+],
+"uriEncode": [
+"Uri"
+],
+"uriExt": [
+"Uri"
+],
+"uriFrag": [
+"Uri"
+],
+"uriHost": [
+"Uri"
+],
+"uriIsDir": [
+"Uri"
+],
+"uriName": [
+"Uri"
+],
+"uriPath": [
+"Uri"
+],
+"uriPathStr": [
+"Uri"
+],
+"uriPlusSlash": [
+"Uri"
+],
+"uriPort": [
+"Uri"
+],
+"uriQueryStr": [
+"Uri"
+],
+"uriScheme": [
+"Uri"
+],
+"vals": [
+"Dict"
+],
+"watchAdd": [
+"Str",
+"Grid"
+],
+"watchClose": [
+"Str"
+],
+"watchOpen": [
+"Grid",
+"Str"
+],
+"watchPoll": [
+"Obj"
+],
+"watchRemove": [
+"Str",
+"Grid"
+],
+"weekOfYear": [
+"Obj",
+"Number?"
+],
+"weekday": [
+"Obj"
+],
+"xetoEnvDebug": [],
+"xmlAttr": [
+"XElem",
+"Str",
+"Bool"
+],
+"xmlAttrs": [
+"XElem"
+],
+"xmlElem": [
+"XElem",
+"Str",
+"Bool"
+],
+"xmlElems": [
+"XElem"
+],
+"xmlName": [
+"Obj"
+],
+"xmlNs": [
+"Obj"
+],
+"xmlPrefix": [
+"Obj"
+],
+"xmlQname": [
+"Obj"
+],
+"xmlRead": [
+"Obj?"
+],
+"xmlVal": [
+"Obj?"
+],
+"xstr": [
+"Str",
+"Str"
+],
+"year": [
+"Obj"
+],
+"yesterday": []
+}

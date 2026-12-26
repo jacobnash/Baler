@@ -15,7 +15,7 @@ advisory never blocks a deploy. To report a vulnerability, see [`SECURITY.md`](h
 | **Secret scan (PR)** | the commits a PR adds (gitleaks) | every PR | **yes**, on any finding |
 | Secret scan (history) | the whole git history | pushes to `main`, weekly, on demand | no (report only) |
 | Python dependency audit | the resolved dependency set of `pyproject.toml` and its extras (pip-audit) | every run | no (report only) |
-| npm dependency audit | `docs-site`, `tools/live-check`, `e2e-haxall` lockfiles | every run | no (report only) |
+| npm dependency audit | `docs-site`, `tools/live-check` lockfiles | every run | no (report only) |
 | App image scan | the image every service runs, built from `Dockerfile` (Grype): OS packages and Python packages with a fix available, high or critical | every run | no (report only) |
 | CodeQL | Python, JavaScript/TypeScript (UI, gateway njs, tools) and the workflows themselves, `security-extended` queries | every run | no: results go to the repository's code scanning page |
 | Dependabot | version-update PRs, weekly and grouped: pip, npm (three projects), GitHub Actions, Docker base images (four Dockerfiles) | weekly | n/a |

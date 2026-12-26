@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from oxi_store import make_store
 from rdflib import RDF, Literal, URIRef
 
 from baler.commissioning.history import InMemoryHistory
@@ -53,7 +54,7 @@ MARKERS = {pt(VAV, "DMP"): ("damper", "cmd", "point"), pt(VAV, "ZNT"): ("zone", 
 
 
 def store() -> Store:
-    s = Store()
+    s = make_store()
     g = s.graph
     for equip, (cls, points) in EQUIPS.items():
         e = URIRef(equip)

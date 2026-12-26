@@ -111,3 +111,33 @@ def test_status_heartbeats_are_tracked_and_cleared():
     m.payload = b""
     broker.on_message(None, None, m)
     assert c.statuses(settle=0) == {}
+
+
+def test_a_result_from_another_instance_does_not_answer_the_command():
+    """Review of signed commands: another site's device may publish on its own result topic. With the command's
+    id copied there it must not count as the answer; only cmd/<site>/<instance>/result of the instance the
+    command went to does."""
+
+    class Msg:
+        pass
+
+    seen = []
+
+    class Forger(FakeBroker):
+        def publish(self, topic, payload, qos=0):
+            cmd = json.loads(payload)
+            seen.append(cmd)
+
+            def answer():
+                for t in ("cmd/site-b/i1/result", "cmd/site-a/i2/result", "cmd/site-a/i1/status"):
+                    m = Msg()
+                    m.topic, m.payload = t, json.dumps({"ok": True, "result": {"present_value": 0.0},
+                                                        "request_id": cmd["request_id"], "id": cmd["id"]}).encode()
+                    self.on_message(None, None, m)
+
+            threading.Thread(target=answer, daemon=True).start()
+
+    c = pw.Commander(client_factory=Forger().factory, timeout=0.5)
+    with pytest.raises(pw.CommandError, match="within"):  # no answer: it times out
+        c.point_write("site-a", "i1", "fbf/a/sp", 72.0, 8)
+    assert seen

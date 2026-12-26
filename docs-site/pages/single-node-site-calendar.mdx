@@ -1,0 +1,56 @@
+---
+title: Site calendar and savings (single-node)
+---
+
+Each site has an operating calendar: the days the building isn't in its normal use. It's kept on the
+Energy page under **Site calendar** (admins add and delete entries; everyone can read them), or
+through the API.
+
+| Kind | Means | Example |
+|---|---|---|
+| `closed` | the building is shut or nearly so | a school's breaks, a plant shutdown, a refit |
+| `holiday` | the building runs as on a weekend day | a public holiday |
+
+## What reads it
+
+- **Baselines and savings.** A holiday is a weekend-type day in the model. A closed day is a day type
+  of its own when the baseline holds at least three of them; with fewer, they're left out of the fit.
+  A closed day in the report period that the baseline has no closed days to compare with is left out
+  of the comparison. Both are listed under the result.
+- **Time-of-use rates.** A `weekdays` period doesn't apply on a closed day or a holiday, and a
+  `weekends` period does.
+- **Rules.** `occupied()` is false on a closed day or a holiday, in the site's own time zone.
+
+The BACnet schedule editor doesn't read the calendar yet. A controller's own exception schedule still
+has to be written there.
+
+## Two load levels
+
+Without the calendar, a school's week-long break read as a 41 % saving. Day type and weather can't
+explain a closure nobody told the model about. Baler now looks for one:
+
+- a run of at least four weekdays (normal working days: not weekends, holidays or closed days),
+- each beyond the day's expected range, and together beyond twice it,
+- with normal days on both sides that aren't.
+
+In the **baseline**, such a run makes the model unreliable, and the result names the days ("the 5
+weekdays 16 Feb to 20 Feb 2026 used 49 % less than the model expects…"). There the expected range
+comes from the residuals' median spread, which a closure can't widen as it widens the RMSE.
+
+In the **report**, the run is looked for over the report period and 14 days either side. A run
+that touches the report period means no saving is shown. A lasting change, such as a retrofit's
+saving, doesn't come back within that window, so it is still reported.
+
+The answer is to mark the days in the calendar as closed or holiday, or to choose another period.
+
+## API
+
+```
+GET    /calendar?site=<site id>          entries, oldest first
+POST   /calendar                         {site, from, to, kind, label} or a list of them (admin)
+DELETE /calendar/<entry id>              (admin)
+```
+
+Dates are inclusive local dates, `YYYY-MM-DD`; `to` defaults to `from`. A list is checked whole
+before anything is added, so one bad entry adds none of them: an import from a school's term dates
+or a holiday table either lands or says why. One entry covers at most 400 days.

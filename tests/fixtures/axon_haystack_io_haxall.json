@@ -1,0 +1,414 @@
+[
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\" a:1 b\\nx,y dis:\\\"Y\\\"\\n1,\\\"s\\\"\\n,@r \\\"R\\\"\\n\")",
+  "zinc": "ver:\"3.0\" a:1 b\nx,y dis:\"Y\"\n1,\"s\"\n,@r \"R\"\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n2024-01-01T00:00:00-05:00 New_York\")",
+  "zinc": "ver:\"3.0\"\nval\n2024-01-01T00:00:00-05:00 New_York\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n2024-01-01T00:00:00Z\")",
+  "zinc": "ver:\"3.0\"\nval\n2024-01-01T00:00:00Z\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n2024-01-01T00:00:00.123Z UTC\")",
+  "zinc": "ver:\"3.0\"\nval\n2024-01-01T00:00:00.123Z\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n2024-07-01T00:00:00-05:00 New_York\")",
+  "zinc": "ver:\"3.0\"\nval\n2024-07-01T00:00:00-05:00 New_York\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n2024-11-03T01:30:00-05:00 New_York\")",
+  "zinc": "ver:\"3.0\"\nval\n2024-11-03T01:30:00-05:00 New_York\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n2024-11-03T01:30:00-04:00 New_York\")",
+  "zinc": "ver:\"3.0\"\nval\n2024-11-03T01:30:00-04:00 New_York\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n2024-01-01T00:00:00Z Foo\")",
+  "err": "sys::ParseErr: Invalid DateTime literal '2024-01-01T00:00:00Z Foo' [line 3]"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n2024-02-30T00:00:00Z\")",
+  "err": "sys::ParseErr: Invalid DateTime literal '2024-02-30T00:00:00Z UTC' [line 3]"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n[1,2kW,T,N,M,NA,-INF,INF,NaN,{a,b:C(1.5,2)},^foo,`a/b`]\")",
+  "zinc": "ver:\"3.0\"\nval\n[1,2kW,T,N,M,NA,-INF,INF,NaN,{a b:C(1.5,2.0)},^foo,`a/b`]\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n<<\\nver:\\\"3.0\\\"\\nq\\n1\\n>>\\n\")",
+  "zinc": "ver:\"3.0\"\nval\n<<\nver:\"3.0\"\nq\n1\n\n>>\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n0x1F\")",
+  "zinc": "ver:\"3.0\"\nval\n31\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n1e3\")",
+  "zinc": "ver:\"3.0\"\nval\n1000\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n5_000kW\")",
+  "zinc": "ver:\"3.0\"\nval\n5000kW\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n5foo\")",
+  "err": "sys::ParseErr: Invalid unit name 'foo' [\"foo\"] [line 3]"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n12:30\")",
+  "zinc": "ver:\"3.0\"\nval\n12:30:00\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n1:30:05.5\")",
+  "zinc": "ver:\"3.0\"\nval\n01:30:05.5\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n2024-13-01\")",
+  "err": "sys::ParseErr: Invalid Date literal '2024-13-01' [line 3]"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n\\\"a\\\\u00e9\\\\n\\\\\\$b\\\"\")",
+  "zinc": "ver:\"3.0\"\nval\n\"aé\\n\\$b\"\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\nR\")",
+  "zinc": "ver:\"3.0\"\nval\nR\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\nFoo(\\\"x\\\")\")",
+  "zinc": "ver:\"3.0\"\nval\nFoo(\"x\")\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\nC(100,0)\")",
+  "err": "sys::ArgErr: Invalid lat > +/- 90"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\nX\")",
+  "err": "sys::ParseErr: Unexpected identifier \"X\" [line 3]"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n{A:1}\")",
+  "err": "sys::ParseErr: Invalid dict tag name: \"A\" [line 3]"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\na,a\\n1,2\")",
+  "err": "sys::Err: Duplicate col name: a"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\na,a\\n\")",
+  "err": "sys::Err: Duplicate col name: a"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\n\\n\")",
+  "err": "sys::ParseErr: No columns defined [line 3]"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"2.0\\\"\\na\\n1\")",
+  "zinc": "ver:\"3.0\"\na\n1\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"4.0\\\"\\na\\n1\")",
+  "err": "sys::ParseErr: Unsupported version \"4.0\" [line 2]"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\na,b\\n1\\n2,3\")",
+  "err": "sys::ParseErr: Expected , not newline [line 4]"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\na,b\\n1,2,3\")",
+  "err": "sys::ParseErr: Expected newline not , [line 3]"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\r\\na,b\\r\\n1,2\\r\\n\")",
+  "zinc": "ver:\"3.0\"\na,b\n1,2\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\" // c\\na /* x */\\n1\")",
+  "zinc": "ver:\"3.0\"\na\n1\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\" h:1 a:2 c:3 d:4 e:5 f:6 g:7 i:8\\na\\n1\")",
+  "zinc": "ver:\"3.0\" a:2 c:3 d:4 e:5 f:6 g:7 h:1 i:8\na\n1\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\na\\n{h:1, a:2, c:3, d:4, e:5, f:6, g:7, i:8}\")",
+  "zinc": "ver:\"3.0\"\na\n{h:1 a:2 c:3 d:4 e:5 f:6 g:7 i:8}\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n@a:b-c.d~e \\\"Dis\\\"\")",
+  "zinc": "ver:\"3.0\"\nval\n@a:b-c.d~e \"Dis\"\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n^Foo\")",
+  "err": "sys::ParseErr: invalid start char: Foo"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n\\\"unterminated\")",
+  "err": "sys::ParseErr: Unexpected end of str [line 3]"
+ },
+ {
+  "src": "ioReadZinc(\"\")",
+  "err": "sys::ParseErr: Unexpected token: eof [line 1]"
+ },
+ {
+  "src": "ioReadZinc(\"x\")",
+  "err": "sys::ParseErr: Unexpected identifier \"x\" [line 1]"
+ },
+ {
+  "src": "ioReadZinc(\"1\")",
+  "err": "sys::CastErr: java.lang.ClassCastException: class fan.haystack.Number cannot be cast to class fan.haystack.Grid (fan.haystack.Number and fan.haystack.Grid are in unnamed module of loader fan.sys.FanClassLoader @51cdd8a)"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n1 2\")",
+  "err": "sys::ParseErr: Expected newline not Number \"2\" [line 3]"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\n_x\\n1\")",
+  "zinc": "ver:\"3.0\"\n_x\n1\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n-5.5min\")",
+  "zinc": "ver:\"3.0\"\nval\n-5.5min\n\n"
+ },
+ {
+  "src": "ioReadTrio(\"dis: \\\"x\\\"\\nsite\\narea: 100ft²\\n---\\nname: f\\nsrc:\\n  (x) => x\\n  + 1\\n\")",
+  "zinc": "[{dis:\"x\" site area:100ft²},{name:\"f\" src:\"(x) => x\\n+ 1\"}]"
+ },
+ {
+  "src": "ioReadTrio(\"a: 2024-01-01\\nb: 2024-01-01T12:00:00Z\\nc: 12:30\\nd: 1:30\\ne: 5kW\\nf: some text\\ng: T\\nh: true\\ni: [1, 2]\\nj: {x:1}\\n\")",
+  "zinc": "[{a:2024-01-01 b:2024-01-01T12:00:00Z c:12:30:00 d:01:30:00 e:5kW f:\"some text\" g:T h:T i:[1,2] j:{x:1}}]"
+ },
+ {
+  "src": "ioReadTrio(\"a: 2024-13-01\\nb: 20240101\\nc: 1 2\\n\")",
+  "zinc": "[{a:\"2024-13-01\" b:20240101 c:\"1 2\"}]"
+ },
+ {
+  "src": "ioReadTrio(\"a: \\\"x\\nb: `u`\\nc: @r\\nd: ^s\\n\")",
+  "err": "sys::ParseErr: Invalid tag value for \"a\": \"x [Line 1]"
+ },
+ {
+  "src": "ioReadTrio(\"a:\\n  line1\\n    line2\\n\\n  line3\\nb: 1\\n\")",
+  "zinc": "[{a:\"line1\\n  line2\\n\\nline3\" b:1}]"
+ },
+ {
+  "src": "ioReadTrio(\"a: [\\n  1,\\n  // c\\n  2]\\nb\\n\")",
+  "err": "sys::ParseErr: Invalid tag value for \"a\": [ [Line 1]"
+ },
+ {
+  "src": "ioReadTrio(\"a: Zinc:\\n  ver:\\\"3.0\\\"\\n  x\\n  1\\n\")",
+  "zinc": "[{a:<<\nver:\"3.0\"\nx\n1\n\n>>}]"
+ },
+ {
+  "src": "ioReadTrio(\"a: Trio:\\n  x: 1\\n  y\\n\")",
+  "zinc": "[{a:{x:1 y}}]"
+ },
+ {
+  "src": "ioReadTrio(\"a: foo:\\n\")",
+  "err": "sys::ParseErr: Invalid tag value for \"a\": foo: [Line 1]"
+ },
+ {
+  "src": "ioReadTrio(\"a: 1\\na: 2\\n\")",
+  "err": "sys::ParseErr: Duplicate tag: a [Line 2]"
+ },
+ {
+  "src": "ioReadTrio(\"Bad: 1\\n\")",
+  "err": "sys::ParseErr: Invalid name: Bad [Line 1]"
+ },
+ {
+  "src": "ioReadTrio(\"// only comment\\n\\n---\\n\")",
+  "zinc": "[]"
+ },
+ {
+  "src": "ioReadTrio(\"\")",
+  "zinc": "[]"
+ },
+ {
+  "src": "ioReadTrio(\"a: 12345678-12345678\\n\")",
+  "err": "sys::ParseErr: Invalid tag value for \"a\": 12345678-12345678 [Line 1]"
+ },
+ {
+  "src": "ioReadTrio(\"a: R\\nb: NA\\nc: NaN\\nd: INF\\ne: -INF\\n\")",
+  "zinc": "[{a:R b:NA c:NaN d:INF e:-INF}]"
+ },
+ {
+  "src": "ioReadTrio(\"h:1\\na:2\\nc:3\\nd:4\\ne:5\\nf:6\\ng:7\\ni:8\\n\")",
+  "zinc": "[{h:1 a:2 c:3 d:4 e:5 f:6 g:7 i:8}]"
+ },
+ {
+  "src": "ioReadTrio(\"a: 2024-01-01T00:00:00-05:00 New_York\\n\")",
+  "zinc": "[{a:2024-01-01T00:00:00-05:00 New_York}]"
+ },
+ {
+  "src": "ioReadTrio(\"a: C(1,2)\\n\")",
+  "zinc": "[{a:C(1.0,2.0)}]"
+ },
+ {
+  "src": "ioReadTrio(\"a\\r\\nb: 1\\r\\n---\\r\\nc\\r\\n\")",
+  "zinc": "[{a b:1},{c}]"
+ },
+ {
+  "src": "toAxonCode({a, b:\"x\\$\", c:[1, null, 2kW], \"d e\": 2024-01-01, f: 12:30:00, g:coord(1,2)})",
+  "zinc": "\"{a, b:\\\"x\\\\\\$\\\", c:[1, null, 2kW], \\\"d e\\\":2024-01-01, f:12:30:00, g:coord(1.0,2.0)}\""
+ },
+ {
+  "src": "toAxonCode(dateTime(2024-01-01, 00:00, \"New_York\"))",
+  "zinc": "\"parseDateTime(\\\"2024-01-01T00:00:00-05:00 New_York\\\")\""
+ },
+ {
+  "src": "toAxonCode(dateTime(2024-01-01, 00:00, \"UTC\"))",
+  "zinc": "\"parseDateTime(\\\"2024-01-01T00:00:00Z UTC\\\")\""
+ },
+ {
+  "src": "toAxonCode(null)",
+  "zinc": "\"null\""
+ },
+ {
+  "src": "toAxonCode(true)",
+  "zinc": "\"true\""
+ },
+ {
+  "src": "toAxonCode(nan())",
+  "zinc": "\"nan()\""
+ },
+ {
+  "src": "toAxonCode(-1.5kW)",
+  "zinc": "\"-1.5kW\""
+ },
+ {
+  "src": "toAxonCode(1e20)",
+  "zinc": "\"1.0E20\""
+ },
+ {
+  "src": "toAxonCode(marker())",
+  "zinc": "\"marker()\""
+ },
+ {
+  "src": "toAxonCode(na())",
+  "zinc": "\"na()\""
+ },
+ {
+  "src": "toAxonCode(removeMarker())",
+  "zinc": "\"none()\""
+ },
+ {
+  "src": "toAxonCode(@a.b)",
+  "zinc": "\"@a.b\""
+ },
+ {
+  "src": "toAxonCode(^foo)",
+  "zinc": "\"^foo\""
+ },
+ {
+  "src": "toAxonCode(`a b$`)",
+  "err": "axon::SyntaxErr: String interpolation not supported (use \\$ to escape)"
+ },
+ {
+  "src": "toAxonCode(\"a\\tb\\n\\\\\\\"\")",
+  "zinc": "\"\\\"a\\\\tb\\\\n\\\\\\\\\\\\\\\"\\\"\""
+ },
+ {
+  "src": "toAxonCode([])",
+  "zinc": "\"[]\""
+ },
+ {
+  "src": "toAxonCode({})",
+  "zinc": "\"{}\""
+ },
+ {
+  "src": "toAxonCode([1,2].toGrid)",
+  "err": "sys::UnsupportedErr: Cannot format grid to Axon"
+ },
+ {
+  "src": "toAxonCode(x => x)",
+  "zinc": "\"xstr(\\\"Fn\\\", \\\"(x) => x\\\")\""
+ },
+ {
+  "src": "toAxonCode(2024-01-01..2024-01-05)",
+  "zinc": "\"2024-01-01..2024-01-05\""
+ },
+ {
+  "src": "toAxonCode(1..2)",
+  "zinc": "\"xstr(\\\"ObjRange\\\", \\\"1..2\\\")\""
+ },
+ {
+  "src": "toAxonCode(parseRef(\"x\", \"Dis\"))",
+  "zinc": "\"@x\""
+ },
+ {
+  "src": "toAxonCode({h:1, a:2, c:3, d:4, e:5, f:6, g:7, i:8}.map(v=>v))",
+  "zinc": "\"{a:2, c:3, d:4, e:5, f:6, g:7, h:1, i:8}\""
+ },
+ {
+  "src": "toAxonCode(\"\\u0001\\u00e9\")",
+  "zinc": "\"\\\"\\\\u{1}é\\\"\""
+ },
+ {
+  "src": "ioReadTrio(\"a: Zinc:\\n  ver:\\\"3.0\\\"\\n  x\\n  1\\n\")",
+  "zinc": "[{a:<<\nver:\"3.0\"\nx\n1\n\n>>}]"
+ },
+ {
+  "src": "{a:[1,2].toGrid}",
+  "zinc": "{a:<<\nver:\"3.0\"\nval\n1\n2\n\n>>}"
+ },
+ {
+  "src": "[{a:[1].toGrid, b:\"x,<<y\"}].toGrid",
+  "zinc": "ver:\"3.0\"\na,b\n<<\nver:\"3.0\"\nval\n1\n\n>>,\"x,<<y\"\n\n"
+ },
+ {
+  "src": "[1,null,2].map(x=>{v:x}).toGrid",
+  "zinc": "ver:\"3.0\"\nv\n1\nN\n2\n\n"
+ },
+ {
+  "src": "toAxonCode(2024-02)",
+  "zinc": "\"2024-02\""
+ },
+ {
+  "src": "toAxonCode(toSpan(2024-01-01..2024-01-05))",
+  "zinc": "\"toSpan(\\\"2024-01-01,2024-01-06\\\")\""
+ },
+ {
+  "src": "ioReadZinc(ioReadStr(\"ver:\\\"3.0\\\"\\nval\\n1\"))",
+  "zinc": "ver:\"3.0\"\nval\n1\n\n"
+ },
+ {
+  "src": "ioReadZinc(null)",
+  "err": "sys::ArgErr: Cannot obtain IO handle from null"
+ },
+ {
+  "src": "ioReadTrio(5)",
+  "err": "sys::ArgErr: Cannot obtain IO handle from haystack::Number"
+ },
+ {
+  "src": "ioReadZinc(`file.zinc`)",
+  "err": "sys::ArgErr: Not relative: /file.zinc"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n2024-01-01T00:00:00.123456789Z\")",
+  "zinc": "ver:\"3.0\"\nval\n2024-01-01T00:00:00.123456789Z\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n1\\u0000garbage\")",
+  "zinc": "ver:\"3.0\"\nval\n1\n\n"
+ },
+ {
+  "src": "ioReadZinc(\"ver:\\\"3.0\\\"\\nval\\n\\\"\\\\u{1F600}\\\"\")",
+  "zinc": "ver:\"3.0\"\nval\n\"😀\"\n\n"
+ },
+ {
+  "src": "ioReadTrio(\"a: 😀1\\n\")",
+  "zinc": "[{a:\"😀1\"}]"
+ },
+ {
+  "src": "ioReadTrio(\"a:  \\n b\\n-\\nc\\n\")",
+  "zinc": "[{a:\" b\\n-\\nc\"}]"
+ },
+ {
+  "src": "ioReadTrio(\"x\\n  \\ny\\n\")",
+  "zinc": "[{x y}]"
+ }
+]

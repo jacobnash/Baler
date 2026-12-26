@@ -54,7 +54,10 @@ def test_compile_fn_rejects_dunder_attribute_escape_payload():
 
 
 def test_run_with_timeout_kills_an_infinite_loop():
-    fn = compile_fn("def run(inputs, row):\n    while True:\n        pass")
+    # a few seconds of looping, not a true infinite loop: Python can't kill the abandoned thread, and
+    # one left spinning for the rest of an xdist worker's life starves the GIL handoffs of whatever
+    # runs next there (a demo import slowed from seconds to tens of minutes)
+    fn = compile_fn("def run(inputs, row):\n    for _ in range(100000000):\n        pass")
     with pytest.raises(SandboxError, match="timeout"):
         run_with_timeout(fn, None, {}, timeout_seconds=0.5)
 

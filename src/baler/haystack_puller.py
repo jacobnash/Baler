@@ -6,7 +6,7 @@ other source uses (ingest.py, mapping.py). Lets Baler run passively
 alongside an existing Haxall/SkySpark deployment: point it at a read-only API
 user, and it classifies the same already-tagged points/equipment through
 Baler's own Brick mapping for comparison - no change to the target
-system, contrast fantom-his-ext/fantom-windrow-conn which install into it.
+system: nothing is installed on its side.
 
 Poll-only (no watchSub), single remote source per process - see
 todo/ for what's deliberately out of scope for v1.
@@ -22,7 +22,8 @@ import time
 from datetime import datetime, timezone
 
 from baler import mapping, tracing
-from baler.haystack_client import HaystackClient
+from baler._paths import data_path
+from baler.haystack_client import HaystackClient, HaystackError
 from baler.haystack_pull_state import (
     ensure_schema,
     get_checkpoint,
@@ -30,7 +31,7 @@ from baler.haystack_pull_state import (
 )
 from baler.ingest import (
     ingest_haystack_equip_tags,
-    ingest_reading,
+    ingest_readings,
     ingest_tags,
     link_equip_ref,
     topic_to_point_uri,
@@ -40,11 +41,20 @@ from baler.timeseries import connect
 
 tracer = tracing.get_tracer(__name__)
 
-EQUIP_RULES_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "rules", "haystack_equip_to_brick.yaml")
+EQUIP_RULES_PATH = data_path("rules", "haystack_equip_to_brick.yaml")
 
 
 def _namespaced_ref(source_id: str, ref: str) -> str:
     return f"{source_id}:{ref}"
+
+
+def _all(records, filter: str):
+    """A read that the server cut short (`incomplete` with no way to continue) is an error
+    here: a migration or a shadow copy that silently held part of the site is worse than none."""
+    cut = getattr(records, "incomplete", None)
+    if cut:
+        raise HaystackError(f"read {filter!r}: the server cut the read short ({cut}) after {len(records)} records")
+    return records
 
 
 def _tally(counts: dict, outcome: str) -> None:
@@ -54,7 +64,7 @@ def _tally(counts: dict, outcome: str) -> None:
 def pull_equip(client: HaystackClient, store, source_id: str, equip_filter: str) -> dict[str, int]:
     equip_rules = mapping.load_rules(EQUIP_RULES_PATH)
     counts: dict[str, int] = {}
-    for row in client.read(equip_filter):
+    for row in _all(client.read(equip_filter), equip_filter):
         ref = row.get("id")
         if not ref:
             continue
@@ -67,7 +77,7 @@ def pull_equip(client: HaystackClient, store, source_id: str, equip_filter: str)
 def pull_points(client: HaystackClient, store, ts_conn, source_id: str, point_filter: str, backfill_days: float) -> dict[str, int]:
     now = time.time()
     counts: dict[str, int] = {}
-    for row in client.read(point_filter):
+    for row in _all(client.read(point_filter), point_filter):
         ref = row.get("id")
         if not ref:
             continue
@@ -91,23 +101,33 @@ def pull_points(client: HaystackClient, store, ts_conn, source_id: str, point_fi
     return counts
 
 
-def _pull_history(client: HaystackClient, store, ts_conn, topic: str, ref: str, start_ts: float, end_ts: float) -> None:
-    if start_ts >= end_ts:
-        return
-    # ponytail: plain ISO-8601 "start,end" - Haystack's own range grammar
-    # also accepts (and some servers may expect) a trailing tz-name per
-    # timestamp ("...+00:00 UTC"); untested against a real server since
-    # none was reachable while building this - the live e2e test in
-    # tests/test_haystack_puller.py is where a real wire-format mismatch
-    # would actually surface, adjust the format here if it does.
-    start_iso = datetime.fromtimestamp(start_ts, tz=timezone.utc).isoformat()
-    end_iso = datetime.fromtimestamp(end_ts, tz=timezone.utc).isoformat()
-    with tracer.start_as_current_span("haystack_puller.pull_history") as span:
-        span.set_attribute("point_uri", str(topic_to_point_uri(topic)))
-        rows = client.his_read(f"@{ref}", range=f"{start_iso},{end_iso}")
-        span.set_attribute("row_count", len(rows))
-        for row in rows:
-            ingest_reading(store, ts_conn, topic, row.get("val"), ts=row.get("ts"))
+HIS_WINDOW_S = 90 * 86400  # one hisRead per window: a year of 15-minute rows is ~35k
+
+
+def his_range(start_ts: float, end_ts: float) -> str:
+    """`2026-01-01T00:00:00Z UTC,2026-01-02T00:00:00Z UTC`: zinc dateTimes, which Haxall,
+    SkySpark and Baler all take. Haxall refuses ISO offsets (`+00:00`) with an error grid
+    ("Invalid history range") - checked against Haxall 4.0.6."""
+    def z(ts: float) -> str:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") + " UTC"
+    return f"{z(start_ts)},{z(end_ts)}"
+
+
+def _pull_history(client: HaystackClient, store, ts_conn, topic: str, ref: str, start_ts: float, end_ts: float) -> int:
+    """Everything in [start, end), a window at a time, each window written in one batch."""
+    n = 0
+    t = start_ts
+    while t < end_ts:
+        w_end = min(t + HIS_WINDOW_S, end_ts)
+        with tracer.start_as_current_span("haystack_puller.pull_history") as span:
+            span.set_attribute("point_uri", str(topic_to_point_uri(topic)))
+            rows = client.his_read(f"@{ref}", range=his_range(t, w_end))
+            span.set_attribute("row_count", len(rows))
+            readings = [(topic, row.get("val"), row.get("ts")) for row in rows if row.get("ts") is not None]
+            if readings:
+                n += ingest_readings(store, ts_conn, readings)
+        t = w_end
+    return n
 
 
 def pull_once(client: HaystackClient, store, ts_conn, source_id: str, point_filter: str, equip_filter: str, backfill_days: float) -> dict[str, dict[str, int]]:

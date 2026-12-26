@@ -315,6 +315,24 @@ CREATE TEMP TABLE IF NOT EXISTS point_history_stage (
 _UNLIMITED_DECOMPRESSION = "SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)"
 
 
+def _instant(ts):
+    """A dedupe key for a timestamp: the UTC instant when it's aware.
+    Python compares two datetimes with the same tzinfo by wall clock and
+    ignores `fold`, so 01:15 EDT and 01:15 EST on the autumn DST day are
+    "equal" and one would be dropped; their UTC instants differ."""
+    return ts.astimezone(timezone.utc) if isinstance(ts, datetime) and ts.tzinfo is not None else ts
+
+
+def _latest_rows(rows) -> dict:
+    """The last row per (point, instant), as COPY records, in first-seen order."""
+    latest: dict[tuple, tuple] = {}
+    for row in rows:
+        uri, value, ts = row[0], row[1], row[2]
+        extra = (tuple(row[3:6]) + (None, None, None))[:3]  # unit, label, quality
+        latest[(uri, _instant(ts))] = (uri, ts, *_value_columns(value), *extra)
+    return latest
+
+
 def write_point_values(conn: psycopg.Connection, rows, then=None) -> int:
     """Many readings - (point_uri, value, ts[, unit[, label[, quality]]])
     each - in one transaction: COPY into a staging table, then one upsert
@@ -328,11 +346,7 @@ def write_point_values(conn: psycopg.Connection, rows, then=None) -> int:
     to the reading feed there (reading_feed.append_from_stage), so it
     commits with the rows or not at all. Given `then`, the transaction
     runs even for no rows."""
-    latest: dict[tuple[str, datetime], tuple] = {}
-    for row in rows:
-        uri, value, ts = row[0], row[1], row[2]
-        extra = (tuple(row[3:6]) + (None, None, None))[:3]  # unit, label, quality
-        latest[(uri, ts)] = (uri, ts, *_value_columns(value), *extra)
+    latest = _latest_rows(rows)
     if not latest and then is None:
         return 0
     cols = "point_uri, ts, value, value_text, value_bool, unit, label, quality"
