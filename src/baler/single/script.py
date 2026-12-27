@@ -90,6 +90,14 @@ def _note_marks(marks: dict) -> None:
             _RUN_MARKS.tiles.setdefault(str(tile), {}).update(marks)
 
 
+def _used(read: bool) -> None:
+    """A dashboard tile read at least one point that was not left out (a mixed history, his_read): it has
+    something to compute from. One that read only points left out shows no figure (dashboards.view)."""
+    tile = getattr(_RUN_MARKS, "tile", None)
+    if read and tile is not None and getattr(_RUN_MARKS, "used", None) is not None:
+        _RUN_MARKS.used.add(str(tile))
+
+
 def _plain(v):
     """openhay value -> JSON-able python for a DataFrame cell."""
     if v is oh.MARKER:
@@ -325,8 +333,9 @@ class Console:
         if not slots.acquire(timeout=wait):
             return {"ok": False, "error": f"busy: {CONCURRENCY} scripts already running and none finished in "
                                           f"{wait:.0f}s (BALER_SCRIPT_CONCURRENCY)"}
-        outer = (getattr(_RUN_MARKS, "seen", None), getattr(_RUN_MARKS, "tile", None), getattr(_RUN_MARKS, "tiles", None))
-        _RUN_MARKS.seen, _RUN_MARKS.tile, _RUN_MARKS.tiles = {}, None, {}
+        outer = (getattr(_RUN_MARKS, "seen", None), getattr(_RUN_MARKS, "tile", None), getattr(_RUN_MARKS, "tiles", None),
+                 getattr(_RUN_MARKS, "names", None), getattr(_RUN_MARKS, "used", None))
+        _RUN_MARKS.seen, _RUN_MARKS.tile, _RUN_MARKS.tiles, _RUN_MARKS.names, _RUN_MARKS.used = {}, None, {}, {}, set()
         try:
             if deadline is not None:
                 wall_s = min(wall_s, deadline - time.monotonic())
@@ -335,12 +344,13 @@ class Console:
             res = self._run(code, claims, fmt, wall_s, variables, cpu_s, sandboxed, offline)
         finally:
             slots.release()
-            seen, tiles = _RUN_MARKS.seen, _RUN_MARKS.tiles
-            _RUN_MARKS.seen, _RUN_MARKS.tile, _RUN_MARKS.tiles = outer
+            seen, tiles, used = _RUN_MARKS.seen, _RUN_MARKS.tiles, _RUN_MARKS.used
+            _RUN_MARKS.seen, _RUN_MARKS.tile, _RUN_MARKS.tiles, _RUN_MARKS.names, _RUN_MARKS.used = outer
         if seen and isinstance(res, dict):  # the run read a calc output that is marked: its result says so
             res["marks"] = seen
             if tiles:
                 res["tile_marks"] = tiles
+                res["tile_used"] = sorted(used)  # the tiles that read at least one point not left out
         res["wall_seconds"] = round(time.perf_counter() - t0, 4)
         return res
 
@@ -453,6 +463,11 @@ class Console:
             keys = ha.OUTPUT_MARKS
             _note_marks({str(r["id"].id): {k: r[k] for k in keys if isinstance(r.get(k), str)}
                          for r in rows if any(isinstance(r.get(k), str) for k in keys)})
+            if getattr(_RUN_MARKS, "tile", None) is not None:
+                # a dashboard tile: a point with a mixed history (calcs.shared, Baler#414) is in none of its rows,
+                # series, sums or figures; its mark, noted above, says which point was left out and why (his_read too)
+                rows = [r for r in rows if not isinstance(r.get("sharedBy"), str)]
+                _used(bool(rows))
             return [{k: _plain(v) for k, v in r.items()} for r in rows]
         if op == "his_read":
             ids = [str(i) for i in req["ids"]][:5000]
@@ -485,6 +500,14 @@ class Console:
                     if mark:
                         out[pid] = (out[pid][0], vals)
                         marks.setdefault(u, {}).update({k: v for k, v in mark.items() if k not in marks.get(u, {})})
+            if getattr(_RUN_MARKS, "tile", None) is not None:
+                # a dashboard tile (a chart, a table, a function, and the reports and emails made from them): a mixed
+                # history (calcs.shared, Baler#414) is in no series, sum or figure. Its values are left out here, the
+                # one place a tile reads history, and its mark says which point and why
+                for pid in ids:
+                    if "sharedBy" in marks.get(ha.ref_to_uri(pid), {}):
+                        out[pid] = (np.empty(0, np.int64), np.empty(0))
+                _used(any("sharedBy" not in marks.get(ha.ref_to_uri(pid), {}) for pid in ids))
             _note_marks({ha.uri_to_ref(u): m for u, m in marks.items()})
             return {"series": out, "tz": tz}
         if op == "units":  # points' unit tags, for a script's convert() and the console's column headings
@@ -502,13 +525,23 @@ class Console:
                     got = hist.value_before(conn, ha.ref_to_uri(pid), ms)
                     out[pid] = (list(got) if req.get("values") else got[0]) if got else None
                 marks = hist.output_marks(conn, [ha.ref_to_uri(pid) for pid in out])
+            if getattr(_RUN_MARKS, "tile", None) is not None:  # a mixed history in no tile's figure (his_read)
+                out = {pid: None if "sharedBy" in marks.get(ha.ref_to_uri(pid), {}) else v for pid, v in out.items()}
+                _used(any("sharedBy" not in marks.get(ha.ref_to_uri(pid), {}) for pid in out))
             _note_marks({ha.uri_to_ref(u): m for u, m in marks.items()})
             return out
         if op == "samples_before":  # each point's last n readings before a time: validity's history (round 7)
             ms, n = int(float(req["t"]) * 1000), max(0, min(int(req.get("n") or 1), 1000))
             with app.pool.connection() as conn:
-                return {pid: hist.samples_before(conn, ha.ref_to_uri(pid), ms, n)
-                        for pid in [str(i) for i in req["ids"]][:5000]}
+                out = {pid: hist.samples_before(conn, ha.ref_to_uri(pid), ms, n)
+                       for pid in [str(i) for i in req["ids"]][:5000]}
+                marks = hist.output_marks(conn, [ha.ref_to_uri(pid) for pid in out])
+            if getattr(_RUN_MARKS, "tile", None) is not None:  # a mixed history in no tile's figure (his_read)
+                gone = {pid for pid in out if "sharedBy" in marks.get(ha.ref_to_uri(pid), {})}
+                out = {pid: [] if pid in gone else v for pid, v in out.items()}
+                _used(len(gone) < len(out))
+                _note_marks({ha.uri_to_ref(u): m for u, m in marks.items() if "sharedBy" in m})
+            return out
         if op == "his_write":
             uri = ha.ref_to_uri(str(req["id"]))
             if ha._kind_of(uri) != "point":
@@ -522,6 +555,10 @@ class Console:
                 raise ValueError("ts and values must be the same length (at most 5M)")
             rows = [(uri, v if isinstance(v, (int, float, bool)) or v is None else str(v),
                      datetime.fromtimestamp(t / 1000, timezone.utc), req.get("unit")) for t, v in zip(ts, values)]
+            names = getattr(_RUN_MARKS, "names", None)
+            got = (names or {}).get(uri)
+            if got is not None and got.get("last") in got["by"]:  # an old point a suspected row is about
+                got["by"][got["last"]]["rows"].extend(rows)
             with app.pool.connection() as conn:
                 return hist.write_point_values(conn, rows)
         if op == "energy_inputs":  # a script's energy(): the Energy page's own program, run in the worker
@@ -561,18 +598,13 @@ class Console:
                 raise ValueError(f"{body['name']}: {exc}") from None
             run = calc_engine.tick(app, only=saved["id"])
             err = next((x["error"] for x in run if x.get("error")), None)
-            return {**saved, "point": ha.uri_to_ref(calcs.output_uri(saved["id"], ha.ref_to_uri(owner))), "failed": err}
+            return {**saved, "point": ha.uri_to_ref(calcs.output_of(app, saved["id"], ha.ref_to_uri(owner))), "failed": err}
         if op == "derive_point":
             from baler.ingest import ingest_tags, link_point_to_equip
 
             name = str(req["name"]).strip()
             if not name:
                 raise ValueError("derive needs a name")
-            slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-").lower()[:80]
-            if (req.get("tags") or {}).get("kpi") and (req.get("site") or req.get("equip")):
-                # the same KPI name on each site is a point per site (a plain derive keeps its one point)
-                owner = str(req.get("site") or req.get("equip"))
-                slug = f"{re.sub(r'[^A-Za-z0-9_.-]+', '-', owner.split(':')[-1]).strip('-').lower()[:60]}/{slug}"
             # the series' own zone, as a Haystack tz name (America/New_York -> New_York)
             tz = str(req.get("tz") or ha.DEFAULT_TZ)
             tags = {"dis": name, "point": True, "his": True, "derived": True, "kind": "Number",
@@ -589,14 +621,116 @@ class Console:
                     tags[k] = v
 
             parent = req.get("equip") or req.get("site")  # a KPI can belong to a whole site
+            owner = ha.ref_to_uri(str(parent)) if parent else None
+            kpi = bool(tags.get("kpi"))
+            topic = _legacy_topic(app, name, owner, kpi, tags) or snapshot_topic(app, name, owner, kpi)
             with edit.lock(app):  # the record lock, as every record write takes
-                uri = ingest_tags(app.store, f"derived/{slug}", tags)
-                if parent:
+                uri = ingest_tags(app.store, topic, tags)
+                if owner:
                     from rdflib import URIRef
 
-                    link_point_to_equip(app.store, uri, URIRef(ha.ref_to_uri(str(parent))))
+                    link_point_to_equip(app.store, uri, URIRef(owner))
             return ha.uri_to_ref(str(uri))
         raise ValueError(f"unknown call {op!r}")
+
+
+def _legacy_topic(app, name: str, owner: str | None, kpi: bool, tags: dict) -> str | None:
+    """Where a snapshot called `name` goes when the server before Baler#414 wrote it to a point whose record holds
+    two names that both spell its id (calcs: suspected, or decided one series by an admin): that point, as before,
+    while only one of its names is written into it since the upgrade (a rename keeps its history and figure, with
+    the caution). A run that writes a second of them is certain: two series into one history (Gas A/B, Gas A-B),
+    noted mixed at once (calcs.note_written), whichever runs wrote them. Each name then has its own point, and this
+    run's values written under the others into the old point are written again into theirs: none of them is left
+    only in the mixed one (values written there by earlier runs are in no total, and the mixed note says so)."""
+    from baler.single import calcs
+
+    old = "urn:point:" + _old_topic(name, owner, kpi)
+    st = calcs.state(app)
+    row = st["suspected"].get(old) or st["decided"].get(old)
+    if row is None or name not in calcs.names_of(app, old):
+        return None  # no such point: snapshot_topic's own rule
+    if not calcs.note_written(app, old, name):
+        names = getattr(_RUN_MARKS, "names", None)
+        if names is not None:
+            got = names.setdefault(old, {"last": None, "by": {}})
+            got["last"] = name
+            got["by"].setdefault(name, {"tags": dict(tags), "owner": owner, "kpi": kpi, "rows": []})
+        return old[len("urn:point:"):]
+    names = getattr(_RUN_MARKS, "names", None) or {}
+    got = names.pop(old, None) or {"by": {}}
+    for other, w in got["by"].items():
+        if other == name or not w["rows"]:
+            continue
+        _rehome(app, other, w)
+    return snapshot_topic(app, name, owner, kpi)
+
+
+def _rehome(app, name: str, w: dict) -> None:
+    """This run's values for `name`, written into an old point found mixed later in the run: into `name`'s own."""
+    from baler.ingest import ingest_tags, link_point_to_equip
+    from baler.single import edit
+
+    topic = snapshot_topic(app, name, w["owner"], w["kpi"])
+    with edit.lock(app):
+        uri = ingest_tags(app.store, topic, w["tags"])
+        if w["owner"]:
+            from rdflib import URIRef
+
+            link_point_to_equip(app.store, uri, URIRef(w["owner"]))
+    # the run's own values, moved: written as the run's (its starter's writer), else as this script snapshot's
+    with app.pool.connection() as conn, hist.own(f"script snapshot {name}"):
+        hist.write_point_values(conn, [(str(uri), *r[1:]) for r in w["rows"]])
+
+
+def _old_topic(name: str, owner: str | None, kpi: bool) -> str:
+    """The point (topic) the server before Baler#414 wrote a snapshot called `name` to: one per name, or for a KPI
+    of a record, per name and the last part of the record's id."""
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-").lower()[:80]
+    if kpi and owner:
+        slug = f"{re.sub(r'[^A-Za-z0-9_.-]+', '-', owner.split(':')[-1]).strip('-').lower()[:60]}/{slug}"
+    return f"derived/{slug}"
+
+
+def snapshot_topic(app, name: str, owner: str | None, kpi: bool = False) -> str:
+    """The point (its topic, past urn:point:) a snapshot called `name` is written to for `owner` (a record's URI,
+    or None): one per owner, name and kind (a KPI's, or not: an equip's snapshot Load in kW and its KPI Load in kWh
+    are two points). Baler#322: it was one per name, or per name and the last part of the owner's id, so two
+    equips, or two sites of one id from two sources, wrote one history.
+
+    The point that already is it stays it, whatever id it was first given: a derived point of that name and kind
+    whose only owner this is (none, for no owner). So an install's snapshots keep their points and history. One
+    known to hold a mixed history (calcs.mixed: two owners wrote it; still so if one of them is gone since) is
+    nobody's: nothing more is written into it, and each owner gets its own from here on. Two of that name and
+    kind with this one owner (a point renamed to another's name) are refused, never the first taken: the error
+    names both. A new one is named by the owner's whole id and the name; another name that spells the same (Fan
+    A/B, Fan A-B), the other kind, or an old point of that id, sets it apart by a hash."""
+    import hashlib
+
+    from baler import record_edit
+    from baler.single import calcs
+
+    mine = [owner] if owner else []
+    held = calcs.shared(app)
+    found = [ha.ref_to_uri(p["id"].id) for p in app.backend.read_filter(
+        "derived and point and dis==" + json.dumps(name), None) if (p.get("kpi") is not None) == kpi]
+    found = sorted(u for u in found if u.startswith("urn:point:") and u not in held and calcs.point_owners(app, u) == mine)
+    if len(found) > 1:  # after a rename: which one is meant can't be told, and the first is never taken
+        who = "@" + ha.uri_to_ref(owner) if owner else "no record"
+        raise ValueError(f"{len(found)} {'KPI ' if kpi else ''}points named {name!r} belong to {who}: "
+                         f"{' and '.join('@' + ha.uri_to_ref(u) for u in found)}. Which one this snapshot is can't "
+                         "be told: rename all but one of them, or write this one under another name")
+    if found:
+        return found[0][len("urn:point:"):]
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-").lower()[:80]
+    topic = f"derived/{owner.split(':', 1)[-1]}/{slug}" if owner else f"derived/{slug}"
+    if record_edit.exists(app.store, "urn:point:" + topic):
+        topic += "-" + hashlib.sha1(f"{name}\0{'kpi' if kpi else ''}".encode()).hexdigest()[:10]
+        if record_edit.exists(app.store, "urn:point:" + topic):  # and that one too (it was mixed, or renamed)
+            n = 2
+            while record_edit.exists(app.store, f"urn:point:{topic}-{n}"):
+                n += 1
+            topic = f"{topic}-{n}"
+    return topic
 
 
 # Who started the run this thread is about to make: set by baler.single.app for each request (ANONYMOUS until

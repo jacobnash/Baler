@@ -165,6 +165,8 @@ ACCESS = {
     ("GET", "/calcs/{n}/versions/{n}"): "viewer",
     ("GET", "/calcs"): "viewer",
     ("POST", "/calcs/(bind|test)"): "admin",
+    ("POST", "/calcs/mixed/acknowledge"): "admin",
+    ("POST", "/calcs/mixed/decide"): "admin",
     ("POST", "/periods/{n}/mute"): "operator",
     ("GET", "/findings"): "viewer",
     ("POST", "/findings"): "operator",

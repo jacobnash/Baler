@@ -437,6 +437,9 @@
         // each reason once: a row whose reason is the tile's "Not trusted" line below isn't listed here as well
         const said = d.rows.filter((r) => r.data_status && r.data_status !== "good" && !(d.not_trusted || []).includes(r.data_says));
         if (said.length) body.push(h("ul", { class: "small mark-says" }, said.map((r) => h("li", { "data-site": r.dis }, `${r.dis}: ${r.data_status}: ${r.data_says}`))));
+      } else {  // no site has a figure: what was left out of the total, and why, is still said
+        if ((d.no_figure || []).length) body.push(h("div", { class: "muted small" }, `no figure: ${d.no_figure.join(", ")}`));
+        if (d.rollup_says) body.push(h("div", { class: "small rollup-says" }, d.rollup_says));
       }
       body.push(excludedNote(d.excluded_days, d.partial_rule));
       (d.not_trusted || []).forEach((w) => body.push(h("p", { class: "small warn not-trusted-says" }, "Not trusted (left out of the total): ", w)));
@@ -445,6 +448,8 @@
       body.push(h("div", { class: "chart", id: `tile-chart-${i}` }));
       // a series from a calc saved before the never-sum check: drawn dashed, named, and said why
       (d.not_trusted || []).forEach((w) => body.push(h("p", { class: "small warn not-trusted-says" }, "Not trusted (dashed): ", w)));
+      // a series that would have read a point with a mixed history: that point is left out of it, said with why
+      (d.series || []).filter((s) => s.shared_by).forEach((s) => body.push(h("p", { class: "small warn shared-says", "data-series": s.name }, `${s.name}: left out: ${s.shared_by}`)));
     }
     else if (d.kind === "table") body.push(h("div", { class: "scroll" }, h("table", { class: "grid small" },
       h("thead", {}, h("tr", {}, d.columns.map((c) => h("th", {}, c)))),
@@ -488,13 +493,20 @@
     if (d.kind === "table") (d.not_trusted || []).filter((w) => !d.rows.some((r) => r.some((x) => typeof x === "string" && x.includes(w)))).forEach((w) => body.push(h("p", { class: "small warn not-trusted-says" }, "Not trusted (not shown): ", w)));
     // open alarms and fault hours count only what rules found: the units in scope no rule judged now, said (#403)
     if (d.units_not_judged && d.units_not_judged.words) body.push(h("p", { class: "small warn not-judged" }, h("b", {}, "NOT JUDGED"), ": ", d.units_not_judged.words));
+    // a point with a mixed history the tile would have read: left out of every series, sum and figure, with why
+    const named = new Set((d.series || []).filter((s) => s.shared_by).map((s) => s.shared_by));
+    (d.shared_by || []).filter((w) => !named.has(w)).forEach((w) => body.push(h("p", { class: "small warn shared-says" }, "Left out: ", w)));
+    // a point the server before #414 wrote under two names: its figure stands, with the caution (any kind of tile)
+    (d.caution || []).forEach((w) => body.push(h("p", { class: "small warn caution-says" }, "Caution: ", w)));
+    // a figure computed without a mixed point its calc's filter matched: which one
+    (d.without || []).forEach((w) => body.push(h("p", { class: "small muted without-says" }, w)));
     return h("section", { class: `card tile tile-${t.type}`, "data-tile": i }, h("h3", {}, tileTitle(t)), body);
   }
   function drawTileChart(d, i) {
     const el = $(`#tile-chart-${i}`);
     if (!d.ts.length) { el.replaceWith(h("p", { class: "muted small" }, "No data in this period.")); return; }
     const t = Float64Array.from(d.ts, BalerChart.parse);
-    BalerChart.draw(el, d.series.map((s) => ({ name: s.not_trusted ? `${s.name} (not trusted)` : s.name, unit: "", t,
+    BalerChart.draw(el, d.series.map((s) => ({ name: s.not_trusted ? `${s.name} (not trusted)` : s.shared_by ? `${s.name} (a point left out)` : s.name, unit: "", t,
       faint: !!s.not_trusted, v: Float64Array.from(s.values, (x) => (x == null ? NaN : x)) })), {});
   }
   $("#dash-pick").addEventListener("change", (ev) => { location.hash = ev.target.value ? `dash/${ev.target.value}` : "dash"; });
@@ -675,6 +687,9 @@
     (x.site_marks || []).forEach((m) => {
       if (m.value == null && (m.data_says || m.not_shown)) why.push(`${m.dis}: no figure. ${m.not_shown && m.data_status !== "failed" ? m.not_shown : m.data_says}`);
     });
+    // a member written under two names before #414: counted, with the caution; one computed without a mixed point
+    (p.cautions || []).forEach((c) => why.push(`${c.dis}: ${c.caution}`));
+    (p.without || []).forEach((w) => why.push(`${w.dis}: computed without ${w.left_out.join(", ")}`));
     const said = [...new Set(why)];
     return said.length ? h("tr", { class: "kpi-why", "data-kpi-why": x.kpi }, h("td", { colspan: 7, class: "small" }, said.map((w) => h("div", {}, w)))) : "";
   }

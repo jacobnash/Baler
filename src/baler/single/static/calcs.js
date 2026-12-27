@@ -94,6 +94,8 @@
   function trustMarks(c) {
     const out = [];
     if (c.not_trusted) out.push(h("div", { class: "warn small not-trusted", "data-calc": c.id }, "⚠ ", c.not_trusted));
+    (c.recomputing || []).forEach((w) => out.push(h("div", { class: "warn small recomputing-says", "data-calc": c.id }, w)));
+    (c.without || []).forEach((w) => out.push(h("div", { class: "small muted without-says", "data-calc": c.id }, w)));
     if (c.library && c.library.differs) out.push(h("div", { class: "small muted library-differs", "data-calc": c.id },
       c.library.says || `differs from the current template (${c.library.key})`, c.library.what ? `: ${c.library.what}` : ""));
     return out.length ? out : null;
@@ -193,7 +195,38 @@
     put(box, h("h2", { class: "sub" }, "Untracked computed points"),
       h("p", { class: "muted small" }, "Written once by a script (derive_once, or derive before calcs): they don't follow their inputs. Make a calc for one with New calc."),
       h("table", { class: "grid small" }, h("tbody", {}, u.map((p) => h("tr", {}, h("td", {}, p.dis || p.id),
-        h("td", {}, p.snapshot ? "snapshot" : "derived"), h("td", {}, p.last_ts ? `last written ${BalerChart.fmtTime(p.last_ts, true)}` : ""))))));
+        h("td", {}, p.snapshot ? "snapshot" : "derived"), h("td", {}, p.last_ts ? `last written ${BalerChart.fmtTime(p.last_ts, true)}` : ""),
+        h("td", { class: p.shared_by && !p.shared_acknowledged ? "warn shared-by" : "shared-by" }, p.shared_by ? sharedCell(p, box) : p.names ? namesCell(p, box) : ""))))));
+  }
+  // written under two names before #414: its figure stands with the caution until an admin says one series or two
+  function namesCell(p, box) {
+    if (p.decided) return h("span", { class: "muted small names-decided" }, `One series (a rename of ${p.names.join(" / ")})${p.decided.by ? `, said by ${p.decided.by}` : ""}: ${p.decided.reason}`);
+    const said = h("span", { class: "warn caution-says" }, p.caution);
+    if (!admin()) return said;
+    return [said, " ", h("button", { type: "button", class: "names-one", onclick: () => decide(p, "one", box) }, "One series (a rename)"),
+      " ", h("button", { type: "button", class: "names-two", onclick: () => decide(p, "two", box) }, "Two series")];
+  }
+  async function decide(p, series, box) {
+    const label = series === "one" ? (p.said_two ? "Why it is one series after all (it is in totals again, and what was computed from it computes again)" : "Why it is one series (its figure stays, without the caution)") : "Why it is two series (it leaves every total, and what was computed from it computes again; an admin can say one series after all)";
+    const got = await uiDialog({ title: `${p.dis || p.id}: ${series === "one" ? "one series" : "two series"}`, fields: [{ name: "reason", label }], ok: "Say so" });
+    if (!got) return;
+    try { await api("POST", "/calcs/mixed/decide", { point: p.id, series, reason: got.reason }); } catch (e) { notify(e.message); return; }
+    await untracked(box);
+  }
+  // a mixed point: in no total, ever. An admin can only say it has been looked at (it stays out of every total)
+  function sharedCell(p, box) {
+    const said = `${p.shared_says}. Each owner now writes its own point`;
+    if (p.shared_acknowledged) return [said, h("div", { class: "muted small" }, `Acknowledged${p.shared_acknowledged.by ? ` by ${p.shared_acknowledged.by}` : ""}: ${p.shared_acknowledged.reason}`)];
+    if (!admin()) return said;
+    // an admin said two series of a point written under two names: they may say one series after all
+    if (p.said_two) return [said, " ", h("button", { type: "button", class: "names-one", onclick: () => decide(p, "one", box) }, "One series after all")];
+    return [said, " ", h("button", { type: "button", class: "shared-ack", onclick: () => acknowledge(p, box) }, "Acknowledge")];
+  }
+  async function acknowledge(p, box) {
+    const got = await uiDialog({ title: `Acknowledge ${p.dis || p.id}`, fields: [{ name: "reason", label: "Why (it stays out of every total)" }], ok: "Acknowledge" });
+    if (!got) return;
+    try { await api("POST", "/calcs/mixed/acknowledge", { point: p.id, reason: got.reason }); } catch (e) { notify(e.message); return; }
+    await untracked(box);
   }
   async function legacyRules(box) {
     let rs;
@@ -572,6 +605,8 @@
   // ------------------------------------------------------------ on a point: the calc that computes it
   async function pointStatus(r, el) {
     const id = typeof r.calcId === "object" ? r.calcId.val : r.calcId;
+    // this servers calc only on its own output: a point pulled from another server carries that servers calcId
+    if (!String(r.id && r.id.val ? r.id.val : r.id).replace(/^@/, "").startsWith(`urn:point:calc~2F${id}~2F`)) return;
     let c;
     try { ({ data: c } = await api("GET", `/calcs/${id}`)); } catch { return; }
     const bad = !["ok", "slow"].includes(c.status.state);

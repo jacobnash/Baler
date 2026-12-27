@@ -190,6 +190,8 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('POST', '/calcs'): (),
     ('POST', '/calcs/(bind|test)'): (),
     ('POST', '/calcs/deleted/{n}/restore'): (),
+    ('POST', '/calcs/mixed/acknowledge'): (),
+    ('POST', '/calcs/mixed/decide'): (),
     ('POST', '/calcs/library/{id}'): (),
     ('POST', '/calcs/{n}/(check|params|judge-again|switch)'): (),
     ('POST', '/calcs/{n}/versions/{n}/(accept|reject|rollback)'): (),

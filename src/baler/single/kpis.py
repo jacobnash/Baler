@@ -222,18 +222,36 @@ def membership(app) -> dict[str, list[dict]]:
         return memo[2]
     out: dict[str, list[dict]] = {}
     gone: dict[str, list[dict]] = {}
+    both: dict[str, list[dict]] = {}
     for r in app.backend.read_filter("kpi and point", None):
         if not r.get("dis"):
             continue
         u = ha.ref_to_uri(r["id"].id)
-        if calcs.calc_of(u) is not None and u not in st["bound"]:
+        cid = calcs.calc_of(u)
+        if u in (st.get("shared") or {}):  # a mixed history: no member, and every total says so (before anything
+            name = (st.get("names") or {}).get(cid) if cid is not None else None  # else: nothing computes it now)
+            both.setdefault(str(name or r["dis"]), []).append(r)
+            continue
+        if cid is not None and u not in st["bound"]:
             if u in st.get("deleted", {}):  # its calc deleted: no member, but a site it leaves is still said
                 gone.setdefault(str(r["dis"]), []).append(r)
             continue  # retired: no calc computes it, so it isn't counted
-        out.setdefault(str(r["dis"]), []).append(r)  # a switched-off calc's outputs too (review 7, HIGH-A)
-    app._kpi_membership = (st, app.store.generation, out)
+        # a calc's output is its calc's KPI, by the calc: a renamed calc's points carry the old name until it next
+        # computes (a switched-off one's for good), and that name may be another calc's by then (Baler#414)
+        name = str((st.get("names") or {}).get(cid) or r["dis"]) if cid is not None else str(r["dis"])
+        out.setdefault(name, []).append(r)  # a switched-off calc's outputs too (review 7, HIGH-A)
+    if not st.get("fell_back"):  # one read with a noting unwritten (calcs.state) is never kept
+        app._kpi_membership = (st, app.store.generation, out)
     app._kpi_deleted = gone
+    app._kpi_shared = both
     return out
+
+
+def shared_members(app, name: str) -> list[dict]:
+    """The KPI's points more than one owner wrote (calcs.shared): not members, in no total; each site one of them
+    has figures for over a range is named in the portfolio's left_out with why, never dropped silently."""
+    membership(app)
+    return list(getattr(app, "_kpi_shared", {}).get(name, []))
 
 
 def deleted_members(app, name: str) -> list[dict]:
@@ -244,27 +262,31 @@ def deleted_members(app, name: str) -> list[dict]:
 
 
 def names(app, scope=None) -> list[str]:
-    """The KPIs there are (membership), those with a member in `scope` if one is given."""
+    """The KPIs there are (membership), those with a member in `scope` if one is given. One whose only points are
+    shared (shared_members) is still one: it has no total, and says why, rather than vanishing from the list."""
     from baler import haystack_api as ha
 
-    return sorted(n for n, rs in membership(app).items()
-                  if scope is None or any(scope.allows(ha.ref_to_uri(r["id"].id)) for r in rs))
+    ms = membership(app)
+    sh = getattr(app, "_kpi_shared", {})
+    return sorted(n for n in {*ms, *sh}
+                  if scope is None or any(scope.allows(ha.ref_to_uri(r["id"].id)) for r in ms.get(n, []) + sh.get(n, [])))
 
 
-def members(app, name: str) -> list[dict]:
+def members(app, name: str, recs: list[dict] | None = None) -> list[dict]:
     """Every member of the KPI `name` (membership), with its calc's current definition (a point a script wrote,
-    with no calc, takes a summed, lower-is-better KPI's)."""
+    with no calc, takes a summed, lower-is-better KPI's). `recs`: these points instead, read the same way."""
     from baler import haystack_api as ha
     from baler.single import calcs
 
-    recs = membership(app).get(name, [])
+    recs = membership(app).get(name, []) if recs is None else recs
     eqs = {}
     defs: dict[int, dict] = {}
     saved: dict[int, dict | None] = {}  # as saved, before what is read here changes in its copy
     out = []
     for r in recs:
         cid = _num(r.get("calcId"))
-        cid = int(cid) if cid is not None else None
+        # this install's calc only on its own output: a point pulled from another server carries that server's id
+        cid = int(cid) if cid is not None and calcs.calc_of(ha.ref_to_uri(r["id"].id)) == int(cid) else None
         if cid is not None and cid not in defs:
             c = calcs.get(app, cid)
             defs[cid] = (c or {}).get("definition") or {**DEFAULT_DEF, "name": name}
@@ -894,13 +916,14 @@ def kpi(app, name: str, rng: str = "pastMonth", sites: list[str] | None = None, 
         raise KpiError(f"compare is {' or '.join(COMPARE)}")
     sites = _check_sites(app, sites)
     ms = members(app, name)
-    if not ms:
+    sh = members(app, name, shared_members(app, name))  # in no total; with no member, they still say what the KPI is
+    if not ms and not sh:
         raise KpiNotFound(f"no KPI named {name!r}")
-    rollups = {(m["def"].get("kpi") or {}).get("rollup", "sum") for m in ms}
-    betters = {(m["def"].get("kpi") or {}).get("better", "lower") for m in ms}
+    rollups = {(m["def"].get("kpi") or {}).get("rollup", "sum") for m in ms or sh}
+    betters = {(m["def"].get("kpi") or {}).get("better", "lower") for m in ms or sh}
     if len(rollups) > 1 or len(betters) > 1:
-        raise KpiError(kpi_rollup.differ_text(name, ms))
-    d = ms[0]["def"]
+        raise KpiError(kpi_rollup.differ_text(name, ms or sh))
+    d = (ms or sh)[0]["def"]
     view, system = view_of(app, d, normalise, units_arg, area_unit)
     h = home(d)
     homev = _View(h["normalise"], h["num_unit"], h["area_unit"], h["dd_base"])
@@ -924,6 +947,7 @@ def kpi(app, name: str, rng: str = "pastMonth", sites: list[str] | None = None, 
     rows = []
     better = next(iter(betters))
     dropped = _dropped_by_deletion(app, name, rng, sites, set(by_site), now, now_ms, recs)
+    dropped += _shared_left_out(app, sh, rng, sites, now, now_ms, recs)
     with app.pool.connection() as conn:
         for sid, sm in by_site.items():
             params, pwhy = _site_params(sm, eff)
@@ -965,6 +989,26 @@ def kpi(app, name: str, rng: str = "pastMonth", sites: list[str] | None = None, 
     _doubtful_energy(app, rows, rng, view, now)
     _marks(app, rows, by_site, spans, now_ms)
     port = portfolio(rows, d, view, recs, dropped)
+    # how many of a site's points are left out of its figure (a mixed history): a site with one isn't fully covered
+    for x in rows:
+        x["points_left_out"] = sum(1 for e in dropped if e.get("point") and e["site"] == x["site"])
+    port["points_left_out"] = len({e["point"] for e in dropped if e.get("point")})
+    # a member written under two names by the server before Baler#414 (calcs.caution): counted, with the caution;
+    # a member computed without a mixed point its filter or `all` matched: counted, saying which (Baler#414)
+    from baler import haystack_api as ha
+    from baler.single import calcs
+
+    ost = calcs.outputs_state(app)
+    sus, wo = ost.get("suspected") or {}, ost.get("without") or {}
+    port["cautions"], port["without"] = [], []
+    for x in rows:
+        sm = by_site.get(x["site"]) or []
+        x["cautions"] = [sus[m["uri"]] for m in sm if m["uri"] in sus]
+        x["without"] = [f"computed without {w}" for m in sm for w in wo.get(m["uri"], [])]
+        port["cautions"] += [{"site": x["site"], "dis": x["dis"], "point": ha.uri_to_ref(m["uri"]), "caution": sus[m["uri"]]}
+                             for m in sm if m["uri"] in sus]
+        port["without"] += [{"site": x["site"], "dis": x["dis"], "point": ha.uri_to_ref(m["uri"]),
+                             "left_out": wo[m["uri"]]} for m in sm if m["uri"] in wo]
     for x in rows:
         for k in ("_num", "_den", "_days"):
             x.pop(k, None)
@@ -1011,6 +1055,40 @@ def _dropped_by_deletion(app, name: str, rng: str, sites, have: set, now, now_ms
             if days and any(len(history.read_arrays(conn, u, days[0][1], days[-1][2])[0]) for u in us):
                 out.append({"site": sid, "dis": str((recs.get(sid) or {}).get("dis") or sid),
                             "reason": "calc deleted: its figures for this site are no longer counted"})
+    return out
+
+
+def _shared_left_out(app, sh: list[dict], rng: str, sites, now, now_ms: int, recs: dict) -> list[dict]:
+    """The sites in scope of the KPI's shared points (`sh`: shared_members, as members reads them) that have
+    figures in the range: each named in left_out with the point, its owners and why (calcs.shared's `says`).
+    `point` is the point left out: a site may still have a figure of its own from another member, and then it
+    stays computed (calc_status.rollup_says tells the two apart)."""
+    from baler import haystack_api as ha
+    from baler.single import calcs, history
+
+    info = calcs.shared(app)  # its writers as noted: a record gone since has no site to name, the rest still do
+    rec = calcs.state(app)["recomputing"]  # a target computing again: its values went, so it is said whatever the range
+    by: dict[str, list[str]] = {}
+    eqs: dict[str, str | None] = {}
+    for m in sh:
+        mine = (info.get(m["uri"]) or {}).get("owners") or ([rec[m["uri"]]["target"]] if m["uri"] in rec else [])
+        for o in mine:
+            sid = ha.uri_to_ref(o)
+            if sid not in recs:  # an equip's: its site, as members() has it
+                if sid not in eqs:
+                    e = (app.backend.read_filter(f"id=={_hq.ref(sid)}", 1) or [None])[0]
+                    eqs[sid] = _ref(e.get("siteRef")) if e is not None else None
+                sid = eqs[sid]
+            if sid in recs and (sites is None or sid in sites) and m["uri"] not in by.setdefault(sid, []):
+                by[sid].append(m["uri"])
+    spans = _spans(app, rng, sorted(by), now, recs)
+    out = []
+    with app.pool.connection() as conn:
+        for sid, us in sorted(by.items()):
+            days = _local_days(spans[sid]["first"], spans[sid]["last"], spans[sid]["tz"], now_ms)
+            out += [{"site": sid, "dis": str((recs.get(sid) or {}).get("dis") or sid),
+                     "reason": calcs.shared_says(app, u), "point": ha.uri_to_ref(u)}  # in the caller's words
+                    for u in us if u in rec or days and len(history.read_arrays(conn, u, days[0][1], days[-1][2])[0])]
     return out
 
 

@@ -304,7 +304,7 @@ class RecordIndex:
         finally:
             self._lock.release()
         out = {u: recs[u] for u in uris if u in recs}
-        if any(u.startswith("urn:point:calc") for u in out):  # served with their marks, decided now
+        if any(ha.is_computed(u) for u in out):  # served with their marks, decided now
             with self.pool.connection() as conn:
                 out = ha.mark_outputs(conn, out)
         # a point's reporting status moves with the clock, not with writes: laid over the copy read, after the lock

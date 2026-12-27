@@ -66,6 +66,13 @@ def state(conn, cid: int, targets: list[str] | None = None, tz: str = "UTC") -> 
         missing = "*" not in spans
     else:
         missing = not spans or any(t not in spans for t in (targets or []))
+    from baler.single import calc_versions, calcs
+
+    if calcs.waiting(getattr(conn, "path", ""), cid):
+        return {**out, "state": "waiting", "says": calcs.WAITING_DB}
+    part = calc_versions.accepting(conn, cid)
+    if part:
+        return {**out, "state": "waiting", "says": "not computed: " + calc_versions.held_says(part[0])}
     if missing:
         return {**out, "state": "waiting", "says": "not computed yet" + (": it runs on the next pass" if not last_ok else "")}
     if behind:
@@ -178,9 +185,12 @@ def rollup_says(rows: list[dict], left_out: list[dict] | None = None) -> dict:
     1 waiting); of the 17 computed (1 of them uncertain), 2 outside goal, 1 near, 13 within, 1 with no goal result".
     Every computed site is counted on the goal axis, so nothing is implied: no goal result is named apart.
     `left_out` (the portfolio's): a site in it is never counted computed, and one with no row (its calc deleted)
-    counts among the sites, so the sentence never reads "all N sites computed" over a site left out (review 7)."""
-    out_sites = {e["site"]: e for e in left_out or []}
+    counts among the sites, so the sentence never reads "all N sites computed" over a site left out (review 7).
+    One naming a `point` (a shared point, kpis._shared_left_out) at a site that has a row leaves that point out,
+    not the site: the site is counted as its row says, and the point is said after, in its own words."""
     have = {r.get("site") for r in rows}
+    beside = [e for e in left_out or [] if e.get("point") and e["site"] in have]
+    out_sites = {e["site"]: e for e in left_out or [] if e not in beside}
     extra = [e for s, e in out_sites.items() if s not in have]
     n = len(rows) + len(extra)
     shown = [r for r in rows if r.get("site") not in out_sites]  # computed, and in the total
@@ -208,11 +218,12 @@ def rollup_says(rows: list[dict], left_out: list[dict] | None = None) -> dict:
                 continue
             reasons[key] = reasons.get(key, 0) + 1
         for e in extra:
-            key = e.get("reason", "left out").split(":")[0]
+            key = "with a shared point left out" if e.get("point") else e.get("reason", "left out").split(":")[0]
             reasons[key] = reasons.get(key, 0) + 1
         why = ", ".join(f"{c} {k}" for k, c in reasons.items())
         parts.append(f"{not_c} of {n} {site} not computed ({why})")
         head = f"of the {computed} computed" if computed else ""
+        bare = head  # nothing to say of them yet: "1 computed", never a dangling "of the 1 computed"
     else:
         head = f"all {n} {site} computed"
     if computed:
@@ -226,7 +237,8 @@ def rollup_says(rows: list[dict], left_out: list[dict] | None = None) -> dict:
                                      for g in ("outside", "near", "within") if goal[g])
             if goal["none"]:
                 head += f", {goal['none']} with no goal result"
-        parts.append(head)
+        parts.append(f"{computed} computed" if not_c and head == bare else head)
+    parts += sorted({f"{e['dis']}: {e['reason']}" for e in beside})
     return {"by_data_status": data, "by_goal_result": goal, "says": "; ".join(parts)}
 
 

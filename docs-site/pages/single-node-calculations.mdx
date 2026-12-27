@@ -333,6 +333,114 @@ yet: a KPI can't read a rule's fault periods. They are on the Alarms tab and the
 
 The repo keeps no separate changelog. A change that alters what a calc stores is noted here.
 
+### One computed point per owner (#414)
+
+Every computed value is now stored in a point of its own owner. Before, two owners could write one
+history, and a total read it as one figure.
+
+- **Snapshots** (`derive_once`, and `derive` or `kpi` given a series) are one point per owner, name and
+  kind (a KPI or not). Before, the point was named from the name alone, or for a KPI from the name and
+  the last part of the owner's id. Two equips, or two sites with the same id from two sources, wrote
+  one point, and names that differ only in case or punctuation (`Fan A/B`, `Fan A-B`) merged. A new
+  snapshot point is named by the owner's whole id and the name. A point an install already has keeps
+  its id and history: it is found by its name and its one owner.
+- **A site and an equip whose ids differ only in kind** (`@site:plant`, `@equip:plant`) under one
+  calc had one output point. The one that already holds values keeps it. The other is left out of the
+  calc's targets, with the reason "shares its output point with ...".
+- **A KPI point pulled from another server** keeps that server's `calcId`. It is no longer read as
+  this server's calc of the same number.
+
+**What happens on upgrade.** Nothing is renamed and no history is moved. The first time the server
+reads its calcs after the upgrade, it lists every point that more than one writer already wrote into,
+in one transaction (`mixed_points`; safe to run again, and safe when two processes start at once).
+A writer is found from what the database holds: a point linked to two records, or two calc targets
+whose output was one point. Such a point's values can't be split by writer, so:
+
+- it is in no total. The KPI, its tile and the reports leave it out and say so beside the total:
+  "shared point left out: Use was written by Eastfield and Westbrook into one history that can't be
+  told apart, so it is in no total". A site whose only figure came from it is not computed. A KPI
+  whose only points are shared stays listed, with no total and the reason;
+- it is in no chart series, table, sum or function figure on a dashboard (or a report or email made
+  from one): the tile leaves its values out and says "LEFT OUT: shared point left out: ...". A
+  function tile with nothing else to read shows no figure ("–"), never 0 or an error;
+- it is marked `sharedBy` where the point itself is shown (its page, hisRead, the Haystack API), with
+  its values as stored, and listed in Calculations, Untracked computed points;
+- nothing more is written into it. Each writer writes its own point from then on. For a calc output,
+  each target's point (`.../.site`, `.../.equip`) is computed again from the inputs on the next pass,
+  and a new version staged beside it stages those targets again from the start, so it can't be
+  accepted until it has (values kept for a rollback are dropped for those targets: a rollback
+  recomputes them). The calc's other targets keep what they staged. A point that only a version
+  staged beside the live one reads restarts that stage for those targets, and nothing else: the
+  live output is untouched.
+
+**What was computed from a shared point.** A calc reads a point only if its inputs resolve to it, by
+the calc's own rules (the calc input, a reference, or the point its filter picks). Each target of such
+a calc, and of any calc that reads those in turn, is **computed again**: in the same transaction its
+values are deleted and it starts again, and the calc's history records it ("computing again": the
+targets, the range deleted and the shared point). Its output stays its own point (it is not a shared
+point). Until it has computed its days again from sound inputs, no figure is shown from it, with the
+reason: "being computed again: Chain kWh read Plant kWh, which holds a mixed history; ...". Then it is
+shown again by itself, and the calcs that read it read it as before. That state ends once the engine
+has computed as far as the calc's inputs allow: one whose sound input ends early, or that can read only
+the shared point (a reference to it), then has no figure for those days, and its status says why with
+the shared point named. A calc whose
+filter or `all` input also matched a shared point is computed without it, and says which point it
+left out, on its page and beside the KPI's figure ("computed without ..."). A calc whose inputs never
+resolve to the shared point (it has the same tags, but belongs to no target of the calc) is untouched.
+
+**Two names on one snapshot point.** The server before the upgrade named a snapshot point from its
+name, so names that differ only in case or punctuation went into one point, with both names on its
+record. That is what a script leaves when it corrected a name's capitals (`Daily Energy`, then
+`Daily energy`: one series), and also when it wrote two series (`Gas A/B` and `Gas A-B`). Which one it
+is can't be told from the data, so at upgrade such a point is listed as **suspected**. Its figure is
+still shown, with a caution wherever it is shown (the KPI page, KPI and chart tiles, the point's
+`mixedCaution` mark): "caution: this point was written under two names (Gas A-B, Gas A/B); if they were
+two different series, this figure mixes them". An admin says which, in Calculations, Untracked
+computed points (`POST /calcs/mixed/decide` with `{"point", "series": "one" | "two", "reason"}`,
+audited): one series (a rename) clears the caution; two series makes it a shared point, as above,
+with everything computed from it. An admin's "two series" can be changed to "one series" after all
+(audited, with a reason): the point is in totals again, and what was computed without it while it was
+out is computed again. A point found shared from its records (two writers) can't be. It is also certain when a script writes a second of those names
+into it after the upgrade (in one run, or in two runs or scripts): it becomes a shared point at once.
+Each name then has a point of its own. In the run that finds it, the values that run already wrote
+under the other name are written into that name's own point too. Values an earlier run wrote into the
+old point stay there, in no total, and the KPI says so. A script that writes only one of the names
+(the name a rename left) goes on writing the old point.
+
+**An accept while the engine notes a shared point.** An accept or a rollback first makes sure every
+shared point is listed; if another writer holds the database past the usual wait, it says to try
+again. It then swaps target by target, one transaction each, as before, each first reading that
+target's stage again. If a target's stage changed meanwhile (a shared point found, and its days
+staged again), the accept stops there: the targets already swapped stay swapped, and the others keep
+their live values. The calc is not computed until that is settled, and its status says the two ways
+out: accept the version again, or reject it. Accepting it again once the stage is ready swaps the rest;
+no target is swapped twice, and the values kept for a rollback are the ones that were live before.
+Rejecting it undoes the part that was swapped: each swapped target is put back from the values kept
+for a rollback (one transaction each, so an undo that stops is finished by rejecting again), the old
+version computes again, and the calc's history records it. A version that expires while stopped is
+undone the same way. Saving a new version, rolling back or deleting the calc meanwhile is refused,
+naming those two ways out. A swap that is refused makes no new output point.
+
+**While another writer holds the database.** A page read that finds a new shared point and can't
+write it down within a short wait still leaves it, and everything computed from it, out of what it
+shows, and keeps nothing of that read. The engine doesn't compute a calc that such a point touches
+until it is written down, and its status says "waiting for the database: another writer holds it";
+other calcs compute as usual.
+
+**Figures that can move on upgrade:** a KPI total that counted a shared point drops it (Use above:
+50 kWh before, no total after). A calc output two targets computed into drops out of its KPI until
+the next pass, then comes back as each target's own figure. A calc computed from a shared point shows
+no figure until it has computed again from a sound one. Totals with no shared point don't move;
+a suspected point's figure doesn't move, it gains the caution.
+
+**What can't be found.** A snapshot point that two names wrote before the upgrade is found only if
+both names are still on its record. One whose name was edited since (one name left on the record) is
+not found.
+
+**A shared point is never counted again.** An admin can acknowledge one once it has been looked at
+(`POST /calcs/mixed/acknowledge` with `{"point", "reason"}`, audited): it is no longer listed as
+needing attention, and stays out of every total with its mark. A new writer seen later lists it again.
+
 ### Sensor rules judged one point at a time (#404)
 
 "Sensor not reporting", "Sensor flatlined", "Sensor temperature out of range" and "Sensor humidity
