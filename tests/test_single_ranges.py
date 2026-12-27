@@ -52,6 +52,22 @@ def test_each_named_range_resolves_once_in_the_sites_zone(app, rng, first, last)
     assert r["end"] <= NOW.timestamp()
 
 
+def test_the_last_seven_days_are_the_points_own_whatever_zone_the_page_shows(monkeypatch):
+    """#407 review: the Points page asks by the word. At 19:30 on Dec 23 in New York it is Dec 24 in UTC, the zone a
+    page over mixed sites shows: dates counted there dropped New York's Dec 17 for an empty Dec 24."""
+    from baler import haystack_api as ha
+
+    class Evening(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 24, 0, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(ha, "datetime", Evening)
+    for tz, first, end in (("New_York", "2026-12-17", "2026-12-24"), ("UTC", "2026-12-18", "2026-12-25")):
+        s = ha._resolve_range("last7Days", tz)
+        assert (s.start.date().isoformat(), s.end.date().isoformat()) == (first, end), tz  # the end is exclusive
+
+
 def test_pastyear_on_29_february_starts_on_the_28th():
     from baler import hisquery
 

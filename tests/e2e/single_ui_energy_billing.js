@@ -3,7 +3,7 @@
 // the peak was; yesterday shows its energy cost, demand and fixed "billed monthly", and says why.
 const { chromium } = require("playwright");
 const BASE = process.env.BASE, PASS = process.env.PASS, SHOTS = process.env.SHOTS || "";
-const PEAK = process.env.PEAK;  // "MM-DD HH:MM" of the planted peak, local
+const PEAK = process.env.PEAK;  // "YYYY-MM-DD HH:MM EST" of the planted peak, in the site's zone, named
 const T = 60000;
 
 function check(cond, what) { if (!cond) throw new Error("check failed: " + what); console.log("ok", what); }
