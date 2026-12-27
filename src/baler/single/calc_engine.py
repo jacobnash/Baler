@@ -2031,10 +2031,14 @@ def check_target(app, calc_id: int, target: str | None = None, auto: bool = Fals
                     history.replace_point_range(conn, row["output"], a, b, got["t"], got["v"], unit)
                 out["repaired"] = True
     with app.pool.connection() as conn:
+        # only while the calc exists (one statement): a check that ends after the calc was deleted is not kept, nor
+        # does it take an id ahead of the deleted calc's own checks, which a restore puts back (#426)
         conn.execute("INSERT INTO calc_checks (calc_id, target, at, auto, compared, differences, first_ms, last_ms, "
-                     "max_diff, repaired, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     "max_diff, repaired, error) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS "
+                     "(SELECT 1 FROM calcs WHERE id = ?)",
                      (calc_id, row["target"], now_ms / 1000 if now_ms else time.time(), int(auto), out["compared"], out["differences"],
-                      out.get("first_ms"), out.get("last_ms"), out.get("max_diff"), int(out["repaired"]), out.get("error")))
+                      out.get("first_ms"), out.get("last_ms"), out.get("max_diff"), int(out["repaired"]), out.get("error"),
+                      calc_id))
         if out["differences"]:
             conn.execute("UPDATE calcs SET last_error = ? WHERE id = ?",
                          ((f"reach check: {out['differences']} stored values differed from a full recompute of "
