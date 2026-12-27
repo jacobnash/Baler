@@ -37,7 +37,8 @@
         fields.map((f, i) => h("label", {}, f.label, h("br"), inputs[i])),
         h("div", { class: "row" },
           h("button", { type: "submit", value: "ok", id: "ui-dialog-ok", class: danger ? "danger" : "primary" }, ok),
-          cancel ? h("button", { type: "button", id: "ui-dialog-cancel", onclick: () => d.close("cancel") }, cancel) : null));
+          // a dangerous yes or no opens on Cancel, so a stray Enter does nothing
+          cancel ? h("button", { type: "button", id: "ui-dialog-cancel", autofocus: danger && !body && !fields.length, onclick: () => d.close("cancel") }, cancel) : null));
       d.replaceChildren(form);
       d.returnValue = "";
       d.onclose = () => resolve(d.returnValue === "ok" ? Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value])) : null);

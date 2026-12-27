@@ -159,7 +159,8 @@ class NotFound(LookupError):
 
 def narrow_sites(sc, requested: list | None) -> list | None:
     """The site refs a request may cover: what it asked for (None: every site) within the caller's sites. A site
-    outside them is NotFound, as an unknown one is. Never empty for a limited caller (users.sites never is)."""
+    outside them is NotFound, as an unknown one is. Never empty for a limited caller: one with no site (an empty
+    or unreadable users.sites) is NotFound too."""
     if not limited(sc):
         return requested
     if not sc.site_refs:  # fail closed: a limited caller with no sites reaches nothing, never every site

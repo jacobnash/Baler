@@ -456,7 +456,7 @@ class SingleAccounts:
         if "sites" in changes:  # URIs already checked against the graph by the route (access.check_sites)
             s = changes["sites"]
             if s is not None and not (isinstance(s, list) and all(isinstance(x, str) for x in s)):
-                raise ValueError("sites must be a list of site ids, or null for every site")
+                raise ValueError("sites must be a list of site ids")
             clean["sites"] = s
         return clean
 

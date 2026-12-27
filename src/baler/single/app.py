@@ -654,11 +654,17 @@ def _core_routes(app: App) -> None:
 
     @app.route("POST", "/auth/users")
     def add_user(h, app, path, query, body):
-        """{email, role, password?, display_name?, sites?}. `sites` as in PATCH; left out: every site. Without a password the server makes a one-time one, shown in
-        this answer only: its user signs in with it and must choose their own before anything else."""
+        """{email, role, password?, display_name?, sites?, instance?}; any other key is refused. `sites` as in
+        PATCH; left out: every site. Without a password the server makes a one-time one, shown in this answer
+        only: its user signs in with it and must choose their own before anything else."""
         claims = require(h, app, "admin")
         if claims:
             req = json_body(h)
+            unknown = set(req) - {"email", "role", "password", "display_name", "sites", "instance"}
+            if unknown:  # a misspelt `sites` would otherwise give every site
+                send_json(h, 400, {"error": f"can't set {', '.join(sorted(unknown))}; can set email, role, password, "
+                                            "display_name, sites, instance"})
+                return
             given = req.get("password")
             one_time = given is None or given == ""
             password = _one_time_password() if one_time else given

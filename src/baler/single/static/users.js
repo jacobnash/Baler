@@ -11,15 +11,18 @@
   const when = UI.fmtEpoch;
   const ROLES = ["viewer", "operator", "admin", "device"];
   let SITES = [];  // every site: [{id, uri, dis}]
+  let sitesWhy = "The list of sites is still loading.";  // why SITES can't be chosen from; "" once it can
 
   async function loadSites() {
     try {
       const { data } = await api("GET", "/api/read?filter=site");
+      if (data.meta && data.meta.err) throw new Error(data.meta.dis || "the server could not read them");
       // a ref id escapes what a ref can't hold as ~XX (Haystack ids); the user's sites are the plain URIs
       const uriOf = (id) => decodeURIComponent(id.replace(/~([0-9A-Fa-f]{2})/g, "%$1"));
       SITES = (data.rows || []).map((r) => ({ id: r.id.val, uri: uriOf(r.id.val), dis: r.dis || r.id.dis || r.id.val }))
         .sort((a, b) => a.dis.localeCompare(b.dis));
-    } catch { SITES = []; }
+      sitesWhy = "";
+    } catch (e) { SITES = []; sitesWhy = `The list of sites could not be loaded (${e.message}). Reload the page to try again.`; }
   }
   const siteName = (uri) => (SITES.find((x) => x.uri === uri || x.id === uri) || {}).dis || uri;
   const limitable = (u) => u.role === "viewer" || u.role === "operator";
@@ -91,7 +94,11 @@
   // which sites a viewer or operator may reach. Every site is its own choice, confirmed when they were limited;
   // nothing ticked is refused (#593)
   async function pickSites(u) {
-    const boxes = SITES.map((s) => h("input", { type: "checkbox", value: s.uri, "data-site": s.dis, checked: !!(u.sites && u.sites.includes(s.uri)) }));
+    await loadSites();
+    if (sitesWhy) { notify(sitesWhy); return; }
+    // a site they have that is no longer in the list keeps its row, by its id: never dropped unseen by a save
+    const rows = [...SITES, ...(u.sites || []).filter((s) => !SITES.some((x) => x.uri === s)).map((s) => ({ uri: s, dis: s, gone: true }))];
+    const boxes = rows.map((s) => h("input", { type: "checkbox", value: s.uri, "data-site": s.dis, checked: !!(u.sites && u.sites.includes(s.uri)) }));
     const every = h("input", { type: "checkbox", "data-every-site": "1", checked: !u.sites });
     const check = () => {
       for (const b of boxes) b.disabled = every.checked;
@@ -100,7 +107,7 @@
     };
     const body = h("div", { onchange: check }, h("p", { class: "small" }, "Tick the sites they may reach, or Every site. Any change signs them out."),
       h("label", { class: "row" }, every, " ", h("b", {}, "Every site"), " (and any added later)"),
-      ...SITES.map((s, i) => h("label", { class: "row" }, boxes[i], " ", s.dis)));
+      ...rows.map((s, i) => h("label", { class: "row" }, boxes[i], " ", s.dis, s.gone ? h("span", { class: "muted small" }, " (no longer in the list of sites)") : null)));
     check();
     if ((await uiDialog({ title: `Sites for ${u.email}`, body, ok: "Save" })) === null) return;
     if (every.checked) {
@@ -131,21 +138,29 @@
     load();
   }
 
+  // a viewer or operator is added with a site, or with every site, chosen: never by leaving it alone
+  function checkSite() {
+    const f = $("#user-form"), ask = limitable({ role: f.role.value });
+    f.site.disabled = !ask;
+    f.site.setCustomValidity(!ask || f.site.value ? "" : sitesWhy || "Choose a site, or every site.");
+  }
+
   function wireForm() {
     const f = $("#user-form");
     if (!f || f.dataset.wired) return;
     f.dataset.wired = "1";
+    f.addEventListener("change", checkSite);
     f.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       $("#user-msg").textContent = "";
       const body = { email: f.email.value.trim(), role: f.role.value };
       if (f.display_name.value.trim()) body.display_name = f.display_name.value.trim();
       if (f.password.value) body.password = f.password.value;
-      const site = f.site && f.site.value;
-      if (site && (body.role === "viewer" || body.role === "operator")) body.sites = [site];
+      if (limitable(body)) body.sites = f.site.value === "all" ? "all" : [f.site.value];
       try {
         const { data } = await api("POST", "/auth/users", body);
         f.reset();
+        checkSite();
         if (data.one_time_password) showOnce(data.email, data.one_time_password);
         else notify(`Added ${data.email}.`, "done");
       } catch (e) { $("#user-msg").textContent = e.message; }
@@ -194,9 +209,15 @@
 
   async function enter() {
     wireForm();
-    await loadSites();
     const sel = $("#user-form").site;
-    sel.replaceChildren(h("option", { value: "" }, "every site"), ...SITES.map((s) => h("option", { value: s.uri }, s.dis)));
+    sel.replaceChildren(h("option", { value: "" }, "choose…"));
+    sitesWhy = "The list of sites is still loading.";
+    checkSite();
+    await loadSites();
+    sel.replaceChildren(h("option", { value: "" }, "choose…"),
+      ...(sitesWhy ? [] : [{ uri: "all", dis: "every site" }, ...SITES]).map((s) => h("option", { value: s.uri }, s.dis)));
+    $("#user-msg").textContent = sitesWhy;
+    checkSite();
     const box = $("#user-audit-box");
     if (!box.dataset.wired) { box.dataset.wired = "1"; box.addEventListener("toggle", () => { if (box.open) loadAudit(); }); }
     load();

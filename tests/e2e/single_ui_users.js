@@ -43,6 +43,17 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.fill("#user-form [name=email]", "scoped@example.com");
   await p.selectOption("#user-form [name=role]", "viewer");
   await p.waitForSelector("#user-form [name=site] option:has-text('Alpha Campus')", { state: "attached", timeout: T });
+  const site = p.locator("#user-form [name=site]"), siteSays = () => site.evaluate((x) => x.validationMessage);
+  check(await site.inputValue() === "" && /choose/.test(await site.locator("option:checked").textContent()),
+        "a new viewer's site starts unchosen, not on every site");
+  await p.click("#user-add");
+  if (SHOTS) await p.waitForTimeout(600);  // the browser fades its message in
+  await shot("0-site-not-chosen");
+  check(/Choose a site, or every site/.test(await siteSays()) && !(await p.locator('tr[data-user="scoped@example.com"]').count()),
+        "adding a viewer with no site chosen is refused, and says why");
+  await p.selectOption("#user-form [name=role]", "device");
+  check(await site.isDisabled() && (await siteSays()) === "", "a device account isn't asked for a site");
+  await p.selectOption("#user-form [name=role]", "viewer");
   await p.selectOption("#user-form [name=site]", { label: "Alpha Campus" });
   await p.click("#user-add");
   await p.waitForSelector("#ui-dialog input[data-once]", { timeout: T });
@@ -99,12 +110,15 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("#ui-dialog-ok");
   await p.waitForSelector("#ui-dialog-ok:has-text('Give every site')", { timeout: T });
   await shot("6-every-site-confirm");
+  check(await p.evaluate(() => document.activeElement.id) === "ui-dialog-cancel", "a dangerous confirmation opens on Cancel");
   await p.click("#ui-dialog-cancel");
   check((await said()).includes("Alpha Campus"), "not confirmed: still Alpha only");
   await row.locator("[data-act=sites]").click();
   await every.check();
   await p.click("#ui-dialog-ok");
-  await p.click("#ui-dialog-ok:has-text('Give every site')");
+  await p.waitForSelector("#ui-dialog-ok:has-text('Give every site')", { timeout: T });
+  await p.keyboard.press("Shift+Tab");  // by keyboard alone: back one to the action, and Enter
+  await p.keyboard.press("Enter");
   await p.waitForSelector('#users-table [data-sites-of="scoped@example.com"]:has-text("every site")', { timeout: T });
   check(true, "confirmed: every site");
   await row.locator("[data-act=sites]").click();
@@ -113,6 +127,33 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("#ui-dialog-ok");
   await p.waitForSelector('#users-table [data-sites-of="scoped@example.com"]:has-text("Alpha Campus")', { timeout: T });
   check(!(await said()).includes("every site"), "limited to Alpha again");
+
+  // the list of sites changes, or can't be read, while the page is open
+  const SITE_READ = "**/api/read?filter=site";
+  const zuluOnly = { rows: [{ id: { _kind: "ref", val: "haystack:site:zulu" }, dis: "Zulu Campus" }] };
+  await p.route(SITE_READ, (r) => r.fulfill({ json: zuluOnly }));
+  await row.locator("[data-act=sites]").click();
+  await p.waitForSelector("#ui-dialog[open]", { timeout: T });
+  const kept = p.locator("#ui-dialog input[value='urn:equip:haystack:site:alpha']");
+  check(await kept.isChecked() && /no longer in the list/.test(await kept.locator("..").textContent()),
+        "a stored site missing from the list is still a ticked row, by its id");
+  await shot("6b-stored-site-missing");
+  await p.click("#ui-dialog-cancel");
+  await p.unroute(SITE_READ);
+  await p.route(SITE_READ, (r) => r.fulfill({ status: 403, json: { error: "not now" } }));
+  await row.locator("[data-act=sites]").click();
+  await p.waitForSelector("#toast:has-text('could not be loaded')", { timeout: T });
+  check(!(await p.isVisible("#ui-dialog[open]")), "no list of sites: the dialog says so and does not open");
+  await p.click("a[data-tab=points]");
+  await p.click("a[data-tab=users]");
+  await p.waitForSelector("#user-msg:has-text('could not be loaded')", { timeout: T });
+  await p.fill("#user-form [name=email]", "nolist@example.com");
+  await p.click("#user-add");
+  check(/could not be loaded/.test(await siteSays()), "no list of sites: the form says so and does not add a viewer");
+  await shot("6c-site-list-failed");
+  await p.unroute(SITE_READ);
+  check(!(await p.evaluate(async () => (await fetch("/auth/users", { headers: { Authorization: "Bearer " + localStorage.getItem("baler.token") } })).text())).includes("nolist@"),
+        "and no such account was made");
 
   // 4. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API
   await signIn("viewer@example.com", PASS);

@@ -502,6 +502,47 @@ def test_taking_a_users_last_site_away_never_gives_every_site(two):
     assert not [c for c in call(env, "admin", "GET", "/auth/changes").json() if c["target"] == "last@example.com"]
 
 
+def test_adding_a_user_refuses_a_key_it_does_not_know(two):
+    """A misspelt `sites` was dropped, and the account got every site."""
+    env, app = two, two["app"]
+    for key in ("site", "Sites", "site_ids", "code"):
+        r = call(env, "admin", "POST", "/auth/users", {"email": "typo@example.com", "role": "viewer", key: [SITE["alpha"]]})
+        assert r.status_code == 400 and f"can't set {key}" in r.json()["error"], (key, r.text)
+        assert app.accounts.get_user_by_email("typo@example.com") is None
+
+
+def test_adding_a_user_without_sites_still_gives_every_site(two):
+    """What API clients written before #593 send. The page always sends sites for a viewer or operator."""
+    env = two
+    r = call(env, "admin", "POST", "/auth/users", {"email": "nosites@example.com", "role": "viewer"})
+    assert r.status_code == 201 and r.json()["sites"] is None, r.text
+
+
+def test_only_the_exact_word_says_every_site(two):
+    env, app = two, two["app"]
+    uid = app.accounts.create_user("exact@example.com", PW, "viewer", sites=[SITE["alpha"]])["id"]
+    for sites in ("ALL", "", [""], [None], ["all"]):
+        assert call(env, "admin", "PATCH", f"/auth/users/{uid}", {"sites": sites}).status_code == 400, sites
+        r = call(env, "admin", "POST", "/auth/users", {"email": "exact2@example.com", "role": "viewer", "sites": sites})
+        assert r.status_code == 400 and app.accounts.get_user_by_email("exact2@example.com") is None, sites
+    assert app.accounts.get_user(uid)["sites"] == [SITE["alpha"]]
+
+
+@pytest.mark.parametrize("stored", ["not json", "[", '"all"', "null", "{}"])
+def test_stored_sites_that_cannot_be_read_are_no_site(two, stored):
+    from baler.single import access
+
+    env, app = two, two["app"]
+    user = app.accounts.get_user_by_email("garbled@example.com") or app.accounts.create_user(
+        "garbled@example.com", PW, "viewer", sites=[SITE["alpha"]])
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE users SET sites = ? WHERE id = ?", (stored, user["id"]))
+    assert app.accounts.get_user(user["id"])["sites"] == []
+    assert access.caller_sites(app, {"sub": user["id"], "role": "viewer"}) == ()
+    r = call(env, _signed_in(env, "garbled@example.com"), "GET", "/api/read?filter=site")
+    assert "alpha" not in r.text.lower() and "zulu" not in r.text.lower()
+
+
 def test_every_site_is_an_explicit_choice_and_audited(two):
     env, app = two, two["app"]
     uid = app.accounts.create_user("widen@example.com", PW, "viewer", sites=[SITE["alpha"]])["id"]
