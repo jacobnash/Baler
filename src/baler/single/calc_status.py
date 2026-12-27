@@ -119,6 +119,9 @@ def kpi_status(row: dict, calc_states: list[tuple[str, dict]]) -> dict:
     uncertain = []
     if left_out:
         uncertain.append(f"{left_out} partial day{'s' if left_out != 1 else ''} left out")
+    # days with no figure for want of a weight (kpis: weighted, ratio), each under its own reason (#412)
+    unweighed = row.get("unweighed") or {}
+    uncertain += [f"{len(x)} day{'s' if len(x) != 1 else ''} left out: {w}" for w, x in unweighed.items()]
     if row.get("partial_days_included"):
         uncertain.append(f"{row['partial_days_included']} partial day(s) counted as they are")
     if row.get("prorated_days"):
@@ -145,7 +148,7 @@ def kpi_status(row: dict, calc_states: list[tuple[str, dict]]) -> dict:
     elif not row.get("days_counted"):
         if stale:
             data, why = "waiting", [f"catching up for the first time: {x}" for x in stale]
-        elif left_out:
+        elif left_out or unweighed:
             data, why = "failed", [f"not computed: every day in range was left out ({uncertain[0]})"]
         else:
             data, why = "waiting", ["no whole day in this range yet"]

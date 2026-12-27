@@ -15,8 +15,10 @@ The data, worked by hand. A and B are the days three and two days ago (New York)
 - A fault on a Northgate point opens at 22:00 on day B (Los Angeles) and clears
   at 02:00 the day after: two hours of it fall in Northgate's range. New York's
   range ended before it opened.
-- A KPI point per site, kept in UTC as derived points are, reads 1 every hour:
-  summed over the range it gives each site's hours in its own range, 48 each.
+- A KPI point per site, kept in UTC as derived points are ("Daily hours"), holds one value a day stamped at
+  the site's own local midnight: 24 on days A and B, 1,000 on the days either side. Summed over the range it
+  gives each site's hours in its own range, 48 each; a day of the other site's calendar would bring in 1,000.
+- "Hours", the same points read every hour, are no daily figures: a KPI tile shows none and says why (#412).
 """
 
 from __future__ import annotations
@@ -71,9 +73,10 @@ def app(tmp_path_factory):
             r["tz"] = "Los_Angeles"
         recs.append(r)
     for s in ("s1", "s2"):  # a KPI per site, in UTC like a derived point
-        recs.append({"id": {"_kind": "ref", "val": f"{s}.hours"}, "dis": "Hours", "point": {"_kind": "marker"},
-                     "his": {"_kind": "marker"}, "kpi": {"_kind": "marker"}, "kind": "Number", "tz": "UTC",
-                     "unit": "h", "siteRef": {"_kind": "ref", "val": s}})
+        for pid, dis in (("hours", "Hours"), ("dhours", "Daily hours")):
+            recs.append({"id": {"_kind": "ref", "val": f"{s}.{pid}"}, "dis": dis, "point": {"_kind": "marker"},
+                         "his": {"_kind": "marker"}, "kpi": {"_kind": "marker"}, "kind": "Number", "tz": "UTC",
+                         "unit": "h", "siteRef": {"_kind": "ref", "val": s}})
     import_records(a.store, [oh.from_hayson(r) for r in recs], "site")
     ids = {str(r.get("dis")): r["id"].id for r in a.backend.read_filter("site", None)}
     a.ny, a.la = ids["Riverside Hospital"], ids["Northgate Clinic"]
@@ -84,9 +87,12 @@ def app(tmp_path_factory):
     rows = [(P + "s1.mtr1.kw", v, t, "kW") for t, v in _every(_at(A, NY, 5) + q, now, q, lambda t: 100.0)]
     rows += [(P + "s2.mtr1.kw", v, t, "kW") for t, v in _every(
         _at(A - timedelta(days=1), LA), now, q, lambda t: 50.0 if la_low[0] < t <= la_low[1] else 1000.0)]
-    for s in ("s1", "s2"):
+    for s, zone in (("s1", NY), ("s2", LA)):
         rows += [(P + f"{s}.hours", 1.0, t, "h") for t, _ in _every(
             _at(A - timedelta(days=2), UTC), _at(B + timedelta(days=2), UTC), timedelta(hours=1), lambda t: 1.0)]
+        # one value a day at the site's own midnight (a KPI is one value per site per day, #412)
+        rows += [(P + f"{s}.dhours", 24.0 if d in (A, B) else 1000.0, _at(d, zone).astimezone(UTC), "h")
+                 for d in (A - timedelta(days=d) for d in range(-3, 3))]
     with a.pool.connection() as conn:
         hist.write_point_values(conn, rows)
         fault_point = P + "s2.ahu1.dat"
@@ -156,16 +162,26 @@ def test_fault_hours_are_cut_at_each_sites_own_midnight(app):
 
 
 def test_a_dashboard_tile_cuts_each_point_at_its_own_sites_range(app):
-    from baler.single import dashboards
+    from baler.single import dashboards, kpi_rollup, kpis
 
     d = {"id": "z", "name": "Two zones", "range": RANGE, "scope": {},
-         "tiles": [{"type": "kpi", "title": "Hours", "name": "Hours", "fold": "sum"}]}
+         "tiles": [{"type": "kpi", "title": "Hours", "name": "Daily hours", "fold": "sum"},
+                   {"type": "kpi", "title": "Hourly", "name": "Hours", "fold": "sum"}]}
     v = dashboards.view(app, d, sites=[app.ny, app.la])
     k = v["tiles"][0]["data"]
+    # each site's own days A and B, never a day of the other's calendar (1,000 there)
     assert {r["dis"]: r["value"] for r in k["rows"]} == {"Riverside Hospital": 48.0, "Northgate Clinic": 48.0}, k
     assert k["total"] == 96.0
+    page = kpis.kpi(app, "Daily hours", RANGE, [app.ny, app.la])
+    assert {r["dis"]: (r["value"], r["days_counted"]) for r in page["sites"]} == {
+        "Riverside Hospital": (48.0, 2), "Northgate Clinic": (48.0, 2)}, page["sites"]
     text = dashboards.render_text(v)
     assert f"{RANGE} ({A} to {B}, each site's local days: America/Los_Angeles, America/New_York)" in text
+    # values every hour are no day's figure: no figure, and the reason (#412); each site's two midnights in the
+    # range are its own (New York's and Los Angeles's), so 46 of its 48 are said
+    h = v["tiles"][1]["data"]
+    assert {r["dis"]: r["value"] for r in h["rows"]} == {"Riverside Hospital": None, "Northgate Clinic": None}, h
+    assert h["total"] is None and all(r["data_says"] == kpi_rollup.off_day(46) for r in h["rows"]), h["rows"]
 
 
 def test_the_energy_page_says_each_sites_days_and_marks_the_partial_day(app):
