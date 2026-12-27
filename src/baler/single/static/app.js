@@ -794,6 +794,7 @@
       h("p", { class: `small ${r.finding ? "" : "warn"}`, id: "bl-result" }, h("strong", {}, r.verdict)),
       h("p", { class: "small" }, `${r.days} report days: ${fmt1(r.actual_kwh)} kWh used, ${fmt1(r.expected_kwh)} expected ` +
         `(difference ${fmt1(r.savings_kwh)} kWh, ${pct(r.savings_pct)}; uncertainty ±${fmt1(r.uncertainty_kwh)} kWh at ${r.confidence_pct} %).`),
+      h("p", { class: "small muted", id: "bl-calendar" }, r.calendar),
       ...((m.closed_days || m.closed_days_left_out.length || r.closed_days_left_out.length) ? [h("p", { class: "small muted", id: "bl-closed" },
         m.closed_days ? `${plural(m.closed_days, "closed day")} in the baseline, modelled as a day type of their own. ` : "",
         m.closed_days_left_out.length ? `Closed days left out of the baseline (too few to model): ${m.closed_days_left_out.join(", ")}. ` : "",
@@ -806,7 +807,7 @@
         `${m.days} baseline days (${m.weekend_days} weekend), R² ${m.r2 == null ? "–" : m.r2.toFixed(3)}.`),
       h("table", { class: "grid small", id: "bl-checks" },
         h("thead", {}, h("tr", {}, ["Check", "This model", "Needs", ""].map((c) => h("th", {}, c)))),
-        h("tbody", {}, m.checks.map((c) => h("tr", { class: c.ok === null ? "not-judged" : c.ok ? "" : "fails" },
+        h("tbody", {}, [...m.checks, ...r.checks].map((c) => h("tr", { class: c.ok === null ? "not-judged" : c.ok ? "" : "fails" },
           h("td", {}, c.check), h("td", { class: "num" }, typeof c.value === "number" ? fmt1(Math.abs(c.value) < 0.05 ? 0 : c.value) : c.value),
           h("td", {}, c.limit), h("td", {}, c.ok === null ? `not judged: ${c.not_judged || "no figure"}` : c.ok ? "ok" : "fails"))))),
       h("details", { class: "small" }, h("summary", {}, "Every candidate model"),

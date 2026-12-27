@@ -57,9 +57,68 @@ def test_a_break_week_in_the_report_is_two_load_levels_not_a_saving():
         assert "% less than the model expects, and the days around them didn't: two load levels" in r["verdict"]
         assert r["verdict"].endswith("Mark them in the site calendar as closed or holiday, or choose a report "
                                      "period without them.")
-    # without the days around it, the week alone can't be told from a saving: that is what context is for
+    # without the days around it, the week's use at a weekend's level still asks whether it was closed (#468)
     alone = mv.savings(f, sorted(BREAK), _use(sorted(BREAK), BREAK))
-    assert alone["finding"] is True and alone["savings_pct"] == pytest.approx(50, abs=2.5)
+    assert alone["finding"] is False and alone["savings_pct"] == pytest.approx(50, abs=2.5)
+    assert alone["verdict"].startswith("No saving shown: was this building closed?")
+
+
+# #468: a winter break that runs up to today has no normal days after it, so it is no run between normal days: it
+# read "Saved 5,128 kWh" with every check ok. Here the report ends with the break, and so do the days around it.
+UP_TO_TODAY = _days("2026-02-23", "2026-03-22")  # four weeks, the last one the break
+
+
+def _until_today(report, low=BREAK, level=None, calendar=None):
+    f = mv.fit(BASE, _use(BASE), calendar=calendar)
+    ctx = {"days": UP_TO_TODAY, "actual": _use(UP_TO_TODAY, low, level), "hdd": None, "cdd": None}
+    return mv.savings(f, report, _use(report, low, level), calendar=calendar, context=ctx)
+
+
+def test_a_closure_the_calendar_does_not_record_is_asked_about_not_saved():
+    week = _days("2026-03-16", "2026-03-22")
+    r = _until_today(week)
+    assert r["level_runs"] == [] and r["finding"] is False and r["savings_kwh"] > r["uncertainty_kwh"]
+    v = r["verdict"]
+    assert "Saved" not in v and v.startswith("No saving shown: was this building closed? It used 2,")
+    assert " kWh less than the baseline expects, but this looks like a closure that isn't in the site calendar: on 5 of " \
+           "its 5 working days, between 16 Mar 2026 and 20 Mar 2026, use was closer to a weekend day's" in v
+    assert "add the closure to the site calendar" in v and "If it was open" in v
+    (row,) = r["checks"]
+    assert row["ok"] is False and row["value"] == "5 of 5 working days closer to a weekend day's use"
+    # one closed week at the end of four: the same, counted against all of them
+    part = _until_today(UP_TO_TODAY)
+    assert part["finding"] is False and "on 5 of its 20 working days, between 16 Mar 2026 and 20 Mar 2026" in part["verdict"]
+    # with the week entered, as before: nothing asked, the closed days left out, the other three weeks compared
+    marked = _until_today(UP_TO_TODAY, calendar=_closed(week))
+    assert marked["closed_days_left_out"] == week and marked["days"] == 21 and "inside the" in marked["verdict"]
+    assert marked["checks"][0]["ok"] is None and "already has closed days" in marked["checks"][0]["not_judged"]
+
+
+def test_a_real_saving_in_working_days_is_still_saved():
+    """Weekdays at 750 (a quarter less, short of halfway to the weekend's 400) with the calendar empty: the saving,
+    its size and its ± are what they were before #468's check, worked out here from the formula."""
+    level = {d: 750.0 for d in UP_TO_TODAY if d >= "2026-03-09"}
+    report = _days("2026-03-09", "2026-03-22")
+    r = _until_today(report, (), level)
+    t = r["uncertainty_terms"]
+    u = mv.uncertainty(t["t"], t["cv"], t["expected_kwh"], t["n"], t["rho"], t["m"])
+    assert r["finding"] is True and r["savings_kwh"] == pytest.approx(10 * 250, abs=40)
+    assert r["verdict"].startswith(f"Saved {r['savings_kwh']:,.0f} kWh ± {u:,.0f} kWh (90 % confidence) against the baseline.")
+    assert r["checks"] == [{"check": "no sign of an unrecorded closure", "ok": True,
+                            "value": "0 of 10 working days closer to a weekend day's use",
+                            "limit": "no 4 working days in a row closer to a weekend day's use than a working day's"}]
+    # three low working days in a row are too few to ask about (a long weekend, say)
+    few = _until_today(report, set(_days("2026-03-18", "2026-03-20")))
+    assert few["checks"][0]["ok"] is True and "was this building closed" not in few["verdict"]
+
+
+def test_a_building_as_busy_at_weekends_is_not_judged_for_a_closure():
+    """Weekends at 900 against weekdays at 1,000: a 20 % saving is under a weekend day's use and is no closure."""
+    def use(days, k=1.0):
+        return [k * (1000 if dt.date.fromisoformat(d).weekday() < 5 else 900) + 5 * math.sin(i) for i, d in enumerate(days)]
+    r = mv.savings(mv.fit(BASE, use(BASE)), REPORT, use(REPORT, 0.8))
+    assert r["verdict"].startswith("Saved ")
+    assert r["checks"][0]["ok"] is None and "isn't at least 30 % under a working day" in r["checks"][0]["not_judged"]
 
 
 def test_marked_closed_the_break_is_left_out_and_the_rest_compared():

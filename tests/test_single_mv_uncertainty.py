@@ -105,7 +105,8 @@ def test_nmbe_is_never_minus_zero():
 
 def test_the_baseline_shows_how_its_uncertainty_is_worked_out_in_a_browser(tmp_path):
     """tests/e2e/single_ui_uncertainty.js: a baseline over 40 days of a meter, the report over the past month;
-    the page writes out the formula, its source and its terms, and shows each candidate's held-out error."""
+    the page writes out the formula, its source and its terms, and shows each candidate's held-out error. A second
+    site has been at weekend level for its last 12 days, its calendar empty: the page asks if it was closed (#468)."""
     import json
     import os
     import subprocess
@@ -127,6 +128,7 @@ def test_the_baseline_shows_how_its_uncertainty_is_worked_out_in_a_browser(tmp_p
     recs = [r for r in json.loads(json.dumps(dataset.records(dataset.SMALL)))
             if not str(r.get("id", {}).get("val", "")).endswith(".mtr1.kwh")]
     import_records(app.store, [oh.from_hayson(r) for r in recs], "site")
+    closed_site = next(r["dis"] for r in recs if "site" in r and r["id"]["val"] == "s2")
     app.accounts.create_user("admin@example.com", "uncertainty-pass-1", "admin")
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     rng = np.random.default_rng(11)
@@ -137,6 +139,8 @@ def test_the_baseline_shows_how_its_uncertainty_is_worked_out_in_a_browser(tmp_p
         d = t.date()
         daily.setdefault(d, 100 + rng.normal(0, 8))
         rows.append(("urn:point:haystack/site/s1.mtr1.kw", round(daily[d] + (15 if d.weekday() < 5 else 0), 2), t, "kW"))
+        shut = d.weekday() >= 5 or t > now - timedelta(days=12)
+        rows.append(("urn:point:haystack/site/s2.mtr1.kw", round((45 if shut else 100) + rng.normal(0, 2), 2), t, "kW"))
         t += timedelta(minutes=15)
     with app.pool.connection() as conn:
         history.write_point_values(conn, rows)
@@ -146,11 +150,11 @@ def test_the_baseline_shows_how_its_uncertainty_is_worked_out_in_a_browser(tmp_p
     try:
         script = Path(__file__).resolve().parent / "e2e" / "single_ui_uncertainty.js"
         r = subprocess.run(["node", str(script)], env={**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}",
-                                                       "PASS": "uncertainty-pass-1", "BASELINE": f"{first}..{last}",
+                                                       "PASS": "uncertainty-pass-1", "BASELINE": f"{first}..{last}", "CLOSED_SITE": closed_site,
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=180, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 3, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 6, r.stdout
     finally:
         srv.shutdown()
         app.close()

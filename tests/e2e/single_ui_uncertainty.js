@@ -37,6 +37,17 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("#bl-out details:not(#bl-uncertainty) summary");
   const head = await p.$$eval("#bl-candidates th", (l) => l.map((x) => x.textContent));
   check(head.includes("Held out"), "each candidate's held-out error is shown");
+  // #468: a site at weekend level up to today, nothing in its calendar: asked about, not called a saving
+  await p.selectOption("#bl-site", { label: process.env.CLOSED_SITE });
+  await p.click("#bl-run");
+  await p.waitForFunction(() => /was this building closed/.test((document.querySelector("#bl-result") || {}).textContent), null, { timeout: T });
+  if (SHOTS) await p.screenshot({ path: `${SHOTS}/baseline-closure.png`, fullPage: true });
+  const asked = await p.textContent("#bl-result");
+  check(!/Saved/.test(asked) && /kWh less than the baseline expects/.test(asked) && /isn't in the site calendar/.test(asked),
+    "a closure the calendar doesn't record is asked about, not called a saving");
+  const row = await p.$eval("#bl-checks tr.fails", (tr) => tr.textContent);
+  check(row.startsWith("no sign of an unrecorded closure") && row.endsWith("fails"), "the checks table shows the closure check failing");
+  check((await p.textContent("#bl-calendar")).startsWith("Site calendar not used"), "the result says no calendar was used");
   if (errs.length) throw new Error(errs.join("\n"));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });

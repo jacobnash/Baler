@@ -102,6 +102,14 @@ and a run that touches the report period means no saving is shown. A
 lasting change (a retrofit's saving) doesn't come back within the window,
 so it isn't a run; a closure is, and the answer is to mark it in the site
 calendar.
+
+A closure the calendar doesn't record (#468): a winter break that is the whole
+report period, or runs up to today, has no normal days after it, so it isn't
+such a run, and read "Saved 5,128 kWh". When the calendar has no closed day in
+the report period and MIN_RUN working days in a row each used less than halfway
+between what the model expects of a weekend day and of a working day, in that
+day's weather, the page asks whether the building was closed and claims no
+saving (_closure).
 """
 
 from __future__ import annotations
@@ -124,6 +132,11 @@ MIN_CLOSED = 3     # closed days in the baseline to model them as a day type; fe
 MIN_RUN = 4        # weekdays in a row far from the model: two load levels
 MIN_LEVEL_PCT = 15.0  # ... and at least this far from it on average: a closure, not a cold spell (the demo
                       # school's clean term baseline flagged ten weekdays 5 % up in a February cold snap)
+# ponytail: one halfway test. Its ceilings: a real cut deep enough to take working days past halfway to the weekend
+# level is asked about too, a closure under MIN_RUN working days isn't seen, and a building whose weekends use
+# nearly as much as its weekdays isn't judged. Recording "the building was open" would lift the first
+MIN_WEEKEND_DROP_PCT = 2 * MIN_LEVEL_PCT  # a weekend day at least this far under a working day, for the halfway
+                                          # mark to be at least MIN_LEVEL_PCT under it
 RUN_CONTEXT = 14   # days either side of the report period looked at for a run
 # typical balance points (QA B9), (heating, cooling): °F when the degree days' base is above 40, else °C. Not a
 # limit (the search runs over the baseline's own temperatures): one outside them gets a note for an engineer
@@ -565,6 +578,35 @@ def _say_runs(runs: list[dict]) -> str:
             "or holiday")
 
 
+def _closure(best: dict, days: list[str], actual, expected, hdd, cdd, calendar: dict | None) -> tuple[dict, str]:
+    """Whether the report's working days look like a closure the site calendar doesn't record (#468): (the
+    checks table's row, the evidence in words or ""). `days` are the report's, recorded closed days included."""
+    row = {"check": "no sign of an unrecorded closure", "value": "", "ok": None,
+           "limit": f"no {MIN_RUN} working days in a row closer to a weekend day's use than a working day's"}
+    w = _weekend(days, calendar)
+    if w[:, 1].any():
+        return {**row, "not_judged": "the site calendar already has closed days in this period"}, ""
+    work = [i for i in range(len(days)) if not w[i, 0]]
+    if len(work) < MIN_RUN:
+        return {**row, "not_judged": f"fewer than {MIN_RUN} working days in this period"}, ""
+    weekend = predict(best, days, hdd, cdd, {d: {"kind": "holiday"} for d in days})  # each day, were it a weekend day
+    e, q, a = (float(np.mean(x[work])) for x in (expected, weekend, actual))
+    if e <= 0 or 100 * (e - q) / e < MIN_WEEKEND_DROP_PCT:
+        return {**row, "not_judged": f"a weekend day here isn't at least {MIN_WEEKEND_DROP_PCT:g} % under a working "
+                                     "day, so its use can't show a closure"}, ""
+    low = [i for i in work if actual[i] < (expected[i] + weekend[i]) / 2]
+    longest = max((len(list(g)) for k, g in itertools.groupby(work, key=set(low).__contains__) if k), default=0)
+    value = f"{len(low)} of {len(work)} working days closer to a weekend day's use"
+    if longest < MIN_RUN:
+        return {**row, "value": value, "ok": True}, ""
+    e, q, a = (float(np.mean(x[low])) for x in (expected, weekend, actual))
+    d0, d1 = (_dt.date.fromisoformat(days[i]) for i in (low[0], low[-1]))
+    return {**row, "value": value, "ok": False}, (
+        f"on {len(low)} of its {len(work)} working days, between {d0:%-d %b %Y} and {d1:%-d %b %Y}, use was closer to "
+        f"a weekend day's than a working day's (on average {a:,.0f} kWh a day, where the baseline expects {e:,.0f} on "
+        f"a working day and {q:,.0f} on a weekend day)")
+
+
 def predict(model: dict, days: list[str], hdd=None, cdd=None, calendar: dict | None = None) -> np.ndarray:
     w = _weekend(days, calendar)
     n = len(days)
@@ -583,6 +625,7 @@ def savings(f: dict, days: list[str], actual, hdd=None, cdd=None, calendar: dict
     if any(t.startswith("per ") for t in best["terms"]) and hdd is None:
         raise ValueError("the report period has no weather for this site")
     actual = np.asarray(actual, dtype=float)
+    closure_row, closure = _closure(best, days, actual, predict(best, days, hdd, cdd, calendar), hdd, cdd, calendar)
     left_out = []
     if "closed" not in best["terms"]:  # closed days the model never saw: not compared, and said so
         closed = _weekend(days, calendar)[:, 1].astype(bool) if days else np.zeros(0, bool)
@@ -630,11 +673,12 @@ def savings(f: dict, days: list[str], actual, hdd=None, cdd=None, calendar: dict
         band = min(_band(best, n), f.get("robust_band") or float("inf"))
         runs = [x for x in _runs(cd, ca - ce, ce, band, (wt[:, 0] == 0) & (wt[:, 1] == 0))
                 if any(d in rep for d in cd[cd.index(x["from"]):cd.index(x["to"]) + 1])]
-    finding = bool(f["reliable"] and u is not None and abs(saved) > u and not extrapolating and not runs)
+    closure = closure if saved > 0 else ""
+    finding = bool(f["reliable"] and u is not None and abs(saved) > u and not extrapolating and not runs and not closure)
     # models as good on unseen days as the chosen one (QA: the school's Jan-Sep verdict hung on choosing between
     # five within a point): each one's saving against its own uncertainty
     others = []
-    if f["reliable"] and m and not runs and not extrapolating:
+    if f["reliable"] and m and not runs and not extrapolating and not closure:
         for i in f.get("close") or []:
             c = f["candidates"][i]
             ec = float(predict(c, days, hdd, cdd, calendar).sum())
@@ -656,6 +700,11 @@ def savings(f: dict, days: list[str], actual, hdd=None, cdd=None, calendar: dict
         what = " and ".join(x for x in (f"{colder} colder" if colder else "", f"{hotter} hotter" if hotter else "") if x)
         verdict = (f"No saving shown: {what} of the {m} report days than any baseline day; "
                    f"the model would be extrapolating. Use a baseline that covers this weather.")
+    elif closure:
+        verdict = (f"No saving shown: was this building closed? It used {saved:,.0f} kWh less than the baseline expects, "
+                   f"but this looks like a closure that isn't in the site calendar: {closure}. If it was closed, have "
+                   "an admin add the closure to the site calendar, then compare again. If it was open, find out what "
+                   "changed before calling this a saving: the meter alone can't tell the two apart.")
     elif disagree:
         def say(name, s, uu):
             return f"{name}: {'saves' if s >= 0 else 'uses'} {abs(s):,.0f} kWh{'' if s >= 0 else ' more'} ± {uu:,.0f}"
@@ -681,7 +730,7 @@ def savings(f: dict, days: list[str], actual, hdd=None, cdd=None, calendar: dict
             "uncertainty_kwh": _r(u, 1), "uncertainty_pct": round(100 * u / e_tot, 2) if u is not None and e_tot else None,
             "uncertainty_terms": terms,
             "confidence_pct": CONFIDENCE, "finding": finding, "verdict": verdict, "days_outside_baseline_weather": outside,
-            "level_runs": runs, "closed_days_left_out": left_out,
+            "level_runs": runs, "closed_days_left_out": left_out, "checks": [closure_row],
             "daily": [{"day": d, "actual": round(float(a), 1), "expected": round(float(e), 1),
                        "low": round(float(e) - band, 1), "high": round(float(e) + band, 1)}
                       for d, a, e in zip(days, actual, expected)]}
