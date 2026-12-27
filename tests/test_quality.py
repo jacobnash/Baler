@@ -330,12 +330,15 @@ def test_late_rows_are_judged_by_the_overlap_or_the_feed_watcher(conn, sweeper):
     far, near = now - timedelta(minutes=10, seconds=30), now - timedelta(seconds=10)
     _write(conn, uri, [(far, 180.0), (near, 190.0)], feed=True)
     assert sweeper.watch() == 1
-    assert conn.execute("SELECT ts FROM quality_late WHERE point_uri = %s", (uri,)).fetchall() == [(far,)]
+    # This sweeper's rows only: the stack's own fault_detector sweeps the same database under its own name, and
+    # records both readings late against its own watermark whenever its watcher gets to them (#600).
+    late = "SELECT ts FROM quality_late WHERE sweeper = %s AND point_uri = %s"
+    assert conn.execute(late, (sweeper.name, uri)).fetchall() == [(far,)]
 
     out = sweeper.sweep(now=now + timedelta(minutes=1), meta=meta)
     assert (out["late_rows"], out["late_flagged"]) == (1, 1)
     assert _flags(conn, uri) == {far: "out_of_range", near: "out_of_range"}
-    assert conn.execute("SELECT count(*) FROM quality_late WHERE point_uri = %s", (uri,)).fetchone()[0] == 0
+    assert conn.execute(late, (sweeper.name, uri)).fetchall() == []
     assert sweeper.status()["late_seen"] == 1
 
 
