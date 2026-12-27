@@ -1434,6 +1434,8 @@ def register(app) -> None:
         sc = access.scope(app, claims)
         if not access.limited(sc):
             return sites
+        if not sc.site_refs:  # no site: nothing, as access.narrow_sites (an empty list reads as every site below)
+            raise KpiNotFound("no such site")
         if not sites:
             return sc.site_refs
         out = []

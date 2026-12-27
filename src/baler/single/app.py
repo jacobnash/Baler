@@ -654,7 +654,7 @@ def _core_routes(app: App) -> None:
 
     @app.route("POST", "/auth/users")
     def add_user(h, app, path, query, body):
-        """{email, role, password?, display_name?}. Without a password the server makes a one-time one, shown in
+        """{email, role, password?, display_name?, sites?}. `sites` as in PATCH; left out: every site. Without a password the server makes a one-time one, shown in
         this answer only: its user signs in with it and must choose their own before anything else."""
         claims = require(h, app, "admin")
         if claims:
@@ -670,7 +670,7 @@ def _core_routes(app: App) -> None:
                     app.command_keys._check(str(req["email"]).rpartition("@")[2], instance)
                 user = app.accounts.create_user(req.get("email", ""), password, req.get("role", "viewer"),
                                                 req.get("display_name"), must_change=one_time,
-                                                sites=access.check_sites(app, req.get("sites")))
+                                                sites=access.check_sites(app, req.get("sites", access.EVERY_SITE)))
             except (ValueError, TypeError) as exc:
                 send_json(h, 400, {"error": str(exc)})
                 return
@@ -687,7 +687,7 @@ def _core_routes(app: App) -> None:
     @app.route("PATCH", "/auth/users/", "/auth/users/{id}")
     def change_user(h, app, path, query, body):
         """{role?, disabled?, display_name?, sites?, code?}: all or nothing. `sites`: the site ids a viewer or
-        operator is limited to, or null for every site. `code`: an admin may also save code (calc expressions, rule
+        operator is limited to, or "all" for every site (null and [] are refused). `code`: an admin may also save code (calc expressions, rule
         code, saved functions, jobs). Ends the user's earlier sessions. Never leaves the install without
         an enabled admin (409)."""
         claims = require(h, app, "admin")

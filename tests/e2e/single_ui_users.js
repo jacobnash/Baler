@@ -79,7 +79,42 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     Accept: "application/json", Authorization: "Bearer " + localStorage.getItem("baler.token") } })).text());
   check(zulu.includes("Alpha") && !zulu.includes("Zulu"), "Haystack read of sites answers Alpha only");
 
-  // 3. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API
+  // 3. taking the last site away is refused in the dialog; every site is its own choice, and confirmed (#593)
+  await signIn("admin@example.com", PASS);
+  await p.click("a[data-tab=users]");
+  await row.waitFor({ timeout: T });
+  const said = () => row.locator("[data-sites-of]").textContent();
+  await row.locator("[data-act=sites]").click();
+  const every = p.locator("#ui-dialog [data-every-site]"), alpha = p.locator("#ui-dialog [data-site='Alpha Campus']");
+  check(!(await every.isChecked()) && await alpha.isChecked(), "the dialog opens with Alpha ticked and Every site not");
+  await alpha.uncheck();
+  await p.click("#ui-dialog-ok");
+  check(await p.isVisible("#ui-dialog[open]") && /at least one site/.test(await every.evaluate((x) => x.validationMessage)),
+        "saving with nothing ticked is refused, and says why");
+  if (SHOTS) await p.waitForTimeout(600);  // the browser fades its message in
+  await shot("4-none-ticked-refused");
+  await every.check();
+  check(await alpha.isDisabled(), "Every site stands instead of the list");
+  await shot("5-every-site-ticked");
+  await p.click("#ui-dialog-ok");
+  await p.waitForSelector("#ui-dialog-ok:has-text('Give every site')", { timeout: T });
+  await shot("6-every-site-confirm");
+  await p.click("#ui-dialog-cancel");
+  check((await said()).includes("Alpha Campus"), "not confirmed: still Alpha only");
+  await row.locator("[data-act=sites]").click();
+  await every.check();
+  await p.click("#ui-dialog-ok");
+  await p.click("#ui-dialog-ok:has-text('Give every site')");
+  await p.waitForSelector('#users-table [data-sites-of="scoped@example.com"]:has-text("every site")', { timeout: T });
+  check(true, "confirmed: every site");
+  await row.locator("[data-act=sites]").click();
+  await every.uncheck();
+  await alpha.check();
+  await p.click("#ui-dialog-ok");
+  await p.waitForSelector('#users-table [data-sites-of="scoped@example.com"]:has-text("Alpha Campus")', { timeout: T });
+  check(!(await said()).includes("every site"), "limited to Alpha again");
+
+  // 4. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API
   await signIn("viewer@example.com", PASS);
   check((await siteNames()).length === 2, "an unlimited viewer is shown both sites");
   check(!(await p.isVisible("a[data-tab=users]")), "a viewer isn't shown the Users tab");
@@ -89,7 +124,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const code = await p.evaluate(async () => (await fetch("/auth/users", { headers: {
     Authorization: "Bearer " + localStorage.getItem("baler.token") } })).status);
   check(code === 403, "the server refuses a viewer /auth/users (403)");
-  await shot("3-viewer-no-users");
+  await shot("7-viewer-no-users");
 
   check(errs.length === 0, "no page errors: " + errs.join(" | "));
   await b.close();

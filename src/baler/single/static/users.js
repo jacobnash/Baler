@@ -25,7 +25,7 @@
   const limitable = (u) => u.role === "viewer" || u.role === "operator";
   function sitesText(u) {
     if (!limitable(u)) return u.role === "admin" ? "every site (admin)" : "";
-    return u.sites ? u.sites.map(siteName).join(", ") : "every site";
+    return u.sites ? u.sites.map(siteName).join(", ") || "no site" : "every site";
   }
 
   // a one-time password, shown once, with a plain way to copy it
@@ -88,14 +88,28 @@
     change(u, { code: on }, () => { box.checked = !on; });
   }
 
-  // which sites a viewer or operator may reach: none ticked means every site
+  // which sites a viewer or operator may reach. Every site is its own choice, confirmed when they were limited;
+  // nothing ticked is refused (#593)
   async function pickSites(u) {
     const boxes = SITES.map((s) => h("input", { type: "checkbox", value: s.uri, "data-site": s.dis, checked: !!(u.sites && u.sites.includes(s.uri)) }));
-    const body = h("div", {}, h("p", { class: "small" }, "Tick the sites they may see and change. None ticked: every site, as before. Any change signs them out."),
+    const every = h("input", { type: "checkbox", "data-every-site": "1", checked: !u.sites });
+    const check = () => {
+      for (const b of boxes) b.disabled = every.checked;
+      every.setCustomValidity(every.checked || boxes.some((b) => b.checked) ? ""
+        : "Tick at least one site, or Every site. To take all their access away, cancel and disable the account.");
+    };
+    const body = h("div", { onchange: check }, h("p", { class: "small" }, "Tick the sites they may reach, or Every site. Any change signs them out."),
+      h("label", { class: "row" }, every, " ", h("b", {}, "Every site"), " (and any added later)"),
       ...SITES.map((s, i) => h("label", { class: "row" }, boxes[i], " ", s.dis)));
+    check();
     if ((await uiDialog({ title: `Sites for ${u.email}`, body, ok: "Save" })) === null) return;
-    const chosen = boxes.filter((b) => b.checked).map((b) => b.value);
-    change(u, { sites: chosen.length ? chosen : null });
+    if (every.checked) {
+      if (!u.sites) return;  // as it was
+      if (await askConfirm(`Give ${u.email} every site, and any added later? They are limited to ${sitesText(u)} now. It goes in the audit, and signs them out.`,
+        "Give every site")) change(u, { sites: "all" });
+      return;
+    }
+    change(u, { sites: boxes.filter((b) => b.checked).map((b) => b.value) });
   }
 
   async function resetPassword(u) {

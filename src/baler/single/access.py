@@ -2,7 +2,8 @@
 Per-site access (item 8a, part 2): a viewer or operator may be limited to some sites.
 
 A user's sites are graph Site records (`users.sites`, a JSON list of their URIs; NULL means every site,
-as before this existed). What a site holds is what it reaches in the graph the way a Haystack `siteRef`
+as before this existed, and an empty list means none). A request never says "every site" by leaving the list
+empty or null: it sends EVERY_SITE (#593). What a site holds is what it reaches in the graph the way a Haystack `siteRef`
 does (hisquery.SITE_MEMBER: hasPart, hasPoint, and what a member feeds), so records imported from
 Haystack, mapped from Windrow and computed by calcs (an output hangs off its target by hasPoint) all
 belong to the site their target does. A record that belongs to no site is outside every limited user's
@@ -36,6 +37,7 @@ _BRICK = "https://brickschema.org/schema/Brick#"
 SITE_CLASS = _BRICK + "Site"
 # hisquery.SITE_MEMBER with its prefix spelled out
 MEMBER = f"(<{_BRICK}hasPart>|^<{_BRICK}feeds>|<{_BRICK}hasPoint>)+"
+EVERY_SITE = "all"  # what a request sends as `sites` to give every site
 REFUSED_MESSAGE = "not available to an account limited to some sites"
 
 
@@ -181,15 +183,17 @@ def narrow_records(sc, requested: list | None) -> list | None:
 
 
 def check_sites(app, sites) -> list[str] | None:
-    """A user's sites as an admin sends them: None (every site) or a list of existing Site records, by ref or
-    URI. Returns their URIs, sorted and unique; raises ValueError naming one that isn't a site."""
-    if sites is None:
+    """A user's sites as an admin sends them: EVERY_SITE, or a list of existing Site records, by ref or URI.
+    Returns what users.sites holds: None for every site, else their URIs, sorted and unique. Raises ValueError
+    naming one that isn't a site, and for null or an empty list: neither says every site (#593)."""
+    if sites == EVERY_SITE:
         return None
     if not isinstance(sites, list) or not all(isinstance(s, str) and s.strip() for s in sites):
-        raise ValueError("sites must be a list of site ids, or null for every site")
+        raise ValueError(f'sites must be a list of site ids, or "{EVERY_SITE}" for every site')
     uris = sorted({to_uri(s) for s in sites})
-    if not uris:  # [] would read as "every site" to the code that takes a site list
-        raise ValueError("sites must name at least one site, or be null for every site")
+    if not uris:
+        raise ValueError(f'sites must name at least one site, or be "{EVERY_SITE}" for every site; '
+                         "to take all access away, disable the account")
     if len(uris) > 1000:
         raise ValueError("at most 1000 sites")
     if uris:
