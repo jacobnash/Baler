@@ -63,9 +63,9 @@ jobs:
       # without cx-spec (pdfplumber) the PDF tests in test_commissioning_llm.py.
       - run: pip install -e ".[dev,validate,cx-gl36,cx-spec,export,offsite,single,mqtt]"
       # parallel across the runner's cores: ~3 min serial (#27)
-      # --durations: the slowest tests' seconds on this runner, which
-      # scripts/ci/shard_seconds.py reads to re-measure the shard weights
-      # (tests/conftest.py SLOW_FILES) when one shard lags.
+      # --durations: the slowest tests' seconds on this runner, to tell a slow
+      # runner (every test slower than in another run) from a file that has
+      # outgrown its shard weight (tests/conftest.py SLOW_FILES).
       - run: pytest -m "not integration" -n auto --durations=40
       # Mapping eval (#180): rules only, no model key, a few seconds. Prints
       # the score to the log and fails on a regression against the baseline.

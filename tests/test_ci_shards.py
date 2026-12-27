@@ -10,8 +10,7 @@ from pathlib import Path
 import conftest
 
 UNIT_SHARDS = 4  # .github/workflows/ci.yml, unit-shard matrix
-# Serial seconds per file: one whole local unit run, or CI's runner where a file is slower there.
-# scripts/ci/shard_seconds.py writes it.
+# Serial seconds per file from one whole local unit run; scripts/ci/shard_seconds.py writes it.
 MEASURED = json.loads((Path(__file__).parent / "shard_seconds.json").read_text())
 
 
@@ -29,7 +28,7 @@ def test_unit_shards_lose_no_file_and_are_even_by_measured_seconds():
     assert sorted(f for s in shards for f in s) == sorted(counts)
 
     # The split is by the weights; the load is what was measured (a file measured since never: its
-    # weight). 1.05 when written. Past 1.25 a weight is missing, mistyped or stale: set SLOW_FILES
+    # weight). 1.06 when written. Past 1.25 a weight is missing, mistyped or stale: set SLOW_FILES
     # from shard_seconds.json, regenerating that first if the suite has changed.
     load = [
         sum(MEASURED.get(f, conftest.SLOW_FILES.get(f, counts[f] * conftest.SECONDS_PER_TEST)) for f in s)
