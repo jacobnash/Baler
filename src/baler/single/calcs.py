@@ -1353,24 +1353,34 @@ def switch(app, cid: int, on: bool, who: str, reason: str | None = None) -> dict
 
 
 def restore(app, cid: int, who: str | None = None, reason: str | None = None) -> dict:
-    """A deleted calc back as it was: its versions, parameters, spans and staged values. Rules it had
-    taken over stay in the rule loop: move them again (POST /rules/to-calcs) if wanted."""
+    """A deleted calc back as it was: its versions, parameters, spans and staged values, and its runs, checks and
+    spans not judged under their own ids, which no other record has been given since (#426). A calc deleted before
+    that (its records' ids may be another calc's now): each table where one is taken gets its rows back under new
+    ids, in their order, and the audit says which; nothing refers to those ids but the calc's own judge-again audit
+    rows. Rules it had taken over stay in the rule loop: move them again (POST /rules/to-calcs) if wanted."""
+    from baler.single.db import CALC_RECORDS
+
     purge(app)
     with app.pool.connection() as conn, conn.transaction():
         r = conn.execute("SELECT rows FROM calc_trash WHERE id = ? AND purged_at IS NULL", (cid,)).fetchone()
         if r is None:
             raise NotFound(f"no deleted calc {cid} to restore (kept {KEEP_DELETED_S // 86400} days)")
-        kept = json.loads(r[0])
+        kept, new_ids = json.loads(r[0]), {}
         for t in ("calcs", *_TRASHED):
             cols, rows = kept.get(t) or ([], [])  # a table added since it was deleted: nothing kept for it
             have = {r[1] for r in conn.execute(f"PRAGMA table_info({t})").fetchall()}  # t: from the fixed set
             if any(c not in have for c in cols):  # the kept column names are data: only the table's own go in
                 raise CalcError(f"deleted calc {cid}: its kept {t} rows name columns the table doesn't have")
+            if t in CALC_RECORDS and "id" in cols:
+                i = cols.index("id")
+                if any(conn.execute(f"SELECT 1 FROM {t} WHERE id = ?", (row[i],)).fetchone() for row in rows):
+                    rows = [row[:i] + row[i + 1:] for row in sorted(rows, key=lambda row: row[i])]
+                    cols, new_ids[t] = cols[:i] + cols[i + 1:], len(rows)
             for row in rows:
                 conn.execute(f"INSERT INTO {t} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", row)
         conn.execute("DELETE FROM calc_trash WHERE id = ?", (cid,))
-        audit_calc(conn, cid, "restore", who, before=None, after={"name": kept["calcs"][1][0][kept["calcs"][0].index("name")]},
-                   reason=reason)
+        audit_calc(conn, cid, "restore", who, {"new_ids": new_ids} if new_ids else None, before=None,
+                   after={"name": kept["calcs"][1][0][kept["calcs"][0].index("name")]}, reason=reason)
     return get(app, cid)
 
 

@@ -206,8 +206,10 @@ CREATE TABLE IF NOT EXISTS dirty_log (id INTEGER PRIMARY KEY AUTOINCREMENT, p IN
 CREATE TABLE IF NOT EXISTS calc_quality (
     uri TEXT NOT NULL, ts INTEGER NOT NULL, cov REAL, ok INTEGER, n INTEGER, PRIMARY KEY (uri, ts)
 );
+-- calc_checks, calc_failed and calc_runs: AUTOINCREMENT, an id is never handed out twice. A deleted calc's records
+-- wait in calc_trash under their ids and come back with them on restore; a reused id would block it (#426)
 CREATE TABLE IF NOT EXISTS calc_checks (
-    id INTEGER PRIMARY KEY, calc_id INTEGER NOT NULL, target TEXT NOT NULL, at REAL NOT NULL, auto INTEGER NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, calc_id INTEGER NOT NULL, target TEXT NOT NULL, at REAL NOT NULL, auto INTEGER NOT NULL,
     compared INTEGER NOT NULL, differences INTEGER NOT NULL, first_ms INTEGER, last_ms INTEGER, max_diff REAL,
     repaired INTEGER NOT NULL DEFAULT 0, error TEXT
 );
@@ -218,7 +220,7 @@ CREATE TABLE IF NOT EXISTS calc_trash (
 -- steps a calc could not judge (calc_failed.py): an exception (kind 'error') or no data to judge (kind 'absent'),
 -- against the calc, its version (stage 1: a version computed beside the live one), target and time
 CREATE TABLE IF NOT EXISTS calc_failed (
-    id INTEGER PRIMARY KEY, calc_id INTEGER NOT NULL, version INTEGER NOT NULL, stage INTEGER NOT NULL DEFAULT 0,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, calc_id INTEGER NOT NULL, version INTEGER NOT NULL, stage INTEGER NOT NULL DEFAULT 0,
     target TEXT NOT NULL, kind TEXT NOT NULL, from_ts REAL NOT NULL, to_ts REAL NOT NULL, steps INTEGER NOT NULL,
     error TEXT NOT NULL, first_at REAL NOT NULL, last_at REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0
 );
@@ -242,7 +244,7 @@ CREATE TABLE IF NOT EXISTS calc_audit (
     id INTEGER PRIMARY KEY, ts REAL NOT NULL, calc_id INTEGER NOT NULL, action TEXT NOT NULL, who TEXT, detail TEXT
 );
 CREATE TABLE IF NOT EXISTS calc_runs (
-    id INTEGER PRIMARY KEY, calc_id INTEGER NOT NULL, version INTEGER NOT NULL, started_at REAL NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, calc_id INTEGER NOT NULL, version INTEGER NOT NULL, started_at REAL NOT NULL,
     seconds REAL, targets INTEGER, rows INTEGER, ok INTEGER, error TEXT
 );
 -- each budgeted pass of the calcs engine: did it run out of time, and how many calcs it left (calc_status)
@@ -676,6 +678,24 @@ def _points_autoincrement(conn) -> None:
                                     "SELECT seq FROM sqlite_sequence WHERE name = 'points'"])
 
 
+# a calc's records with an id of their own: calcs.delete() keeps them in calc_trash (rows: {table: [columns, rows]})
+# and calcs.restore() puts them back under the same ids (#426)
+CALC_RECORDS = ("calc_runs", "calc_checks", "calc_failed")
+
+
+def _calc_records_autoincrement(conn) -> None:
+    """Once, on a file from before #426: calc_runs, calc_checks and calc_failed rebuilt with AUTOINCREMENT
+    (_autoincrement, one transaction each), each sequence started past every id of the table stored anywhere: the
+    table itself and the records of deleted calcs waiting in calc_trash, so no new record takes the id a restore
+    will put back. Nothing else holds these ids as a reference: a calc_failed id is shown as a span to judge again,
+    and named in that calc's own judge-again audit rows, as what was asked then."""
+    for t in CALC_RECORDS:
+        trashed = (f"SELECT max(CAST(json_extract(r.value, '$[' || c.key || ']') AS INTEGER)) FROM calc_trash x, "
+                   f"json_each(x.rows, '$.{t}[0]') c, json_each(x.rows, '$.{t}[1]') r "
+                   "WHERE x.rows IS NOT NULL AND c.value = 'id'")
+        _autoincrement(conn, t, [trashed, f"SELECT seq FROM sqlite_sequence WHERE name = '{t}'"])
+
+
 def _dirty_log_autoincrement(conn) -> None:
     """Once, on a file from before Dec 23: dirty_log rebuilt with AUTOINCREMENT, and its sequence started past every
     id a calc or staged version has read up to, so no later write gets an id they would pass over."""
@@ -915,6 +935,7 @@ class Pool:
                              "FROM rules r WHERE r.id = findings.rule_id AND r.pack_rule IS NOT NULL)")
             _dirty_log_autoincrement(conn)
             _alarms_autoincrement(conn)
+            _calc_records_autoincrement(conn)
             conn.sql.execute(RULES_CODE_EDITED)
 
 
