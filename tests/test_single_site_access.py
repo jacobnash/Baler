@@ -358,6 +358,8 @@ def test_a_limited_user_whose_sites_are_unreadable_reaches_nothing(two):
               "/alarms?state=all"):
         r = call(env, "broken", "GET", p)
         assert "alpha" not in r.text.lower() and "zulu" not in r.text.lower(), (p, r.status_code, r.text[:200])
+    for p in ("/kpis", "/kpis/peak"):  # no KPI here to show a leak by: the empty list itself is refused
+        assert call(env, "broken", "GET", p).status_code == 404, p
 
 
 def test_records_edits_and_ingest(two):
@@ -436,7 +438,7 @@ def test_refused_routes_say_nothing_about_any_site(two):
 def test_an_admin_is_never_limited_and_sites_are_checked(two):
     env, app = two, two["app"]
     me = app.accounts.get_user_by_email("admin@example.com")["id"]
-    for sites, code in (([SITE["alpha"]], 400), ([], 400), (["urn:equip:nope"], 400), ("alpha", 400)):
+    for sites, code in (([SITE["alpha"]], 400), ([], 400), (None, 400), (["urn:equip:nope"], 400), ("alpha", 400)):
         assert call(env, "admin", "PATCH", f"/auth/users/{me}", {"sites": sites}).status_code == code, sites
     assert "zulu" in call(env, "admin", "GET", "/api/read?filter=site").text.lower()
     r = call(env, "admin", "POST", "/auth/users", {"email": "dev@example.com", "password": PW, "role": "device",
@@ -475,6 +477,52 @@ def test_a_scope_change_ends_sessions_and_narrows_the_users_keys_at_once(two):
     assert call(env, "admin", "DELETE", f"/auth/users/{uid}").status_code == 200
     assert call(env, "mover key", "GET", "/auth/me").status_code == 401
     assert next(k for k in app.accounts.list_api_keys() if k["name"] == "mover")["revoked_at"] is not None
+
+
+def _signed_in(env, email):
+    env["tok"][email] = requests.post(env["base"] + "/auth/login", json={"email": email, "password": PW},
+                                      timeout=10).json()["token"]
+    return email
+
+
+def test_taking_a_users_last_site_away_never_gives_every_site(two):
+    """#593: null or an empty list is refused and changes nothing, so they still can't read another site."""
+    env, app = two, two["app"]
+    uid = app.accounts.create_user("last@example.com", PW, "viewer", sites=[SITE["alpha"]])["id"]
+    for sites in ([], None):
+        r = call(env, "admin", "PATCH", f"/auth/users/{uid}", {"sites": sites})
+        assert r.status_code == 400 and "every site" in r.json()["error"], (sites, r.text)
+        assert app.accounts.get_user(uid)["sites"] == [SITE["alpha"]]
+        r = call(env, "admin", "POST", "/auth/users", {"email": "new593@example.com", "role": "viewer", "sites": sites})
+        assert r.status_code == 400 and app.accounts.get_user_by_email("new593@example.com") is None
+    who = _signed_in(env, "last@example.com")
+    for p in ("/api/read?filter=site", "/faults", "/kpis", "/energy", "/alarms?state=all"):
+        r = call(env, who, "GET", p)
+        assert r.status_code == 200 and "zulu" not in r.text.lower(), (p, r.text[:200])
+    assert not [c for c in call(env, "admin", "GET", "/auth/changes").json() if c["target"] == "last@example.com"]
+
+
+def test_every_site_is_an_explicit_choice_and_audited(two):
+    env, app = two, two["app"]
+    uid = app.accounts.create_user("widen@example.com", PW, "viewer", sites=[SITE["alpha"]])["id"]
+    r = call(env, "admin", "PATCH", f"/auth/users/{uid}", {"sites": "all"})
+    assert r.status_code == 200 and r.json()["sites"] is None, r.text
+    audit = next(c for c in call(env, "admin", "GET", "/auth/changes").json() if c["target"] == "widen@example.com")
+    assert (audit["event"], audit["actor"]) == ("sites changed", "admin@example.com")
+    assert audit["before"] == {"sites": [SITE["alpha"]]} and audit["after"] == {"sites": None}
+    assert "zulu" in call(env, _signed_in(env, "widen@example.com"), "GET", "/api/read?filter=site").text.lower()
+
+
+def test_an_account_stored_with_every_site_keeps_it(two):
+    """#593 changed what a request says, not what is stored: users.sites NULL, as every account made before has,
+    is still every site, and another change to the account leaves it so."""
+    env, app = two, two["app"]
+    uid = app.accounts.create_user("old@example.com", PW, "viewer")["id"]
+    with app.pool.connection() as conn:
+        assert conn.execute("SELECT sites FROM users WHERE id = ?", (uid,)).fetchone()[0] is None
+    assert call(env, "admin", "PATCH", f"/auth/users/{uid}", {"display_name": "Old"}).json()["sites"] is None
+    got = call(env, _signed_in(env, "old@example.com"), "GET", "/api/read?filter=site").text.lower()
+    assert "alpha" in got and "zulu" in got
 
 
 def test_a_key_whose_user_was_demoted_below_it_stops(two):
