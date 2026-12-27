@@ -1421,7 +1421,7 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
             raise FindingError(f"a {WORDS[st].lower()} finding isn't snoozed", 409)
         until = _when(req.get("until"), "until", tz)
         if until <= now:
-            raise FindingError("until is in the future")
+            raise FindingError("that date has already come: choose tomorrow or later")
         if until > now + 366 * 86400:
             raise FindingError("a snooze lasts a year at most")
         upd = {"snooze_until": until}
