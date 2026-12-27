@@ -107,6 +107,9 @@ class _FakeWindrow:
     def answering(self):
         return self._answering
 
+    def current(self):
+        return None
+
     def call(self, method, path, body=None, timeout=30.0):
         return self.status, json.dumps(self.conns).encode(), "application/json"
 

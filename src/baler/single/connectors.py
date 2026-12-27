@@ -4,7 +4,10 @@ Windrow (the BACnet/Modbus gateway) runs as a child process of this one when
 it's installed (`pip install 'baler[single,mqtt,bacnet]'`) and an admin has
 turned it on: Baler starts `python -m windrow.api` on loopback, with a
 device account it made for it, pointed at its own MQTT broker; restarts it
-if it exits (1 s, doubling to 60 s); stops it with the server. Nothing else
+if it exits (1 s, doubling to 60 s); stops it with the server. A Windrow that
+exits because it doesn't know an option it's started with (an older build than
+this server expects) is a fault with its cause in words (fault_text): the state
+below and the connector alarm both say that sentence. Nothing else
 to install or run, and its readings, tags, alarms and the command channel
 are the ones compose uses.
 
@@ -14,7 +17,7 @@ image, network or credentials handed over by hand. A container is still
 documented for a Windrow on another host (a building's own network), which
 is the same as compose's edge node.
 
-    GET   /connectors                 state: installed, settings, running, interfaces, log tail
+    GET   /connectors                 state: installed, settings, running, problem, interfaces, log tail
     POST  /connectors/bacnet          admin: {enabled, address, site, foreign, ttl, network}
     *     /connectors/bacnet/api/...  Windrow's own API, through Baler: reads for
                                       operators, changes for admins; no /write (commands
@@ -39,6 +42,7 @@ import importlib.util
 import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -142,6 +146,31 @@ def check_address(value: str) -> str:
     return value
 
 
+QUICK_S = 10.0  # a Windrow up longer than this (and 3 times as long as its refused start took) did start
+_OPTION = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*")
+_UNKNOWN = ": error: unrecognized arguments:"
+
+
+def start_fault(code: int, argv: list[str], lines: list[str]) -> dict | None:
+    """Why a child didn't start, when its argument parser said it doesn't know an option (exit 2, a usage line
+    and "unrecognized arguments" among `lines`), or None. Of the child's words nothing is kept but the names of
+    options this server passed itself (argv: `python -m windrow.api`, then name, value pairs): never a value,
+    since the sentence made of this is the alarm's, which people who can't read the connector's log read."""
+    refused = next((ln.split(_UNKNOWN, 1)[1] for ln in reversed(lines) if _UNKNOWN in ln), None)
+    if code != 2 or refused is None or not any(ln.lstrip().startswith("usage:") for ln in lines):
+        return None
+    passed = set(argv[3::2])
+    return {"arguments": [n for n in dict.fromkeys(_OPTION.findall(refused)) if n in passed]}
+
+
+def fault_text(fault: dict) -> str:
+    """A start fault in words: what the Connectors page and the connector alarm both say."""
+    names = ", ".join(fault["arguments"])
+    return ("Windrow rejected the arguments this server started it with" + (f" (it does not know {names})" if names else "")
+            + ": the connector installed is an older or different version than this server expects, so it reads nothing. "
+            "Update the connector (Windrow) to the version that goes with this server; it then starts by itself.")
+
+
 class Windrow:
     """The child process and its settings."""
 
@@ -155,6 +184,7 @@ class Windrow:
         self.started_at: float | None = None
         self.restarts = 0
         self.last_exit: dict | None = None
+        self.fault: dict | None = None  # why its last start failed (start_fault), and since when: current()
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -262,6 +292,7 @@ class Windrow:
 
     def restart(self) -> None:
         self._kill()
+        self.fault = None  # new settings: judged afresh
         self._wake.set()
 
     def stop(self) -> None:
@@ -299,8 +330,13 @@ class Windrow:
             with self._lock:
                 self.proc, self.started_at = proc, time.time()
             self.log.append(f"[baler] started Windrow (pid {proc.pid}) on {cfg['address']}, site {cfg['site']}")
+            usage = refusal = ""  # of everything this start prints (a usage alone is longer than the tail shown)
             for line in proc.stdout:  # until it exits
                 self.log.append(line.rstrip())
+                if ": error: " in line:
+                    refusal = line
+                elif not usage and line.startswith("usage:"):
+                    usage = line
             code = proc.wait()
             ran = time.time() - (self.started_at or time.time())
             with self._lock:
@@ -309,9 +345,19 @@ class Windrow:
             if self._stop.is_set() or self._wake.is_set():
                 continue  # stopped or restarted on purpose
             self.restarts += 1
+            found = start_fault(code, cmd, [usage, refusal])
+            self.fault = found and {**found, "ran_s": ran, "since": (self.fault or {}).get("since") or time.time()}
             backoff = 1.0 if ran > 60 else min(backoff * 2, 60.0)
             self.log.append(f"[baler] Windrow exited ({code}) after {ran:.0f} s; starting again in {backoff:.0f} s")
             self._wake.wait(backoff)
+
+    def current(self) -> dict | None:
+        """Why it can't start, or None. Over once a later start has stayed up: from then it is running, and at
+        worst "not answering" (checked here, since a process that stays up tells the supervisor nothing)."""
+        fault = self.fault
+        if fault and self.running() and time.time() - (self.started_at or 0) > max(QUICK_S, 3 * fault["ran_s"]):
+            self.fault = fault = None
+        return fault
 
     def running(self) -> bool:
         with self._lock:
@@ -343,11 +389,17 @@ class Windrow:
 
     def answering(self) -> bool:
         """Running and serving its API: a process that has only just started isn't yet."""
-        return self.running() and self.call("GET", "status", timeout=3)[0] == 200
+        ok = self.running() and self.call("GET", "status", timeout=3)[0] == 200
+        if ok:
+            self.fault = None  # it started
+        return ok
 
     def state(self) -> dict:
         cfg = self.settings()
-        return {"installed": installed(), "settings": cfg, "running": self.answering(), "process": self.running(),
+        answering = self.answering()
+        fault = self.current()
+        return {"installed": installed(), "settings": cfg, "running": answering, "process": self.running(),
+                "problem": fault_text(fault) if fault else None,  # why it can't start: the alarm's words too
                 "started_at": self.started_at if self.running() else None, "restarts": self.restarts,
                 "last_exit": self.last_exit, "log": list(self.log)[-40:],
                 "broker": self.app.mqtt is not None}

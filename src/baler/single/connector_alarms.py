@@ -6,7 +6,9 @@ Each check, every rules pass (App.rules_loop):
     a field connection (oBIX, OPC UA, SNMP, SQL...)   enabled, and its polls have failed for GRACE_S and two runs;
                                                       or it answers but has brought no new reading for three runs
     a Haystack source                                 enabled, and its last pull failed, or it is behind
-    BACnet/Modbus (Windrow)                           turned on, and the process hasn't answered for GRACE_S;
+    BACnet/Modbus (Windrow)                           turned on, and the process hasn't answered for GRACE_S,
+                                                      or can't start for a cause the server knows (it rejects
+                                                      its start arguments: at once, connectors.fault_text);
                                                       a device it reads that has been in error for GRACE_S
                                                       (critical), or with some of its points failing (warning)
 
@@ -95,6 +97,10 @@ def _windrow(app, now: float) -> dict | tuple[dict, bool]:
         # read that failed before it went away starts its grace again once it answers (a restart is no outage)
         since.pop("devices", None)
         first = since.setdefault("process", now)
+        fault = w.current() if connectors.installed() else None
+        if fault:  # it can't start, and the server knows why: not a blip, and not merely "not answering"
+            return {key: ("critical", (f"BACnet/Modbus connector (Windrow) can't start since {_when(fault['since'])}: "
+                                       f"{connectors.fault_text(fault)}"))}, True
         if now - first < GRACE_S:
             return {}, True
         why = "it isn't installed" if not connectors.installed() else \
