@@ -186,3 +186,50 @@ def test_a_late_reply_never_undoes_what_a_panel_last_showed(tmp_path):
     finally:
         srv.shutdown()
         app.close()
+
+
+@pytest.mark.skipif(not _playwright(), reason="needs node with the playwright package")
+def test_every_time_is_in_the_sites_zone_and_says_so_whatever_the_browsers(tmp_path):
+    """tests/e2e/single_ui_time_zone.js (#407): a browser in Tokyo, a site in New York. Today, Alarms (its
+    "updated" stamp, a fault's times, the mute dialog's end time) and the pages no site owns show every time in
+    New York's zone, named. Before, Alarms and those pages used the browser's zone and named none."""
+    from baler.haystack_import import import_records
+    from baler.single import calc_engine, calcs, history
+    from baler.single.app import App, make_server
+
+    app = App(tmp_path / "data", graph_in_memory=True)
+    import_records(app.store, [oh.from_hayson(r) for r in json.loads(json.dumps(dataset.records(dataset.SMALL)))], "site")
+    pw = "zone-pass-2026"
+    app.accounts.create_user("admin@example.com", pw, "admin")
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    with app.pool.connection() as conn:  # readings for the rule the page adds, so a fault is open
+        history.write_point_values(conn, [("urn:point:haystack/site/s1.ahu1.dat", 55.0, now - timedelta(minutes=15 * i), "°F")
+                                          for i in range(8)])
+    calcs.save(app, {"name": "DAT copy", "targets": "ahu", "inputs": {"t": "discharge and air and temp and sensor"},
+                     "interval": "15min", "fold": "mean", "unit": "°F", "expr": "t"}, "admin@example.com")
+    calc_engine.tick(app)  # so its state says when it was last computed
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert _me(srv, pw)["tz"] == dataset.IANA  # how the zone reaches the page
+        env = {**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}", "PASS": pw}
+        r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_time_zone.js"))], env=env, capture_output=True,
+                           text=True, timeout=300, check=False)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 14, r.stdout
+    finally:
+        srv.shutdown()
+        app.close()
+
+
+def _me(srv, pw: str) -> dict:
+    import urllib.request
+
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    req = urllib.request.Request(base + "/auth/login", json.dumps({"email": "admin@example.com", "password": pw}).encode(),
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as f:
+        token = json.load(f)["token"]
+    with urllib.request.urlopen(urllib.request.Request(base + "/auth/me", headers={"Authorization": f"Bearer {token}"}),
+                                timeout=30) as f:
+        return json.load(f)

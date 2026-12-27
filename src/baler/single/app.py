@@ -613,16 +613,27 @@ def _core_routes(app: App) -> None:
         if require(h, app, "admin"):
             send_json(h, 200, app.accounts.changes(_limit(query)))
 
+    def _reach(app, claims) -> dict:
+        """The caller's sites, and the one zone the pages show every time in (#407): those sites' when they
+        share one, else the install's."""
+        from baler.single import ranges
+
+        sites = access.caller_sites(app, claims)
+        try:
+            tz = ranges.zone_of(app, list(sites) if sites else None)
+        except Exception:  # noqa: BLE001 - no graph, a site since deleted: the times still show, in UTC
+            tz = "UTC"
+        return {"sites": sites, "tz": tz}
+
     @app.route("GET", "/auth/me")
     def me(h, app, path, query, body):
         claims = require(h, app)
         if claims and claims.get("kind") == "api_key":
             key = next((k for k in app.accounts.list_api_keys() if k["id"] == claims["sub"]), {})
-            send_json(h, 200, {"apiKey": key.get("name"), "role": claims.get("role"),
-                               "sites": access.caller_sites(app, claims)})
+            send_json(h, 200, {"apiKey": key.get("name"), "role": claims.get("role"), **_reach(app, claims)})
         elif claims:
             me = _public(app.accounts.get_user(claims["sub"]) or {})
-            send_json(h, 200, {**me, "sites": access.caller_sites(app, claims)})
+            send_json(h, 200, {**me, **_reach(app, claims)})
 
     @app.route("POST", "/auth/logout")
     def logout(h, app, path, query, body):

@@ -1117,6 +1117,9 @@ def save(app, req: dict, who: str, _rollback_of: int | None = None) -> dict:
 
 
 def get(app, cid: int) -> dict | None:
+    from baler.single.findings import site_tz
+
+    tz = site_tz(app, None)  # the zone the pages show times in (#407)
     with app.pool.connection() as conn:
         row = conn.execute("SELECT id, name, shape, version, enabled, created_at, created_by, cost FROM calcs WHERE id = ?",
                            (cid,)).fetchone()
@@ -1130,7 +1133,7 @@ def get(app, cid: int) -> dict | None:
         health = calc_failed.health(conn, cid)
         from baler.single import calc_status
 
-        status = calc_status.state(conn, cid)
+        status = calc_status.state(conn, cid, tz=tz)
     cur = next(json.loads(v[5]) for v in vs if v[0] == row[3])
     from baler.single.calc_engine import lag, reach_of
 
@@ -1141,7 +1144,7 @@ def get(app, cid: int) -> dict | None:
                       "uncertain": reach["derived"]["uncertain"]},
             "checks": _checks(app, cid),
             "cost": json.loads(cost_json) if cost_json else None,
-            "lag": lag(app, cid, cur),
+            "lag": lag(app, cid, cur, tz),
             "not_trusted": untrusted(cur),
             "versions": [{"version": v[0], "state": v[1], "saved_by": v[2], "saved_at": v[3], "note": v[4]} for v in vs]}
 

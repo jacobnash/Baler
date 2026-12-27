@@ -23,6 +23,7 @@
     return el;
   }
   const fmtEpoch = (s) => (s ? BalerChart.fmtTime(s * 1000, true) : "");
+  const fmtIso = (s) => (s ? BalerChart.fmtTime(Date.parse(s), true) : "");  // an ISO time with its offset
 
   // in-page dialogs (no native prompt/confirm/alert: they block the page and trip automation)
   function uiDialog({ title, text, body = null, fields = [], ok = "OK", danger = false, cancel = "Cancel" }) {
@@ -159,7 +160,7 @@
       const { data } = await api("POST", setupMode ? "/auth/setup" : "/auth/login", { email: f.email.value.trim(), password: f.password.value });
       localStorage.setItem(TOKEN, data.token);
       f.password.value = f.confirm.value = "";
-      loggedIn(data.user);
+      await start();
     } catch (e) {
       err.textContent = e.status === 401 ? "Wrong email or password."
         : e.status === 429 ? `${heldWhy(e.message)}. Try again in ${(e.data && e.data.retry_after) || "a few"} seconds.`
@@ -186,6 +187,7 @@
   });
   function loggedIn(u) {
     user = u || {};
+    BalerChart.setZone(user.tz);  // every time on every page, from here on (#407)
     $("#who").textContent = `${user.email || ""}${user.role ? ` (${user.role})` : ""}`;
     // a refusal says why: a viewer sees the same pages with the action buttons left out, so say so once, here
     const note = $("#role-note");
@@ -197,7 +199,7 @@
     if (user.must_change) {  // a one-time password: nothing else until it is replaced
       $("#tabs").hidden = true; $("#logout").hidden = false;
       showView("password");
-      window.BalerUsers.mustChange((data) => { localStorage.setItem(TOKEN, data.token); loggedIn(data.user); });
+      window.BalerUsers.mustChange((data) => { localStorage.setItem(TOKEN, data.token); start(); });
       return;
     }
     $("#tabs").hidden = false; $("#logout").hidden = false;
@@ -238,7 +240,7 @@
   window.addEventListener("hashchange", route);
 
   // ------------------------------------------------------------ API keys
-  const fmtWhen = (s) => (s ? new Date(s * 1000).toLocaleString() : "");
+  const fmtWhen = fmtEpoch;
   async function loadTls() {  // QA C6 F2: what an admin checks the certificate by
     const card = $("#tls-card");
     let t;
@@ -707,9 +709,9 @@
       h("thead", {}, h("tr", {}, cols.map((c) => h("th", {}, c)))),
       h("tbody", {}, e.sites.map((r) => h("tr", { "data-site": r.dis }, row(r).map((x, i) => i === 2 && r.doubtful
           ? h("td", { class: "num doubtful", title: r.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
-          : i === 3 && r.peak_at  // the peak's interval and when it ended (interval-ending, as readings are), in the site's time
+          : i === 3 && r.peak_at  // the peak's interval and when it ended (interval-ending, as readings are)
             ? h("td", { class: "num peak", title: `highest ${r.demand_interval_min}-minute average (${r.demand_window} intervals), labelled by the end of its interval` },
-              x, h("div", { class: "small muted" }, `${r.demand_interval_min} min ending ${r.peak_at.slice(5, 16).replace("T", " ")}`))
+              x, h("div", { class: "small muted" }, `${r.demand_interval_min} min ending ${fmtIso(r.peak_at)}`))
             : (i === 9 || i === 10) && r.dd_not_judged  // no jurisdiction, no base: said, never a guessed base
               ? h("td", { class: "num dd-not-judged", title: r.dd_not_judged }, h("span", { class: "muted" }, `not judged: ${r.dd_not_judged.replace(/:.*/, "")}`))
               : h("td", { class: i ? "num" : "" }, x)))),
@@ -718,7 +720,7 @@
           : h("td", { class: i ? "num" : "" }, x))))),
       ...(e.totals.coincident_peak_kw != null ? [h("p", { class: "small coincident-peak" },
         `Portfolio peak (the sites' demand added at each instant): ${fmt1(e.totals.coincident_peak_kw)} kW in the 15 minutes ending `,
-        e.totals.coincident_peak_at.slice(0, 16).replace("T", " "), " UTC",
+        fmtIso(e.totals.coincident_peak_at),
         e.totals.coincident.sites > 1 ? `; each site's own peak added would be ${fmt1(e.totals.coincident.site_peaks_sum_kw)} kW` : "", ".")] : []),
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
       ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
@@ -2127,18 +2129,18 @@
   }
 
   // range -> {param for hisRead, start, end (ms), label}
-  const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  // days are the sites' days (the zone every time is shown in), as the server reads "today": not the browser's
   function rangeSpec() {
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+    const addDays = (ymd, n) => new Date(Date.parse(ymd) + n * 86400e3).toISOString().slice(0, 10);
+    const at = (ymd) => BalerChart.unwall(ymd + "T00:00");
+    const today = BalerChart.wall(Date.now()).slice(0, 10);
     switch (P.range) {
-      case "today": return { param: "today", start: +today, end: +addDays(today, 1), label: "today" };
-      case "yesterday": return { param: "yesterday", start: +addDays(today, -1), end: +today, label: "yesterday" };
-      case "7d": { const s = addDays(today, -6); return { param: `${ymd(s)},${ymd(today)}`, start: +s, end: +addDays(today, 1), label: "last 7 days" }; }
+      case "today": return { param: "today", start: at(today), end: at(addDays(today, 1)), label: "today" };
+      case "yesterday": return { param: "yesterday", start: at(addDays(today, -1)), end: at(today), label: "yesterday" };
+      case "7d": { const s = addDays(today, -6); return { param: `${s},${today}`, start: at(s), end: at(addDays(today, 1)), label: "last 7 days" }; }
       default: {
         const [a, b] = P.range.split(",");
-        const s = new Date(a + "T00:00"), e = addDays(new Date(b + "T00:00"), 1);
-        return { param: `${a},${b}`, start: +s, end: +e, label: `${a} to ${b}` };
+        return { param: `${a},${b}`, start: at(a), end: at(addDays(b, 1)), label: `${a} to ${b}` };
       }
     }
   }
@@ -2322,7 +2324,7 @@
       const unacked = list.filter((a) => !a.acked_at).length;
       const muted = list.filter((a) => a.muted);
       info.textContent = (state === "open" ? `${open} open` : `${list.length} shown · ${open} open · ${unacked} not acknowledged`)
-        + (muted.length ? ` · ${muted.length} muted` : "") + ` · updated ${new Date().toLocaleTimeString()}`;
+        + (muted.length ? ` · ${muted.length} muted` : "") + ` · updated ${fmtEpoch(Date.now() / 1000)}`;
       if (!(user.role === "admin" || user.role === "operator") && list.some((a) => !a.acked_at && !a.cleared_at))
         info.textContent += " · viewer: you can't acknowledge or mute (an operator or admin can)";
       // muted faults: how many, who muted each and until when (calculations design A)
@@ -2349,17 +2351,17 @@
     $("#mute-audit-list table").id = "mute-audit-table";
   }
   async function muteAlarm(a) {
-    const end = new Date(Date.now() + 4 * 3600_000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const end = BalerChart.wall(Date.now() + 4 * 3600_000), zone = fmtEpoch(Date.now() / 1000).slice(17);
     const why = h("input", { name: "reason", id: "mute-reason", placeholder: "e.g. contractor on site, valve replaced Friday", required: true });
     const until = h("input", { type: "datetime-local", name: "until", id: "mute-until", value: end, step: "1" });
     const got = await uiDialog({ title: a.muted ? "Renew the mute" : "Mute this fault",
       text: "It isn't notified until the end time, then the mute ends on its own; if the fault is still open it notifies again. At most 30 days.",
-      body: h("div", {}, h("label", {}, "Reason", why), h("label", {}, "Ends at (your local time)", until)), ok: a.muted ? "Renew" : "Mute" });
+      body: h("div", {}, h("label", {}, "Reason", why), h("label", {}, `Ends at (${zone})`, until)), ok: a.muted ? "Renew" : "Mute" });
     if (got === null) return;
     changing("alarms");
     try {
-      await api("POST", `/periods/${a.id}/mute`, { reason: why.value, until: new Date(until.value).toISOString() });
-      notify(`Muted until ${new Date(until.value).toLocaleString()}`, "done");
+      await api("POST", `/periods/${a.id}/mute`, { reason: why.value, until: new Date(BalerChart.unwall(until.value)).toISOString() });
+      notify(`Muted until ${fmtEpoch(BalerChart.unwall(until.value) / 1000)}`, "done");
     } catch (e) { notify(e.message); }
     loadAlarms();
     loadFaults();
@@ -2727,7 +2729,7 @@
     // the code a re-install of its pack rule replaced (a person's edit): offered back; saving it is an edit
     const gone = r && r.replaced && r.replaced[0];
     if (gone) $("#rule-form-msg").append(" ", h("span", { class: "rule-replaced" },
-      `Installing the pack again on ${new Date(gone.ts * 1000).toLocaleString()} replaced this rule's code. `,
+      `Installing the pack again on ${fmtEpoch(gone.ts)} replaced this rule's code. `,
       h("button", { type: "button", class: "rule-restore", onclick: () => { f.code.value = gone.code; f.code.focus(); } },
         "Put the replaced code back in the editor")));
     $("#rule-test-out").replaceChildren();
@@ -3061,6 +3063,7 @@
   }
 
   // ------------------------------------------------------------ start
+  // every sign-in comes through here: /auth/me says what a sign-in's own reply does not, the zone times show in
   async function start() {
     if (!localStorage.getItem(TOKEN)) { showLogin(); return; }
     try {
@@ -3073,7 +3076,7 @@
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
-  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, plural,
+  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, fmtIso, plural,
     role: () => (user || {}).role, me: () => user, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
   start();
 })();
