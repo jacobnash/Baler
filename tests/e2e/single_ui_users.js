@@ -128,6 +128,34 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.waitForSelector('#users-table [data-sites-of="scoped@example.com"]:has-text("Alpha Campus")', { timeout: T });
   check(!(await said()).includes("every site"), "limited to Alpha again");
 
+  // made admin and then viewer again: limited as before. An admin with no limit stored: which sites is asked (#606)
+  const roleOf = (email) => p.locator(`#users-table [data-role-of="${email}"]`);
+  const patched = () => p.waitForResponse((r) => r.request().method() === "PATCH" && r.url().includes("/auth/users/"));
+  let sent = patched();
+  await roleOf("scoped@example.com").selectOption("admin");
+  await sent;
+  await p.waitForSelector('#users-table [data-sites-of="scoped@example.com"]:has-text("every site (admin)")', { timeout: T });
+  check((await said()).includes("as viewer or operator: Alpha Campus"), "an admin's row says the limit they would go back to");
+  await shot("8-admin-with-a-limit-stored");
+  sent = patched();
+  await roleOf("scoped@example.com").selectOption("viewer");
+  check((await (await sent).json()).sites.length === 1, "made viewer again: limited to the same site");
+  await p.waitForFunction(() => !document.querySelector('[data-sites-of="scoped@example.com"]').textContent.includes("every site"), null, { timeout: T });
+  await roleOf("second@example.com").selectOption("viewer");
+  await p.waitForSelector("#ui-dialog[open] h3:has-text('second@example.com as viewer')", { timeout: T });
+  check(!(await every.isChecked()) && !(await alpha.isChecked()), "an unlimited admin made viewer: the sites are asked, none ticked");
+  await shot("9-role-change-asks-sites");
+  await p.click("#ui-dialog-cancel");
+  await p.waitForFunction(() => document.querySelector('[data-role-of="second@example.com"]').value === "admin", null, { timeout: T });
+  check(true, "cancelled: still an admin");
+  await roleOf("second@example.com").selectOption("viewer");
+  await alpha.check();
+  sent = patched();
+  await p.click("#ui-dialog-ok");
+  const second = await (await sent).json();
+  check(second.role === "viewer" && second.sites.length === 1, "chosen: a viewer of that site");
+  await p.waitForSelector('#users-table [data-sites-of="second@example.com"]:has-text("Alpha Campus")', { timeout: T });
+
   // the list of sites changes, or can't be read, while the page is open
   const SITE_READ = "**/api/read?filter=site";
   const zuluOnly = { rows: [{ id: { _kind: "ref", val: "haystack:site:zulu" }, dis: "Zulu Campus" }] };

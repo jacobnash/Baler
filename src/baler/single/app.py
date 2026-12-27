@@ -693,8 +693,9 @@ def _core_routes(app: App) -> None:
     @app.route("PATCH", "/auth/users/", "/auth/users/{id}")
     def change_user(h, app, path, query, body):
         """{role?, disabled?, display_name?, sites?, code?}: all or nothing. `sites`: the site ids a viewer or
-        operator is limited to, or "all" for every site (null and [] are refused). `code`: an admin may also save code (calc expressions, rule
-        code, saved functions, jobs). Ends the user's earlier sessions. Never leaves the install without
+        operator is limited to, or "all" for every site (null and [] are refused). An admin or device made
+        a viewer or operator needs `sites` in the same request, unless a limit from before is still stored: that
+        one applies again. `code`: an admin may also save code (calc expressions, rule code, saved functions, jobs). Ends the user's earlier sessions. Never leaves the install without
         an enabled admin (409)."""
         claims = require(h, app, "admin")
         if not claims:

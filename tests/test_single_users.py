@@ -218,7 +218,7 @@ def test_the_last_enabled_admin_cant_be_removed_demoted_or_disabled(srv):
     assert call(base, admin, "PATCH", f"/auth/users/{me}", {"role": "viewer"}).status_code == 409
     # with another enabled admin, an admin may step down (and is signed out by it)
     assert call(base, admin, "PATCH", f"/auth/users/{a2}", {"disabled": False}).status_code == 200
-    assert call(base, admin, "PATCH", f"/auth/users/{me}", {"role": "viewer"}).status_code == 200
+    assert call(base, admin, "PATCH", f"/auth/users/{me}", {"role": "viewer", "sites": "all"}).status_code == 200
     assert call(base, admin, "GET", "/auth/me").status_code == 401
     second = tok(base, "admin2@example.com")
     assert call(base, second, "DELETE", f"/auth/users/{a2}").status_code == 409
@@ -238,7 +238,7 @@ def test_two_admins_demoting_each_other_at_once_leave_one(srv):
     def demote(i, go, results):
         go.wait()
         try:
-            results.append(app.accounts.update_user(i, {"role": "viewer"}) is not None)
+            results.append(app.accounts.update_user(i, {"role": "viewer", "sites": None}) is not None)
         except ValueError:
             results.append(False)
 
@@ -395,7 +395,7 @@ def test_the_grant_is_for_admins_and_goes_with_a_demotion(srv):
     assert r.status_code == 400 and not app.accounts.get_user(vid)["code"]
     assert call(base, admin, "PATCH", f"/auth/users/{vid}", {"code": "yes"}).status_code == 400
     assert call(base, admin, "PATCH", f"/auth/users/{vid}", {"role": "admin", "code": True}).json()["code"] is True
-    assert call(base, admin, "PATCH", f"/auth/users/{vid}", {"role": "operator"}).json()["code"] is False
+    assert call(base, admin, "PATCH", f"/auth/users/{vid}", {"role": "operator", "sites": "all"}).json()["code"] is False
     assert call(base, admin, "PATCH", f"/auth/users/{vid}", {"role": "admin"}).json()["code"] is False  # not back
 
 

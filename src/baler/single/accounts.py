@@ -395,6 +395,13 @@ class SingleAccounts:
             if others == 0:
                 raise LastAdmin(f"{row['email']} is the last enabled admin: make another user an admin first")
 
+    @staticmethod
+    def _sites_known(row: dict, role: str) -> None:
+        """Refuse a change to viewer or operator that would give every site unsaid: an admin or a device with no
+        stored site list. One with a list, from when they were limited, gets that limit back (#606)."""
+        if row["role"] in UNLIMITED_ROLES and role not in UNLIMITED_ROLES and row["sites"] is None:
+            raise ValueError(f"say which sites {row['email']} may reach as {role}: send sites with the role")
+
     def update_user(self, user_id: str, changes: dict) -> tuple[dict, dict] | None:
         """Change a user's role, disabled flag or display name (the admin route's PATCH): all or nothing,
         in one transaction. Returns (before, after) without the password hash, or None when there is no such
@@ -417,8 +424,9 @@ class SingleAccounts:
                 if clean.get("sites") is not None:
                     raise ValueError("an admin isn't limited to sites" if role == "admin"
                                      else "a device account isn't limited to sites here: its MQTT name says its site")
-                if row["sites"] is not None:
-                    clean["sites"] = None  # promoted to admin: every site
+                # a stored list stays, unread while they are an admin or a device: changed back, they are as limited
+            elif "sites" not in clean:
+                self._sites_known(row, role)
             if clean.get("code") and role != "admin":
                 raise ValueError("the code grant is for admins: make them an admin first")
             if role != "admin" and row["code"]:
@@ -471,6 +479,8 @@ class SingleAccounts:
                 return False
             self._last_admin_check(conn, row, row["role"] if role is None else role,
                                    row["disabled"] if disabled is None else disabled)
+            if role is not None:
+                self._sites_known(row, role)
             conn.execute(f"UPDATE users SET {sql}, tokens_after = ? WHERE id = ?", (*args, self._stamp(), user_id))
             return True
 

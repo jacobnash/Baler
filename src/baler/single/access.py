@@ -2,7 +2,8 @@
 Per-site access (item 8a, part 2): a viewer or operator may be limited to some sites.
 
 A user's sites are graph Site records (`users.sites`, a JSON list of their URIs; NULL means every site,
-as before this existed, and an empty list means none). A request never says "every site" by leaving the list
+as before this existed, and an empty list means none; an admin or a device may have a list from when they were
+limited: it is not read until they are a viewer or operator again). A request never says "every site" by leaving the list
 empty or null: it sends EVERY_SITE (#593). What a site holds is what it reaches in the graph the way a Haystack `siteRef`
 does (hisquery.SITE_MEMBER: hasPart, hasPoint, and what a member feeds), so records imported from
 Haystack, mapped from Windrow and computed by calcs (an output hangs off its target by hasPoint) all

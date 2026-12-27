@@ -27,7 +27,8 @@
   const siteName = (uri) => (SITES.find((x) => x.uri === uri || x.id === uri) || {}).dis || uri;
   const limitable = (u) => u.role === "viewer" || u.role === "operator";
   function sitesText(u) {
-    if (!limitable(u)) return u.role === "admin" ? "every site (admin)" : "";
+    const back = u.sites ? `; as viewer or operator: ${u.sites.map(siteName).join(", ") || "no site"}` : "";
+    if (!limitable(u)) return u.role === "admin" ? `every site (admin)${back}` : "";
     return u.sites ? u.sites.map(siteName).join(", ") || "no site" : "every site";
   }
 
@@ -68,9 +69,16 @@
   }
 
   function roleSelect(u) {
-    const sel = h("select", { "data-role-of": u.email, onchange: () => change(u, { role: sel.value }, () => { sel.value = u.role; }) },
+    const sel = h("select", { "data-role-of": u.email, onchange: () => changeRole(u, sel) },
       ...ROLES.map((r) => h("option", { value: r, selected: r === u.role }, r)));
     return sel;
+  }
+
+  // an admin or device made a viewer or operator: which sites is asked, unless they still have a limit from before
+  function changeRole(u, sel) {
+    const role = sel.value, undo = () => { sel.value = u.role; };
+    if (limitable({ role }) && !limitable(u) && !u.sites) pickSites(u, role).then((sent) => { if (!sent) undo(); });
+    else change(u, { role }, undo);
   }
 
   async function change(u, body, undo) {
@@ -92,31 +100,34 @@
   }
 
   // which sites a viewer or operator may reach. Every site is its own choice, confirmed when they were limited;
-  // nothing ticked is refused (#593)
-  async function pickSites(u) {
+  // nothing ticked is refused (#593). `role`: the role they are being given with the sites; nothing starts ticked.
+  // Answers whether a change was sent.
+  async function pickSites(u, role) {
     await loadSites();
-    if (sitesWhy) { notify(sitesWhy); return; }
+    if (sitesWhy) { notify(sitesWhy); return false; }
+    const send = (sites) => { change(u, role ? { role, sites } : { sites }); return true; };
     // a site they have that is no longer in the list keeps its row, by its id: never dropped unseen by a save
     const rows = [...SITES, ...(u.sites || []).filter((s) => !SITES.some((x) => x.uri === s)).map((s) => ({ uri: s, dis: s, gone: true }))];
     const boxes = rows.map((s) => h("input", { type: "checkbox", value: s.uri, "data-site": s.dis, checked: !!(u.sites && u.sites.includes(s.uri)) }));
-    const every = h("input", { type: "checkbox", "data-every-site": "1", checked: !u.sites });
+    const every = h("input", { type: "checkbox", "data-every-site": "1", checked: !u.sites && !role });
     const check = () => {
       for (const b of boxes) b.disabled = every.checked;
       every.setCustomValidity(every.checked || boxes.some((b) => b.checked) ? ""
         : "Tick at least one site, or Every site. To take all their access away, cancel and disable the account.");
     };
+    const title = role ? `Sites for ${u.email} as ${role}` : `Sites for ${u.email}`;
     const body = h("div", { onchange: check }, h("p", { class: "small" }, "Tick the sites they may reach, or Every site. Any change signs them out."),
       h("label", { class: "row" }, every, " ", h("b", {}, "Every site"), " (and any added later)"),
       ...rows.map((s, i) => h("label", { class: "row" }, boxes[i], " ", s.dis, s.gone ? h("span", { class: "muted small" }, " (no longer in the list of sites)") : null)));
     check();
-    if ((await uiDialog({ title: `Sites for ${u.email}`, body, ok: "Save" })) === null) return;
+    if ((await uiDialog({ title, body, ok: "Save" })) === null) return false;
     if (every.checked) {
-      if (!u.sites) return;  // as it was
-      if (await askConfirm(`Give ${u.email} every site, and any added later? They are limited to ${sitesText(u)} now. It goes in the audit, and signs them out.`,
-        "Give every site")) change(u, { sites: "all" });
-      return;
+      if (!u.sites && !role) return false;  // as it was
+      const now = role ? "" : ` They are limited to ${sitesText(u)} now.`;
+      return (await askConfirm(`Give ${u.email} every site${role ? ` as ${role}` : ""}, and any added later?${now} It goes in the audit, and signs them out.`,
+        "Give every site")) && send("all");
     }
-    change(u, { sites: boxes.filter((b) => b.checked).map((b) => b.value) });
+    return send(boxes.filter((b) => b.checked).map((b) => b.value));
   }
 
   async function resetPassword(u) {
