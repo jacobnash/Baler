@@ -668,9 +668,11 @@ def apply(app, keys: list[str], backfill_days: float = 365) -> dict:
             rule = next(r for r in alarms.rules(app) if r["id"] == rule["id"])
         res = {"key": k, "rule_id": rule["id"], "name": rule["name"]}
         if start is not None:
-            b = alarms.backfill(app, rule, start, now, step_s=900)
+            b = alarms.backfill(app, rule, start, now, step_s=900, present=True)  # up to when it began
             res.update({x: b.get(x) for x in ("ok", "stored", "seconds", "points", "error")})
         out.append(res)
+    if start is not None:  # the switch-on is done: the live loop looks from now (#396)
+        alarms.replays_done(app, [r["rule_id"] for r in out], now)
     on = {r["pack_rule"] for r in alarms.rules(app) if r.get("pack_rule") and r.get("enabled")}
     if start is not None and on <= set(keys):  # every site there now has been checked by every switched-on rule
         _mark(app, _his_points(app))
@@ -740,7 +742,9 @@ def catch_up(app, backfill_days: float = CATCH_UP_DAYS) -> dict:
     now = time.time()
     out = {}
     for site, n in due.items():
-        res = [alarms.backfill(app, r, now - backfill_days * 86400, now, step_s=900, site=site) for r in rules]
+        res = [alarms.backfill(app, r, now - backfill_days * 86400, now, step_s=900, site=site, present=True)
+               for r in rules]
+        alarms.replays_done(app, [r["id"] for r in rules], now, site)  # this site's catch-up is done: its own (#396)
         out[site] = {"rules": len(rules), "stored": sum(x.get("stored") or 0 for x in res),
                      "errors": [x.get("error") for x in res if not x.get("ok")]}
         _mark(app, {site: n})  # a rule that failed is the rule's to fix; the next new point tries again
