@@ -84,7 +84,7 @@ def issue_session_token(user: dict, site_ids: list[str], *, mfa: str | None = No
         "jti": jti,
         # milliseconds, not whole seconds: a session cutoff (end_user_sessions)
         # in the same second as a login must still end that login (#50)
-        "iat": round(time.time(), 3),
+        "iat": int(time.time() * 1000) / 1000,  # cut, never rounded up: a token is never issued in its own future
         "exp": int(time.time()) + SESSION_TTL_SECONDS,
     }
     if mfa == "otp":
