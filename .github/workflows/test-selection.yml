@@ -1,0 +1,144 @@
+name: Test selection
+
+# Report only. Which unit tests can a pull request's change affect? CI
+# (ci.yml) keeps running every test on every pull request and on main, and
+# nothing here is read by CI, by the deploy (deploy.yml runs off the CI
+# workflow, not this one) or by a required check.
+#
+#   map     nightly on main: the unit suite again, in ci.yml's four shards,
+#           under pytest-testmon, which records the lines each test runs.
+#           One map file per shard, saved to the Actions cache (testmon
+#           cannot merge them; scripts/ci/test_selection.py asks each).
+#           Recording makes the suite about 2.4 times slower, which is why
+#           it is not done in ci.yml's own shards.
+#   report  on a pull request: restores the newest maps, never saves any,
+#           and writes to the job summary how many tests a selective run
+#           would have run and why (scripts/ci/test_selection.py holds the
+#           path rules). It collects tests and runs none.
+#
+# Both jobs run on GitHub-hosted runners with a read-only token and no
+# secrets; the trigger is pull_request (never pull_request_target), and the
+# report runs only what ci.yml's unit shards already run for the same pull
+# request: the install and pytest's collection.
+
+on:
+  pull_request:
+  schedule:
+    - cron: "41 6 * * *"  # 06:41 UTC, nightly
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-selection-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  map:
+    name: Build the map (shard ${{ matrix.shard }})
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      BALER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      TESTMON_DATAFILE: ${{ github.workspace }}/testmon-map/shard-${{ matrix.shard }}.testmondata
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true  # as ci.yml's unit shards
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      # The install of ci.yml's unit shards (openhay from its cached wheel),
+      # plus the test-selection extra.
+      - id: openhay
+        run: echo "sha=$(grep -oP 'openhay@\K[0-9a-f]{40}' pyproject.toml)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        id: openhay-wheel
+        with:
+          path: openhay-wheel
+          key: openhay-wheel-${{ steps.openhay.outputs.sha }}
+      - if: steps.openhay-wheel.outputs.cache-hit != 'true'
+        run: pip wheel --no-deps -w openhay-wheel "openhay @ git+https://github.com/jacobnash/openhay@${{ steps.openhay.outputs.sha }}#subdirectory=crates/openhay-py"
+      - run: pip install openhay-wheel/openhay-*.whl
+      - run: pip install -e ".[dev,validate,cx-gl36,cx-spec,export,offsite,single,mqtt,test-selection]"
+      - run: mkdir -p testmon-map
+      # A failing test does not spoil the map (testmon always selects a test
+      # that failed), so the map is saved either way; CI is what says whether
+      # main is green.
+      - run: pytest --testmon -m "not integration" -n auto
+        continue-on-error: true
+      - name: Record the commit and the installed packages beside the map
+        run: |
+          test -s "$TESTMON_DATAFILE"
+          git rev-parse HEAD > "testmon-map/commit-${{ matrix.shard }}"
+          pip freeze --exclude-editable > "testmon-map/freeze-${{ matrix.shard }}.txt"
+      # A cache entry cannot be overwritten: a new key per run, and the
+      # report restores the newest by prefix.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: testmon-map
+          key: testmon-map-v1-shard${{ matrix.shard }}of4-${{ github.run_id }}-${{ github.run_attempt }}
+
+  report:
+    name: Report (changes nothing)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+          fetch-depth: 2  # the merge commit and its parents: HEAD^1 is the target branch
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - id: openhay
+        run: echo "sha=$(grep -oP 'openhay@\K[0-9a-f]{40}' pyproject.toml)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        id: openhay-wheel
+        with:
+          path: openhay-wheel
+          key: openhay-wheel-${{ steps.openhay.outputs.sha }}
+      - if: steps.openhay-wheel.outputs.cache-hit != 'true'
+        run: pip wheel --no-deps -w openhay-wheel "openhay @ git+https://github.com/jacobnash/openhay@${{ steps.openhay.outputs.sha }}#subdirectory=crates/openhay-py"
+      - run: pip install openhay-wheel/openhay-*.whl
+      - run: pip install -e ".[dev,validate,cx-gl36,cx-spec,export,offsite,single,mqtt,test-selection]"
+      # Restore only, one step per shard's map. The key never matches, so
+      # the newest entry with the prefix is taken; none yet is not an error.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: testmon-map
+          key: testmon-map-v1-shard1of4-newest
+          restore-keys: testmon-map-v1-shard1of4-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: testmon-map
+          key: testmon-map-v1-shard2of4-newest
+          restore-keys: testmon-map-v1-shard2of4-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: testmon-map
+          key: testmon-map-v1-shard3of4-newest
+          restore-keys: testmon-map-v1-shard3of4-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: testmon-map
+          key: testmon-map-v1-shard4of4-newest
+          restore-keys: testmon-map-v1-shard4of4-
+      - run: python scripts/ci/test_selection.py --maps testmon-map
