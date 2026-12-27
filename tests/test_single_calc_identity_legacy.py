@@ -9,8 +9,10 @@ computed into one output (the engine linked only the first, so the graph shows O
 snapshot (kW) and its KPI (kWh) of the same name, two points; Own and Daily kWh, which nothing is wrong with; Gas
 A/B and Gas A-B, one script's two names that code wrote into one point, and Daily Energy, a name whose capitals the
 script corrected (one series, the same record: both names on it); Chain, Ref, Pick and Next, calcs computed from
-Plant's mixed output by the calc, by a reference, by a filter, and from Chain; and a new version of Plant kWh staged
-into the old output, waiting to be accepted."""
+Plant's mixed output by the calc, by a reference, by a filter, and from Chain; UseX, a KPI snapshot both sites wrote
+tagged as 49 sound meters and OtherX are, with calcs beside it that never resolve to it (OtherX, All50, First, and
+Third on Westbrook from All50) and one that does (RefUse, by reference); and a new version of Plant kWh staged into
+the old output, waiting to be accepted."""
 
 from __future__ import annotations
 
@@ -42,7 +44,8 @@ RNG = "2026-06-01..2026-06-02"
 LEFT = "shared point left out"
 EAST, WEST = "urn:equip:haystack:east:hq", "urn:equip:haystack:west:hq"
 WHO = "admin@example.com"
-MIXED = 8  # Use, Snap, Works, Plant; and Chain, Ref, Pick and Next, computed from Plant's mixed output
+MIXED = 5  # Use, Snap, Works, Plant, UseX (Chain, Ref, Pick, Next and RefUse are computed from one: computing again)
+SUSPECTED = 2  # Gas A/B with Gas A-B, Daily Energy with Daily energy: two names on one record, which only an admin can tell
 PW = "correct horse battery staple"
 
 
@@ -126,13 +129,18 @@ def test_the_upgrade_finds_every_mixed_point_one_graph_owner_or_two_and_writes_i
     assert len(owners(app, outs["works"])) == 1 and len(owners(app, outs["plant"])) == 1
     before = {u: stored(app, u) for u in (*pts.values(), *outs.values())}
     now = calcs.shared(app)
-    assert set(now) == {pts["use"], pts["snap"], outs["works"], outs["plant"], *made["chain_outputs"].values()}, sorted(now)
-    assert pts["gas"] not in now and pts["daily"] not in now  # two names on a record are no evidence (a rename)
+    assert set(now) == {pts["use"], pts["snap"], outs["works"], outs["plant"], pts["usex"]}, sorted(now)
+    assert pts["gas"] not in now and pts["daily"] not in now  # two names on a record: suspected, not mixed
+    st = calcs.state(app)
+    assert set(st["suspected"]) == {pts["gas"], pts["daily"]}
+    # what was computed from a mixed point is not one: it computes again (its own output, never a shared point)
+    assert set(st["recomputing"]) == {*made["chain_outputs"].values(),
+                                      calcs.output_uri(made["deps"]["RefUse"], EAST)}
     assert now[outs["works"]]["owners"] == ["urn:equip:works", "urn:site:works"]
     assert now[outs["plant"]]["owners"] == ["urn:equip:plant", "urn:site:plant"]
     assert now[pts["use"]]["owners"] == [EAST, WEST]
     with app.pool.connection() as conn:  # durable: a row a point, with who wrote it, as known now
-        rows = dict(conn.execute("SELECT point, writers FROM mixed_points").fetchall())
+        rows = dict(conn.execute("SELECT point, writers FROM mixed_points WHERE state = 'mixed'").fetchall())
     assert set(rows) == set(now) and json.loads(rows[pts["use"]]) == {EAST: "Eastfield", WEST: "Westbrook"}
     assert {u: stored(app, u) for u in before} == before  # noted, nothing rewritten
     assert owners(app, pts["use"]) == [EAST, WEST] and len(owners(app, outs["works"])) == 1
@@ -433,7 +441,7 @@ def _rows(db_path):
 
     c = sqlite3.connect(db_path)
     try:
-        return (sorted(c.execute("SELECT point, writers, noted_at FROM mixed_points").fetchall()),
+        return (sorted(c.execute("SELECT point, writers, noted_at FROM mixed_points WHERE state = 'mixed'").fetchall()),
                 sorted(c.execute("SELECT calc_id, target, start_ts FROM calc_spans").fetchall()))
     finally:
         c.close()
@@ -497,18 +505,21 @@ def test_two_processes_starting_at_once_note_each_point_once(legacy_dir, tmp_pat
         out, err = p.communicate(timeout=600)
         assert p.returncode == 0, err[-3000:]
         said.append(json.loads(next(x for x in out.splitlines() if x.startswith("NOTED "))[6:]))
-    want = sorted({*made["points"].values(), *made["outputs"].values(), *made["chain_outputs"].values()}
+    want = sorted({*made["points"].values(), *made["outputs"].values()}
                   - {made["points"][k] for k in ("load", "load_kpi", "own", "gas", "daily")})
     assert said == [want, want]
     import sqlite3
 
     c = sqlite3.connect(db_path)
     try:
-        rows = c.execute("SELECT point, COUNT(*) FROM mixed_points GROUP BY point").fetchall()
+        rows = c.execute("SELECT point, COUNT(*) FROM mixed_points WHERE state = 'mixed' GROUP BY point").fetchall()
+        again = c.execute("SELECT point FROM recomputing").fetchall()
         left = {t for (t,) in c.execute("SELECT DISTINCT target FROM calc_spans")}
     finally:
         c.close()
     assert sorted(p for p, _n in rows) == want and all(n == 1 for _p, n in rows)
+    assert sorted(p for (p,) in again) == sorted({*made["chain_outputs"].values(),
+                                                  calcs.output_uri(made["deps"]["RefUse"], EAST)})
     assert not left & {"urn:site:works", "urn:equip:works", "urn:site:plant", "urn:equip:plant"}
 
 
@@ -578,28 +589,76 @@ def _console(app, code):
 DAY2 = "pd.Series([{v}], index=pd.to_datetime(['2026-06-02T00:00Z']))"
 
 
-def test_a_name_whose_capitals_a_script_corrected_is_never_called_mixed_and_keeps_its_figure(legacy):
-    """Review 2 of #414, HIGH-3: Eastfield's script wrote 'Daily Energy' and, the next day, 'Daily energy': one
-    series, renamed, which the server before the fix kept in one point with both names on its record. Two names on a
-    record were taken for two series: the KPI went from 20 (right) to no figure, for good. Now the upgrade flags
-    nothing for it, and a run that writes the one name goes on writing the same point."""
+CAUTION = "this point was written under two names"
+
+
+def _tiles(app, *tiles):
+    d = dashboards.save(app, {"name": "T", "tiles": list(tiles)}, WHO)
+    return [t["data"] for t in dashboards.view(app, dashboards.get(app, d["id"]), rng=RNG)["tiles"]]
+
+
+def test_a_name_whose_capitals_a_script_corrected_keeps_its_figure_with_a_caution_until_an_admin_says(legacy):
+    """Review 2 and 3 of #414 (HIGH-3, HIGH-A): Eastfield's script wrote 'Daily Energy' and, the next day, 'Daily
+    energy': one series, renamed, which the server before the fix kept in one point with both names on its record,
+    exactly as it kept two series of names that spell one id (Gas). Which it is, only a person knows: at start-up it
+    is suspected. Its figure is shown, with the caution, on the KPI page, a KPI tile, a chart tile and the point; a
+    run writing the one name goes on writing the same point, caution and all; an admin saying "one series" (with a
+    reason, audited) clears the caution."""
     app, made = legacy
     daily = made["points"]["daily"]
-    assert daily not in calcs.shared(app)
     _k, p = figure(app, "Daily energy")
     assert p["value"] == 20.0 and LEFT not in p["says"], p
+    assert [c["point"] for c in p.get("cautions") or []] == [ref(daily)] and CAUTION in p["cautions"][0]["caution"], p
+    assert daily not in calcs.shared(app) and daily in calcs.state(app)["suspected"]
+    assert "Daily Energy" in p["cautions"][0]["caution"] and "Daily energy" in p["cautions"][0]["caution"]
+    kpi_tile, chart = _tiles(app, {"type": "kpi", "name": "Daily energy"},
+                             {"type": "chart", "filter": "derived and kpi", "by": "point"})
+    assert kpi_tile["total"] == 20.0 and any(CAUTION in w for w in kpi_tile["caution"]), kpi_tile
+    assert any(CAUTION in w for w in chart["caution"]), chart
+    assert ("CAUTION", kpi_tile["caution"][0]) in dashboards._tile_marks(kpi_tile)
+    assert CAUTION in app.backend.read_filter(f"id==@{ref(daily)}", 1)[0]["mixedCaution"]
     _console(app, f"derive_once('Daily energy', {DAY2.format(v='12.0')}, site='{ref(EAST)}', unit='kWh', "
                   "tags={'kpi': True})")
-    assert daily not in calcs.shared(app)
+    assert daily not in calcs.shared(app) and daily in calcs.state(app)["suspected"]
     assert stored(app, daily) == [10.0, 12.0]  # its history, and the new day, in the one point
     _k, p = figure(app, "Daily energy")
-    assert p["value"] == 22.0 and LEFT not in p["says"], p
+    assert p["value"] == 22.0 and LEFT not in p["says"] and p["cautions"], p
+    [u] = [u for u in calcs.untracked(app) if u["id"] == ref(daily)]
+    assert CAUTION in u["caution"] and u["decided"] is None
+    got = calcs.decide(app, daily, WHO, "one", "renamed by the site's engineer in June")
+    assert got["in_totals"] is True
+    _k, p = figure(app, "Daily energy")
+    assert p["value"] == 22.0 and not p["cautions"], p
+    assert not _tiles(app, {"type": "kpi", "name": "Daily energy"})[0].get("caution")
+    assert "mixedCaution" not in app.backend.read_filter(f"id==@{ref(daily)}", 1)[0]
+    with app.pool.connection() as conn:
+        audit = conn.execute("SELECT who, action, target, reason FROM write_audit WHERE action LIKE 'mixed-%'").fetchall()
+    assert audit == [(WHO, "mixed-decide-one", daily, "renamed by the site's engineer in June")]
+    _console(app, f"derive_once('Daily energy', {DAY2.format(v='13.0')}, site='{ref(EAST)}', unit='kWh', "
+                  "tags={'kpi': True})")  # one series: its point, as before
+    assert stored(app, daily) == [10.0, 13.0] and daily not in calcs.shared(app)
+
+
+def test_gas_shows_the_caution_at_start_up_with_no_run(legacy):
+    """Review 3 of #414, HIGH-A: Gas A/B and Gas A-B, two series in one point by the old rule, are as suspect at
+    start-up as the rename: shown with the caution before any run writes either name."""
+    app, made = legacy
+    gas = made["points"]["gas"]
+    st = calcs.outputs_state(app)
+    assert gas in st["suspected"] and CAUTION in st["suspected"][gas] and gas not in st["shared"]
+    assert "Gas A-B" in st["suspected"][gas] and "Gas A/B" in st["suspected"][gas]
+    name = next(n for n, rs in kpis.membership(app).items() if gas in {ha.ref_to_uri(r["id"].id) for r in rs})
+    _k, p = figure(app, name)
+    assert p["value"] == 101.0 and [c["point"] for c in p["cautions"]] == [ref(gas)], p
+    with app.pool.connection() as conn:
+        assert CAUTION in hist.output_marks(conn, [gas])[gas]["mixedCaution"]
 
 
 def test_two_names_one_run_writes_into_one_old_point_are_noted_then_and_each_gets_its_own(legacy):
-    """Review 2 of #414, HIGH-3: 'Gas A/B' and 'Gas A-B' were one point to the server before the fix (one slug). That
-    is not told at start-up (a rename leaves the same record), but when ONE run writes both names into that point:
-    it is noted mixed then, and each name has a point of its own from then on."""
+    """Review 2 and 3 of #414 (HIGH-3, HIGH-A): 'Gas A/B' and 'Gas A-B' were one point to the server before the fix
+    (one slug). When a run writes both names into that point it is certain: noted mixed then, and each name has a
+    point of its own from then on. In that run neither name's value is left only in the old point: the one written
+    before it was told is written again into its own."""
     app, made = legacy
     gas = made["points"]["gas"]
     assert gas not in calcs.shared(app)
@@ -610,6 +669,8 @@ def test_two_names_one_run_writes_into_one_old_point_are_noted_then_and_each_get
     assert gas in sh and "Gas A-B / Gas A/B" in sh[gas]["says"] and "under 2 names" in sh[gas]["says"], sh.get(gas)
     _k, p = figure(app, "Gas A-B")  # its own point, written once it was told; the old one in no KPI
     assert p["value"] == 200.0, p
+    _k, p = figure(app, "Gas A/B")  # written into the old point before it was told: into its own too, in that run
+    assert p["value"] == 2.0, p
     assert ref(gas) not in {str(r["id"].id) for rs in kpis.membership(app).values() for r in rs}
     _console(app, code)  # the next run: each name its own point, never the old one
     a = derive_point(app, "Gas A/B", site=ref(EAST), unit="kWh", tags={"kpi": True})
@@ -620,9 +681,59 @@ def test_two_names_one_run_writes_into_one_old_point_are_noted_then_and_each_get
     assert p["value"] == 2.0, p
 
 
+def test_two_names_written_by_separate_runs_into_one_old_point_are_noted_mixed(legacy):
+    """Review 3 of #414, HIGH-A: the names written into an old point since the upgrade are kept, whichever run wrote
+    them: a second name, written by a later run (or another script), notes it mixed at once. That run's value goes
+    to the name's own point; what the earlier run wrote into the old point is in no total, and the KPI says so."""
+    app, made = legacy
+    gas = made["points"]["gas"]
+    one = f"derive_once('Gas A/B', {DAY2.format(v='2.0')}, site='{ref(EAST)}', unit='kWh', tags={{'kpi': True}})"
+    _console(app, one)
+    assert gas not in calcs.shared(app) and stored(app, gas)[-1] == 2.0  # one name: still its point
+    _console(app, one)  # the same name again: never trips it
+    assert gas not in calcs.shared(app)
+    _console(app, f"derive_once('Gas A-B', {DAY2.format(v='200.0')}, site='{ref(EAST)}', unit='kWh', tags={{'kpi': True}})")
+    assert gas in calcs.shared(app), "a second name, by a later run: certain"
+    assert gas not in calcs.state(app)["suspected"]
+    _k, p = figure(app, "Gas A-B")
+    assert p["value"] == 200.0 and not p["cautions"], p
+    assert ref(gas) not in {str(r["id"].id) for rs in kpis.membership(app).values() for r in rs}
+    said = []
+    for n in ("Gas A/B", "Gas A-B"):
+        try:
+            said += figure(app, n)[1]["left_out"]
+        except kpis.KpiNotFound:
+            pass
+    assert any(e.get("point") == ref(gas) and LEFT in e["reason"] for e in said), said  # not counted, and said
+
+
+def test_an_admin_saying_two_series_leaves_it_out_and_a_viewer_or_operator_cannot_decide(served):
+    """Review 3 of #414, HIGH-A: an admin's "two series" (with a reason, audited) notes the point mixed, with what
+    was computed from it; viewers and operators can't decide either way."""
+    call, made, app = served["call"], served["made"], served["app"]
+    gas = made["points"]["gas"]
+    body = {"point": "@" + ref(gas), "series": "two", "reason": "two meters, one slug"}
+    for who in ("viewer", "operator", "operator key"):
+        assert call(who, "POST", "/calcs/mixed/decide", body).status_code == 403
+        assert call(who, "POST", "/calcs/mixed/decide", {**body, "series": "one"}).status_code == 403
+    assert gas in calcs.state(app)["suspected"]
+    assert call("admin", "POST", "/calcs/mixed/decide", {**body, "reason": " "}).status_code == 400
+    assert call("admin", "POST", "/calcs/mixed/decide", {**body, "series": "three"}).status_code == 400
+    assert call("admin", "POST", "/calcs/mixed/decide", {**body, "point": "@" + ref(made["points"]["own"])}).status_code == 404
+    done = call("admin", "POST", "/calcs/mixed/decide", body)
+    assert done.status_code == 200 and done.json()["in_totals"] is False
+    assert gas in calcs.shared(app) and gas not in calcs.state(app)["suspected"]
+    assert ref(gas) not in {str(r["id"].id) for rs in kpis.membership(app).values() for r in rs}
+    with app.pool.connection() as conn:
+        audit = conn.execute("SELECT who, action, target, reason FROM write_audit WHERE action LIKE 'mixed-%'").fetchall()
+    assert audit == [(WHO, "mixed-decide-two", gas, "two meters, one slug")]
+
+
 def test_a_read_while_another_writer_holds_the_lock_still_leaves_every_mixed_point_out(legacy, monkeypatch):
-    """L1: the noting waits briefly for the write lock; held by another writer, the read goes on with the mixed points
-    left out of its totals (nothing noted, nothing memoised) and notes them on a later read."""
+    """L1, and review 3 of #414 HIGH-D: the noting waits briefly for the write lock; held by another writer, the read
+    goes on with the mixed points AND what was computed from them (Chain, one step on: Next) left out of its totals,
+    nothing noted, and nothing it computed kept by anyone (outputs_state, the KPI membership): the next read, with
+    nothing changed in the graph, has the noting written and answers from that."""
     import sqlite3
 
     app, made = legacy
@@ -634,18 +745,27 @@ def test_a_read_while_another_writer_holds_the_lock_still_leaves_every_mixed_poi
         assert made["points"]["use"] in got
         _k, p = figure(app, "Use")
         assert p["value"] is None and len(p["left_out"]) == 2
+        for name in ("Chain kWh", "Next kWh", "Ref kWh"):  # the closure, on this read too: never shown as right
+            _k, p = figure(app, name)
+            assert p["value"] is None and calcs.RECOMPUTING in p["left_out"][0]["reason"], (name, p)
         calcs.bind(app, calcs.get(app, made["calcs"]["plant"])["definition"], made["calcs"]["plant"])
         with app.pool.connection() as conn:
             assert "sharedBy" in hist.output_marks(conn, [made["points"]["use"]])[made["points"]["use"]]
+        assert "_outputs_state" not in app.__dict__ and "_kpi_membership" not in app.__dict__  # none of it kept
     finally:
         holder.rollback()
         holder.close()
     with app.pool.connection() as conn:
         assert conn.execute("SELECT count(*) FROM mixed_points").fetchone()[0] == 0  # not noted while held
-    app.__dict__.pop("_outputs_state", None)
-    assert len(calcs.shared(app)) == MIXED
+    import time
+
+    time.sleep(calcs.FALLBACK_S)  # a thread reuses its own fallback that long before it tries the noting again
+    assert len(calcs.shared(app)) == MIXED  # no pop of any memo: nothing of the fallback was kept
     with app.pool.connection() as conn:
-        assert conn.execute("SELECT count(*) FROM mixed_points").fetchone()[0] == MIXED
+        assert conn.execute("SELECT count(*) FROM mixed_points WHERE state = 'mixed'").fetchone()[0] == MIXED
+        assert conn.execute("SELECT count(*) FROM recomputing").fetchone()[0] == 5
+    _k, p = figure(app, "Chain kWh")
+    assert p["value"] is None and calcs.RECOMPUTING in p["left_out"][0]["reason"], p
 
 
 # ------------------------------------------------------------------ review 2 of #414: what reads the old stage, or
@@ -727,6 +847,98 @@ def test_a_stage_changed_after_it_was_read_is_never_swapped(legacy, monkeypatch)
                             (cid,)).fetchone()[0] != v  # not one target swapped
 
 
+def _ready(app, cid, v):
+    from baler.single import calc_versions
+
+    calcs.shared(app)
+    for _ in range(6):
+        calc_versions.stage_tick(app, NOW.timestamp() * 1000)
+    assert calc_versions.stage_row(app, cid, v)["state"] == "ready"
+
+
+def _restage_on(monkeypatch, app, cid, v, target):
+    """ensure_output, as accept calls it for each target before that target's transaction: for `target`, a noting
+    lands right after (its stage back to staging, that target's span gone)."""
+    from baler.single import calc_engine
+
+    real = calc_engine.ensure_output
+
+    def then_noted(app_, c, d, row, unit, tz):
+        got = real(app_, c, d, row, unit, tz)
+        if c == cid and row["target"] == target:
+            with app.pool.connection() as conn, conn.transaction():
+                conn.execute("DELETE FROM calc_stage_spans WHERE calc_id = ? AND version = ? AND target = ?", (cid, v, target))
+                conn.execute("UPDATE calc_stage SET state = 'staging' WHERE calc_id = ? AND version = ?", (cid, v))
+        return got
+
+    monkeypatch.setattr(calc_engine, "ensure_output", then_noted)
+    return real
+
+
+def test_an_accept_stopped_part_way_is_finished_by_accepting_again_and_claims_no_day_it_did_not_swap(legacy, monkeypatch):
+    """Review 3 of #414, HIGH-B: one transaction a target, as on main (writers wait no longer than one target's
+    swap), each first reading that target's stage again. A noting between two targets stops the accept there: the
+    target swapped stays swapped, its span says so, the other keeps the live values and its live span. The calc is
+    not run live meanwhile (two versions' targets) and says why; accepting again when the stage is ready swaps the
+    rest, never one twice, and the values kept for a rollback are the live ones from before."""
+    from baler.single import calc_engine, calc_versions
+    from baler.single.calc_engine import stage_uri
+
+    app, made = legacy
+    cid, v, out = _plant(made)
+    calcs.shared(app)
+    tick(app)
+    cur = calcs.get(app, cid)["version"]
+    eq, site = out + "/.equip", out + "/.site"
+    assert stored(app, eq) == [48.0, 48.0] and stored(app, site) == [48.0, 48.0]
+    _ready(app, cid, v)
+    real = _restage_on(monkeypatch, app, cid, v, "urn:site:plant")  # targets in order: the equip's, then the site's
+    with pytest.raises(calc_versions.VersionError, match="1 of 2 targets are swapped"):
+        calc_versions.accept(app, cid, v, WHO)
+    monkeypatch.setattr(calc_engine, "ensure_output", real)
+    assert stored(app, eq) == [96.0, 96.0] and stored(app, site) == [48.0, 48.0]
+    with app.pool.connection() as conn:
+        spans = dict(conn.execute("SELECT target, version FROM calc_spans WHERE calc_id = ?", (cid,)).fetchall())
+    assert spans == {"urn:equip:plant": v, "urn:site:plant": cur}  # no day claimed that wasn't swapped
+    assert calcs.get(app, cid)["version"] == cur
+    says = calcs.get(app, cid)["status"]["says"]
+    assert "stopped part way" in says, says
+    with pytest.raises(calc_versions.VersionError, match="stopped part way"):
+        calc_versions.reject(app, cid, v, WHO)
+    tick(app)  # not run live: the equip's days stay the new version's, the site's the old one's
+    assert stored(app, eq) == [96.0, 96.0] and stored(app, site) == [48.0, 48.0]
+    _ready(app, cid, v)
+    done = calc_versions.accept(app, cid, v, WHO)
+    assert done["version"] == v and calcs.get(app, cid)["version"] == v
+    assert stored(app, eq) == [96.0, 96.0] and stored(app, site) == [96.0, 96.0]
+    with app.pool.connection() as conn:
+        _t, kept = hist.read_arrays(conn, stage_uri(cid, cur, eq))
+        assert [float(x) for x in kept] == [48.0, 48.0]  # kept once, before its swap: never the new values
+        assert not conn.execute("SELECT 1 FROM calc_accepting").fetchall()
+    calc_versions.rollback(app, cid, cur, WHO)
+    assert stored(app, eq) == [48.0, 48.0] and stored(app, site) == [48.0, 48.0]
+
+
+def test_a_refused_swap_leaves_no_new_empty_output_record(legacy, monkeypatch):
+    """Review 3 of #414: a target's output record is made only for its swap; one refused (its stage changed) leaves
+    none behind, where every target's was made before the swap's transaction."""
+    from baler.single import calc_versions
+
+    app, made = legacy
+    cid, v, out = _plant(made)
+    calcs.shared(app)
+    tick(app)
+    _ready(app, cid, v)
+    eq = out + "/.equip"
+    record_edit.delete_record(app.store, eq)  # as if the target's own point had never been made
+    app.__dict__.pop("_calc_outputs", None)
+    _restage_on(monkeypatch, app, cid, v, "urn:equip:plant")
+    with pytest.raises(calc_versions.VersionError, match="nothing was changed"):
+        calc_versions.accept(app, cid, v, WHO)
+    assert not record_edit.exists(app.store, eq)
+    assert calcs.get(app, cid)["version"] != v
+
+
 def test_the_engine_writes_no_targets_own_point_before_its_noting_is_committed(legacy, monkeypatch):
     """HIGH-1: on the read fallback output_of already gave the target's own point while its spans were not cleared,
     so the engine filled the new point from the old span's end only (one day of two). Here another writer holds the
@@ -758,32 +970,71 @@ def test_the_engine_writes_no_targets_own_point_before_its_noting_is_committed(l
     assert stored(app, out + "/.site") == [48.0, 48.0]  # its own days, all of them
 
 
+def test_the_engine_under_a_busy_writer_says_why_and_holds_back_only_the_calcs_a_noting_touches(legacy, monkeypatch):
+    """Review 3 of #414: under another writer that holds the database, the noting can't be written; the engine
+    computed nothing and said "catching up" for ever. Now the calc the unwritten noting touches (Plant: its output is
+    mixed) says the true reason, and a calc it doesn't touch (Daily kWh) computes as ever."""
+    app, made = legacy
+    monkeypatch.setattr(calcs, "NOTE_WAIT_MS", 50)
+    plant, solo = made["calcs"]["plant"], made["calcs"]["solo"]
+    real = getattr(calcs, "waits", None)
+
+    def waits_while_held(app_, cid):  # another writer holds the lock while the engine asks whether to wait
+        import sqlite3
+
+        c = sqlite3.connect(str(app.pool.path), timeout=0, isolation_level=None)
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            return real(app_, cid)
+        finally:
+            c.execute("ROLLBACK")
+            c.close()
+
+    monkeypatch.setattr(calcs, "waits", waits_while_held, raising=False)
+    r = calc_engine.tick(app, NOW.timestamp() * 1000, only=plant)
+    assert r and r[0].get("behind") is True, r
+    st = calcs.get(app, plant)["status"]
+    assert st["says"] == calcs.WAITING_DB and "catching up" not in st["says"], st
+    r = calc_engine.tick(app, NOW.timestamp() * 1000, only=solo)
+    assert r and not r[0].get("behind"), r
+    monkeypatch.setattr(calcs, "waits", real)
+    tick(app)  # the writer gone: noted, and Plant computes into its targets' own points
+    assert calcs.get(app, plant)["status"]["says"] != calcs.WAITING_DB
+    assert stored(app, made["outputs"]["plant"] + "/.site") == [48.0, 48.0]
+
+
 def test_a_calc_computed_from_a_mixed_point_shows_no_figure_until_computed_again_from_a_sound_one(legacy):
-    """HIGH-2: calcs that read Plant's mixed output kept their figures as right (Chain 96 "all computed, full data").
-    In the noting's transaction each one, by calc (Chain), by reference (Ref), by filter (Pick) and one step on
-    (Next), is noted as computed from it and starts over. Those that can bind a sound point compute again from it;
-    until then, and for good for one that can only read the mixed point (Ref), no figure, with the reason."""
+    """HIGH-2, and review 3 of #414 HIGH-C: calcs that read Plant's mixed output kept their figures as right (Chain 96
+    "all computed, full data"). In the noting's transaction each one, by calc (Chain), by reference (Ref), by filter
+    (Pick) and one step on (Next), computes again: its stale values go and no figure is shown from it, with why, the
+    mixed point named. Its output is its own, never a shared point: once it has computed its days again from sound
+    inputs it is shown, by itself, and the calcs reading it bind it as before. Only one with no sound input (Ref)
+    stays without a figure, saying why."""
     app, made = legacy
     co = made["chain_outputs"]
     assert {n: made["chain_before"][n]["total"] for n in made["chain_before"]} == dict.fromkeys(made["chain_before"], 96.0)
-    sh = calcs.shared(app)
-    for k in ("chain", "ref", "pick"):
-        assert sh[co[k]]["source"] == made["outputs"]["plant"], sh[co[k]]
-    assert sh[co["next"]]["source"] == co["chain"]
+    calcs.shared(app)
     for name in ("Chain kWh", "Ref kWh", "Pick kWh", "Next kWh"):  # before any pass: none shown as right
         _k, p = figure(app, name)
-        assert p["value"] is None and LEFT in p["left_out"][0]["reason"], (name, p)
-        assert "computed from " in p["left_out"][0]["reason"], p
-    _k, p = figure(app, "Ref kWh")
-    assert "Plant kWh" in p["left_out"][0]["reason"], p
+        assert p["value"] is None and "being computed again" in p["left_out"][0]["reason"], (name, p)
+        assert "Plant kWh" in p["left_out"][0]["reason"] and "mixed history" in p["left_out"][0]["reason"], p
+    for k in ("chain", "ref", "pick", "next"):
+        assert co[k] not in calcs.shared(app) and stored(app, co[k]) == []  # its own point; its stale values gone
+    rec = calcs.state(app)["recomputing"]
+    for k in ("chain", "ref", "pick", "next"):  # Next too names the mixed point it was computed from, two steps on
+        assert rec[co[k]]["source"] == made["outputs"]["plant"], rec[co[k]]
     with app.pool.connection() as conn:
         assert not conn.execute("SELECT 1 FROM calc_spans WHERE calc_id IN (?, ?, ?, ?)",
                                 tuple(made["chain"].values())).fetchall()
     for _ in range(3):
         tick(app)
-    for name in ("Chain kWh", "Pick kWh", "Next kWh"):  # each computed again from the site's own sound point
+    assert set(calcs.state(app)["recomputing"]) == {co["ref"], calcs.output_uri(made["deps"]["RefUse"], EAST)}
+    for name in ("Chain kWh", "Pick kWh", "Next kWh"):  # each computed again from the site's own sound point: shown
         _k, p = figure(app, name)
-        assert p["value"] == 96.0 and LEFT in p["says"], (name, p)
+        assert p["value"] == 96.0 and calcs.RECOMPUTING not in p["says"] and not p["left_out"], (name, p)
+    b = {r["target"]: r for r in calcs.bind(app, calcs.get(app, made["chain"]["next"])["definition"],
+                                            made["chain"]["next"])["bound"]}["urn:site:plant"]
+    assert b["inputs"]["a"]["point"] == co["chain"] and not b["problems"], b  # Chain's own output, bound as ever
     b = {r["target"]: r for r in calcs.bind(app, calcs.get(app, made["chain"]["pick"])["definition"],
                                             made["chain"]["pick"])["bound"]}["urn:site:plant"]
     assert b["inputs"]["a"]["point"] == made["outputs"]["plant"] + "/.site" and not b["problems"], b  # the sound one
@@ -792,7 +1043,36 @@ def test_a_calc_computed_from_a_mixed_point_shows_no_figure_until_computed_again
     assert "mixed history" in calcs.get(app, made["chain"]["ref"])["status"]["says"]
     d = dashboards.save(app, {"name": "R", "tiles": [{"type": "kpi", "name": "Ref kWh"}]}, WHO)
     data = dashboards.view(app, dashboards.get(app, d["id"]), rng=RNG)["tiles"][0]["data"]
-    assert data["total"] is None and any("Plant kWh" in x and LEFT in x for x in data["no_figure"]), data
+    assert data["total"] is None and any("Plant kWh" in x and calcs.RECOMPUTING in x for x in data["no_figure"]), data
+
+
+def test_only_a_calc_whose_input_bind_resolves_to_the_mixed_point_is_computed_again(legacy):
+    """Review 3 of #414, HIGH-C: a calc is a reader of a point only if bind, by its own rules, resolved an input to
+    it. UseX (mixed) carries the tags 49 sound meters and OtherX carry, but it is no site's by siteRef: All50 ({all:
+    meterx}) and First (kwhx or otherx) never read it, so their figures stand with nothing said; Third, from All50 on
+    another site, stands; RefUse, a reference to it, computes again and has nothing sound to compute from: no figure,
+    the reason naming UseX; OtherX is untouched."""
+    app, made = legacy
+    assert {n: v["total"] for n, v in made["deps_before"].items()} == {
+        "OtherX": 240.0, "All50": 2352.0, "First": 240.0, "RefUse": 48000.0, "Third": 2352.0}
+    deps = made["deps"]
+    calcs.shared(app)
+    for _ in range(3):
+        tick(app)
+    want = {"OtherX": 240.0, "All50": 2352.0, "First": 240.0, "Third": 2352.0}
+    for name, v in want.items():
+        _k, p = figure(app, name)
+        assert p["value"] == v and not p["left_out"] and "mixed" not in p["says"], (name, p)
+        assert not p.get("without") and not p.get("cautions"), (name, p)
+        c = calcs.get(app, deps[name])
+        assert c["status"]["state"] in ("ok", "slow"), (name, c["status"])
+        assert not c.get("recomputing") and not c.get("without"), (name, c)
+    _k, p = figure(app, "RefUse")
+    assert p["value"] is None and "UseX" in p["left_out"][0]["reason"], p
+    assert "being computed again" in p["left_out"][0]["reason"] and "mixed history" in p["left_out"][0]["reason"], p
+    rec = calcs.state(app)["recomputing"]
+    assert {r["calc_id"] for r in rec.values()} & set(deps.values()) == {deps["RefUse"]}
+    assert any("UseX" in w for w in calcs.get(app, deps["RefUse"])["recomputing"])
 
 
 def test_a_function_tile_with_nothing_but_points_left_out_shows_no_figure_and_no_error(legacy):

@@ -240,7 +240,8 @@ def membership(app) -> dict[str, list[dict]]:
         # computes (a switched-off one's for good), and that name may be another calc's by then (Baler#414)
         name = str((st.get("names") or {}).get(cid) or r["dis"]) if cid is not None else str(r["dis"])
         out.setdefault(name, []).append(r)  # a switched-off calc's outputs too (review 7, HIGH-A)
-    app._kpi_membership = (st, app.store.generation, out)
+    if not st.get("fell_back"):  # one read with a noting unwritten (calcs.state) is never kept
+        app._kpi_membership = (st, app.store.generation, out)
     app._kpi_deleted = gone
     app._kpi_shared = both
     return out
@@ -992,6 +993,22 @@ def kpi(app, name: str, rng: str = "pastMonth", sites: list[str] | None = None, 
     for x in rows:
         x["points_left_out"] = sum(1 for e in dropped if e.get("point") and e["site"] == x["site"])
     port["points_left_out"] = len({e["point"] for e in dropped if e.get("point")})
+    # a member written under two names by the server before Baler#414 (calcs.caution): counted, with the caution;
+    # a member computed without a mixed point its filter or `all` matched: counted, saying which (Baler#414)
+    from baler import haystack_api as ha
+    from baler.single import calcs
+
+    ost = calcs.outputs_state(app)
+    sus, wo = ost.get("suspected") or {}, ost.get("without") or {}
+    port["cautions"], port["without"] = [], []
+    for x in rows:
+        sm = by_site.get(x["site"]) or []
+        x["cautions"] = [sus[m["uri"]] for m in sm if m["uri"] in sus]
+        x["without"] = [f"computed without {w}" for m in sm for w in wo.get(m["uri"], [])]
+        port["cautions"] += [{"site": x["site"], "dis": x["dis"], "point": ha.uri_to_ref(m["uri"]), "caution": sus[m["uri"]]}
+                             for m in sm if m["uri"] in sus]
+        port["without"] += [{"site": x["site"], "dis": x["dis"], "point": ha.uri_to_ref(m["uri"]),
+                             "left_out": wo[m["uri"]]} for m in sm if m["uri"] in wo]
     for x in rows:
         for k in ("_num", "_den", "_days"):
             x.pop(k, None)
@@ -1050,10 +1067,12 @@ def _shared_left_out(app, sh: list[dict], rng: str, sites, now, now_ms: int, rec
     from baler.single import calcs, history
 
     info = calcs.shared(app)  # its writers as noted: a record gone since has no site to name, the rest still do
+    rec = calcs.state(app)["recomputing"]  # a target computing again: its values went, so it is said whatever the range
     by: dict[str, list[str]] = {}
     eqs: dict[str, str | None] = {}
     for m in sh:
-        for o in (info.get(m["uri"]) or {}).get("owners", []):
+        mine = (info.get(m["uri"]) or {}).get("owners") or ([rec[m["uri"]]["target"]] if m["uri"] in rec else [])
+        for o in mine:
             sid = ha.uri_to_ref(o)
             if sid not in recs:  # an equip's: its site, as members() has it
                 if sid not in eqs:
@@ -1069,7 +1088,7 @@ def _shared_left_out(app, sh: list[dict], rng: str, sites, now, now_ms: int, rec
             days = _local_days(spans[sid]["first"], spans[sid]["last"], spans[sid]["tz"], now_ms)
             out += [{"site": sid, "dis": str((recs.get(sid) or {}).get("dis") or sid),
                      "reason": calcs.shared_says(app, u), "point": ha.uri_to_ref(u)}  # in the caller's words
-                    for u in us if days and len(history.read_arrays(conn, u, days[0][1], days[-1][2])[0])]
+                    for u in us if u in rec or days and len(history.read_arrays(conn, u, days[0][1], days[-1][2])[0])]
     return out
 
 

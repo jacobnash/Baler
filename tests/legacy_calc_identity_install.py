@@ -40,7 +40,7 @@ def _rec(i, dis, **tags):
 
 def recs(src):
     n = NAMES[src]
-    return [_rec("hq", n, site=True, tz="UTC"),
+    return [_rec("hq", n, site=True, tz="UTC", **({"thirdx": True} if src == "west" else {})),
             _rec("ahu-3", f"{n} AHU-3", equip=True, ahu=True, siteRef="@hq"),
             _rec("m", f"{n} Meter", equip=True, meter=True, elec=True, siteRef="@hq"),
             _rec("kwh", f"{n} kWh", point=True, his=True, kind="Number", unit="kWh", equipRef="@m", siteRef="@hq",
@@ -148,6 +148,36 @@ def main(data):
     out["chain"] = {"chain": chain, "ref": by_ref, "pick": pick, "next": nxt}
     out["chain_outputs"] = {k: calcs.output_uri(c, "urn:site:plant") for k, c in out["chain"].items()}
     out["chain_before"] = {n: figure(app, n) for n in ("Chain kWh", "Ref kWh", "Pick kWh", "Next kWh")}
+    # UseX: a KPI snapshot both sites wrote (mixed), tagged as 49 sound meters at Eastfield are (meterx) and as
+    # Other is (kwhx or otherx); calcs beside it that never resolve to it (its owners are linked, it has no siteRef)
+    # and one that does by reference (RefUse), and Third, on Westbrook, from All50's Eastfield output
+    import_records(app.store, [oh.from_hayson(_rec(f"mx{i}", f"MX{i}", point=True, his=True, kind="Number", unit="kWh",
+                                                   siteRef="@hq", tz="UTC", meterx=True)) for i in range(49)]
+                   + [oh.from_hayson(_rec("otherx", "OtherX", point=True, his=True, kind="Number", unit="kWh",
+                                          siteRef="@hq", tz="UTC", otherx=True))], "east")
+    with app.pool.connection() as conn:
+        hist.write_point_values(conn, [(f"urn:point:haystack/east/mx{i}", 1.0, DAY + timedelta(hours=h), "kWh")
+                                       for i in range(49) for h in range(48)]
+                                + [("urn:point:haystack/east/otherx", 5.0, DAY + timedelta(hours=h), "kWh")
+                                   for h in range(48)])
+    usex = [derive_point(app, "UseX", site=ref(s, "hq"), unit="kWh", tags={"kpi": True, "meterx": True, "kwhx": True})
+            for s in NAMES]
+    assert usex[0] == usex[1], usex
+    with app.pool.connection() as conn:
+        hist.write_point_values(conn, [(usex[0], 1000.0, DAY + timedelta(hours=h), None) for h in range(48)])
+    out["points"]["usex"] = usex[0]
+    east = {**KPI, "targets": 'site and dis=="Eastfield"'}
+    deps = {"OtherX": calcs.save(app, {**east, "name": "OtherX", "inputs": {"e": "otherx"}}, WHO)["id"],
+            "All50": calcs.save(app, {**east, "name": "All50", "inputs": {"e": {"all": "meterx"}}, "fold": "expr",
+                                      "expr": "result = e.sum(axis=1).resample('1D').sum()"}, WHO)["id"],
+            "First": calcs.save(app, {**east, "name": "First", "inputs": {"e": "kwhx or otherx"}}, WHO)["id"],
+            "RefUse": calcs.save(app, {**east, "name": "RefUse", "inputs": {"e": "@" + ha.uri_to_ref(usex[0])}}, WHO)["id"]}
+    tick()
+    deps["Third"] = calcs.save(app, {**KPI, "name": "Third", "targets": "site and thirdx", "inputs": {
+        "e": "@" + ha.uri_to_ref(calcs.output_uri(deps["All50"], uri("east", "hq")))}}, WHO)["id"]
+    tick()
+    out["deps"] = deps
+    out["deps_before"] = {n: figure(app, n) for n in deps}
     # a new version of Plant kWh (twice the figure), staged beside the live one and waiting to be accepted
     plant_def = calcs.get(app, plant)["definition"]
     staged = calcs.save(app, {**plant_def, "id": plant, "expr": "e * 2"}, WHO)

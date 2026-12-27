@@ -555,6 +555,10 @@ class Console:
                 raise ValueError("ts and values must be the same length (at most 5M)")
             rows = [(uri, v if isinstance(v, (int, float, bool)) or v is None else str(v),
                      datetime.fromtimestamp(t / 1000, timezone.utc), req.get("unit")) for t, v in zip(ts, values)]
+            names = getattr(_RUN_MARKS, "names", None)
+            got = (names or {}).get(uri)
+            if got is not None and got.get("last") in got["by"]:  # an old point a suspected row is about
+                got["by"][got["last"]]["rows"].extend(rows)
             with app.pool.connection() as conn:
                 return hist.write_point_values(conn, rows)
         if op == "energy_inputs":  # a script's energy(): the Energy page's own program, run in the worker
@@ -619,22 +623,7 @@ class Console:
             parent = req.get("equip") or req.get("site")  # a KPI can belong to a whole site
             owner = ha.ref_to_uri(str(parent)) if parent else None
             kpi = bool(tags.get("kpi"))
-            topic = snapshot_topic(app, name, owner, kpi)
-            names = getattr(_RUN_MARKS, "names", None)
-            if names is not None:  # this run's names, by the point the server before Baler#414 wrote each to
-                old = _old_topic(name, owner, kpi)
-                got = names.setdefault(old, set())
-                got.add(name)
-                if len(got) > 1:
-                    from baler.single import calcs
-
-                    # two names one run writes, that server's point for both, and that point's record holding
-                    # both (each of its writes added its name): two series in one history (Gas A/B, Gas A-B).
-                    # Noted mixed now; each name has a point of its own from here on. A run that writes one of the
-                    # names is a rename (Daily Energy, then Daily energy): never noted
-                    if got <= calcs.names_of(app, "urn:point:" + old) and calcs.note_names(
-                            app, "urn:point:" + old, owner, sorted(got)):
-                        topic = snapshot_topic(app, name, owner, kpi)
+            topic = _legacy_topic(app, name, owner, kpi, tags) or snapshot_topic(app, name, owner, kpi)
             with edit.lock(app):  # the record lock, as every record write takes
                 uri = ingest_tags(app.store, topic, tags)
                 if owner:
@@ -643,6 +632,53 @@ class Console:
                     link_point_to_equip(app.store, uri, URIRef(owner))
             return ha.uri_to_ref(str(uri))
         raise ValueError(f"unknown call {op!r}")
+
+
+def _legacy_topic(app, name: str, owner: str | None, kpi: bool, tags: dict) -> str | None:
+    """Where a snapshot called `name` goes when the server before Baler#414 wrote it to a point whose record holds
+    two names that both spell its id (calcs: suspected, or decided one series by an admin): that point, as before,
+    while only one of its names is written into it since the upgrade (a rename keeps its history and figure, with
+    the caution). A run that writes a second of them is certain: two series into one history (Gas A/B, Gas A-B),
+    noted mixed at once (calcs.note_written), whichever runs wrote them. Each name then has its own point, and this
+    run's values written under the others into the old point are written again into theirs: none of them is left
+    only in the mixed one (values written there by earlier runs are in no total, and the mixed note says so)."""
+    from baler.single import calcs
+
+    old = "urn:point:" + _old_topic(name, owner, kpi)
+    st = calcs.state(app)
+    row = st["suspected"].get(old) or st["decided"].get(old)
+    if row is None or name not in calcs.names_of(app, old):
+        return None  # no such point: snapshot_topic's own rule
+    if not calcs.note_written(app, old, name):
+        names = getattr(_RUN_MARKS, "names", None)
+        if names is not None:
+            got = names.setdefault(old, {"last": None, "by": {}})
+            got["last"] = name
+            got["by"].setdefault(name, {"tags": dict(tags), "owner": owner, "kpi": kpi, "rows": []})
+        return old[len("urn:point:"):]
+    names = getattr(_RUN_MARKS, "names", None) or {}
+    got = names.pop(old, None) or {"by": {}}
+    for other, w in got["by"].items():
+        if other == name or not w["rows"]:
+            continue
+        _rehome(app, other, w)
+    return snapshot_topic(app, name, owner, kpi)
+
+
+def _rehome(app, name: str, w: dict) -> None:
+    """This run's values for `name`, written into an old point found mixed later in the run: into `name`'s own."""
+    from baler.ingest import ingest_tags, link_point_to_equip
+    from baler.single import edit
+
+    topic = snapshot_topic(app, name, w["owner"], w["kpi"])
+    with edit.lock(app):
+        uri = ingest_tags(app.store, topic, w["tags"])
+        if w["owner"]:
+            from rdflib import URIRef
+
+            link_point_to_equip(app.store, uri, URIRef(w["owner"]))
+    with app.pool.connection() as conn:
+        hist.write_point_values(conn, [(str(uri), *r[1:]) for r in w["rows"]])
 
 
 def _old_topic(name: str, owner: str | None, kpi: bool) -> str:

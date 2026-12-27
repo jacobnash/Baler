@@ -494,6 +494,10 @@
     // a point with a mixed history the tile would have read: left out of every series, sum and figure, with why
     const named = new Set((d.series || []).filter((s) => s.shared_by).map((s) => s.shared_by));
     (d.shared_by || []).filter((w) => !named.has(w)).forEach((w) => body.push(h("p", { class: "small warn shared-says" }, "Left out: ", w)));
+    // a point the server before #414 wrote under two names: its figure stands, with the caution (any kind of tile)
+    (d.caution || []).forEach((w) => body.push(h("p", { class: "small warn caution-says" }, "Caution: ", w)));
+    // a figure computed without a mixed point its calc's filter matched: which one
+    (d.without || []).forEach((w) => body.push(h("p", { class: "small muted without-says" }, w)));
     return h("section", { class: `card tile tile-${t.type}`, "data-tile": i }, h("h3", {}, tileTitle(t)), body);
   }
   function drawTileChart(d, i) {
@@ -681,6 +685,9 @@
     (x.site_marks || []).forEach((m) => {
       if (m.value == null && (m.data_says || m.not_shown)) why.push(`${m.dis}: no figure. ${m.not_shown && m.data_status !== "failed" ? m.not_shown : m.data_says}`);
     });
+    // a member written under two names before #414: counted, with the caution; one computed without a mixed point
+    (p.cautions || []).forEach((c) => why.push(`${c.dis}: ${c.caution}`));
+    (p.without || []).forEach((w) => why.push(`${w.dis}: computed without ${w.left_out.join(", ")}`));
     const said = [...new Set(why)];
     return said.length ? h("tr", { class: "kpi-why", "data-kpi-why": x.kpi }, h("td", { colspan: 7, class: "small" }, said.map((w) => h("div", {}, w)))) : "";
   }

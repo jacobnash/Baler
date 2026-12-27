@@ -407,7 +407,7 @@ def _graph_records(store, uris: list[str]) -> tuple[dict[str, dict], dict[str, l
     return recs, classes, stored_site, no_unit
 
 
-OUTPUT_MARKS = ("notTrusted", "retired", "switchedOff", "sharedBy")  # the tags mark_outputs puts on a computed point's record
+OUTPUT_MARKS = ("notTrusted", "retired", "switchedOff", "sharedBy", "mixedCaution")  # the tags mark_outputs puts on a computed point's record
 _COMPUTED = re.compile(r"^urn:point:(?:calc(?:/|~2F)\d+(?:/|~2F)|derived(?:/|~2F))")
 
 

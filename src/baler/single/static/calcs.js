@@ -94,6 +94,8 @@
   function trustMarks(c) {
     const out = [];
     if (c.not_trusted) out.push(h("div", { class: "warn small not-trusted", "data-calc": c.id }, "⚠ ", c.not_trusted));
+    (c.recomputing || []).forEach((w) => out.push(h("div", { class: "warn small recomputing-says", "data-calc": c.id }, w)));
+    (c.without || []).forEach((w) => out.push(h("div", { class: "small muted without-says", "data-calc": c.id }, w)));
     if (c.library && c.library.differs) out.push(h("div", { class: "small muted library-differs", "data-calc": c.id },
       c.library.says || `differs from the current template (${c.library.key})`, c.library.what ? `: ${c.library.what}` : ""));
     return out.length ? out : null;
@@ -194,7 +196,22 @@
       h("p", { class: "muted small" }, "Written once by a script (derive_once, or derive before calcs): they don't follow their inputs. Make a calc for one with New calc."),
       h("table", { class: "grid small" }, h("tbody", {}, u.map((p) => h("tr", {}, h("td", {}, p.dis || p.id),
         h("td", {}, p.snapshot ? "snapshot" : "derived"), h("td", {}, p.last_ts ? `last written ${new Date(p.last_ts).toLocaleString()}` : ""),
-        h("td", { class: p.shared_by && !p.shared_acknowledged ? "warn shared-by" : "shared-by" }, p.shared_by ? sharedCell(p, box) : ""))))));
+        h("td", { class: p.shared_by && !p.shared_acknowledged ? "warn shared-by" : "shared-by" }, p.shared_by ? sharedCell(p, box) : p.names ? namesCell(p, box) : ""))))));
+  }
+  // written under two names before #414: its figure stands with the caution until an admin says one series or two
+  function namesCell(p, box) {
+    if (p.decided) return h("span", { class: "muted small names-decided" }, `One series (a rename of ${p.names.join(" / ")})${p.decided.by ? `, said by ${p.decided.by}` : ""}: ${p.decided.reason}`);
+    const said = h("span", { class: "warn caution-says" }, p.caution);
+    if (!admin()) return said;
+    return [said, " ", h("button", { type: "button", class: "names-one", onclick: () => decide(p, "one", box) }, "One series (a rename)"),
+      " ", h("button", { type: "button", class: "names-two", onclick: () => decide(p, "two", box) }, "Two series")];
+  }
+  async function decide(p, series, box) {
+    const label = series === "one" ? "Why it is one series (its figure stays, without the caution)" : "Why it is two series (it leaves every total, with what was computed from it)";
+    const got = await uiDialog({ title: `${p.dis || p.id}: ${series === "one" ? "one series" : "two series"}`, fields: [{ name: "reason", label }], ok: "Say so" });
+    if (!got) return;
+    try { await api("POST", "/calcs/mixed/decide", { point: p.id, series, reason: got.reason }); } catch (e) { notify(e.message); return; }
+    await untracked(box);
   }
   // a mixed point: in no total, ever. An admin can only say it has been looked at (it stays out of every total)
   function sharedCell(p, box) {

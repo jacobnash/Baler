@@ -123,7 +123,7 @@ def _marks_of(pts):
     # not_trusted)
     out = {}
     for k, key in (("notTrusted", "not_trusted"), ("retired", "retired"), ("switchedOff", "switched_off"),
-                   ("sharedBy", "shared_by")):
+                   ("sharedBy", "shared_by"), ("mixedCaution", "caution")):
         if k in pts:
             for pid, v in zip(pts["id"], pts[k]):
                 if isinstance(v, str) and v:
@@ -268,7 +268,7 @@ def _marked(c, marks):
     # a series with a point not trusted (a calc saved before the never-sum check) or retired carries the mark
     for sr in c["series"]:
         sr.update(marks.get(sr["name"], {}))
-    for key in ("not_trusted", "retired", "switched_off", "shared_by"):
+    for key in ("not_trusted", "retired", "switched_off", "shared_by", "caution"):
         said = sorted({sr[key] for sr in c["series"] if sr.get(key)})
         if said:
             c[key] = said
@@ -289,8 +289,8 @@ def _table_tile(t):
         tb["columns"].append("marks")
         for row, pid in zip(tb["rows"], ids):
             m = marks.get(pid, {})
-            row.append("; ".join(m[k] for k in ("not_trusted", "retired", "switched_off", "shared_by") if k in m) or None)
-        for key in ("not_trusted", "retired", "switched_off", "shared_by"):
+            row.append("; ".join(m[k] for k in ("not_trusted", "retired", "switched_off", "shared_by", "caution") if k in m) or None)
+        for key in ("not_trusted", "retired", "switched_off", "shared_by", "caution"):
             tb[key] = sorted({m[key] for m in marks.values() if key in m})
     return tb
 
@@ -677,7 +677,7 @@ def _carry_marks(r, marks: dict | None):
         return r
     out = dict(r)
     for k, key in (("notTrusted", "not_trusted"), ("retired", "retired"), ("switchedOff", "switched_off"),
-                   ("sharedBy", "shared_by")):
+                   ("sharedBy", "shared_by"), ("mixedCaution", "caution")):
         said = {m[k] for m in marks.values() if isinstance(m.get(k), str)}
         if said:
             have = out.get(key)
@@ -820,6 +820,14 @@ def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
     out.pop("not_trusted", None)
     if nt:
         out["not_trusted"] = nt
+    # the KPI's own cautions and left-out notes (Baler#414), with what the tile program's reads carried
+    cau = list(dict.fromkeys([f"{c['dis']}: {c['caution']}" for c in p.get("cautions") or []]
+                             + list(r.get("caution") or [])))
+    if cau:
+        out["caution"] = cau
+    wo = [f"{w['dis']}: computed without {', '.join(w['left_out'])}" for w in p.get("without") or []]
+    if wo:
+        out["without"] = wo
     if p.get("by_currency"):  # never added into one figure: each currency's total, said
         out["total_says"] = p["note"] + ": " + "; ".join(f"{_fmt(float(v['value']))} {c}" for c, v in p["by_currency"].items()
                                                          if v["value"] is not None)
@@ -956,7 +964,7 @@ def _tile_marks(d: dict) -> list[tuple[str, str]]:
     if (d.get("units_not_judged") or {}).get("words"):  # the alarms and faults tiles: units in scope not judged (#403)
         out.append(("NOT JUDGED", d["units_not_judged"]["words"]))
     for key, label in (("retired", "RETIRED"), ("switched_off", "SWITCHED OFF"),
-                       ("shared_by", "LEFT OUT")):
+                       ("shared_by", "LEFT OUT"), ("caution", "CAUTION"), ("without", "WITHOUT")):
         v = d.get(key)
         out += [(label, w) for w in (v if isinstance(v, list) else [v] if v else [])]
     return out

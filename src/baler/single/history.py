@@ -594,8 +594,9 @@ def output_marks(conn, uris) -> dict[str, dict]:
     computes it now; switchedOff: its calc is switched off, so its newest figure is the last it computed, and once
     that is past the freshness budget (calcs.stale) it reads "switched off (stale)", never current (review 7,
     HIGH-A). sharedBy: a computed point (a calc's, or a script's, which has none of the others) that more than one
-    record wrote, so it is in no total (calcs.shared, Baler#414). Outputs none of these, and every other point,
-    aren't in the answer."""
+    record wrote, so it is in no total (calcs.shared, Baler#414); mixedCaution: a script's point the server before
+    Baler#414 wrote under two names that both spell it (calcs.caution), its figure shown with that caution until an
+    admin says whether it was one series. Outputs none of these, and every other point, aren't in the answer."""
     from baler.single import calcs
 
     by: dict[int, list[str]] = {}
@@ -614,8 +615,11 @@ def output_marks(conn, uris) -> dict[str, dict]:
         st = f() or {}
     retired, off, shared = st.get("retired") or {}, st.get("off") or {}, st.get("shared") or {}
     says = st.get("shared_says") or (lambda u: shared[u])  # in the words for who is asking (calcs.shared_says)
+    sus = st.get("suspected") or {}  # a script's point written under two names: its figure stands, with a caution
+    marked = {u: {"sharedBy": says(u)} if u in shared else {"mixedCaution": sus[u]}
+              for u in scripted if u in shared or u in sus}
     if not by:
-        return {u: {"sharedBy": says(u)} for u in scripted if u in shared}
+        return marked
     now_ms = int(time.time() * 1000)
     defs = dict(conn.execute("SELECT c.id, v.definition FROM calcs c JOIN calc_versions v ON v.calc_id = c.id "
                              f"AND v.version = c.version WHERE c.id IN ({','.join('?' * len(by))})",
@@ -642,7 +646,7 @@ def output_marks(conn, uris) -> dict[str, dict]:
                 m["sharedBy"] = says(u)
             if m:
                 out[u] = m
-    out.update({u: {"sharedBy": says(u)} for u in scripted if u in shared})
+    out.update(marked)
     return out
 
 

@@ -1171,7 +1171,10 @@ def run_calc(app, calc_id: int, d: dict, now_ms: int | None = None, deadline: fl
                 if not st or st[0] not in ("staging", "ready"):
                     return {"targets": 0, "rows": 0, "skipped": [], "errors": [], "behind": False, "catchup": False,
                             "idle": True}
-        return _run_calc(app, calc_id, d, now_ms, deadline, pre, stage)
+        out = _run_calc(app, calc_id, d, now_ms, deadline, pre, stage)
+        if stage is None:  # a target computed again from sound inputs up to where it was: shown again
+            calcs.lift(app, calc_id)
+        return out
 
 
 def _run_calc(app, calc_id: int, d: dict, now_ms: int | None = None, deadline: float | None = None,
@@ -1182,18 +1185,20 @@ def _run_calc(app, calc_id: int, d: dict, now_ms: int | None = None, deadline: f
     `stage`: a version computed beside the live one (calc_versions): `d` is that version's definition, its
     values go to its staging points (stage_uri) and its watermarks to calc_stage_spans; the live outputs are
     untouched."""
-    from baler.single import history
+    from baler.single import calc_versions, history
 
     if d["shape"] == "periods":  # a rule: judged by the rules' own replay over the spans it needs
         from baler.single import calc_periods
 
         return calc_periods.run(app, calc_id, d, now_ms, deadline, pre, stage=stage)
     now_ms = now_ms or int(time.time() * 1000)
-    try:  # nothing is written into a target's own point before its noting (calcs.mixed: its spans cleared, what
-        # was staged into the mixed point thrown away) is committed; held by another writer: the next pass does it
-        calcs.mixed(app, wait="short")
-    except calcs.Busy:
+    if calcs.waits(app, calc_id):  # its noting not written yet, the writer that holds the database still on it
         return {"targets": 0, "rows": 0, "skipped": [], "errors": [], "behind": True, "catchup": False}
+    if stage is None:
+        with app.pool.connection() as conn:
+            part = calc_versions.accepting(conn, calc_id)
+        if part:  # its targets are of two versions until the accept is finished: nothing computed meanwhile
+            return {"targets": 0, "rows": 0, "skipped": [], "errors": [], "behind": True, "catchup": False}
     bound = calcs.bind(app, d, calc_id)
     pv = calc_params.values(app, calc_id, d)  # each target's overrides
     if stage is None:  # an input got its first reading or was tagged in or out: what wasn't judged, again

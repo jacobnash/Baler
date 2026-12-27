@@ -162,17 +162,38 @@ CREATE TABLE IF NOT EXISTS calc_spans (
     calc_id INTEGER NOT NULL, target TEXT NOT NULL, start_ts REAL NOT NULL, end_ts REAL NOT NULL,
     version INTEGER NOT NULL, params_hash TEXT NOT NULL, PRIMARY KEY (calc_id, target, start_ts)
 );
--- a computed point that holds more than one writer's values in one history (calcs.mixed, Baler#414): noted once,
--- from every record of who wrote into it, and kept whatever the graph says later. `writers`: {uri: name} of the
--- records that wrote it, as known when noted; `names`: the names it was written under, where more than one (a
--- script's two names that spell one point, seen written in one run); `source`: for a calc output computed from such
--- a point (by any number of steps), that point: its history is as untrustworthy. Its history is in no total, ever:
--- an admin can only acknowledge it (calcs.acknowledge_mixed: who, when, why), which stops it being listed as
--- needing attention.
+-- a computed point whose history is in question (calcs.state, Baler#414), kept whatever the graph says later.
+-- `state`: "mixed", more than one writer's values in one history (two records wrote it, or two names were seen
+-- written into it since the upgrade): in no total, ever; an admin can only acknowledge it (acknowledged_*:
+-- who, when, why), which stops it being listed as needing attention. "suspected", a script's point whose record
+-- holds two names that both spell it (the server before Baler#414 named it by a slug): a rename or two series,
+-- which only an admin knows; its figure is shown with a caution until an admin says (decide): "one series" (the
+-- caution goes) or two (mixed). `writers`: {uri: name} of the records that wrote it; `names`: the names on its
+-- record that spell it; `written`: those of them written into it since the upgrade.
 CREATE TABLE IF NOT EXISTS mixed_points (
-    point TEXT PRIMARY KEY, writers TEXT NOT NULL, names TEXT NOT NULL DEFAULT '[]', noted_at REAL NOT NULL,
-    acknowledged_at REAL, acknowledged_by TEXT, reason TEXT, source TEXT
+    point TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'mixed', writers TEXT NOT NULL,
+    names TEXT NOT NULL DEFAULT '[]', written TEXT NOT NULL DEFAULT '[]', noted_at REAL NOT NULL,
+    acknowledged_at REAL, acknowledged_by TEXT, reason TEXT
 );
+-- a calc target computed from a point since noted mixed (calcs.state): its values were deleted and its days are
+-- computed again from sound inputs; no figure is shown for it until its span reaches `until` again, when the row
+-- goes by itself. One that can bind no sound input stays, and says why.
+CREATE TABLE IF NOT EXISTS recomputing (
+    calc_id INTEGER NOT NULL, target TEXT NOT NULL, point TEXT NOT NULL, source TEXT NOT NULL, until REAL NOT NULL,
+    noted_at REAL NOT NULL, PRIMARY KEY (calc_id, target)
+);
+-- every change to either: memos of what is mixed (calcs.state, outputs_state) are keyed by this count, so a commit
+-- of a noting is seen by every thread and process at its next read
+CREATE TRIGGER IF NOT EXISTS mixed_ins AFTER INSERT ON mixed_points
+    BEGIN INSERT INTO meta (k, v) VALUES ('mixed_gen', 1) ON CONFLICT (k) DO UPDATE SET v = v + 1; END;
+CREATE TRIGGER IF NOT EXISTS mixed_upd AFTER UPDATE ON mixed_points
+    BEGIN INSERT INTO meta (k, v) VALUES ('mixed_gen', 1) ON CONFLICT (k) DO UPDATE SET v = v + 1; END;
+CREATE TRIGGER IF NOT EXISTS mixed_del AFTER DELETE ON mixed_points
+    BEGIN INSERT INTO meta (k, v) VALUES ('mixed_gen', 1) ON CONFLICT (k) DO UPDATE SET v = v + 1; END;
+CREATE TRIGGER IF NOT EXISTS recomputing_ins AFTER INSERT ON recomputing
+    BEGIN INSERT INTO meta (k, v) VALUES ('mixed_gen', 1) ON CONFLICT (k) DO UPDATE SET v = v + 1; END;
+CREATE TRIGGER IF NOT EXISTS recomputing_del AFTER DELETE ON recomputing
+    BEGIN INSERT INTO meta (k, v) VALUES ('mixed_gen', 1) ON CONFLICT (k) DO UPDATE SET v = v + 1; END;
 -- a version's values outside the live outputs (calc_versions.py): `pending`, a saved version computed before it
 -- is accepted; `kept`, the version an accept replaced, for a rollback without recomputing
 -- the points a periods calc's judgements read (alarms' `reads`) and the validity settings they used, by what it was
@@ -191,6 +212,9 @@ CREATE TABLE IF NOT EXISTS calc_stage (
     dirty_seen INTEGER NOT NULL DEFAULT 0, seconds REAL NOT NULL DEFAULT 0, note TEXT,
     PRIMARY KEY (calc_id, version)
 );
+CREATE TABLE IF NOT EXISTS calc_accepting (
+    calc_id INTEGER PRIMARY KEY, version INTEGER NOT NULL, replaced INTEGER NOT NULL, started_at REAL NOT NULL
+); -- an accept that stopped part way (Baler#414): its calc is not run live until it is accepted again
 CREATE TABLE IF NOT EXISTS calc_stage_spans (
     calc_id INTEGER NOT NULL, version INTEGER NOT NULL, target TEXT NOT NULL, start_ts REAL NOT NULL,
     end_ts REAL NOT NULL, params_hash TEXT NOT NULL DEFAULT '', PRIMARY KEY (calc_id, version, target)
@@ -673,7 +697,8 @@ def _dirty_log_autoincrement(conn) -> None:
 ALARM_ID_META = ("findings_alarm_seen", "findings_from_alarm")
 META_NOT_ALARM_IDS = ("jwt_secret", "snapshot_links_from", "findings_rescan_judged", "findings_history_taken",
                       "system_alarms_notify_from",  # a time (#416 upgrade watermark), not an alarm id
-                      "points_gen")  # a count of point deletions and renames (#425), not an alarm id
+                      "points_gen",  # a count of point deletions and renames (#425), not an alarm id
+                      "mixed_gen")  # a count of changes to mixed_points and recomputing (#414), not an alarm id
 
 
 def _masked(sql: str, names: bool = False, keywords: bool = False) -> str:

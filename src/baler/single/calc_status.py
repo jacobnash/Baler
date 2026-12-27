@@ -65,6 +65,15 @@ def state(conn, cid: int, targets: list[str] | None = None) -> dict:
         missing = "*" not in spans
     else:
         missing = not spans or any(t not in spans for t in (targets or []))
+    from baler.single import calc_versions, calcs
+
+    if calcs.waiting(getattr(conn, "path", ""), cid):
+        return {**out, "state": "waiting", "says": calcs.WAITING_DB}
+    part = calc_versions.accepting(conn, cid)
+    if part:
+        return {**out, "state": "waiting", "says": f"the accept of version {part[0]} stopped part way (its staged "
+                                                   "values changed meanwhile): not computed until it is accepted "
+                                                   "again, when it is ready"}
     if missing:
         return {**out, "state": "waiting", "says": "not computed yet" + (": it runs on the next pass" if not last_ok else "")}
     if behind:
