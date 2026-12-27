@@ -882,7 +882,6 @@ class Pool:
         with self.connection() as conn:
             tables = {r[0] for r in conn.sql.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             conn.sql.executescript(SCHEMA)
-            _points_autoincrement(conn)
             if "findings" not in tables and "alarms" in tables:
                 # findings arrive on a database that already has alarms (OP-1): the faults stored before are
                 # history. findings.sync holds the ones still open, and once takes the recent cleared ones judged
@@ -913,6 +912,10 @@ class Pool:
             conn.sql.execute("UPDATE findings SET pack_rule = (SELECT r.pack_rule FROM rules r WHERE r.id = "
                              "findings.rule_id) WHERE pack_rule IS NULL AND kind != 'manual' AND EXISTS (SELECT 1 "
                              "FROM rules r WHERE r.id = findings.rule_id AND r.pack_rule IS NOT NULL)")
+            # the tables rebuilt with AUTOINCREMENT, once every table has every column (COLUMNS_ADDED, above): a
+            # rebuild's rename has SQLite check every trigger and view again, and one in SCHEMA may read a column
+            # only COLUMNS_ADDED gives an older file (findings_rule reads findings.pack_rule, #460)
+            _points_autoincrement(conn)
             _dirty_log_autoincrement(conn)
             _alarms_autoincrement(conn)
             conn.sql.execute(RULES_CODE_EDITED)
