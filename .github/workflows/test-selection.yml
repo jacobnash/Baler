@@ -36,7 +36,6 @@ concurrency:
 
 jobs:
   map:
-    name: Build the map (shard ${{ matrix.shard }})
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 150
