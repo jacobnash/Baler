@@ -248,7 +248,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await p.fill("#mute-reason", "valve replaced Friday");
   // 8 s from now, to the second; never on :00, which the input would shorten to minutes (Playwright: "Malformed value")
   const end = await p.evaluate(() => { let t = Date.now() + 8000; if (new Date(t).getSeconds() === 0) t += 1000;
-    return new Date(t - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19); });
+    return window.BalerChart.wall(t) + new Date(t).toISOString().slice(16, 19); });
   await p.fill("#mute-until", end);
   await p.click("#ui-dialog-ok");
   await p.waitForSelector(".alarm .mute-note", { timeout: T });

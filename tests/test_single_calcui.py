@@ -6,6 +6,7 @@ operator with a reason and an end, not notified until it ends on its own, audite
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import threading
 import time
@@ -107,6 +108,7 @@ def test_each_site_has_a_data_status_and_apart_from_it_a_goal_result(app):
     rows = {K.short(r["site"]): r for r in k["sites"]}
     assert {(r["data_status"], r["goal_result"], r["status"]) for r in rows.values()} == {("failed", None, None)}
     assert rows["s1"]["data_says"].startswith("the calc is failing: Daily kWh: not computed since")
+    assert re.search(r"since (\w+ \d+ )?\d\d:\d\d E[SD]T", rows["s1"]["data_says"])  # in the sites' zone (#407)
     assert rows["s1"]["goal_says"] == "not judged: there is no trustworthy figure"
     assert k["portfolio"]["says"] == "3 of 3 sites not computed (3 failed)" and k["portfolio"]["marks"] == {"not judged": 3}
     # behind its refresh with days computed: uncertain (stale), its goal result kept

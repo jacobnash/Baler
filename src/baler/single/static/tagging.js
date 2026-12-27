@@ -149,8 +149,8 @@
     try { ({ data: rows } = await api("GET", "/tagging/changes")); } catch (e) { if (!ok()) return; $("#tag-changes").textContent = e.message; return; }
     if (!ok()) return;
     put($("#tag-changes"), rows.length ? h("table", { class: "grid small" },
-      h("thead", {}, h("tr", {}, ["When (UTC)", "Who", "What", "Changes", "Recomputed", ""].map((x) => h("th", {}, x)))),
-      h("tbody", {}, rows.slice(0, 50).map((c) => h("tr", {}, h("td", {}, new Date(c.ts * 1000).toISOString().slice(0, 19).replace("T", " ")),
+      h("thead", {}, h("tr", {}, ["When", "Who", "What", "Changes", "Recomputed", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, rows.slice(0, 50).map((c) => h("tr", {}, h("td", {}, UI.fmtEpoch(c.ts)),
         h("td", {}, c.who || ""), h("td", {}, c.title || c.id), h("td", {}, c.count),
         h("td", {}, c.refreshed && !c.refreshed.skipped ? `${(c.refreshed.calcs || []).length} calcs, ${(c.refreshed.rules || []).length} rules` : ""),
         h("td", {}, c.undone_at ? h("span", { class: "muted" }, "undone") : isEditor() && !String(c.title || "").startsWith("undo") ? h("button", { type: "button", onclick: async () => {

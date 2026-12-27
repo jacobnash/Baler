@@ -1358,7 +1358,7 @@ class Span:
 
 _NAMED_SPANS = {
     "today", "yesterday",
-    "thisWeek", "lastWeek", "pastWeek",
+    "thisWeek", "lastWeek", "pastWeek", "last7Days",
     "thisMonth", "lastMonth", "pastMonth",
     "thisQuarter", "lastQuarter",
     "thisYear", "lastYear", "pastYear",
@@ -1406,6 +1406,8 @@ def _date_span(text: str, today: date) -> tuple[date, date]:
             return start, start + timedelta(days=6)
         case "pastWeek":
             return today - timedelta(days=7), today
+        case "last7Days":  # not Axon's: seven dates, today the last (pastWeek has eight)
+            return today - timedelta(days=6), today
         case "thisMonth":
             first = _first_of_month(today)
             return first, _add_months(first, 1) - timedelta(days=1)
