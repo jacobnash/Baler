@@ -317,14 +317,24 @@ def _old_regex(pattern: str):
 
 def test_a_pattern_with_many_stars_takes_no_time_and_too_many_are_refused():
     """Review: *a*a*a*a*a*a*a*a*a*a b took 11 s a point as a regex, holding the GIL, even in a dry run."""
-    import time
+    class Counted(list):
+        """The pattern's tokens, counting each time the search tries one at a position: work, not time (a slow
+        machine took 1.001 s of a 1 s limit, #455). Stops at the first try over the bound: a runaway search
+        would not come back to be counted."""
+        tries = 0
+
+        def __getitem__(self, i):
+            self.tries += 1
+            assert self.tries <= most, f"over {most} tries for one name: the search repeats itself"
+            return super().__getitem__(i)
 
     names = [("a" * 39 + str(i % 10))[:40] for i in range(300)]
     rx, _ = tagops.compile_pattern("*a*a*a*a*a*a*a*a b")  # 8 stars: allowed
-    t0 = time.monotonic()
+    most = len(rx.toks) * (40 + 1)  # each token at each position of a 40-character name, once
     for n in names:
+        rx.toks = Counted(rx.toks)
         assert rx.fullmatch(n) is None
-        assert time.monotonic() - t0 < 1.0, "matching 300 points took over a second"
+        assert rx.toks.tries > 0  # the search was counted
     with pytest.raises(tagops.PatternError, match="at most 8"):
         tagops.compile_pattern("*a*a*a*a*a*a*a*a*a*a b")
     assert tagops.compile_pattern("a**b")[0].toks == tagops.compile_pattern("a*b")[0].toks  # runs of * are one
