@@ -231,6 +231,63 @@ def test_a_building_as_busy_at_weekends_is_not_judged_for_a_closure():
     assert _row(r)["ok"] is None and _row(r)["not_judged"].startswith("the baseline has no separate weekend level")
 
 
+def test_marked_closed_the_break_is_left_out_and_the_rest_compared():
+    f = mv.fit(BASE, _use(BASE))
+    cal = _closed(sorted(BREAK))
+    r = mv.savings(f, REPORT, _use(REPORT, BREAK), calendar=cal, context=_context())
+    assert r["closed_days_left_out"] == sorted(BREAK) and r["days"] == 16
+    assert r["level_runs"] == [] and r["finding"] is False  # the other two weeks are as usual
+    assert abs(r["savings_pct"]) < 2
+    assert r["verdict"].startswith("No saving shown: ") and "inside the" in r["verdict"]
+
+
+def test_a_lasting_drop_is_still_a_saving():
+    """A retrofit from 9 March: weekdays at 900 from then on, through the days after the report too. It
+    doesn't come back inside the window, so it is a saving, not a closure."""
+    after = {d: 900.0 for d in CONTEXT if d >= "2026-03-09"}
+    f = mv.fit(BASE, _use(BASE))
+    r = mv.savings(f, REPORT, _use(REPORT, level=after), context=_context((), after))
+    assert r["level_runs"] == [] and r["finding"] is True
+    assert r["verdict"].startswith("Saved ")
+
+
+def test_a_baseline_holding_an_unmarked_closure_says_why_it_is_unreliable():
+    """QA: a longer baseline was refused without saying why. Here the baseline holds the February break
+    (16-20 Feb, weekdays at 500) unmarked: the model is unreliable and names the week."""
+    feb = set(_days("2026-02-16", "2026-02-20"))
+    f = mv.fit(BASE, _use(BASE, feb))
+    assert f["reliable"] is False
+    assert f["level_runs"][0]["from"] == "2026-02-16" and f["level_runs"][0]["to"] == "2026-02-20"
+    assert "the 5 weekdays 16 Feb to 20 Feb 2026 used " in f["reason"] and "Mark them in the site calendar" in f["reason"]
+    level = next(c for c in f["checks"] if c["check"] == "one load level")
+    assert level["ok"] is False
+    # marked closed: a day type of its own (five days, at least MIN_CLOSED), and the model is sound again
+    g = mv.fit(BASE, _use(BASE, feb), calendar=_closed(sorted(feb)))
+    assert g["reliable"] is True and g["closed_days"] == 5 and "closed" in g["best"]["terms"]
+    assert g["best"]["coefficients"]["closed"] == pytest.approx(-500, abs=25)
+    # and a closed day in the report is then predicted, not left out
+    r = mv.savings(g, REPORT, _use(REPORT, BREAK), calendar=_closed(sorted(BREAK)), context=_context())
+    assert r["closed_days_left_out"] == [] and r["days"] == 21 and r["level_runs"] == [] and abs(r["savings_pct"]) < 2
+
+
+def test_too_few_closed_days_are_left_out_of_the_fit_and_a_holiday_is_a_weekend_day():
+    two = _days("2026-02-16", "2026-02-17")
+    f = mv.fit(BASE, _use(BASE, set(two)), calendar=_closed(two))
+    assert f["closed_days_left_out"] == two and f["days"] == len(BASE) - 2 and f["reliable"]
+    # Family Day (16 Feb) as a holiday: weekend-type, so a weekday at 400 isn't a surprise
+    y = _use(BASE)
+    y[BASE.index("2026-02-16")] = 400.0
+    h = mv.fit(BASE, y, calendar=_closed(["2026-02-16"], "holiday"))
+    assert h["weekend_days"] == 18 + 1 and h["closed_days"] == 0
+
+
+def test_the_verdict_says_more_when_more_was_used():
+    f = mv.fit(BASE, _use(BASE))
+    up = {d: 1100.0 for d in CONTEXT if d >= "2026-03-09"}
+    r = mv.savings(f, REPORT, _use(REPORT, level=up), context=_context((), up))
+    assert r["verdict"].startswith("Used ") and " kWh more than the baseline expects, ± " in r["verdict"]
+
+
 # ------------------------------------------------------------------ the calendar's own API
 
 @pytest.fixture
