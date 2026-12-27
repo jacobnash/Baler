@@ -318,7 +318,15 @@
         if (v) step(f, "reopen", v);
       }) : null,
       open && f.class !== "safety" && !f.snoozed ? b("Snooze", async () => {
-        const v = await uiDialog({ title: "Snooze until", fields: [{ name: "until", label: "Date (YYYY-MM-DD)" }], ok: "Snooze" });
+        // days in the site's zone, as the server reads the date; a snooze ends as its day starts, so tomorrow is the first
+        const [y, m, d] = new Intl.DateTimeFormat("en-CA", { timeZone: f.tz, year: "numeric", month: "2-digit", day: "2-digit" })
+          .format(new Date()).split("-").map(Number);
+        const day = (n) => new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+        const quick = (label, n) => h("button", { type: "button", "data-snooze": label, title: day(n), onclick: (ev) => {
+          ev.target.form.elements.until.value = day(n); ev.target.form.querySelector("#ui-dialog-ok").click(); } }, label);
+        const v = await uiDialog({ title: "Snooze until", ok: "Snooze",
+          body: h("p", {}, quick("Tomorrow", 1), " ", quick("Monday", (8 - new Date(day(0)).getUTCDay()) % 7 || 7), " ", quick("One week", 7)),
+          fields: [{ name: "until", label: "or another day", type: "date", min: day(1), required: true }] });
         if (v) step(f, "snooze", v);
       }) : null,
       f.snoozed ? b("Unsnooze", () => step(f, "unsnooze")) : null,
