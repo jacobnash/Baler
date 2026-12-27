@@ -276,6 +276,9 @@
       // #396: found in stored history, and whether it is happening now
       f.from_history ? h("p", { class: "small muted", id: "finding-from-history" },
         `${f.from_history[0].toUpperCase()}${f.from_history.slice(1)} (stored history goes back at most ${f.history_days} days); ${f.occurring ? "happening now" : "not happening now"}.`) : null,
+      // #396: stored history found later shows the fault went on after it was marked fixed (never reopens it)
+      f.history_after_fix ? h("p", { class: "warn", id: "finding-after-fix" },
+        `${f.history_after_fix[0].toUpperCase()}${f.history_after_fix.slice(1)}: the clear-period clock counts only from where that period ended.`) : null,
       check,
       f.action ? h("p", { class: "card" }, h("b", {}, "Check first: "), f.action) : null,
       f.owner_name ? h("p", { class: "small" }, `With ${f.owner_name}${f.owner_email ? ` <${f.owner_email}>` : ""}${f.due_local ? `, due ${f.due_local}` : ""}${f.overdue ? " (overdue)" : ""}`) : null,

@@ -284,6 +284,11 @@ CREATE TABLE IF NOT EXISTS findings (
     created_at REAL NOT NULL, created_by TEXT, updated_at REAL NOT NULL, UNIQUE (site, number)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS findings_one ON findings (rule_id, subject) WHERE kind != 'manual';
+-- #396: when a replay (alarms.backfill) that stopped at `end` finished, with the switch-on that ran it (a rule
+-- pack's, a site's catch-up): a period still on at its end is the live fault the rule opens by then
+CREATE TABLE IF NOT EXISTS replays (
+    rule_id TEXT NOT NULL, end REAL NOT NULL, done REAL NOT NULL, PRIMARY KEY (rule_id, end)
+);
 CREATE TABLE IF NOT EXISTS finding_occurrences (
     finding_id INTEGER NOT NULL, alarm_id INTEGER NOT NULL, point_uri TEXT NOT NULL, opened_at REAL NOT NULL,
     seen_at REAL NOT NULL, PRIMARY KEY (finding_id, alarm_id)
@@ -495,6 +500,9 @@ COLUMNS_ADDED = [
     ("findings", "pack_rule", "TEXT"),
     # #396: an occurrence found in stored history that was still on where its replay stopped (alarms.REPLAY_END)
     ("finding_occurrences", "to_end", "INTEGER NOT NULL DEFAULT 0"),
+    # #396: the occurrence row this one is part of (one fault: a live fault going on from a period found in
+    # history, or periods a wider one bridged); NULL: an occurrence of its own, counted
+    ("finding_occurrences", "folded_into", "INTEGER"),
     ("rules", "form", "TEXT"),  # window (code on the last hour) or frame (one expression over any period)
     ("rules", "lookback_min", "INTEGER"),  # a frame rule's history before each moment (held, rolling windows)
     ("rules", "pack_rule", "TEXT"),  # the rule pack entry it was switched on from (baler.single.rule_packs)

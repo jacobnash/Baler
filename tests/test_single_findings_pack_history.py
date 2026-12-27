@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -16,15 +17,24 @@ pytest.importorskip("pyoxigraph")
 pytest.importorskip("pandas")
 
 from test_single_findings_history import ADMIN, FINDINGS_TABLES, _rule_findings, _target
-from test_single_rule_packs import NOW as REAL_NOW
-from test_single_rule_packs import _series, dataset
+from test_single_rule_packs import U, dataset
 
 from baler.single import findings as fx
 from baler.single import findings_morning as fm
 from baler.single import notify
 
-R0 = REAL_NOW.timestamp()
+# the readings end at R0, the last 15-minute step before the file was loaded: never more than 15 minutes (and the
+# file's run) before the live rules look, whatever the time of day (no test here depends on the wall clock)
+R0 = float(int(time.time()) // 900 * 900)
 H = 3600
+
+
+def _series(rows, point, value_at, unit=None):
+    """A point's readings every 15 minutes over the 12 hours to R0."""
+    t = datetime.fromtimestamp(R0 - 12 * H, UTC)
+    while t.timestamp() <= R0:
+        rows.append((U + point, value_at(t), t, unit))
+        t += timedelta(minutes=15)
 AHU = "urn:equip:haystack:site:s1.ahu1"
 SITE1 = "urn:equip:haystack:site:s1"
 HC = "ahu_heat_cool"
@@ -492,7 +502,7 @@ def test_a_live_fault_that_touches_no_period_found_in_history_is_new_not_found_i
     app, _sent = fresh
     _fight(app, (R0 - 8 * H, R0 - 6 * H))
     rule_packs.apply(app, [HC], backfill_days=1)
-    _fight(app, (R0 - 8 * H, R0 - 6 * H), (R0 - 0.2 * H, R0 + 2 * H))  # on again, after the replay looked
+    _fight(app, (R0 - 8 * H, R0 - 6 * H), (R0 - 0.75 * H, R0 + 2 * H))  # on again, after the replay looked
     alarms.evaluate_all(app)
     f = _one(_settle(app))
     assert f["occurring"] and f["occurrences"] == 2
@@ -513,3 +523,151 @@ def test_a_live_fault_after_the_fix_close_to_a_period_found_in_history_is_a_recu
     out = fx.sync(app, t + 60)
     g = fx.load(app, f["id"])
     assert out["recurred"] == 1 and g["state"] == "recurred" and g["recurrences"] == 1 and g["occurrences"] == 2
+
+
+# ------------------------------------------------------------------ review of a443a87
+
+def _replay(app, rule_id, periods, stored):
+    """A replay that finds `periods` ((start, end) pairs): written as new rows, as a replay writes them. stored: the
+    rows written so far ({(start, end): id}); "again" rewrites every one of them under new ids."""
+    with app.pool.connection() as conn:
+        if periods == "again":
+            conn.execute("DELETE FROM alarms WHERE backfilled = 1")
+            periods, _ = list(stored), stored.clear()
+    for p in periods:
+        if p not in stored:
+            stored[p] = _period(app, rule_id, *p)
+
+
+def _faults(app, fid):
+    """A finding's occurrences as a person reads them: each fault's span (its kept row), and the count."""
+    f = fx.load(app, fid)
+    with app.pool.connection() as conn:
+        try:
+            spans = conn.execute("SELECT opened_at, ended FROM finding_occurrences WHERE finding_id = ? AND "
+                                 "folded_into IS NULL ORDER BY opened_at", (fid,)).fetchall()
+        except sqlite3.OperationalError:  # a release that never folded one into another: every row its own
+            spans = conn.execute("SELECT opened_at, ended FROM finding_occurrences WHERE finding_id = ? ORDER BY "
+                                 "opened_at", (fid,)).fetchall()
+    return f["occurrences"], spans, f["first_seen"], f["last_seen"]
+
+
+def test_the_same_stored_history_gives_the_same_occurrences_however_the_replays_came(tmp_path, monkeypatch):
+    """N1: A and B held apart, then C bridging both: one fault (and D, hours before, another), as a fresh install
+    reading A, B, C and D at once holds them, in any order, in one replay or several, replayed again. Folding never
+    notifies nor reopens a fixed finding."""
+    t = R0
+    A, B, C, D = (t - 6 * H, t - 5 * H), (t - 4.5 * H, t - 4 * H), (t - 6.17 * H, t - 4 * H), (t - 10 * H, t - 9.5 * H)
+    ways = {"at once": [[A, B, C, D]], "AB C D": [[A, B], [C], [D]], "C AB D": [[C], [A, B], [D]],
+            "A D B C": [[A], [D], [B], [C]], "B C A D again": [[B], [C], [A], [D], "again"],
+            "D A B C C": [[D], [A], [B], [C], "again", [C]], "fixed, then C": [[A, B, D], "fix", [C]]}
+    got = {}
+    for name, steps in ways.items():
+        sent: list = []
+        app = _app(tmp_path / name.replace(" ", "_").replace(",", ""), monkeypatch, sent)
+        rule, stored, at = _pack_rule(app)["id"], {}, t
+        for step in steps:
+            at += 60
+            if step == "fix":
+                fid = next(iter(_rule_findings(app, at).values()))["id"]
+                fx.act(app, fid, "fixed", {"done": "valve replaced"}, fx.actor_of(app, OPERATOR), now=at)
+                continue
+            _replay(app, rule, step, stored)
+            fx.sync(app, at)
+            notify.dispatch(app, at)
+        f = _one(_rule_findings(app, at))
+        got[name] = _faults(app, f["id"])
+        if name.startswith("fixed"):
+            g = fx.load(app, f["id"])
+            assert g["state"] == "fixed" and g["recurrences"] == 0
+            said = [e for e in fx.history(app, f["id"]) if e["action"] == "history" and "counted once" in e["note"]]
+            assert len(said) == 1, fx.history(app, f["id"])
+        _quiet(app, sent)
+        app.close()
+    want = got.pop("at once")
+    assert want[0] == 2 and [(round(a), round(e)) for a, e in want[1]] == [(round(D[0]), round(D[1])),
+                                                                         (round(C[0]), round(C[1]))]
+    assert {k: v for k, v in got.items() if v != want} == {}
+
+
+def test_a_period_on_at_its_replays_end_never_reaches_past_when_that_switch_on_finished(fresh):
+    """N2: one still on where its replay stopped joins only a live fault opened within 15 minutes of when that
+    switch-on finished. With nothing to say when (no record: an older replay), it ends where it was stored. A live
+    fault after a gap (the server stopped, the rule off) is a new one, in the same sync or a later one, whatever the
+    rule's runs."""
+    from baler.single import alarms
+
+    app, _sent = fresh
+    rule = _pack_rule(app)["id"]
+    t = time.time()
+    with app.pool.connection() as conn:  # the rule's first run came long after: no bearing on it
+        conn.execute("INSERT INTO rule_runs (key, target, start, end, error, window) VALUES (?, '*', ?, ?, NULL, 900)",
+                     (rule, t - 0.5 * H, t))
+
+    def on_to_end(a, b, done=None):
+        i = _period(app, rule, a, b)
+        with app.pool.connection() as conn:
+            conn.execute("UPDATE alarms SET cleared_why = ? WHERE id = ?", (alarms.REPLAY_END, i))
+            if done:
+                conn.execute("INSERT INTO replays (rule_id, end, done) VALUES (?, ?, ?)", (rule, b, done))
+    # a fresh install: the period and, 2.5 hours on, a live fault, read in one sync
+    on_to_end(t - 5 * H, t - 3 * H)
+    _period(app, rule, t - 0.5 * H, None, backfilled=0)
+    fx.sync(app, t)
+    f = _one(_rule_findings(app, t))
+    assert f["occurrences"] == 2 and not f["from_history"]
+    m = fm.morning(app, ADMIN, SITE1, t + 60, record=False)
+    assert [x["id"] for x in m["marks"]["new"]] == [f["id"]]
+
+
+def test_a_live_fault_long_after_a_replay_finished_is_a_new_occurrence_of_the_finding_there(fresh):
+    from baler.single import alarms
+
+    app, _sent = fresh
+    rule = _pack_rule(app)["id"]
+    t = time.time()
+    with app.pool.connection() as conn:
+        conn.execute("DELETE FROM rule_runs")
+    h = _period(app, rule, t - 30 * H, t - 26 * H)
+    with app.pool.connection() as conn:  # still on where its replay stopped (a replay that left no record of when
+        # its switch-on finished: it ends where it was stored)
+        conn.execute("UPDATE alarms SET cleared_why = ? WHERE id = ?", (alarms.REPLAY_END, h))
+    fx.sync(app, t - 25 * H)
+    _period(app, rule, t - 10 * H, t - 8 * H, backfilled=0)  # the rule first ran 16 hours later: a fault then
+    fx.sync(app, t - 7 * H)
+    _period(app, rule, t - 2 * H, None, backfilled=0)  # and another, on now
+    fx.sync(app, t)
+    f = _one(_rule_findings(app, t))
+    assert f["occurrences"] == 3 and f["occurring"]
+    # the record says when: a live fault opened within 15 minutes of it is the same fault
+    h2 = _period(app, rule, t - 50 * H, t - 48 * H)
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE alarms SET cleared_why = ? WHERE id = ?", (alarms.REPLAY_END, h2))
+        conn.execute("INSERT INTO replays (rule_id, end, done) VALUES (?, ?, ?)", (rule, t - 48 * H, t - 47.8 * H))
+    _period(app, rule, t - 47.7 * H, t - 47 * H, backfilled=0)
+    fx.sync(app, t + 60)
+    assert fx.load(app, f["id"])["occurrences"] == 4
+
+
+def test_history_showing_the_fault_on_after_the_fix_says_so_and_holds_the_clock_back(fresh):
+    """A held period that a later replay shows went on after the finding was marked fixed: an old event, so it
+    neither reopens nor notifies, but the page says so plainly and the clear-period clock counts only from where
+    that period ended (a day it shows was faulty is never a clear day)."""
+    app, sent = fresh
+    rule = _pack_rule(app)["id"]
+    t = R0
+    first = _period(app, rule, t - 30 * H, t - 29 * H)
+    fx.sync(app, t - 28 * H)
+    f = _one(_rule_findings(app, t - 28 * H))
+    fx.act(app, f["id"], "fixed", {"done": "valve replaced"}, fx.actor_of(app, OPERATOR), now=t - 27 * H)
+    with app.pool.connection() as conn:  # a later replay: the same fault, on until 2 hours after the fix
+        conn.execute("DELETE FROM alarms WHERE id = ?", (first,))
+    _period(app, rule, t - 30 * H - 60, t - 25 * H)
+    out = fx.sync(app, t)
+    g = fx.load(app, f["id"])
+    assert out["recurred"] == 0 and g["state"] == "fixed" and g["recurrences"] == 0 and g["occurrences"] == 1
+    page = fx.public(app, g, ADMIN, t + 60, full=True)
+    assert page["history_after_fix"] == "still on for 2 hours after it was marked fixed, found in stored history"
+    check = fx.clear_check(app, g, fx.reporting(app, t + 60), t + 60)
+    assert check["history_after_fix"]["until"] == t - 25 * H and check["status"] != "ready"
+    _quiet(app, sent)
