@@ -189,8 +189,9 @@ SLOW_FILES = {
     # Unit files (-m "not integration") whose time is far from SECONDS_PER_TEST
     # per test: serial seconds from a full local run (-n 2), or from CI's runner
     # where a file is slower there (test_single_calc_late_equivalence.py: 883 s
-    # against 523), as scripts/ci/shard_seconds.py measures them. Without these the four unit shards got
-    # equal test counts and took 6 to 35 minutes. tests/test_ci_shards.py splits
+    # against 523), as scripts/ci/shard_seconds.py measures them. Without these
+    # the four unit shards got equal test counts and took 6 to 35 minutes.
+    # tests/test_ci_shards.py splits
     # by these weights and fails if the shards are then uneven by the measured
     # seconds in tests/shard_seconds.json. Neither sees a file that got slow
     # since that json was written: the unit job's log lists its slowest tests.
