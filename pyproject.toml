@@ -59,9 +59,9 @@ opcua = ["asyncua>=3.0.0"]
 snmp = ["pysnmp>=7.1.38"]
 # BACnet and Modbus through Windrow, which single-node runs as a child process
 # (baler.single.connectors): Windrow's branch with bacpypes3 pinned and its renamed
-# names fixed. Installable once that branch is pushed; until then install Windrow
-# from a checkout and point BALER_WINDROW_PYTHON at its environment.
-bacnet = ["windrow @ git+https://github.com/jacobnash/windrow@baler-single-node"]
+# names fixed. In the standard image (docker/single.Dockerfile). Pinned to a Windrow
+# commit, as an archive: the image has no git.
+bacnet = ["windrow @ https://github.com/jacobnash/windrow/archive/b0f7af7cccdf64fdba78b625785e14f3b4339b36.tar.gz"]
 # haystack_api.py (Project Haystack HTTP API). Built from source with
 # maturin until openhay ships wheels to PyPI - needs a Rust toolchain.
 # Pinned to an openhay commit; bump together with the Dockerfile's OPENHAY_REF.

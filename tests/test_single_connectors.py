@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -52,6 +53,15 @@ def _until(fn, what, timeout=40):
             return got
         time.sleep(0.3)
     raise AssertionError(f"timed out waiting for {what}")
+
+
+def test_the_standard_image_includes_the_bacnet_driver_at_a_fixed_version():
+    root = Path(__file__).resolve().parents[1]
+    extras = re.search(r'pip install [^\n]*-e "\.\[([^\]]+)\]"', (root / "docker/single.Dockerfile").read_text())
+    assert extras and "bacnet" in extras[1].split(",")
+    # an archive, not git+https (the image has no git), of one full commit
+    assert re.search(r'^bacnet = \["windrow @ https://github\.com/jacobnash/windrow/archive/[0-9a-f]{40}\.tar\.gz"\]$',
+                     (root / "pyproject.toml").read_text(), re.MULTILINE)
 
 
 def test_only_reads_and_connection_changes_go_through_baler():

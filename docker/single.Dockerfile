@@ -49,7 +49,7 @@ COPY --from=openhay /wheels /wheels
 RUN pip install --no-cache-dir /wheels/openhay-*.whl && rm -rf /wheels
 COPY pyproject.toml ./
 RUN mkdir -p src/baler && touch src/baler/__init__.py \
-    && pip install --no-cache-dir -e ".[single,mqtt]"
+    && pip install --no-cache-dir -e ".[single,mqtt,bacnet]"
 COPY src/ ./src/
 # The vocab and mapping files the importer and filters read at runtime.
 COPY rules/ ./rules/

@@ -1089,7 +1089,7 @@
     if (!ok()) return;
     const cfg = st.settings;
     const admin = user.role === "admin";
-    const state = !st.installed ? "Windrow isn't installed on this server (pip install 'baler[single,mqtt,bacnet]')"
+    const state = !st.installed ? "the BACnet driver (Windrow) isn't installed on this server. Baler's standard build includes it: ask whoever looks after this server to install that build"
       : !st.broker ? "the MQTT broker is off, so Windrow has nowhere to send readings"
       : st.running ? `running since ${fmtEpoch(st.started_at)}` + (st.restarts ? `, restarted ${st.restarts}×` : "")
       : cfg.enabled && st.problem ? st.problem
