@@ -162,6 +162,13 @@ CREATE TABLE IF NOT EXISTS calc_spans (
     calc_id INTEGER NOT NULL, target TEXT NOT NULL, start_ts REAL NOT NULL, end_ts REAL NOT NULL,
     version INTEGER NOT NULL, params_hash TEXT NOT NULL, PRIMARY KEY (calc_id, target, start_ts)
 );
+-- a computed point that holds more than one writer's values in one history (calcs.mixed, Baler#414): noted once,
+-- from every record of who wrote into it, and kept whatever the graph says later. `writers`: {uri: name} as known
+-- when noted. Cleared only by an admin (calcs.clear_mixed): the history accepted as `accepted`'s, or discarded.
+CREATE TABLE IF NOT EXISTS mixed_points (
+    point TEXT PRIMARY KEY, writers TEXT NOT NULL, noted_at REAL NOT NULL,
+    cleared_at REAL, cleared_by TEXT, cleared_how TEXT, accepted TEXT, reason TEXT
+);
 -- a version's values outside the live outputs (calc_versions.py): `pending`, a saved version computed before it
 -- is accepted; `kept`, the version an accept replaced, for a rollback without recomputing
 -- the points a periods calc's judgements read (alarms' `reads`) and the validity settings they used, by what it was

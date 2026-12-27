@@ -574,7 +574,7 @@ def _outputs_on(app, records: list[str], calc_ids: set) -> list[dict]:
     for rec in records:
         for r in app.store.select(f"SELECT ?p WHERE {{ ?p {sq.iri(_IS_POINT_OF)} {sq.iri(rec)} }}"):
             n = _calc_of(r["p"]["value"])
-            if n in calc_ids and r["p"]["value"] == calcs.output_uri(n, rec):
+            if n in calc_ids and r["p"]["value"] == calcs.output_of(app, n, rec):
                 out.append({"calc": n, "target": rec, "point": r["p"]["value"]})
     return out
 

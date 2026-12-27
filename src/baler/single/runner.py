@@ -399,8 +399,16 @@ class _Api:
 
         tz = str(getattr(getattr(series, "index", None), "tz", "") or "") or None
         tags = {**(tags or {}), "snapshot": True, "snapshotAt": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-        pid = _call("derive_point", name=name, unit=unit, equip=_id(equip) if equip is not None else None,
-                    site=_id(site) if site is not None else None, tags=tags, tz=tz)
+        try:
+            pid = _call("derive_point", name=name, unit=unit, equip=_id(equip) if equip is not None else None,
+                        site=_id(site) if site is not None else None, tags=tags, tz=tz)
+        except RuntimeError as exc:  # refused (two points of one name): say which line of the job asked
+            import sys
+
+            f = sys._getframe(1)
+            while f is not None and f.f_code.co_filename == __file__:
+                f = f.f_back
+            raise RuntimeError(f"line {f.f_lineno}: {exc}" if f is not None else str(exc)) from None
         self.his_write(pid, series, unit=unit)
         return pid
 

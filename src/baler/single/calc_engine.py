@@ -944,7 +944,7 @@ def drop_output(app, calc_id: int, target: str) -> str:
     from baler import record_edit
     from baler.single import history
 
-    out = calcs.output_uri(calc_id, target)
+    out = calcs.output_of(app, calc_id, target)
     record_edit.delete_record(app.store, out)
     app.__dict__.get("_calc_outputs", {}).pop(out, None)
     with app.pool.connection() as conn:
@@ -1443,7 +1443,7 @@ def verify_skip(app, calc_id: int, d: dict, now_ms: int | None = None) -> dict:
             if "error" in got:
                 out["errors"].append({"target": row["target"], "error": got["error"]})
                 continue
-            uri = calcs.output_uri(calc_id, row["target"])
+            uri = row["output"]
             with app.pool.connection() as conn:
                 ts, vals = history.read_arrays(conn, uri, a, b)
             stored = dict(zip((int(t) for t in ts), history._as_list(vals)))

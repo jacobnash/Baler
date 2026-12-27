@@ -333,6 +333,45 @@ yet: a KPI can't read a rule's fault periods. They are on the Alarms tab and the
 
 The repo keeps no separate changelog. A change that alters what a calc stores is noted here.
 
+### One computed point per owner (#414)
+
+Every computed value is now stored in a point of its own owner. Before, two owners could write one
+history, and a total read it as one figure.
+
+- **Snapshots** (`derive_once`, and `derive` or `kpi` given a series) are one point per owner, name and
+  kind (a KPI or not). Before, the point was named from the name alone, or for a KPI from the name and
+  the last part of the owner's id. Two equips, or two sites with the same id from two sources, wrote
+  one point, and names that differ only in case or punctuation (`Fan A/B`, `Fan A-B`) merged. A new
+  snapshot point is named by the owner's whole id and the name. A point an install already has keeps
+  its id and history: it is found by its name and its one owner.
+- **A site and an equip whose ids differ only in kind** (`@site:plant`, `@equip:plant`) under one
+  calc had one output point. The one that already holds values keeps it. The other is left out of the
+  calc's targets, with the reason "shares its output point with ...".
+- **A KPI point pulled from another server** keeps that server's `calcId`. It is no longer read as
+  this server's calc of the same number.
+
+**What happens on upgrade.** Nothing is renamed and no history is moved. The first time the server
+reads its calcs after the upgrade, it lists every point that more than one owner already wrote into,
+in one transaction (`mixed_points`; safe to run again, and safe when two processes start at once).
+Such a point's values can't be split by owner, so:
+
+- it is in no total. The KPI, its tile and the reports leave it out and say so beside the total:
+  "shared point left out: Use was written by Eastfield and Westbrook into one history that can't be
+  told apart, so it is in no total". A site whose only figure came from it is not computed. A KPI
+  whose only points are shared stays listed, with no total and the reason;
+- it is marked `sharedBy` wherever it is shown (the point, hisRead, charts and tables), and listed in
+  Calculations, Untracked computed points;
+- nothing more is written into it. Each owner writes its own point from then on. For a calc output,
+  each target's point (`.../.site`, `.../.equip`) is computed again from the inputs on the next pass.
+
+**Figures that can move on upgrade:** a KPI total that counted a shared point drops it (Use above:
+50 kWh before, no total after). A calc output two targets computed into drops out of its KPI until
+the next pass, then comes back as each target's own figure. Totals with no shared point don't move.
+
+**To clear a shared point**, an admin decides whose it is: `POST /calcs/mixed/clear` with
+`{"point", "how": "accept", "owner", "reason"}` makes its history that owner's again (and counted),
+and `{"point", "how": "discard", "reason"}` deletes its stored values. Both are audited.
+
 ### Sensor rules judged one point at a time (#404)
 
 "Sensor not reporting", "Sensor flatlined", "Sensor temperature out of range" and "Sensor humidity

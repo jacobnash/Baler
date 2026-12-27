@@ -538,18 +538,13 @@ class Console:
                 raise ValueError(f"{body['name']}: {exc}") from None
             run = calc_engine.tick(app, only=saved["id"])
             err = next((x["error"] for x in run if x.get("error")), None)
-            return {**saved, "point": ha.uri_to_ref(calcs.output_uri(saved["id"], ha.ref_to_uri(owner))), "failed": err}
+            return {**saved, "point": ha.uri_to_ref(calcs.output_of(app, saved["id"], ha.ref_to_uri(owner))), "failed": err}
         if op == "derive_point":
             from baler.ingest import ingest_tags, link_point_to_equip
 
             name = str(req["name"]).strip()
             if not name:
                 raise ValueError("derive needs a name")
-            slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-").lower()[:80]
-            if (req.get("tags") or {}).get("kpi") and (req.get("site") or req.get("equip")):
-                # the same KPI name on each site is a point per site (a plain derive keeps its one point)
-                owner = str(req.get("site") or req.get("equip"))
-                slug = f"{re.sub(r'[^A-Za-z0-9_.-]+', '-', owner.split(':')[-1]).strip('-').lower()[:60]}/{slug}"
             # the series' own zone, as a Haystack tz name (America/New_York -> New_York)
             tz = str(req.get("tz") or ha.DEFAULT_TZ)
             tags = {"dis": name, "point": True, "his": True, "derived": True, "kind": "Number",
@@ -566,14 +561,57 @@ class Console:
                     tags[k] = v
 
             parent = req.get("equip") or req.get("site")  # a KPI can belong to a whole site
+            owner = ha.ref_to_uri(str(parent)) if parent else None
             with edit.lock(app):  # the record lock, as every record write takes
-                uri = ingest_tags(app.store, f"derived/{slug}", tags)
-                if parent:
+                uri = ingest_tags(app.store, snapshot_topic(app, name, owner, bool(tags.get("kpi"))), tags)
+                if owner:
                     from rdflib import URIRef
 
-                    link_point_to_equip(app.store, uri, URIRef(ha.ref_to_uri(str(parent))))
+                    link_point_to_equip(app.store, uri, URIRef(owner))
             return ha.uri_to_ref(str(uri))
         raise ValueError(f"unknown call {op!r}")
+
+
+def snapshot_topic(app, name: str, owner: str | None, kpi: bool = False) -> str:
+    """The point (its topic, past urn:point:) a snapshot called `name` is written to for `owner` (a record's URI,
+    or None): one per owner, name and kind (a KPI's, or not: an equip's snapshot Load in kW and its KPI Load in kWh
+    are two points). Baler#322: it was one per name, or per name and the last part of the owner's id, so two
+    equips, or two sites of one id from two sources, wrote one history.
+
+    The point that already is it stays it, whatever id it was first given: a derived point of that name and kind
+    whose only owner this is (none, for no owner). So an install's snapshots keep their points and history. One
+    known to hold a mixed history (calcs.mixed: two owners wrote it; still so if one of them is gone since) is
+    nobody's: nothing more is written into it, and each owner gets its own from here on. Two of that name and
+    kind with this one owner (a point renamed to another's name) are refused, never the first taken: the error
+    names both. A new one is named by the owner's whole id and the name; another name that spells the same (Fan
+    A/B, Fan A-B), the other kind, or an old point of that id, sets it apart by a hash."""
+    import hashlib
+
+    from baler import record_edit
+    from baler.single import calcs
+
+    mine = [owner] if owner else []
+    held = calcs.shared(app)
+    found = [ha.ref_to_uri(p["id"].id) for p in app.backend.read_filter(
+        "derived and point and dis==" + json.dumps(name), None) if (p.get("kpi") is not None) == kpi]
+    found = sorted(u for u in found if u.startswith("urn:point:") and u not in held and calcs.point_owners(app, u) == mine)
+    if len(found) > 1:  # after a rename: which one is meant can't be told, and the first is never taken
+        who = "@" + ha.uri_to_ref(owner) if owner else "no record"
+        raise ValueError(f"{len(found)} {'KPI ' if kpi else ''}points named {name!r} belong to {who}: "
+                         f"{' and '.join('@' + ha.uri_to_ref(u) for u in found)}. Which one this snapshot is can't "
+                         "be told: rename all but one of them, or write this one under another name")
+    if found:
+        return found[0][len("urn:point:"):]
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-").lower()[:80]
+    topic = f"derived/{owner.split(':', 1)[-1]}/{slug}" if owner else f"derived/{slug}"
+    if record_edit.exists(app.store, "urn:point:" + topic):
+        topic += "-" + hashlib.sha1(f"{name}\0{'kpi' if kpi else ''}".encode()).hexdigest()[:10]
+        if record_edit.exists(app.store, "urn:point:" + topic):  # and that one too (it was mixed, or renamed)
+            n = 2
+            while record_edit.exists(app.store, f"urn:point:{topic}-{n}"):
+                n += 1
+            topic = f"{topic}-{n}"
+    return topic
 
 
 # Who started the run this thread is about to make: set by baler.single.app for each request (ANONYMOUS until

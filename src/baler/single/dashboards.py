@@ -115,7 +115,8 @@ def _marks_of(pts):
     # each point's marks as its record carries them (the one place they are decided: baler.single.history's
     # output_marks): a calc saved before the never-sum check (not_trusted), an output no calc computes now (retired)
     out = {}
-    for k, key in (("notTrusted", "not_trusted"), ("retired", "retired"), ("switchedOff", "switched_off")):
+    for k, key in (("notTrusted", "not_trusted"), ("retired", "retired"), ("switchedOff", "switched_off"),
+                   ("sharedBy", "shared_by")):
         if k in pts:
             for pid, v in zip(pts["id"], pts[k]):
                 if isinstance(v, str) and v:
@@ -229,7 +230,7 @@ def _marked(c, marks):
     # a series with a point not trusted (a calc saved before the never-sum check) or retired carries the mark
     for sr in c["series"]:
         sr.update(marks.get(sr["name"], {}))
-    for key in ("not_trusted", "retired", "switched_off"):
+    for key in ("not_trusted", "retired", "switched_off", "shared_by"):
         said = sorted({sr[key] for sr in c["series"] if sr.get(key)})
         if said:
             c[key] = said
@@ -250,8 +251,8 @@ def _table_tile(t):
         tb["columns"].append("marks")
         for row, pid in zip(tb["rows"], ids):
             m = marks.get(pid, {})
-            row.append("; ".join(m[k] for k in ("not_trusted", "retired", "switched_off") if k in m) or None)
-        for key in ("not_trusted", "retired", "switched_off"):
+            row.append("; ".join(m[k] for k in ("not_trusted", "retired", "switched_off", "shared_by") if k in m) or None)
+        for key in ("not_trusted", "retired", "switched_off", "shared_by"):
             tb[key] = sorted({m[key] for m in marks.values() if key in m})
     return tb
 
@@ -569,7 +570,12 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
                 results = [{"kind": "error", "error": "unexpected result"} for _ in tiles]
             else:  # the ONE place a console result becomes a tile value: it carries the marks of what the tile read
                 tm = res.get("tile_marks") or {}
+                if access.limited(sc):  # marks are a tile's only for the points its viewer may read
+                    tm = {i: {pid: m for pid, m in ms.items() if sc.allows(access.to_uri(pid))} for i, ms in tm.items()}
                 results = [_carry_marks(r, tm.get(str(i))) for i, r in enumerate(results)]
+                for t, r in zip(tiles, results):  # a function's figure over a mixed point is not a plain figure
+                    if t["type"] == "function" and isinstance(r, dict) and r.get("shared_by"):
+                        r["total_not_trusted"] = r["shared_by"]
     else:
         results = [{} for _ in tiles]
     out = []
@@ -615,7 +621,8 @@ def _carry_marks(r, marks: dict | None):
     if not marks or not isinstance(r, dict):
         return r
     out = dict(r)
-    for k, key in (("notTrusted", "not_trusted"), ("retired", "retired"), ("switchedOff", "switched_off")):
+    for k, key in (("notTrusted", "not_trusted"), ("retired", "retired"), ("switchedOff", "switched_off"),
+                   ("sharedBy", "shared_by")):
         said = {m[k] for m in marks.values() if isinstance(m.get(k), str)}
         if said:
             have = out.get(key)
@@ -680,7 +687,8 @@ def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
         plain = [x for x in r.get("no_figure") or []]
         for sid, reason in why.items():
             dis = str((by.get(sid) or {}).get("dis") or next((e["dis"] for e in gone if e["site"] == sid), sid))
-            plain = [x for x in plain if x != dis]
+            if sid not in tiled and dis in plain:  # its own entry, once: another site may have the same name
+                plain.remove(dis)
             plain.append(f"{dis} ({reason})")
         out["no_figure"] = sorted(plain)
     return {**out, "rows": rows, "excluded_days": p["excluded_days"],
@@ -782,7 +790,8 @@ def _tile_marks(d: dict) -> list[tuple[str, str]]:
     out = [("NOT TRUSTED", w) for w in _not_trusted(d)] if d.get("kind") not in ("kpi", "chart") else []
     if (d.get("units_not_judged") or {}).get("words"):  # the alarms and faults tiles: units in scope not judged (#403)
         out.append(("NOT JUDGED", d["units_not_judged"]["words"]))
-    for key, label in (("retired", "RETIRED"), ("switched_off", "SWITCHED OFF")):
+    for key, label in (("retired", "RETIRED"), ("switched_off", "SWITCHED OFF"),
+                       ("shared_by", "NOT TRUSTED (mixed history)" if d.get("total_not_trusted") else "MIXED HISTORY")):
         v = d.get(key)
         out += [(label, w) for w in (v if isinstance(v, list) else [v] if v else [])]
     return out
@@ -857,7 +866,8 @@ def _energy_only(d: dict) -> str | None:
 
 def _no_figure(d: dict) -> str | None:
     gone = d.get("no_figure") or []
-    return f"no figure: {', '.join(gone)}" if gone and d.get("rows") else None
+    # with no row at all, only what the KPI itself left out is here (_kpi_marks): said, never a bare "–"
+    return f"no figure: {', '.join(gone)}" if gone else None
 
 
 def provisional(v: dict) -> list[str]:
@@ -894,7 +904,8 @@ def render_html(v: dict) -> str:
             out.append(f'<p class=error>{html.escape(d["error"])}</p>')
         elif kind == "kpi":
             unit = html.escape(str(d.get("unit") or ""))
-            out.append(f'<p class=big>{html.escape(_fmt(d.get("total")))} <small>{unit}</small></p>')
+            out.append(f'<p class=big>{html.escape(_fmt(d.get("total")))} <small>{unit}</small>'
+                       + (" ⚠ not trusted" if d.get("total_not_trusted") else "") + '</p>')
             if d.get("rows"):
                 n = d.get("counted", sum(1 for r in d["rows"] if r.get("value") is not None))
                 gone = d.get("no_figure") or []
@@ -910,6 +921,8 @@ def render_html(v: dict) -> str:
                 says = _site_says(d)
                 if says:
                     out.append("<ul class=note>" + "".join(f"<li>{html.escape(x)}</li>" for x in says) + "</ul>")
+            else:  # no site has a figure: what was left out, and why, is still said
+                out += [f'<p class=note>{html.escape(x)}</p>' for x in (_no_figure(d), d.get("rollup_says")) if x]
             if d.get("excluded_days"):
                 out.append(f'<p class=note>{d["excluded_days"]} partial day{"s" if d["excluded_days"] != 1 else ""} '
                            f'left out ({html.escape(", ".join(d.get("partial_rule") or []))})</p>')
@@ -990,7 +1003,8 @@ def render_text(v: dict) -> str:
         lines.append(f"== {t.get('title') or t.get('name') or t.get('filter') or t['type']}")
         kind = d.get("kind")
         if kind == "kpi":
-            lines.append(f"{_fmt(d.get('total'))} {d.get('unit') or ''}".rstrip())
+            lines.append(f"{_fmt(d.get('total'))} {d.get('unit') or ''}".rstrip()
+                         + (" NOT TRUSTED" if d.get("total_not_trusted") else ""))
             if _no_figure(d):
                 lines.append(f"  {_no_figure(d)}")
             if d.get("rollup_note"):

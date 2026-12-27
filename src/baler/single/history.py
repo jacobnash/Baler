@@ -593,7 +593,9 @@ def output_marks(conn, uris) -> dict[str, dict]:
     its calc's current version fails today's never-sum check (calcs.untrusted); retired: no version of its calc
     computes it now; switchedOff: its calc is switched off, so its newest figure is the last it computed, and once
     that is past the freshness budget (calcs.stale) it reads "switched off (stale)", never current (review 7,
-    HIGH-A). Outputs none of these, and every other point, aren't in the answer."""
+    HIGH-A). sharedBy: a computed point (a calc's, or a script's, which has none of the others) that more than one
+    record wrote, so it is in no total (calcs.shared, Baler#414). Outputs none of these, and every other point,
+    aren't in the answer."""
     from baler.single import calcs
 
     by: dict[int, list[str]] = {}
@@ -601,13 +603,19 @@ def output_marks(conn, uris) -> dict[str, dict]:
         cid = calcs.calc_of(u)
         if cid is not None:
             by.setdefault(cid, []).append(u)
-    if not by:
+    from baler import haystack_api as ha
+
+    scripted = [u for u in uris if ha.is_computed(u) and calcs.calc_of(u) is None]
+    if not by and not scripted:
         return {}
     st: dict = {}
     f = OUTPUTS.get(getattr(conn, "path", None))
     if f is not None and not calcs.computing_outputs():
         st = f() or {}
-    retired, off = st.get("retired") or {}, st.get("off") or {}
+    retired, off, shared = st.get("retired") or {}, st.get("off") or {}, st.get("shared") or {}
+    says = st.get("shared_says") or (lambda u: shared[u])  # in the words for who is asking (calcs.shared_says)
+    if not by:
+        return {u: {"sharedBy": says(u)} for u in scripted if u in shared}
     now_ms = int(time.time() * 1000)
     defs = dict(conn.execute("SELECT c.id, v.definition FROM calcs c JOIN calc_versions v ON v.calc_id = c.id "
                              f"AND v.version = c.version WHERE c.id IN ({','.join('?' * len(by))})",
@@ -630,8 +638,11 @@ def output_marks(conn, uris) -> dict[str, dict]:
                     m["switchedOff"] = f"switched off (stale): {off[u]} last computed {day}; not a current figure"
                 else:
                     m["switchedOff"] = f"switched off: {off[u]}; its newest figure ({day}) is still current"
+            if u in shared:
+                m["sharedBy"] = says(u)
             if m:
                 out[u] = m
+    out.update({u: {"sharedBy": says(u)} for u in scripted if u in shared})
     return out
 
 

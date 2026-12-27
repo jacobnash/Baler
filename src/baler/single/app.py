@@ -861,7 +861,8 @@ def _core_routes(app: App) -> None:
             ts, vals = hist.read_arrays(conn, f"urn:point:{point}", start, end)
             marks = hist.output_marks(conn, [f"urn:point:{point}"]).get(f"urn:point:{point}", {})
         vals = vals.tolist() if hasattr(vals, "tolist") else list(vals)
-        heads = {{"notTrusted": "X-Baler-Not-Trusted", "retired": "X-Baler-Retired", "switchedOff": "X-Baler-Switched-Off"}[k]:
+        heads = {{"notTrusted": "X-Baler-Not-Trusted", "retired": "X-Baler-Retired", "switchedOff": "X-Baler-Switched-Off",
+                  "sharedBy": "X-Baler-Shared"}[k]:
                  v.encode("ascii", "backslashreplace").decode() for k, v in marks.items()}
         send_json(h, 200, [{"ts": t / 1000, "value": None if isinstance(v, float) and math.isnan(v) else v}
                            for t, v in zip(ts.tolist(), vals)], headers=heads or None)

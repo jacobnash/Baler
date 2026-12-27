@@ -193,7 +193,8 @@
     put(box, h("h2", { class: "sub" }, "Untracked computed points"),
       h("p", { class: "muted small" }, "Written once by a script (derive_once, or derive before calcs): they don't follow their inputs. Make a calc for one with New calc."),
       h("table", { class: "grid small" }, h("tbody", {}, u.map((p) => h("tr", {}, h("td", {}, p.dis || p.id),
-        h("td", {}, p.snapshot ? "snapshot" : "derived"), h("td", {}, p.last_ts ? `last written ${new Date(p.last_ts).toLocaleString()}` : ""))))));
+        h("td", {}, p.snapshot ? "snapshot" : "derived"), h("td", {}, p.last_ts ? `last written ${new Date(p.last_ts).toLocaleString()}` : ""),
+        h("td", { class: p.shared_by ? "warn shared-by" : "" }, p.shared_by ? `${p.shared_says}. Each owner now writes its own point` : ""))))));
   }
   async function legacyRules(box) {
     let rs;
@@ -534,6 +535,8 @@
   // ------------------------------------------------------------ on a point: the calc that computes it
   async function pointStatus(r, el) {
     const id = typeof r.calcId === "object" ? r.calcId.val : r.calcId;
+    // this servers calc only on its own output: a point pulled from another server carries that servers calcId
+    if (!String(r.id && r.id.val ? r.id.val : r.id).replace(/^@/, "").startsWith(`urn:point:calc~2F${id}~2F`)) return;
     let c;
     try { ({ data: c } = await api("GET", `/calcs/${id}`)); } catch { return; }
     const bad = !["ok", "slow"].includes(c.status.state);

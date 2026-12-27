@@ -407,7 +407,15 @@ def _graph_records(store, uris: list[str]) -> tuple[dict[str, dict], dict[str, l
     return recs, classes, stored_site, no_unit
 
 
-OUTPUT_MARKS = ("notTrusted", "retired", "switchedOff")  # the tags mark_outputs puts on a calc output's record
+OUTPUT_MARKS = ("notTrusted", "retired", "switchedOff", "sharedBy")  # the tags mark_outputs puts on a computed point's record
+_COMPUTED = re.compile(r"^urn:point:(?:calc(?:/|~2F)\d+(?:/|~2F)|derived(?:/|~2F))")
+
+
+def is_computed(uri) -> bool:
+    """Whether `uri` (or its ref text) is a computed point's: a calc's output (calc/<n>/..., as single-node's
+    calcs.calc_of reads one) or a script's (derived/...). The one test: an ingested point called calciner/temp is
+    neither."""
+    return bool(_COMPUTED.match(str(uri or "")))
 
 
 def mark_outputs(ts_conn, recs: dict) -> dict:
@@ -417,7 +425,7 @@ def mark_outputs(ts_conn, recs: dict) -> dict:
     f = getattr(_ts(ts_conn), "output_marks", None) if ts_conn is not None else None
     if f is None:
         return recs
-    calc = [u for u in recs if u.startswith("urn:point:calc")]
+    calc = [u for u in recs if is_computed(u)]
     if not calc:
         return recs
     for u, m in f(ts_conn, calc).items():
