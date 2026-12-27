@@ -138,6 +138,28 @@ def test_a_new_file_never_reuses_an_id(tmp_path):
     c.close()
 
 
+@pytest.mark.parametrize("others", [False, True])
+def test_an_old_file_whose_calendar_is_empty_starts_and_its_first_entry_is_id_1(tmp_path, others):
+    path = str(tmp_path / "baler.db")
+    old_file(path, n=0)  # no entry ever made, as on most installs
+    if others:  # another table's sequence row beside it
+        c = sqlite3.connect(path)
+        c.execute("INSERT INTO dirty_log (p, from_ms) VALUES (1, 0)")
+        c.commit()
+        c.close()
+    start(path)  # before: RuntimeError "the rebuilt table is not what was asked for", and Baler did not start
+    _rows, sql, seq = state(path)
+    assert "AUTOINCREMENT" in sql and seq in (None, (0,))
+    c = sqlite3.connect(path)
+    version = c.execute("PRAGMA schema_version").fetchone()[0]
+    c.close()
+    start(path)  # started again: nothing to do
+    c = sqlite3.connect(path, isolation_level=None)
+    assert c.execute("PRAGMA schema_version").fetchone()[0] == version
+    assert c.execute(ADD).lastrowid == 1
+    c.close()
+
+
 def test_the_rebuild_is_one_transaction_that_holds_every_write(tmp_path):
     path = str(tmp_path / "baler.db")
     old_file(path)

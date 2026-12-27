@@ -650,14 +650,17 @@ def _autoincrement(conn, table: str, held: list[str]) -> None:
             assert n1 <= at
             conn.execute(sql[:n0] + f'"{new}"' + sql[n1:at] + " AUTOINCREMENT" + sql[at:])
             conn.execute(f'INSERT INTO "{new}" ({cols}) SELECT {cols} FROM "{table}"')
+            # SQLite's own sequence row for the copy, read under the copy's name (a row left under the old name is
+            # not it): once the copy holds a row SQLite keeps exactly one, the proof it treats the table as
+            # AUTOINCREMENT. An empty copy proves nothing either way: SQLite may write one (seq 0, as 3.45 does)
+            own = conn.execute("SELECT count(*) FROM sqlite_sequence WHERE name = ?", (new,)).fetchone()[0]
             conn.execute(f'DROP TABLE "{table}"')
             conn.execute(f'ALTER TABLE "{new}" RENAME TO "{table}"')  # refuses while a view or trigger reads the table
             for (ddl,) in kept:
                 conn.execute(ddl)
             seq = max(conn.execute(q).fetchone()[0] or 0 for q in [f'SELECT max(rowid) FROM "{table}"', *held])
-            wrote = conn.execute("SELECT count(*) FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()[0]
-            if conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0] != rows or wrote != (1 if rows else 0) \
-                    or plan() is not None:  # SQLite itself keeps a sequence for it: it is AUTOINCREMENT
+            if conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0] != rows or \
+                    (own != 1 if rows else own > 1) or plan() is not None:
                 raise sqlite3.DatabaseError("the rebuilt table is not what was asked for")
             conn.execute("DELETE FROM sqlite_sequence WHERE name = ?", (table,))
             conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, seq))
