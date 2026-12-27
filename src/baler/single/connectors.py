@@ -164,11 +164,13 @@ def start_fault(code: int, argv: list[str], lines: list[str]) -> dict | None:
 
 
 def fault_text(fault: dict) -> str:
-    """A start fault in words: what the Connectors page and the connector alarm both say."""
+    """A start fault in words: what the Connectors page and the connector alarm both say. What happened and what to
+    do come first: a notification's subject is cut (notify._subject_body), and the option names can be many."""
     names = ", ".join(fault["arguments"])
-    return ("Windrow rejected the arguments this server started it with" + (f" (it does not know {names})" if names else "")
-            + ": the connector installed is an older or different version than this server expects, so it reads nothing. "
-            "Update the connector (Windrow) to the version that goes with this server; it then starts by itself.")
+    return ("Windrow rejected its start arguments. Update Windrow to the version this server expects"
+            + (f" (this one does not know {names})" if names else "")
+            + ". The version installed is older or different, so it reads nothing until it is updated; it then starts "
+            "by itself.")
 
 
 class Windrow:
@@ -280,7 +282,9 @@ class Windrow:
             cmd += ["--foreign", cfg["foreign"], "--ttl", str(cfg["ttl"])]
         if cfg["network"] is not None:
             cmd += ["--network", str(cfg["network"])]
-        env = {**os.environ, "MQTT_USERNAME": name, "MQTT_PASSWORD": password, "WINDROW_GATEWAY_SECRET": self.secret,
+        # no colours: a newer Python's argparse colours its refusal when told to, and start_fault reads it
+        inherited = {k: v for k, v in os.environ.items() if k not in ("FORCE_COLOR", "PYTHON_COLORS")}
+        env = {**inherited, "NO_COLOR": "1", "MQTT_USERNAME": name, "MQTT_PASSWORD": password, "WINDROW_GATEWAY_SECRET": self.secret,
                "WINDROW_COMMAND_KEY": key,
                "OTEL_SDK_DISABLED": "true", "PYTHONUNBUFFERED": "1"}
         return cmd, env

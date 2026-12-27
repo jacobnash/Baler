@@ -349,18 +349,21 @@ def _connector_alarms(app):
 
 
 def test_a_connector_that_rejects_a_start_argument_says_so_in_its_state_and_its_alarm_until_it_is_updated(older_connector):
-    from baler.single import connector_alarms
+    from baler.single import connector_alarms, notify
 
     app, get, update = older_connector
     problem = _until(lambda: get().json()["problem"], "the state to say why the connector isn't running", 20)
     # the state the Connectors page shows: what happened, the option's name, the version mismatch, what to do
-    assert "rejected the arguments this server started it with (it does not know --command-state-file)" in problem
-    assert "older or different version than this server expects" in problem and "Update the connector" in problem
+    assert "Windrow rejected its start arguments" in problem and "does not know --command-state-file" in problem
+    assert "Update Windrow to the version this server expects" in problem and "older or different" in problem
     assert get().json()["running"] is False
     # the alarm: open at once (a refused start is no blip), in the same words, for a viewer too
     connector_alarms.evaluate(app)
     (msg,) = _connector_alarms(app)
-    assert msg.startswith("BACnet/Modbus connector (Windrow) can't start since ") and problem in msg, msg
+    assert msg.startswith("BACnet/Modbus connector can't start: ") and problem in msg, msg
+    # a notification's subject is cut at 200 characters: what happened, what to do and the option are before that
+    subject = notify._subject_body("open", {"severity": "critical", "message": msg, "point_dis": "x"})[0]
+    assert "Update Windrow to the version this server expects" in subject and "--command-state-file" in subject, subject
     assert "not answering" not in msg
     seen = get("/alarms?state=open", "view")
     assert seen.status_code == 200 and "does not know --command-state-file" in seen.text, seen.text
@@ -372,6 +375,34 @@ def test_a_connector_that_rejects_a_start_argument_says_so_in_its_state_and_its_
     assert get().json()["problem"] is None
     connector_alarms.evaluate(app)
     assert _connector_alarms(app) == []
+
+
+def test_a_connector_that_then_exits_for_another_reason_is_no_longer_called_a_version_mismatch(older_connector, tmp_path):
+    app, get, _ = older_connector
+    _until(lambda: get().json()["problem"], "the state to say why the connector isn't running", 20)
+    (tmp_path / "knows.json").write_text("not json")  # the stand-in now crashes (exit 1) before it reads its arguments
+    _until(lambda: app.windrow.last_exit["code"] == 1 and get().json()["problem"] is None, "the old cause to go", 20)
+
+
+def test_a_restart_forgets_why_the_last_start_failed_and_the_child_is_told_not_to_colour_its_output(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from baler.single.app import App
+
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("PYTHON_COLORS", "1")
+    app = App(tmp_path / "baler", graph_in_memory=True)
+    try:
+        w = app.windrow
+        w.fault = {"arguments": [], "ran_s": 0.4, "since": time.time()}
+        w.restart()  # what saving the settings does
+        assert w.fault is None
+        monkeypatch.setattr(app, "mqtt", SimpleNamespace(port=1883))
+        _, env = w.command({**connectors.DEFAULTS, "address": "127.0.0.1/8"})
+        assert env["NO_COLOR"] == "1" and not {"FORCE_COLOR", "PYTHON_COLORS"} & set(env)
+    finally:
+        app.mqtt = None
+        app.close()
 
 
 def test_the_connectors_page_shows_why_a_connector_that_rejects_its_arguments_is_not_running(older_connector):
@@ -397,7 +428,7 @@ def test_only_an_option_the_connector_does_not_know_is_called_a_version_mismatch
     # an option this server didn't pass is not repeated (the connector's words never reach the alarm)
     found = connectors.start_fault(2, argv, real)
     assert found == {"arguments": []}
-    assert "zz-unknown" not in connectors.fault_text(found) and "older or different version" in connectors.fault_text(found)
+    assert "zz-unknown" not in connectors.fault_text(found) and "older or different" in connectors.fault_text(found)
     refusal = "api.py: error: unrecognized arguments: --state-file /data/w/c.json --site-id plant-7"
     found = connectors.start_fault(2, argv, [real[0], refusal])
     assert found["arguments"] == ["--state-file", "--site-id"]

@@ -99,8 +99,8 @@ def _windrow(app, now: float) -> dict | tuple[dict, bool]:
         first = since.setdefault("process", now)
         fault = w.current() if connectors.installed() else None
         if fault:  # it can't start, and the server knows why: not a blip, and not merely "not answering"
-            return {key: ("critical", (f"BACnet/Modbus connector (Windrow) can't start since {_when(fault['since'])}: "
-                                       f"{connectors.fault_text(fault)}"))}, True
+            return {key: ("critical", (f"BACnet/Modbus connector can't start: {connectors.fault_text(fault)} "
+                                       f"Since {_when(fault['since'])}."))}, True
         if now - first < GRACE_S:
             return {}, True
         why = "it isn't installed" if not connectors.installed() else \
