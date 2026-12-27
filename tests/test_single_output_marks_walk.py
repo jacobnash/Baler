@@ -281,8 +281,13 @@ def test_every_console_tile_kind_and_report_channel_carries_the_marks(untrusted_
         channels = {"data": json.dumps(v["tiles"][0]["data"], default=str), "html": dashboards.render_html(v),
                     "text": dashboards.render_text(v), "email": json.dumps(mails, default=str)}
         for ch, text in channels.items():
-            if not _shows(text, {"1680", "1,680", "6720", "6,720", "1680.0", "6720.0"}):
-                if ch in ("data", "html"):  # every kind shows its figure there (the text has no chart's points)
+            if kind == "kpi":  # a KPI tile shows the KPI page's figure: none, with the mark that says why (#412)
+                if _shows(text, {"1680", "1,680", "6720", "6,720", "1680.0", "6720.0"}):
+                    missing.append((kind, ch, "a figure the KPI page refuses is shown"))
+                elif "not trusted" not in text.lower():
+                    missing.append((kind, ch, "unmarked"))
+            elif not _shows(text, {"1680", "1,680", "6720", "6,720", "1680.0", "6720.0"}):
+                if ch in ("data", "html"):  # every other kind shows its figure there (the text has no chart's points)
                     missing.append((kind, ch, "the figure isn't there"))
             elif "not trusted" not in text.lower():
                 missing.append((kind, ch, "unmarked"))

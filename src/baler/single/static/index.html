@@ -273,10 +273,14 @@
           <option value="function">Python function</option></select></label>
         <label>Title <input name="t_title" placeholder="optional"></label>
         <label data-for="kpi">KPI <select name="t_kpi"></select></label>
-        <label data-for="kpi">Value <select name="t_fold"><option>last</option><option>sum</option><option>mean</option>
-          <option>max</option><option>min</option></select></label>
-        <label data-for="kpi">Across sites <select name="t_rollup"><option>sum</option><option>mean</option>
-          <option>max</option><option>min</option></select></label>
+        <label data-for="kpi">Over days <select name="t_fold"><option value="">the KPI's own</option>
+          <option value="sum">total</option><option value="mean">average day</option><option value="last">latest day</option>
+          <option value="max">highest day</option><option value="min">lowest day</option></select></label>
+        <label data-for="kpi">Across sites <select name="t_rollup"><option value="">the KPI's own</option>
+          <option value="sum">added up</option><option value="mean">averaged</option><option value="max">highest site</option>
+          <option value="min">lowest site</option></select></label>
+        <span data-for="kpi" class="small muted">Made from the KPI page's daily figures. A choice that would give a
+          wrong figure (adding up a percentage, say) isn't used, and the tile says why.</span>
         <label data-for="chart table">Points / records (filter) <input name="t_filter" placeholder="zone and air and temp"></label>
         <label data-for="chart">Every <select name="t_interval"><option>15min</option><option selected>1h</option>
           <option>1day</option></select></label>

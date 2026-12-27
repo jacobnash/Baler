@@ -132,3 +132,104 @@ def test_a_deleted_calcs_site_is_left_out_with_why_never_silently(app):  # noqa:
     [rec] = app.backend.read_filter(f"id==@{ha.uri_to_ref(out)}", None)
     assert "deleted" in rec.get("retired", ""), rec
 
+
+
+# ------------------------------------------------------------------ a KPI tile over a stale switched-off site (#412)
+
+TILE_FOLDS = (None, "last", "sum", "mean", "min", "max")
+TILE_HOWS = (None, "sum", "mean", "min", "max")
+
+
+def _tiles(app, name):  # noqa: F811
+    """Every fold and roll-up a KPI tile can carry, on one dashboard: (setting, tile data), and the view."""
+    sets = [{x: v for x, v in (("fold", f), ("rollup", h)) if v} for f in TILE_FOLDS for h in TILE_HOWS]
+    out, vs = [], []
+    for part in (sets[:15], sets[15:]):  # a dashboard holds at most 24 tiles
+        d = dashboards.save(app, {"name": f"All {name} {len(out)}", "tiles": [{"type": "kpi", "name": name, **s} for s in part]}, WHO)
+        vs.append(dashboards.view(app, dashboards.get(app, d["id"]), rng=RNG6))
+        out += [(s, t["data"]) for s, t in zip(part, vs[-1]["tiles"])]
+    return out, vs[0]
+
+
+def test_a_kpi_tile_whose_only_site_is_stale_has_no_figure_under_any_setting_and_never_crashes(app):  # noqa: F811
+    """Delta review of d1150f6, HIGH: fold "last" with no counted site chose no day and raised, failing the whole
+    dashboard (page, report, email); fold "mean" showed the stale site at 60, its stored days re-folded, where the
+    page shows its figure (240) marked stale and left out of every total."""
+    from baler.single import kpi_rollup
+
+    c = calcs.save(app, kpi_calc("Solo", targets='site and dis=="S3"'), WHO)["id"]
+    run(app)
+    calcs.switch(app, c, False, WHO, reason="test")
+    _two_more_days(app)
+    page = _get("Solo", app, RNG6, LATER)["sites"][0]
+    assert page["value"] == 240.0 and page["switched_off_stale"], page
+    tiles, v = _tiles(app, "Solo")
+    for s, t in tiles:
+        assert t["kind"] == "kpi" and t["total"] is None and t["rollup_text"] == kpi_rollup.NO_SITE, (s, t)
+        [row] = t["rows"]
+        if s.get("fold") == "last":  # no day: blank, and the real reason
+            assert row["value"] is None and row["not_shown"] == f"no figure for any day in this range: {page['switched_off_stale']}", (s, row)
+        else:  # the page's own figure, with its mark: never re-folded
+            assert row["value"] == 240.0 and row["switched_off_stale"] == page["switched_off_stale"], (s, row)
+    assert "calc switched off (stale)" in dashboards.render_text(v) and "calc switched off (stale)" in dashboards.render_html(v)
+
+
+def test_a_stale_site_beside_live_ones_is_never_folded_into_a_tile_figure(app):  # noqa: F811
+    from baler.single import kpi_rollup
+
+    _a, b = _shared(app)
+    calcs.switch(app, b, False, WHO, reason="test")
+    _two_more_days(app)
+    k = _get("Shared", app, RNG6, LATER)
+    page = {x["dis"]: x for x in k["sites"]}
+    assert page["S3"]["switched_off_stale"] and page["S3"]["value"] == 240.0
+    tiles, _v = _tiles(app, "Shared")
+    kd = {"kpi": {x: k[x] for x in ("rollup", "better", "weight")}}
+    for s, t in tiles:
+        rows = {r["dis"]: r for r in t["rows"]}
+        st = kpi_rollup.tile_setting(s, kd, k["unit"])
+        if s.get("fold") == "last":
+            assert rows["S3"]["value"] is None and rows["S3"]["not_shown"] == \
+                f"no figure for 6 Jun 2026: {page['S3']['switched_off_stale']}", (s, rows["S3"])
+            assert t["rollup_text"].startswith("Figures for 6 Jun 2026, ") and ("2 of 3 sites" in t["rollup_text"]
+                                                                              or "2 sites with a figure (of 3)" in t["rollup_text"])
+        else:
+            assert rows["S3"]["value"] == 240.0, (s, rows["S3"])
+        live = [rows[x]["value"] for x in ("S1", "S2")]
+        want = kpis._r(kpi_rollup.fold_sites(live, st["rollup"])) if st["use"] else k["portfolio"]["value"]
+        assert t["total"] == want and t["counted"] == 2, (s, t["total"], want)
+
+
+def test_one_kpi_tile_that_fails_leaves_the_dashboard_its_report_and_email_whole(app, monkeypatch, caplog):  # noqa: F811
+    """Containment: an unexpected error in a KPI tile is that tile's, as every other tile's is."""
+    _shared(app)
+    d = dashboards.save(app, {"name": "Whole", "tiles": [
+        {"type": "kpi", "title": "Broken", "name": "Shared"}, {"type": "kpi", "title": "Fine", "name": "Shared"},
+        {"type": "table", "title": "Sites", "filter": "site", "columns": ["dis"]}]}, WHO)
+    real = dashboards._kpi_marks
+
+    def boom(app_, t, *a):
+        if t.get("title") == "Broken":
+            raise RuntimeError("forced")
+        return real(app_, t, *a)
+
+    monkeypatch.setattr(dashboards, "_kpi_marks", boom)
+    with caplog.at_level("ERROR", logger="baler.single.dashboards"):
+        v = dashboards.view(app, dashboards.get(app, d["id"]), rng=RNG)
+    broken, fine, table = (t["data"] for t in v["tiles"])
+    assert broken == {"kind": "error", "error": "This tile could not be computed."}
+    assert fine["kind"] == "kpi" and fine["total"] == 576.0 and table["kind"] == "table" and table["rows"]
+    assert any("could not be computed" in r.getMessage() and r.exc_info for r in caplog.records)
+    text, page = dashboards.render_text(v), dashboards.render_html(v)
+    for rep in (text, page):
+        assert "This tile could not be computed." in rep and "576" in rep and "S1" in rep
+
+
+def test_a_site_whose_chosen_day_has_not_ended_there_says_it_is_still_in_progress():
+    from datetime import datetime
+
+    from baler.single import kpi_rollup
+
+    today = datetime.now(timezone.utc).date().isoformat()
+    assert kpi_rollup.why_no_day({"tz": "Pacific/Kiritimati"}, today) == "the day is still in progress there, so it has no figure yet"
+    assert kpi_rollup.why_no_day({"tz": "America/New_York"}, "2026-06-03") == "no figure was stored for it"

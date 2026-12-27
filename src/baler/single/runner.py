@@ -590,7 +590,7 @@ def _run(job: dict) -> dict:
     # the console's names are exactly the function reference's (baler.single.console_ref)
     ns: dict = {name: getattr(api, name) for name in console_ref.NAMES if name != "fn"}
     ns["__name__"] = "__console__"
-    ns["__tile__"] = lambda i: _call("tile", i=int(i))  # a dashboard program's tile boundary (marks per tile); a dunder, so not one of the console's names (console_ref.NAMES)
+    ns["__tile__"] = lambda i, raw=False, gap=False: _call("tile", i=int(i), raw=bool(raw), gap=bool(gap))  # a dashboard program's tile boundary (marks per tile); a dunder, so not one of the console's names (console_ref.NAMES)
     # saved functions: `fn.<name>(...)`, defined from their source each run
     fns = type("Functions", (), {})()
     api.fn = fns
