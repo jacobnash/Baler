@@ -20,7 +20,9 @@ jobs:
   # passed.
   unit-shard:
     runs-on: ubuntu-latest
-    timeout-minutes: 45  # Deploy waits on CI: a hung test must not hold it for hours
+    # Deploy waits on CI, so a hung test must not hold it for hours; the slowest
+    # shard seen on a busy runner took 25 minutes.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -61,7 +63,10 @@ jobs:
       # without cx-spec (pdfplumber) the PDF tests in test_commissioning_llm.py.
       - run: pip install -e ".[dev,validate,cx-gl36,cx-spec,export,offsite,single,mqtt]"
       # parallel across the runner's cores: ~3 min serial (#27)
-      - run: pytest -m "not integration" -n auto
+      # --durations: the slowest tests' seconds on this runner, to tell a slow
+      # runner (every test slower than in another run) from a file that has
+      # outgrown its shard weight (tests/conftest.py SLOW_FILES).
+      - run: pytest -m "not integration" -n auto --durations=40
       # Mapping eval (#180): rules only, no model key, a few seconds. Prints
       # the score to the log and fails on a regression against the baseline.
       - if: matrix.shard == 1
