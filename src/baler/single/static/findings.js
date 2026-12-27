@@ -335,10 +335,11 @@
       }) : null,
       open && f.class !== "safety" && !f.snoozed ? b("Snooze", async () => {
         // days in the site's zone, as the server reads the date; a snooze ends as its day starts, so tomorrow is the first
-        const now = Object.fromEntries(new Intl.DateTimeFormat("en", { timeZone: f.tz }).formatToParts(new Date()).map((p) => [p.type, p.value]));
-        const day = (n) => new Date(Date.UTC(now.year, now.month - 1, +now.day + n)).toISOString().slice(0, 10);
-        const word = (n) => new Date(day(n)).toLocaleDateString("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).replace(",", "");
-        const quick = [["Tomorrow", 1], ["Monday", (8 - new Date(day(0)).getUTCDay()) % 7 || 7], ["One week", 7]]
+        const ymd = BalerChart.wall(Date.now(), f.tz).slice(0, 10);
+        const date = (n) => new Date(Date.parse(ymd) + n * 86400e3); // a bare date: UTC in, UTC out
+        const day = (n) => date(n).toISOString().slice(0, 10);
+        const word = (n) => date(n).toLocaleDateString("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).replace(",", "");
+        const quick = [["Tomorrow", 1], ["Monday", (8 - date(0).getUTCDay()) % 7 || 7], ["One week", 7]]
           .filter(([, n], i, all) => all.findIndex((x) => x[1] === n) === i) // on a Sunday or a Monday two are the same day
           .flatMap(([label, n]) => [h("button", { type: "button", "data-snooze": day(n), onclick: (ev) => {
             if (ev.detail > 1) return; // the second click of a double-click on Snooze lands here

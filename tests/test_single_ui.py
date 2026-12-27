@@ -268,3 +268,25 @@ def test_state_colours_hold_up_for_colour_blind_users():
     # the plain hover must not out-rank the primary button's own: its label was 1.2:1 on the hover grey
     assert "button:hover:not(:disabled):where(:not(.link, .data-mark)) { background: var(--bg-hover); }" in css
     assert "button.primary:hover:not(:disabled) { background: var(--accent-hover); }" in css
+
+
+def test_no_page_formats_a_time_outside_the_shared_formatter():
+    """#407: every time a page shows comes from BalerChart.fmtTime (chart.js), in the sites' zone and naming it.
+    Nothing reads the browser's zone: no Date turned to text by the browser's locale, no browser-local hours or
+    offsets, and one Intl.DateTimeFormat, the shared one."""
+    import re
+
+    browser_zone = re.compile(r'toLocale(Time|Date)String(?!\("en-GB", \{ timeZone: "UTC", weekday)'  # a bare date's label, UTC in and out
+                              r"|getTimezoneOffset|\.get(Hours|Minutes|Date|Month|FullYear)\("
+                              r"|\.set(Hours|Date)\(|Date\([^()]*\)\.toLocaleString|\.toISOString\(\)\.slice\(0, 19\)"
+                              r'|replace\("T", " "\)')
+    for f in sorted(STATIC.glob("*.js")):
+        text = f.read_text()
+        assert not browser_zone.findall(text), f.name
+        # a time without an offset is read on the browser's clock by Date.parse and new Date: BalerChart.parse reads
+        # it on the sites'. `ymd` is a bare date, UTC by the language's rules, and goes back to a UTC date
+        if f.name != "chart.js":
+            assert not re.findall(r"Date\.parse\((?!ymd\)).*", text), f.name
+            assert not re.findall(r"new Date\((?!\)|Date\.parse\(ymd\)|BalerChart\.unwall\().*", text), f.name
+        assert text.count("Intl.DateTimeFormat") == (1 if f.name == "chart.js" else 0), f.name
+    assert "BalerChart.setZone(user.tz)" in (STATIC / "app.js").read_text()

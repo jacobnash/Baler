@@ -8,7 +8,7 @@
   const $ = (sel) => document.querySelector(sel);
   const gen = {};
   const latest = (k) => { const g = (gen[k] = (gen[k] || 0) + 1); return () => gen[k] === g; };
-  const when = (s) => (s ? new Date(s * 1000).toLocaleString() : "");
+  const when = UI.fmtEpoch;
   const ROLES = ["viewer", "operator", "admin", "device"];
   let SITES = [];  // every site: [{id, uri, dis}]
 

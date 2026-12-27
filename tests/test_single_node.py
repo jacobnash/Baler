@@ -404,7 +404,8 @@ def test_api_keys_work_as_bearer_and_in_haystack_and_revoke_at_once(server):
     body = [{"point": "p:demo:r:key1", "value": 1.5, "ts": 1767225600.0}]
     assert s.post(base + "/ingest/ingest", json=body, timeout=10).status_code == 200  # an operator writes (compose's URL)
     # sites: None, every site (a key made for nobody; item 8a)
-    assert s.get(base + "/auth/me", timeout=10).json() == {"apiKey": "haxall his ext", "role": "operator", "sites": None}
+    assert s.get(base + "/auth/me", timeout=10).json() == {"apiKey": "haxall his ext", "role": "operator", "sites": None,
+                                                              "tz": "America/New_York"}  # the zone times show in (#407)
     assert s.get(base + "/auth/api-keys", timeout=10).status_code == 403  # not an admin key
     assert s.post(base + "/auth/logout", timeout=10).status_code == 400  # revoked by an admin, not logged out
     hay = requests.get(base + "/api/about", headers={"Authorization": f"BEARER authToken={key}"}, timeout=10)
