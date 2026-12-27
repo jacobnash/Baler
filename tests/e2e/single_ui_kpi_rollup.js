@@ -94,15 +94,20 @@ const ERRS = [];
   await p.selectOption("#calc-form [name=weight]", "kpi:Occupied hours");
   await p.selectOption("#calc-form [name=bounded]", "true");
   await shot("calculations-form");
+  // a save opens the saved calc again in a form drawn afresh; a choice made in the old form before that is lost,
+  // so wait for the new form itself (the network going quiet is not it: under load there are quiet gaps mid-save)
+  const formBefore = await p.evaluateHandle(() => document.querySelector("#calc-form"));
   await p.click("#calc-save");
-  await p.waitForSelector("#calc-saved", { timeout: T });
+  await p.waitForFunction((old) => { const f = document.querySelector("#calc-form"); return f && f !== old && document.querySelector("#calc-saved"); },
+    formBefore, { timeout: T });
   check((await p.inputValue("#calc-form [name=weight]")) === "kpi:Occupied hours" && (await p.inputValue("#calc-form [name=bounded]")) === "true",
     "the weight and the bound are saved and shown again");
-  await p.waitForLoadState("networkidle");  // the saved calc is opened again: its form is drawn afresh
   await p.selectOption("#calc-form [name=rollup]", "mean");
   check(!(await p.isVisible("#calc-weight")), "back to mean, Weight is put away");
+  const formThen = await p.evaluateHandle(() => document.querySelector("#calc-form"));
   await p.click("#calc-save");
-  await p.waitForFunction(() => { const m = document.querySelector("#calc-saved"); return m && /version 2/.test(m.textContent); }, null, { timeout: T });
+  await p.waitForFunction((old) => { const m = document.querySelector("#calc-saved"); const f = document.querySelector("#calc-form");
+    return m && /version 2/.test(m.textContent) && f && f !== old; }, formThen, { timeout: T });
   check((await p.inputValue("#calc-form [name=rollup]")) === "mean" && !(await p.$("#calc-save-error")), "changing back to mean with a stored weight saves");
   await p.fill("#calc-form [name=unit]", "kWh");
   check(!(await p.isVisible("#calc-bounded")), "a KPI that isn't a percentage isn't asked");
