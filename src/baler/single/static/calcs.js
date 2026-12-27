@@ -207,7 +207,7 @@
       " ", h("button", { type: "button", class: "names-two", onclick: () => decide(p, "two", box) }, "Two series")];
   }
   async function decide(p, series, box) {
-    const label = series === "one" ? "Why it is one series (its figure stays, without the caution)" : "Why it is two series (it leaves every total, with what was computed from it)";
+    const label = series === "one" ? (p.said_two ? "Why it is one series after all (it is in totals again, and what was computed from it computes again)" : "Why it is one series (its figure stays, without the caution)") : "Why it is two series (it leaves every total, and what was computed from it computes again; an admin can say one series after all)";
     const got = await uiDialog({ title: `${p.dis || p.id}: ${series === "one" ? "one series" : "two series"}`, fields: [{ name: "reason", label }], ok: "Say so" });
     if (!got) return;
     try { await api("POST", "/calcs/mixed/decide", { point: p.id, series, reason: got.reason }); } catch (e) { notify(e.message); return; }
@@ -218,6 +218,8 @@
     const said = `${p.shared_says}. Each owner now writes its own point`;
     if (p.shared_acknowledged) return [said, h("div", { class: "muted small" }, `Acknowledged${p.shared_acknowledged.by ? ` by ${p.shared_acknowledged.by}` : ""}: ${p.shared_acknowledged.reason}`)];
     if (!admin()) return said;
+    // an admin said two series of a point written under two names: they may say one series after all
+    if (p.said_two) return [said, " ", h("button", { type: "button", class: "names-one", onclick: () => decide(p, "one", box) }, "One series after all")];
     return [said, " ", h("button", { type: "button", class: "shared-ack", onclick: () => acknowledge(p, box) }, "Acknowledge")];
   }
   async function acknowledge(p, box) {

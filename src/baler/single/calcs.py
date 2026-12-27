@@ -594,7 +594,9 @@ _COMPUTING = threading.local()  # outputs_state is being worked out on this thre
 
 
 def computing_outputs() -> bool:
-    return bool(getattr(_COMPUTING, "on", False))
+    # while a noting reads the graph (_closure) too: what it binds is the noting's own question (every target that
+    # reads the points about to be noted), asked once per noting, never the shown outputs' marks per read
+    return bool(getattr(_COMPUTING, "on", False) or getattr(_NOTING, "on", False))
 
 
 def outputs_state(app) -> dict:
@@ -963,9 +965,10 @@ def bind(app, d: dict, calc_id: int | None = None, raw: bool = False) -> dict:
             row["inputs"][name] = b
         for name, b in row["inputs"].items():  # nothing is computed from a mixed history (Baler#414)
             bad = [u for u in [b.get("point"), *(b.get("points") or [])] if u and u in held]
-            if bad:
+            if bad:  # named as well as by id: the status line says which point it is
+                said = [f"{b['dis']} ({u})" if b.get("dis") and u == b.get("point") else u for u in bad]
                 row["problems"].append(f"input {name} reads a point with a mixed history ({SHARED}: "
-                                       f"{', '.join(bad)}): nothing is computed from it")
+                                       f"{', '.join(said)}): nothing is computed from it")
             wait = [u for u in [b.get("point"), *(b.get("points") or [])] if u and u in again]
             if wait:  # computed again after reading a mixed point: read once it has, never from what it had
                 row["problems"].append(f"input {name} waits: {', '.join(wait)} is {RECOMPUTING} (it read a point "
@@ -1177,8 +1180,9 @@ def state(app, wait: str | None = None) -> dict:
     mixed point and every target computed from one out (nothing memoised, here or by anyone reading this answer),
     and the noting is tried again on the next read. "short" (the engine, for a calc a pending noting touches) or
     "long" (an accept or a rollback, the usual timeout): it waits that long, then raises Busy."""
-    from baler.single import db
-
+    view = getattr(_NOTING, "view", None)
+    if getattr(_NOTING, "on", False) and view is not None:
+        return view  # a graph read the noting itself makes (_closure): what it is about to write, no scan again
     gen = app.store.generation
     with app.pool.connection() as conn:
         mg = _gen(conn)
@@ -1191,44 +1195,86 @@ def state(app, wait: str | None = None) -> dict:
         # every calc, and must not wait NOTE_WAIT_MS for each); still a fallback, so nothing built on it is kept
         _FELL_BACK.on = True
         return fb[2]
+    return _state(app, wait)
+
+
+def _prepare(app, gen: int, mg: int) -> tuple:
+    """The noting to write, from ONE scan of each kind of evidence: (rows, rec, fresh points {point: writers},
+    suspected {point: names}, todo (_closure)). Kept on the app for the next attempt while the graph and the
+    tables are as they were (a noting that lost the lock wait is not prepared again)."""
+    prep = getattr(app, "_mixed_prep", None)
+    if prep is not None and prep[0] == (gen, mg):
+        return prep[1]
     with app.pool.connection() as conn:
-        rows, rec, mg = _read(conn)
+        rows, rec, _mg = _read(conn)
     known = {p for p, r in rows.items() if r["state"] == "mixed"}
     graph, spans = _mixed_evidence(app, known)
-
-    def fresh(rows):  # what the evidence shows that the table doesn't hold yet: {point: writers}
-        out = {}
-        for p in {*graph, *spans}:
-            had = rows.get(p) if rows.get(p, {}).get("state") == "mixed" else None
-            if had is None or not set(graph.get(p, {})) <= set(had["writers"]):
-                out[p] = {**(had or {}).get("writers", {}), **spans.get(p, {}), **graph.get(p, {})}
-        return out
-
+    fresh = _fresh(rows, graph, spans)
     sus = {p: ns for p, ns in _suspect_evidence(app).items() if p not in rows}
-    if not fresh(rows) and not sus:
-        if not getattr(_NOTING, "on", False):
-            app._mixed = ((gen, mg), _view(rows, rec))
-        return _view(rows, rec)
+    todo: list = []
+    new = [p for p in fresh if p not in known]
+    if new:
+        # every calc target that reads what is about to be noted, through any number of steps: from the graph,
+        # before the noting's transaction (a graph read may ask what is mixed, and must not wait on that
+        # transaction). Every state() inside answers with what is about to be written: no scan, no second noting
+        now = {**rows, **{p: _row_of(ws) for p, ws in fresh.items()}}
+        todo = _noting(app, _view(now, rec, False), lambda: _closure(app, new, known | set(rec)))
+    out = (rows, rec, graph, spans, fresh, sus, todo)
+    app._mixed_prep = ((gen, mg), out)
+    return out
+
+
+def _row_of(ws: dict) -> dict:
+    return {"state": "mixed", "writers": ws, "names": [], "written": [], "noted_at": None, "acknowledged_at": None,
+            "acknowledged_by": None, "reason": None}
+
+
+def _fresh(rows: dict, graph: dict, spans: dict) -> dict:
+    """What the evidence shows that the table doesn't hold yet: {point: writers}."""
+    out = {}
+    for p in {*graph, *spans}:
+        had = rows.get(p) if rows.get(p, {}).get("state") == "mixed" else None
+        if had is None or not set(graph.get(p, {})) <= set(had["writers"]):
+            out[p] = {**(had or {}).get("writers", {}), **spans.get(p, {}), **graph.get(p, {})}
+    return out
+
+
+def _noting(app, view: dict, f):
+    """f() with every state() on this thread answered by `view` (what a noting is about to write)."""
+    was = (getattr(_NOTING, "on", False), getattr(_NOTING, "view", None))
+    _NOTING.on, _NOTING.view = True, view
+    try:
+        return f()
+    finally:
+        _NOTING.on, _NOTING.view = was
+
+
+def _state(app, wait: str | None) -> dict:
+    from baler.single import db
+
+    # one thread prepares a noting at a time (the graph scans, the closure): the others wait for it and use what it
+    # prepared (or the noting it wrote), never repeating the work. Only the preparing is under this lock, not the
+    # noting's transaction (an accept waits SWAP_WAIT_MS for that; a page read never waits on it here)
+    with app.__dict__.setdefault("_mixed_lock", threading.Lock()):
+        gen = app.store.generation
+        with app.pool.connection() as conn:
+            mg = _gen(conn)
+        memo = getattr(app, "_mixed", None)
+        if memo is not None and memo[0] == (gen, mg):  # the thread that held the lock wrote it meanwhile
+            return memo[1]
+        rows, rec, graph, spans, fresh, sus, todo = _prepare(app, gen, mg)
+    if not fresh and not sus:
+        app._mixed = ((gen, mg), _view(rows, rec))
+        return app._mixed[1]
 
     def unnoted(todo):  # this read, its noting not written: the points and the targets computed from them left out
-        now = {**rows, **{p: {"state": "mixed", "writers": ws, "names": [], "written": [], "noted_at": None,
-                              "acknowledged_at": None, "acknowledged_by": None, "reason": None}
-                          for p, ws in fresh(rows).items()}}
+        now = {**rows, **{p: _row_of(ws) for p, ws in fresh.items()}}
         more = {o: {"calc_id": c, "target": ts[0], "source": s, "until": None, "noted_at": None}
-                for c, ts, o, s in todo if o not in rec}
+                for c, ts, o, s, vs in todo if o not in rec and not vs}
         _FELL_BACK.on = True
         return _view(now, {**rec, **more}, False,
-                     frozenset({calc_of(p) for p in fresh(rows)} - {None} | {c for c, *_ in todo}))
+                     frozenset({calc_of(p) for p in fresh} - {None} | {c for c, *_ in todo}))
 
-    new = [p for p in fresh(rows) if p not in known]
-    if getattr(_NOTING, "on", False):  # a graph read the noting itself makes (_closure): never a second noting
-        return unnoted([])
-    _NOTING.on = True
-    try:  # every calc target that reads what is about to be noted, through any number of steps: from the graph,
-        # before the noting's transaction (a graph read may ask what is mixed, and must not wait on that transaction)
-        todo = _closure(app, new, known | set(rec))
-    finally:
-        _NOTING.on = False
     try:
         # The upgrade of an install the server before Baler#414 left behind, and every later noting: one
         # transaction (BEGIN IMMEDIATE takes the write lock before the read), so it is all done or none of it, and a
@@ -1241,9 +1287,9 @@ def state(app, wait: str | None = None) -> dict:
                 conn.execute(f"PRAGMA busy_timeout={NOTE_WAIT_MS}")
             try:
                 with conn.transaction():
-                    rows, rec, _mg = _read(conn)
-                    for p, ws in fresh(rows).items():
-                        was = rows.get(p, {}).get("state")
+                    now, rec_now, _mg = _read(conn)
+                    for p, ws in _fresh(now, graph, spans).items():
+                        was = now.get(p, {}).get("state")
                         conn.execute("INSERT INTO mixed_points (point, state, writers, noted_at) VALUES (?, 'mixed', ?, ?) "
                                      "ON CONFLICT (point) DO UPDATE SET state = 'mixed', writers = excluded.writers, "
                                      "acknowledged_at = NULL, acknowledged_by = NULL, reason = NULL",
@@ -1255,7 +1301,7 @@ def state(app, wait: str | None = None) -> dict:
                                      "(?, 'suspected', ?, ?, ?) ON CONFLICT (point) DO NOTHING",
                                      (p, json.dumps(dict.fromkeys(point_owners(app, p)), sort_keys=True),
                                       json.dumps(ns), time.time()))
-                    _spread(conn, todo, rows, rec)
+                    _spread(conn, todo, now, rec_now)
                     rows, rec, mg = _read(conn)
             finally:
                 conn.execute("PRAGMA busy_timeout=30000")
@@ -1268,6 +1314,7 @@ def state(app, wait: str | None = None) -> dict:
         view = unnoted(todo)
         _FELL_BACK.view = ((id(app), gen, mg), time.monotonic() + FALLBACK_S, view)
         return view
+    app.__dict__.pop("_mixed_prep", None)
     app._mixed = ((gen, mg), _view(rows, rec))
     return app._mixed[1]
 
@@ -1278,13 +1325,14 @@ def mixed(app, wait: str | None = None) -> dict[str, dict]:
     return state(app, wait)["mixed"]
 
 
-def readers(app, point: str, defs: dict[int, list[dict]]) -> dict[int, set[str]]:
-    """{calc id: its targets that read `point`}: those whose inputs bind resolves to it, by its own rules, as if no
-    point were mixed (bind with raw: a calc input is its calc's output as named, a filter may pick a mixed point).
-    A rule (shape periods) keeps no output, so it is not one of them."""
-    out: dict[int, set[str]] = {}
+def readers(app, defs: dict[int, list[tuple[dict, int | None]]]) -> dict[str, dict[tuple[int, int | None], set[str]]]:
+    """{point: {(calc id, None for its live version or the staged version's number): its targets that read it}}:
+    whose inputs bind resolves to it, by its own rules, as if no point were mixed (bind with raw: a calc input is
+    its calc's output as named, a filter may pick a mixed point). Each definition is bound once (a noting's graph
+    reads, once per noting). A rule (shape periods) keeps no output, so it is not one of them."""
+    out: dict[str, dict[tuple[int, int | None], set[str]]] = {}
     for cid, ds in defs.items():
-        for d in ds:
+        for d, v in ds:
             if d.get("shape") == "periods":
                 continue
             try:
@@ -1292,26 +1340,29 @@ def readers(app, point: str, defs: dict[int, list[dict]]) -> dict[int, set[str]]
             except CalcError:
                 continue
             for row in b["bound"]:
-                if point in points_of(row):
-                    out.setdefault(cid, set()).add(row["target"])
+                for p in points_of(row):
+                    out.setdefault(p, {}).setdefault((cid, v), set()).add(row["target"])
     return out
 
 
-def _definitions(conn) -> dict[int, list[dict]]:
-    """Each calc's definitions that compute: the current one and any staged beside it."""
-    out: dict[int, list[dict]] = {}
-    for cid, defn in conn.execute(
-            "SELECT c.id, v.definition FROM calcs c JOIN calc_versions v ON v.calc_id = c.id AND v.version = c.version "
-            "UNION ALL SELECT s.calc_id, v.definition FROM calc_stage s JOIN calc_versions v ON v.calc_id = s.calc_id "
-            "AND v.version = s.version WHERE s.kind = 'pending' AND s.state IN ('staging', 'ready')"):
-        out.setdefault(cid, []).append(json.loads(defn))
+def _definitions(conn) -> dict[int, list[tuple[dict, int | None]]]:
+    """Each calc's definitions that compute: (the current one, None) and (any staged beside it, its version)."""
+    out: dict[int, list[tuple[dict, int | None]]] = {}
+    for cid, defn, v in conn.execute(
+            "SELECT c.id, v.definition, NULL FROM calcs c JOIN calc_versions v ON v.calc_id = c.id "
+            "AND v.version = c.version UNION ALL SELECT s.calc_id, v.definition, s.version FROM calc_stage s "
+            "JOIN calc_versions v ON v.calc_id = s.calc_id AND v.version = s.version "
+            "WHERE s.kind = 'pending' AND s.state IN ('staging', 'ready')"):
+        out.setdefault(cid, []).append((json.loads(defn), v))
     return out
 
 
-def _closure(app, new: list[str], known: set) -> list[tuple[int, list[str], str, str]]:
+def _closure(app, new: list[str], known: set) -> list[tuple[int, list[str], str, str, tuple]]:
     """Every calc target that reads a point about to be noted mixed (readers), and every one that reads what those
     computed, through any number of steps: [(calc id, its targets that read it, their output, the mixed point it
-    was computed from, at however many steps)].
+    was computed from, at however many steps, ())]. Only what a calc's LIVE version reads makes its output stale;
+    a target only a version staged beside it reads is (calc id, targets, output, point, (those versions)): that
+    stage starts over for those targets, nothing else (its output is not the live one, and nothing reads it).
     Read from the graph, before the noting's transaction."""
     if not new:
         return []
@@ -1320,9 +1371,19 @@ def _closure(app, new: list[str], known: set) -> list[tuple[int, list[str], str,
     done = set(known) | set(new)
     work = [(p, p) for p in new]
     out = []
+    read = readers(app, defs)
+    staged: dict[tuple[int, str], tuple[set, str, set]] = {}
     while work:
         p, root = work.pop()
-        for cid, ts in sorted(readers(app, p, defs).items()):
+        by = read.get(p, {})
+        for (cid, v), ts in sorted(by.items(), key=lambda kv: (kv[0][0], kv[0][1] or 0)):
+            if v is not None:  # a staged version reads it: those of its targets the live one doesn't read stage again
+                for t in ts - by.get((cid, None), set()):
+                    o = output_of(app, cid, t)
+                    got = staged.setdefault((cid, o), (set(), root, set()))
+                    got[0].add(t)
+                    got[2].add(v)
+                continue
             outs: dict[str, set[str]] = {}
             for t in ts:
                 outs.setdefault(output_of(app, cid, t), set()).add(t)
@@ -1330,8 +1391,11 @@ def _closure(app, new: list[str], known: set) -> list[tuple[int, list[str], str,
                 if o in done:
                     continue
                 done.add(o)
-                out.append((cid, sorted(tts), o, root))
+                out.append((cid, sorted(tts), o, root, ()))
                 work.append((o, root))
+    live = {(c, o) for c, _t, o, *_ in out}
+    out += [(c, sorted(ts), o, root, tuple(sorted(vs))) for (c, o), (ts, root, vs) in sorted(staged.items())
+            if (c, o) not in live]
     return out
 
 
@@ -1340,7 +1404,13 @@ def _spread(conn, todo: list, rows: dict, rec: dict) -> None:
     is its own (not a shared point): only its values are stale, so they are deleted, its spans, failures and staging
     go (_start_over), and until it has computed its days again from sound inputs (recomputing: `until`, where its
     span reached) no figure is shown for it. One that can bind no sound input computes nothing, and says why."""
-    for cid, tts, o, src in todo:
+    from baler.single import calc_versions, history
+
+    for cid, tts, o, src, vs in todo:
+        if vs:  # only a version staged beside the live one reads it: that stage starts over for them, nothing else
+            calc_versions.stage_again(conn, cid, f"staged from {src}, found to hold a mixed history or computed from "
+                                      "one (Baler#414): staged again", tts, o, only=vs)
+            continue
         if o in rec or rows.get(o, {}).get("state") == "mixed":
             continue
         ends = dict(conn.execute("SELECT target, max(end_ts) FROM calc_spans WHERE calc_id = ? AND target IN "
@@ -1349,19 +1419,27 @@ def _spread(conn, todo: list, rows: dict, rec: dict) -> None:
             conn.execute("INSERT INTO recomputing (calc_id, target, point, source, until, noted_at) VALUES "
                          "(?, ?, ?, ?, ?, ?) ON CONFLICT (calc_id, target) DO NOTHING", (cid, t, o, src, until, time.time()))
         if ends:
-            from baler.single import history
-
+            got = conn.execute("SELECT min(start_ts), max(end_ts) FROM calc_spans WHERE calc_id = ? AND target IN "
+                               f"({','.join('?' * len(tts))})", (cid, *tts)).fetchone()
             history.delete_point_history(conn, o)
+            audit_calc(conn, cid, "computing again", "the engine",
+                       {"targets": sorted(ends), "output": o, "deleted": {"from": got[0], "to": got[1]}, "point": src},
+                       reason=f"computed from {src}, found to hold a mixed history (Baler#414): its values were "
+                              "deleted and it computes them again from sound inputs")
         _start_over(conn, cid, tts, o)
 
 
-def lift(app, cid: int) -> None:
-    """After a run of calc `cid`: a target computing again (recomputing) whose span has reached where it reached
-    before is sound again, and shown; nothing for anyone to do."""
+def lift(app, cid: int, run: dict | None = None) -> None:
+    """After a live run of calc `cid` (`run`, what it returned): a target computing again (recomputing) whose span
+    has reached where it reached before is sound again, and shown; and once a run has computed as far as its
+    inputs allow (not behind: one whose sound input ends early, or that has none, computes no further), the
+    temporary state ends for all of them, and the ordinary status line says the rest (a mixed point left out, an
+    input with no figure). Nothing for anyone to do."""
+    caught_up = run is not None and not run.get("behind") and not run.get("catchup") and not run.get("idle")
     with app.pool.connection() as conn:
         rows = conn.execute("SELECT r.target, r.until, (SELECT max(end_ts) FROM calc_spans s WHERE s.calc_id = r.calc_id "
                             "AND s.target = r.target) FROM recomputing r WHERE r.calc_id = ?", (cid,)).fetchall()
-        done = [t for t, until, end in rows if end is not None and end >= until]
+        done = [t for t, until, end in rows if caught_up or (end is not None and end >= until)]
         if done:
             with conn.transaction():
                 conn.executemany("DELETE FROM recomputing WHERE calc_id = ? AND target = ?", [(cid, t) for t in done])
@@ -1390,11 +1468,9 @@ def _note_mixed(app, point: str, written: list[str] | None = None, who: str | No
         rows, rec, _g = _read(conn)
     if rows.get(point, {}).get("state") == "mixed":
         return False
-    _NOTING.on = True
-    try:
-        todo = _closure(app, [point], {p for p, r in rows.items() if r["state"] == "mixed"} | set(rec))
-    finally:
-        _NOTING.on = False
+    now = {**rows, point: {**rows.get(point, _row_of({})), "state": "mixed"}}
+    todo = _noting(app, _view(now, rec, False),
+                   lambda: _closure(app, [point], {p for p, r in rows.items() if r["state"] == "mixed"} | set(rec)))
     with app.pool.connection() as conn, conn.transaction():
         rows, rec, _g = _read(conn)
         if rows.get(point, {}).get("state") == "mixed":
@@ -1437,7 +1513,8 @@ def decide(app, point: str, who: str, series: str, reason: str) -> dict:
     calc target computed from it. The one place an admin changes whether a point is in a total: either answer is a
     true statement about data only the admin knows. Audited (write_audit), and the row keeps who and why."""
     row = state(app)
-    got = row["suspected"].get(point) or row["decided"].get(point)
+    got = row["suspected"].get(point) or row["decided"].get(point) or (
+        row["mixed"].get(point) if said_two(row["mixed"].get(point)) else None)
     if got is None:
         raise NotFound("no suspected point of that id (GET /calcs/untracked lists them)")
     if series not in ("one", "two"):
@@ -1445,7 +1522,9 @@ def decide(app, point: str, who: str, series: str, reason: str) -> dict:
     if not str(reason or "").strip():
         raise CalcError("say why (reason): it goes in the audit")
     why = reason.strip()[:500]
-    if series == "one":
+    if series == "one" and got["state"] == "mixed":
+        _one_after_all(app, point, who, why)
+    elif series == "one":
         with app.pool.connection() as conn, conn.transaction():
             conn.execute("UPDATE mixed_points SET state = 'one series', acknowledged_at = ?, acknowledged_by = ?, "
                          "reason = ? WHERE point = ?", (time.time(), who, why, point))
@@ -1454,6 +1533,31 @@ def decide(app, point: str, who: str, series: str, reason: str) -> dict:
         _note_mixed(app, point, who=who, why=why)
     app.writes.audit(who, f"mixed-decide-{series}", point, None, reason=why)
     return {"point": point, "series": series, "by": who, "reason": why, "in_totals": series == "one"}
+
+
+def said_two(r: dict | None) -> bool:
+    """A mixed row an admin made by saying "two series" of a suspected point (decide), with nothing written since
+    that proves it (two names written into it: note_written): the admin may say "one series" after all."""
+    return bool(r and r["state"] == "mixed" and r["names"] and r["acknowledged_by"] and len(r["written"]) < 2)
+
+
+def _one_after_all(app, point: str, who: str, why: str) -> None:
+    """An admin's "two series" changed to "one": the point is in totals again, and every calc target computed from
+    it while it was out (its values computed without it) starts over once more, as a noting does (_closure,
+    _spread: deleted, audited, computing again)."""
+    with app.pool.connection() as conn:
+        rows, rec, _g = _read(conn)
+    now = {**rows, point: {**rows[point], "state": "one series"}}
+    known = {p for p, r in rows.items() if r["state"] == "mixed" and p != point}
+    todo = _noting(app, _view(now, rec, False), lambda: _closure(app, [point], known))
+    with app.pool.connection() as conn, conn.transaction():
+        rows, rec, _g = _read(conn)
+        if not said_two(rows.get(point)):
+            raise CalcError("this point's state changed meanwhile (two names were written into it): it stays mixed")
+        conn.execute("UPDATE mixed_points SET state = 'one series', acknowledged_at = ?, acknowledged_by = ?, "
+                     "reason = ? WHERE point = ?", (time.time(), who, why, point))
+        _spread(conn, todo, rows, {})  # those computing again already start over too: their values left it out
+    app.__dict__.pop("_mixed", None)
 
 
 def shared(app) -> dict[str, dict]:
@@ -1707,6 +1811,11 @@ def save(app, req: dict, who: str, _rollback_of: int | None = None) -> dict:
             old_d = json.loads(cur[0]) if cur else None
             if cur and old_d == d:  # the same definition again (a job saving it each run): no version
                 return {"id": cid, "version": row[0], "state": "unchanged"}
+            from baler.single import calc_versions
+
+            part = calc_versions.accepting(conn, cid)
+            if part:  # its targets are of two versions: a new one is saved once that is finished or undone
+                raise CalcError(calc_versions.held_says(part[0]) + "; then save")
         check_cycle(conn, cid, d)
         if cid is None:
             # never a deleted calc's id: its output points and their history are still named by it
@@ -1870,6 +1979,8 @@ def untracked(app, sc=None) -> list[dict]:
                            # looked at by an admin: no longer needing attention, still in no total
                            shared_acknowledged={"at": ack["at"], "reason": ack["reason"],
                                                 **({} if access.limited(sc) else {"by": ack["by"]})} if ack else None)
+            if said_two(st["mixed"].get(_uri(p))):  # an admin said two series: they may say one after all
+                out[-1]["said_two"] = True
     return sorted(out, key=lambda r: (str(r["dis"]), str(r["owner"])))
 
 
@@ -1976,7 +2087,14 @@ def delete(app, cid: int, who: str | None = None, force: bool = False, reason: s
     """Delete a calc, recoverably: refused while something reads it (unless forced, and then what read it
     is kept in the record); its definition, versions, parameters and staged values are kept for
     KEEP_DELETED_S and restore() brings them back; its output points and their history are never
-    touched. Its id is never given to another calc."""
+    touched. Its id is never given to another calc. Refused while an accept of it is stopped part way (its
+    targets are of two versions): finished or undone first."""
+    from baler.single import calc_versions
+
+    with app.pool.connection() as conn:
+        part = calc_versions.accepting(conn, cid)
+    if part:
+        raise CalcError(calc_versions.held_says(part[0]) + "; then delete")
     deps = dependents(app, cid)
     readers = [d for d in deps if d.startswith("calc ")]
     if readers:  # a calc that reads a missing one can't run at all: never forced
@@ -1989,6 +2107,8 @@ def delete(app, cid: int, who: str | None = None, force: bool = False, reason: s
         row = row.fetchone()
         if row is None:
             return False
+        if calc_versions.accepting(conn, cid):  # stopped part way meanwhile
+            raise CalcError(calc_versions.held_says(calc_versions.accepting(conn, cid)[0]) + "; then delete")
         kept = {"calcs": [cols, [list(row)]]}
         for t in _TRASHED:
             cur = conn.execute(f"SELECT * FROM {t} WHERE calc_id = ?", (cid,))

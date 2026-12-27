@@ -1173,7 +1173,7 @@ def run_calc(app, calc_id: int, d: dict, now_ms: int | None = None, deadline: fl
                             "idle": True}
         out = _run_calc(app, calc_id, d, now_ms, deadline, pre, stage)
         if stage is None:  # a target computed again from sound inputs up to where it was: shown again
-            calcs.lift(app, calc_id)
+            calcs.lift(app, calc_id, out)
         return out
 
 

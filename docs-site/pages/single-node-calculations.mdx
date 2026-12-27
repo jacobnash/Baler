@@ -369,16 +369,21 @@ whose output was one point. Such a point's values can't be split by writer, so:
   each target's point (`.../.site`, `.../.equip`) is computed again from the inputs on the next pass,
   and a new version staged beside it stages those targets again from the start, so it can't be
   accepted until it has (values kept for a rollback are dropped for those targets: a rollback
-  recomputes them). The calc's other targets keep what they staged.
+  recomputes them). The calc's other targets keep what they staged. A point that only a version
+  staged beside the live one reads restarts that stage for those targets, and nothing else: the
+  live output is untouched.
 
 **What was computed from a shared point.** A calc reads a point only if its inputs resolve to it, by
 the calc's own rules (the calc input, a reference, or the point its filter picks). Each target of such
 a calc, and of any calc that reads those in turn, is **computed again**: in the same transaction its
-values are deleted and it starts again. Its output stays its own point (it is not a shared point).
-Until it has computed its days again from sound inputs, no figure is shown from it, with the reason:
-"being computed again: Chain kWh read Plant kWh, which holds a mixed history; ...". Then it is shown
-again by itself, and the calcs that read it read it as before. One that can read only the shared
-point (a reference to it) computes nothing, and says so with the shared point named. A calc whose
+values are deleted and it starts again, and the calc's history records it ("computing again": the
+targets, the range deleted and the shared point). Its output stays its own point (it is not a shared
+point). Until it has computed its days again from sound inputs, no figure is shown from it, with the
+reason: "being computed again: Chain kWh read Plant kWh, which holds a mixed history; ...". Then it is
+shown again by itself, and the calcs that read it read it as before. That state ends once the engine
+has computed as far as the calc's inputs allow: one whose sound input ends early, or that can read only
+the shared point (a reference to it), then has no figure for those days, and its status says why with
+the shared point named. A calc whose
 filter or `all` input also matched a shared point is computed without it, and says which point it
 left out, on its page and beside the KPI's figure ("computed without ..."). A calc whose inputs never
 resolve to the shared point (it has the same tags, but belongs to no target of the calc) is untouched.
@@ -393,7 +398,9 @@ still shown, with a caution wherever it is shown (the KPI page, KPI and chart ti
 two different series, this figure mixes them". An admin says which, in Calculations, Untracked
 computed points (`POST /calcs/mixed/decide` with `{"point", "series": "one" | "two", "reason"}`,
 audited): one series (a rename) clears the caution; two series makes it a shared point, as above,
-with everything computed from it. It is also certain when a script writes a second of those names
+with everything computed from it. An admin's "two series" can be changed to "one series" after all
+(audited, with a reason): the point is in totals again, and what was computed without it while it was
+out is computed again. A point found shared from its records (two writers) can't be. It is also certain when a script writes a second of those names
 into it after the upgrade (in one run, or in two runs or scripts): it becomes a shared point at once.
 Each name then has a point of its own. In the run that finds it, the values that run already wrote
 under the other name are written into that name's own point too. Values an earlier run wrote into the
@@ -405,10 +412,14 @@ shared point is listed; if another writer holds the database past the usual wait
 again. It then swaps target by target, one transaction each, as before, each first reading that
 target's stage again. If a target's stage changed meanwhile (a shared point found, and its days
 staged again), the accept stops there: the targets already swapped stay swapped, and the others keep
-their live values. The calc is not computed until the version is accepted again; the calc's status
-says so. Accepting it again once the stage is ready swaps the rest. No target is swapped twice, and the
-values kept for a rollback are the ones that were live before. A swap that is refused makes no new
-output point.
+their live values. The calc is not computed until that is settled, and its status says the two ways
+out: accept the version again, or reject it. Accepting it again once the stage is ready swaps the rest;
+no target is swapped twice, and the values kept for a rollback are the ones that were live before.
+Rejecting it undoes the part that was swapped: each swapped target is put back from the values kept
+for a rollback (one transaction each, so an undo that stops is finished by rejecting again), the old
+version computes again, and the calc's history records it. A version that expires while stopped is
+undone the same way. Saving a new version, rolling back or deleting the calc meanwhile is refused,
+naming those two ways out. A swap that is refused makes no new output point.
 
 **While another writer holds the database.** A page read that finds a new shared point and can't
 write it down within a short wait still leaves it, and everything computed from it, out of what it

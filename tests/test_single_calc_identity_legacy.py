@@ -902,9 +902,7 @@ def test_an_accept_stopped_part_way_is_finished_by_accepting_again_and_claims_no
     assert spans == {"urn:equip:plant": v, "urn:site:plant": cur}  # no day claimed that wasn't swapped
     assert calcs.get(app, cid)["version"] == cur
     says = calcs.get(app, cid)["status"]["says"]
-    assert "stopped part way" in says, says
-    with pytest.raises(calc_versions.VersionError, match="stopped part way"):
-        calc_versions.reject(app, cid, v, WHO)
+    assert "stopped part way" in says and "or reject it to undo" in says, says
     tick(app)  # not run live: the equip's days stay the new version's, the site's the old one's
     assert stored(app, eq) == [96.0, 96.0] and stored(app, site) == [48.0, 48.0]
     _ready(app, cid, v)
@@ -917,6 +915,111 @@ def test_an_accept_stopped_part_way_is_finished_by_accepting_again_and_claims_no
         assert not conn.execute("SELECT 1 FROM calc_accepting").fetchall()
     calc_versions.rollback(app, cid, cur, WHO)
     assert stored(app, eq) == [48.0, 48.0] and stored(app, site) == [48.0, 48.0]
+
+
+def _held(legacy, monkeypatch):
+    """Plant kWh's accept of its staged version stopped part way (the equip's target swapped, the site's not), as
+    a noting between the two targets leaves it; with the KPI's figure before (the old version's)."""
+    from baler.single import calc_engine, calc_versions
+
+    app, made = legacy
+    cid, v, out = _plant(made)
+    calcs.shared(app)
+    tick(app)
+    old = figure(app, "Plant kWh")[1]["value"]
+    _ready(app, cid, v)
+    real = _restage_on(monkeypatch, app, cid, v, "urn:site:plant")
+    with pytest.raises(calc_versions.VersionError, match="1 of 2 targets are swapped"):
+        calc_versions.accept(app, cid, v, WHO)
+    monkeypatch.setattr(calc_engine, "ensure_output", real)
+    assert stored(app, out + "/.equip") == [96.0, 96.0] and stored(app, out + "/.site") == [48.0, 48.0]
+    return app, made, cid, v, calcs.get(app, cid)["version"], out, old
+
+
+def _computing(app, cid, version, out, want, old):
+    """The calc is no longer held: its targets all of `version`, it computes, and the KPI shows the right figure."""
+    with app.pool.connection() as conn:
+        assert not conn.execute("SELECT 1 FROM calc_accepting WHERE calc_id = ?", (cid,)).fetchall()
+        spans = dict(conn.execute("SELECT target, version FROM calc_spans WHERE calc_id = ?", (cid,)).fetchall())
+    assert calcs.get(app, cid)["version"] == version
+    assert set(spans.values()) <= {version}, spans
+    tick(app)
+    st = calcs.get(app, cid)["status"]
+    assert "stopped part way" not in (st.get("says") or "") and st["state"] in ("ok", "slow"), st
+    assert stored(app, out + "/.equip") == [want, want] and stored(app, out + "/.site") == [want, want]
+    k = figure(app, "Plant kWh")[1]
+    assert k["value"] == (old if want == 48.0 else 2 * old) and "stopped part way" not in str(k), k
+
+
+@pytest.mark.parametrize("exit_", ["again", "reject", "rollback", "newver", "delete", "delete_force", "expire",
+                                   "newver_again"])
+def test_every_way_out_of_a_stopped_accept_ends_with_the_calc_computing_and_a_right_figure(legacy, monkeypatch,
+                                                                                          exit_):
+    """Review 4 of #414, HIGH-1: a stopped accept always has a way out, and it is REJECT: the targets it swapped
+    are put back from the values the accept kept for a rollback, their spans the old version's, the hold gone and
+    audited, the old version computing again. Finish it (accept again) or undo it (reject): a rollback, a new
+    version or a delete meanwhile is refused naming exactly those two; one that expires is undone by the same
+    path. None ends held."""
+    from baler.single import calc_versions
+
+    app, _made, cid, v, cur, out, old = _held(legacy, monkeypatch)
+    both = f"accept version {v} again to finish it, or reject it to undo the part that was swapped"
+    with app.pool.connection() as conn:
+        d_old, d_new = calc_versions._definition(conn, cid, cur), calc_versions._definition(conn, cid, v)
+    if exit_ == "again":
+        _ready(app, cid, v)
+        calc_versions.accept(app, cid, v, WHO)
+        return _computing(app, cid, v, out, 96.0, old)
+    if exit_ == "rollback":
+        with pytest.raises(calc_versions.VersionError, match=both):
+            calc_versions.rollback(app, cid, cur, WHO)
+    elif exit_ in ("newver", "newver_again"):
+        with pytest.raises(calcs.CalcError, match=both):
+            calcs.save(app, {**d_old, "id": cid, "expr": d_new["expr"] + " * 1", "replace": True}, WHO)
+    elif exit_ in ("delete", "delete_force"):
+        with pytest.raises(calcs.CalcError, match=both):
+            calcs.delete(app, cid, WHO, force=exit_ == "delete_force", reason="x")
+    if exit_ == "expire":  # pending past PENDING_DAYS: expired, and the part swapped undone on the way
+        with app.pool.connection() as conn, conn.transaction():
+            conn.execute("UPDATE calc_stage SET created_at = 0 WHERE calc_id = ? AND version = ?", (cid, v))
+        calc_versions.stage_tick(app, NOW.timestamp() * 1000)
+        assert calc_versions.stage_row(app, cid, v)["state"] == "expired"
+    else:
+        got = calc_versions.reject(app, cid, v, WHO, reason="not wanted")
+        assert got["undone"] is True and got["state"] == "rejected", got
+    with app.pool.connection() as conn:
+        audit = conn.execute("SELECT detail FROM calc_audit WHERE calc_id = ? AND action = 'accept-undone'",
+                             (cid,)).fetchall()
+    assert len(audit) == 1 and json.loads(audit[0][0])["put_back"] == 1, audit
+    _computing(app, cid, cur, out, 48.0, old)  # the old version's figure again
+    if exit_ == "newver_again":  # then a new version saves, stages and is accepted as ever: the new figure
+        v3 = calcs.save(app, {**d_new, "id": cid, "replace": True}, WHO)["version"]
+        _ready(app, cid, v3)
+        calc_versions.accept(app, cid, v3, WHO)
+        _computing(app, cid, v3, out, 96.0, old)
+
+
+def test_an_undo_that_stops_keeps_the_hold_and_is_finished_by_rejecting_again(legacy, monkeypatch):
+    """Review 4 of #414, HIGH-1: the undo is one transaction a target, like the swap, and resumable the same way:
+    one that stops keeps the hold (the calc not run on two versions' targets), and rejecting again finishes it."""
+    from baler.single import calc_versions
+
+    app, _made, cid, v, cur, out, old = _held(legacy, monkeypatch)
+    real = hist.replace_point_range
+
+    def fails(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(hist, "replace_point_range", fails)
+    with pytest.raises(RuntimeError, match="disk full"):
+        calc_versions.reject(app, cid, v, WHO, reason="x")
+    monkeypatch.setattr(hist, "replace_point_range", real)
+    with app.pool.connection() as conn:
+        assert conn.execute("SELECT version FROM calc_accepting WHERE calc_id = ?", (cid,)).fetchone()[0] == v
+    assert stored(app, out + "/.equip") == [96.0, 96.0]  # nothing half put back
+    assert "stopped part way" in calcs.get(app, cid)["status"]["says"]
+    calc_versions.reject(app, cid, v, WHO, reason="x")
+    _computing(app, cid, cur, out, 48.0, old)
 
 
 def test_a_refused_swap_leaves_no_new_empty_output_record(legacy, monkeypatch):
@@ -1028,7 +1131,9 @@ def test_a_calc_computed_from_a_mixed_point_shows_no_figure_until_computed_again
                                 tuple(made["chain"].values())).fetchall()
     for _ in range(3):
         tick(app)
-    assert set(calcs.state(app)["recomputing"]) == {co["ref"], calcs.output_uri(made["deps"]["RefUse"], EAST)}
+    # each computed as far as its inputs allow: the temporary state ends for all of them (Ref and RefUse, with no
+    # sound input, too: review 4 of #414), and the ordinary status line says the rest
+    assert calcs.state(app)["recomputing"] == {}
     for name in ("Chain kWh", "Pick kWh", "Next kWh"):  # each computed again from the site's own sound point: shown
         _k, p = figure(app, name)
         assert p["value"] == 96.0 and calcs.RECOMPUTING not in p["says"] and not p["left_out"], (name, p)
@@ -1039,11 +1144,12 @@ def test_a_calc_computed_from_a_mixed_point_shows_no_figure_until_computed_again
                                             made["chain"]["pick"])["bound"]}["urn:site:plant"]
     assert b["inputs"]["a"]["point"] == made["outputs"]["plant"] + "/.site" and not b["problems"], b  # the sound one
     _k, p = figure(app, "Ref kWh")  # a reference to the mixed point: nothing to compute from, for good
-    assert p["value"] is None and "Plant kWh" in p["left_out"][0]["reason"], p
-    assert "mixed history" in calcs.get(app, made["chain"]["ref"])["status"]["says"]
+    says = calcs.get(app, made["chain"]["ref"])["status"]["says"]
+    assert p["value"] is None and calcs.RECOMPUTING not in str(p), p
+    assert "Plant kWh" in says and "mixed history" in says, says  # the ordinary status line names the mixed point
     d = dashboards.save(app, {"name": "R", "tiles": [{"type": "kpi", "name": "Ref kWh"}]}, WHO)
     data = dashboards.view(app, dashboards.get(app, d["id"]), rng=RNG)["tiles"][0]["data"]
-    assert data["total"] is None and any("Plant kWh" in x and calcs.RECOMPUTING in x for x in data["no_figure"]), data
+    assert data["total"] is None and calcs.RECOMPUTING not in str(data), data
 
 
 def test_only_a_calc_whose_input_bind_resolves_to_the_mixed_point_is_computed_again(legacy):
@@ -1068,11 +1174,9 @@ def test_only_a_calc_whose_input_bind_resolves_to_the_mixed_point_is_computed_ag
         assert c["status"]["state"] in ("ok", "slow"), (name, c["status"])
         assert not c.get("recomputing") and not c.get("without"), (name, c)
     _k, p = figure(app, "RefUse")
-    assert p["value"] is None and "UseX" in p["left_out"][0]["reason"], p
-    assert "being computed again" in p["left_out"][0]["reason"] and "mixed history" in p["left_out"][0]["reason"], p
-    rec = calcs.state(app)["recomputing"]
-    assert {r["calc_id"] for r in rec.values()} & set(deps.values()) == {deps["RefUse"]}
-    assert any("UseX" in w for w in calcs.get(app, deps["RefUse"])["recomputing"])
+    says = calcs.get(app, deps["RefUse"])["status"]["says"]
+    assert p["value"] is None and "UseX" in says and "mixed history" in says, (p, says)
+    assert not calcs.state(app)["recomputing"]  # computed as far as it can: the temporary state ended
 
 
 def test_a_function_tile_with_nothing_but_points_left_out_shows_no_figure_and_no_error(legacy):
@@ -1104,3 +1208,108 @@ def test_a_function_tile_with_nothing_but_points_left_out_shows_no_figure_and_no
     assert got["f_both"]["total"] == 5.0 and LEFT in got["f_both"]["shared_by"][0]  # a sound point besides: its figure
     text = dashboards.render_text(v)
     assert "error" not in text and "0.00" not in text, text
+
+
+# ------------------------------------------------------------------ review 4 of #414
+
+
+def _sx(app, gas_in_live: bool, gas_in_staged: bool):
+    """A KPI calc over Eastfield reading the sound site meter, or Gas A/B (suspected), in its live version and in a
+    version staged beside it (ready)."""
+    from baler.single import calc_versions
+
+    gas = "urn:point:derived/hq/gas-a-b"
+    k = {"shape": "kpi", "fold": "sum", "unit": "kWh", "kpi": {"rollup": "sum", "better": "lower"}, "expr": "e",
+         "name": "Sx", "targets": 'site and dis=="Eastfield"', "inputs": {"e": {"ref": "urn:point:haystack~2Feast~2Fkwh"}}}
+    live = {**k, "inputs": {"e": {"ref": gas}}} if gas_in_live else k
+    cid = calcs.save(app, live, WHO)["id"]
+    for _ in range(3):
+        tick(app)
+    v2 = calcs.save(app, {**k, "id": cid, "expr": "e * 1", **({"inputs": {"e": {"ref": gas}}} if gas_in_staged else {})},
+                    WHO)["version"]
+    for _ in range(4):
+        calc_versions.stage_tick(app, NOW.timestamp() * 1000)
+    assert calc_versions.stage_row(app, cid, v2)["state"] == "ready"
+    return cid, v2, gas
+
+
+def test_a_point_only_a_staged_version_reads_starts_that_stage_over_and_leaves_the_live_output_alone(legacy):
+    """Review 4 of #414: _definitions took staged versions as readers, so "two series" of a point only a pending
+    version read deleted the LIVE output and hid it as being computed again. Only what the live version reads makes
+    the live output stale; the staged version that reads it stages those targets again, and nothing else."""
+    from baler.single import calc_versions
+
+    app, _made = legacy
+    cid, v2, gas = _sx(app, gas_in_live=False, gas_in_staged=True)
+    out = calcs.output_uri(cid, EAST)
+    before, fig = stored(app, out), figure(app, "Sx")[1]["value"]
+    assert before and fig is not None
+    calcs.decide(app, gas, WHO, "two", "two series")
+    assert out not in calcs.state(app)["recomputing"] and stored(app, out) == before
+    assert figure(app, "Sx")[1]["value"] == fig
+    assert calc_versions.stage_row(app, cid, v2)["state"] == "staging"  # its stage started over
+    with app.pool.connection() as conn:
+        assert not conn.execute("SELECT 1 FROM calc_audit WHERE calc_id = ? AND action = 'computing again'",
+                                (cid,)).fetchall()
+
+
+def test_a_dependents_history_deleted_for_a_mixed_point_is_audited(legacy):
+    """Review 4 of #414: _spread deleted a dependent's history with no audit row. One per calc: its targets, the
+    range deleted, and the mixed point that caused it."""
+    app, made = legacy
+    calcs.shared(app)
+    with app.pool.connection() as conn:
+        rows = conn.execute("SELECT calc_id, who, detail, reason FROM calc_audit WHERE action = 'computing again'").fetchall()
+    by = {r[0]: (r[1], json.loads(r[2]), r[3]) for r in rows}
+    who, d, why = by[made["chain"]["chain"]]
+    assert who == "the engine" and d["point"] == made["outputs"]["plant"] and d["targets"] == ["urn:site:plant"], d
+    assert d["deleted"]["from"] < d["deleted"]["to"] and "mixed history" in why, d
+    assert by[made["chain"]["next"]][1]["point"] == made["outputs"]["plant"]  # two steps on: the same cause
+
+
+def test_an_admins_two_series_can_be_changed_to_one_and_what_was_computed_from_it_computes_again(legacy):
+    """Review 4 of #414: decide "two" could not be changed (a later "one" got NotFound). An admin may say one series
+    after all (audited, reason required): the point is in totals again, and the calcs computed from it while it was
+    out start over again, then show the figure they had."""
+    app, _made = legacy
+    _cid, _v2, gas = _sx(app, gas_in_live=True, gas_in_staged=False)
+    sy = calcs.save(app, {"shape": "kpi", "unit": "kWh", "kpi": {"rollup": "sum", "better": "lower"}, "name": "Sy",
+                          "targets": 'site and dis=="Eastfield"', "inputs": {"e": {"all": "kpi and derived"}},
+                          "fold": "expr", "expr": "result = e.sum(axis=1).resample('1D').sum()"}, WHO)["id"]
+    for _ in range(3):
+        tick(app)
+    sy_out = calcs.output_uri(sy, EAST)
+    fig, sy_fig = figure(app, "Sx")[1]["value"], figure(app, "Sy")[1]["value"]
+    assert fig is not None and sy_fig is not None
+    calcs.decide(app, gas, WHO, "two", "two series")
+    assert figure(app, "Sx")[1]["value"] is None and gas in calcs.shared(app)
+    [u] = [u for u in calcs.untracked(app) if u["id"] == ref(gas)]
+    assert u["said_two"] is True
+    for _ in range(3):
+        tick(app)
+    with pytest.raises(calcs.CalcError, match="say why"):
+        calcs.decide(app, gas, WHO, "one", " ")
+    without = figure(app, "Sy")[1]["value"]
+    assert sy_out not in calcs.state(app)["recomputing"] and without != sy_fig  # computed without it meanwhile
+    got = calcs.decide(app, gas, WHO, "one", "one meter after all")
+    assert got["in_totals"] is True and gas not in calcs.shared(app) and gas in calcs.state(app)["decided"]
+    # what was computed without it starts over: its values deleted, no figure until computed again (with it)
+    assert sy_out in calcs.state(app)["recomputing"] and stored(app, sy_out) == []
+    assert figure(app, "Sy")[1]["value"] is None
+    for _ in range(3):
+        tick(app)
+    assert figure(app, "Sx")[1]["value"] == fig and figure(app, "Sy")[1]["value"] == sy_fig
+    assert not calcs.state(app)["recomputing"]
+    with app.pool.connection() as conn:
+        audit = conn.execute("SELECT action, reason FROM write_audit WHERE action LIKE 'mixed-%' AND target = ?",
+                             (gas,)).fetchall()
+    assert audit == [("mixed-decide-two", "two series"), ("mixed-decide-one", "one meter after all")]
+    calcs.decide(app, gas, WHO, "two", "two after all")  # and back again, as ever
+    assert gas in calcs.shared(app)
+
+
+def test_a_mixed_point_from_the_graph_cannot_be_called_one_series(legacy):
+    """Only an admin's own "two series" can be changed: a point two records wrote stays mixed."""
+    app, made = legacy
+    with pytest.raises(calcs.NotFound):
+        calcs.decide(app, made["outputs"]["plant"], WHO, "one", "no")

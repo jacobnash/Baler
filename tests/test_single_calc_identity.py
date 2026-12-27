@@ -543,3 +543,75 @@ def test_a_mixed_output_stages_again_only_its_own_targets_and_the_calcs_other_ta
     assert calc_versions.stage_row(app, cid, v)["state"] == "ready"
     calc_versions.accept(app, cid, v, WHO)
     assert stored(app, calcs.output_of(app, cid, east)) and stored(app, calcs.output_uri(cid, west))
+
+
+# ------------------------------------------------------------------ review 4 of #414: one noting, each scan once
+
+def _noting_counts(tmp_path, n, monkeypatch, held=False):
+    """An install with `n` AHUs at East, a calc over all of them reading an old KPI point by reference, and that
+    point then found written by both sites (mixed): what the first read after it does, counted."""
+    import sqlite3
+    import time
+
+    from rdflib import URIRef
+
+    from baler.haystack_import import import_records
+    from baler.ingest import link_point_to_equip
+    from baler.single.app import App
+
+    a = App(tmp_path / f"n{n}{'held' if held else ''}", graph_in_memory=True)
+    try:
+        for src in SOURCES:
+            import_records(a.store, [oh.from_hayson(r) for r in RECS], src)
+        more = []
+        for i in range(n):
+            more += [_rec(f"x{i}", equip=True, ahu=True, siteRef="@hq"),
+                     _point(f"x{i}.dat", f"x{i}", "°F", "discharge", "air", "temp", "sensor")]
+        import_records(a.store, [oh.from_hayson(r) for r in more], "east")
+        use = _old(a, "derived/hq/use", "Use", [equip("east", "hq")], 9.0, kpi=True)
+        calcs.save(a, {"name": "Big", "targets": "ahu and equip", "expr": "x + u",
+                       "inputs": {"x": {"filter": "discharge and air and temp and sensor"}, "u": {"ref": use}}}, WHO)
+        assert use not in calcs.state(a)["mixed"]
+        link_point_to_equip(a.store, URIRef(use), URIRef(equip("west", "hq")))  # now two sites' records wrote it
+        n_calls = {"evidence": 0, "suspect": 0, "bind": 0, "read_filter": 0}
+
+        def count(name, f):
+            def wrapped(*args, **kw):
+                n_calls[name] += 1
+                return f(*args, **kw)
+            return wrapped
+
+        monkeypatch.setattr(calcs, "_mixed_evidence", count("evidence", calcs._mixed_evidence))
+        monkeypatch.setattr(calcs, "_suspect_evidence", count("suspect", calcs._suspect_evidence))
+        monkeypatch.setattr(calcs, "bind", count("bind", calcs.bind))
+        monkeypatch.setattr(a.backend, "read_filter", count("read_filter", a.backend.read_filter))
+        if held:  # the first attempt loses the lock wait: what it prepared is kept for the next
+            monkeypatch.setattr(calcs, "NOTE_WAIT_MS", 20)
+            holder = sqlite3.connect(str(a.pool.path), timeout=0)
+            holder.execute("BEGIN IMMEDIATE")
+            try:
+                assert calcs.state(a)["committed"] is False
+            finally:
+                holder.rollback()
+                holder.close()
+            time.sleep(calcs.FALLBACK_S)
+        st = calcs.state(a)
+        assert use in st["mixed"] and st["committed"], st
+        return n_calls
+    finally:
+        monkeypatch.undo()
+        a.close()
+
+
+def test_one_noting_does_each_graph_scan_once_however_many_targets_read_the_point(tmp_path, monkeypatch):
+    """Review 4 of #414, HIGH-2: the first read after a point was newly noted took minutes (200 equips: 40,601
+    mixed() calls, 41,205 evidence scans): every graph read inside the noting asked what is mixed again, and every
+    step of the closure bound every calc again. One noting now scans for each kind of evidence once, binds each
+    definition once, and the number of graph reads does not grow with the targets; one that loses the lock wait
+    keeps what it prepared, and the next attempt scans nothing again."""
+    few, many = _noting_counts(tmp_path, 1, monkeypatch), _noting_counts(tmp_path, 25, monkeypatch)
+    assert few["evidence"] == 1 and few["suspect"] == 1, few
+    assert few == many, (few, many)
+    assert few["bind"] <= 2, few  # each definition once (the closure), however many targets
+    held = _noting_counts(tmp_path, 25, monkeypatch, held=True)
+    assert held["evidence"] == 1 and held["suspect"] == 1, held
