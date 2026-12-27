@@ -17,10 +17,12 @@ name: Test selection
 #           would have run and why (scripts/ci/test_selection.py holds the
 #           path rules). It collects tests and runs none.
 #
-# Both jobs run on GitHub-hosted runners with a read-only token and no
-# secrets; the trigger is pull_request (never pull_request_target), and the
-# report runs only what ci.yml's unit shards already run for the same pull
-# request: the install and pytest's collection.
+# Every job runs on a GitHub-hosted runner with no secrets. map and report
+# have a read-only token; prune may also delete cache entries (actions:
+# write), runs on main only, and runs no repository code. The trigger is
+# pull_request (never pull_request_target), and the report runs only what
+# ci.yml's unit shards already run for the same pull request: the install
+# and pytest's collection.
 
 on:
   pull_request:
@@ -109,14 +111,18 @@ jobs:
     steps:
       - run: |
           set -euo pipefail
-          seen=""
-          gh cache list --key testmon-map-v1- --sort created_at --order desc --limit 100 --json id,key,sizeInBytes \
+          # main's own entries only: one a pull request saved under this
+          # prefix is in that pull request's scope and is never "the newest".
+          declare -A kept
+          gh cache list --ref refs/heads/main --key testmon-map-v1- --sort created_at --order desc --limit 100 --json id,key,sizeInBytes \
             --jq '.[] | [.id, (.key | sub("-[0-9]+-[0-9]+$"; "")), .sizeInBytes] | @tsv' |
           while IFS=$'\t' read -r id shard size; do
-            case " $seen " in
-              *" $shard "*) gh cache delete "$id" ;;
-              *) seen="$seen $shard"; echo "- kept \`$shard\`: $((size / 1024)) KiB" | tee -a "$GITHUB_STEP_SUMMARY" ;;
-            esac
+            if [ -n "${kept[$shard]:-}" ]; then
+              gh cache delete "$id"
+            else
+              kept[$shard]=1
+              echo "- kept \`$shard\`: $((size / 1024)) KiB" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
           done
 
   report:

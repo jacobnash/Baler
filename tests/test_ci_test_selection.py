@@ -35,11 +35,43 @@ READ_SOURCE = [
 RUN_SOURCE = ["single_node", "single_niagara", "baler_fn"]
 
 
-def test_a_source_change_selects_the_tests_that_read_or_run_source():
+def test_a_source_change_outside_every_worker_selects_the_tests_that_read_or_run_source():
     expected = {f"tests/test_{name}.py" for name in READ_SOURCE + RUN_SOURCE}
-    for path in ["src/baler/single/db.py", "src/baler/a_new_module_nothing_imports.py"]:  # changed; brand new
-        why, must = sel.place([path])
-        assert why is None and expected <= must, sorted(expected - must)
-        assert "tests/test_units.py" not in must  # not every test file
-    assert sel.place(["src/baler/units.py"], source_readers=lambda: {"tests/test_x.py"}) == (None, {"tests/test_x.py"})
-    assert sel.place(["todo/notes.md"]) == (None, set())
+    outside = "src/baler/lifecycle/routes.py"
+    assert outside not in sel.worker_modules()
+    why, must = sel.place([outside])
+    assert why is None and expected <= must, sorted(expected - must)
+    assert "tests/test_units.py" not in must  # not every test file
+    assert sel.place(["src/baler/units.py"], source_readers=lambda: {"tests/test_x.py"}, worker_modules=dict) == (None, {"tests/test_x.py"})
+
+
+def test_which_test_files_read_or_run_source():
+    text = {
+        "tests/test_getsource.py": "inspect.getsource(f)", "tests/test_lines.py": "getsourcelines(f)",
+        "tests/test_parse.py": "ast.parse(s)", "tests/test_walk.py": "for n in ast.walk(t): pass",
+        "tests/test_popen.py": "subprocess.run(cmd)", "tests/test_tree.py": "ROOT / 'src' / 'baler'",
+        "tests/starts_things.py": "import multiprocessing",  # a helper: the test files that name it count
+        "tests/test_uses_helper.py": "from starts_things import go", "tests/test_plain.py": "assert 1 + 1 == 2",
+        "tests/conftest.py": "import subprocess",
+    }
+    assert sel.source_readers(text) == {f"tests/test_{n}.py" for n in ["getsource", "lines", "parse", "walk", "popen", "tree", "uses_helper"]}
+
+
+def test_source_a_worker_process_runs_means_run_everything():
+    # src starts children (script.py: -m baler.single.runner; mqtt_listener.py: itself); what only they run, no map sees
+    workers = sel.worker_modules()
+    assert workers["src/baler/single/runner.py"] == "baler.single.runner"
+    for path in ["src/baler/single/sandbox.py", "src/baler/single/runner.py", "src/baler/mqtt_listener.py"]:
+        assert path in workers
+        why, must = sel.place([path, "tests/test_units.py"])
+        assert why and path in why and "worker" in why and not must
+    # every file under src/ that starts a process is described, or everything runs
+    assert set(sel.STARTS_A_PROCESS) == {p.relative_to(sel.REPO).as_posix() for p in (sel.REPO / "src").rglob("*.py") if sel._reads(p)[4]}
+    # a module added or deleted: packages list their modules, so run everything
+    for path in ["src/baler/lifecycle/new_module.py", "src/baler/lifecycle/routes.py"]:
+        why, must = sel.place([path], added_or_deleted={path})
+        assert why and "added or deleted" in why and not must
+    # and when the closure cannot be worked out
+    def broken():
+        raise RuntimeError("x.py starts a process")
+    assert "could not be worked out" in sel.place(["src/baler/units.py"], worker_modules=broken)[0]
