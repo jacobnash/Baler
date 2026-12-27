@@ -420,7 +420,12 @@ class Console:
         except EOFError:
             if over.is_set():
                 return said({"ok": False, "error": f"MemoryError: the script went over its memory limit ({MEM_MB} MB resident)"})
-            rc = w.proc.poll()
+            # its pipe closes a moment before the process can be reaped: poll() here often said None, and a run
+            # stopped by its CPU limit was reported as a crash (#601)
+            try:
+                rc = w.proc.wait(2)
+            except subprocess.TimeoutExpired:
+                rc = None
             why = "CPU time limit" if rc in (-24, -9) else f"exit {rc}"
             return said({"ok": False, "error": f"the script's process ended ({why}); memory or CPU limit?"})
         finally:

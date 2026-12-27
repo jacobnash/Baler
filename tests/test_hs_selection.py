@@ -21,7 +21,12 @@ import pytest
 oh = pytest.importorskip("openhay")
 pytest.importorskip("pyoxigraph")
 
-from test_rule_engine_review import T1, _short, app  # noqa: F401 - the module-scoped review site
+from test_rule_engine_review import (  # noqa: F401 - the module-scoped review site, and time for each decision
+    T1,
+    _hs_budget_for_tests,
+    _short,
+    app,
+)
 
 from baler.single import alarms, rule_packs
 from baler.single import health_safety as hs
