@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -21,6 +22,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from baler.single import frozen
+
+log = logging.getLogger(__name__)
 
 
 def _synchronous() -> str:
@@ -618,8 +621,8 @@ def _create_table_parts(sql: str, column: str) -> tuple[tuple[int, int], int, bo
 def _autoincrement(conn, table: str, held: list[str]) -> None:
     """Once, on a file from before `table` had AUTOINCREMENT: the table rebuilt with it, in one transaction (a crash
     leaves the file as it was, or done), every column, row, constraint, index and trigger kept, and its sequence
-    started past the largest id the table or any of `held` holds (`held`: a SELECT of one number for each other
-    place an id of this table is stored), so no new row takes an id that still means an old one. Whether it is
+    started past the largest id the table or any of `held` holds (`held`: a SELECT of one number, or a function of
+    the connection that returns one, for each other place an id of this table is stored), so no new row takes an id that still means an old one. Whether it is
     done is read from the table's own definition (_create_table_parts). What it cannot carry over (a view, or
     another table's trigger, that reads the table) stops it with the file unchanged."""
     def plan():
@@ -652,14 +655,18 @@ def _autoincrement(conn, table: str, held: list[str]) -> None:
             assert n1 <= at
             conn.execute(sql[:n0] + f'"{new}"' + sql[n1:at] + " AUTOINCREMENT" + sql[at:])
             conn.execute(f'INSERT INTO "{new}" ({cols}) SELECT {cols} FROM "{table}"')
+            # SQLite's own sequence row for the copy, read under the copy's name (a row left under the old name is
+            # not it): once the copy holds a row SQLite keeps exactly one, the proof it treats the table as
+            # AUTOINCREMENT. An empty copy proves nothing either way: SQLite may write one (seq 0, as 3.45 does)
+            own = conn.execute("SELECT count(*) FROM sqlite_sequence WHERE name = ?", (new,)).fetchone()[0]
             conn.execute(f'DROP TABLE "{table}"')
             conn.execute(f'ALTER TABLE "{new}" RENAME TO "{table}"')  # refuses while a view or trigger reads the table
             for (ddl,) in kept:
                 conn.execute(ddl)
-            seq = max(conn.execute(q).fetchone()[0] or 0 for q in [f'SELECT max(rowid) FROM "{table}"', *held])
-            wrote = conn.execute("SELECT count(*) FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()[0]
-            if conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0] != rows or wrote != (1 if rows else 0) \
-                    or plan() is not None:  # SQLite itself keeps a sequence for it: it is AUTOINCREMENT
+            seq = max((q(conn) if callable(q) else conn.execute(q).fetchone()[0]) or 0
+                      for q in [f'SELECT max(rowid) FROM "{table}"', *held])
+            if conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0] != rows or \
+                    (own != 1 if rows else own > 1) or plan() is not None:
                 raise sqlite3.DatabaseError("the rebuilt table is not what was asked for")
             conn.execute("DELETE FROM sqlite_sequence WHERE name = ?", (table,))
             conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, seq))
@@ -686,14 +693,40 @@ CALC_RECORDS = ("calc_runs", "calc_checks", "calc_failed")
 def _calc_records_autoincrement(conn) -> None:
     """Once, on a file from before #426: calc_runs, calc_checks and calc_failed rebuilt with AUTOINCREMENT
     (_autoincrement, one transaction each), each sequence started past every id of the table stored anywhere: the
-    table itself and the records of deleted calcs waiting in calc_trash, so no new record takes the id a restore
-    will put back. Nothing else holds these ids as a reference: a calc_failed id is shown as a span to judge again,
-    and named in that calc's own judge-again audit rows, as what was asked then."""
+    table itself, the records of deleted calcs waiting in calc_trash, so no new record takes the id a restore will
+    put back, and for calc_failed the spans named in judge-again audit rows. Nothing else holds these ids."""
     for t in CALC_RECORDS:
-        trashed = (f"SELECT max(CAST(json_extract(r.value, '$[' || c.key || ']') AS INTEGER)) FROM calc_trash x, "
-                   f"json_each(x.rows, '$.{t}[0]') c, json_each(x.rows, '$.{t}[1]') r "
-                   "WHERE x.rows IS NOT NULL AND c.value = 'id'")
-        _autoincrement(conn, t, [trashed, f"SELECT seq FROM sqlite_sequence WHERE name = '{t}'"])
+        held = [lambda c, t=t: _trashed_max(c, t), f"SELECT seq FROM sqlite_sequence WHERE name = '{t}'"]
+        if t == "calc_failed":
+            held.append(_judged_again_max)
+        _autoincrement(conn, t, held)
+
+
+def _ids_in(blob, read) -> int:
+    """The largest id `read` finds in a JSON blob; 0 for a blob Python cannot read (logged): it cannot be restored
+    either, so no id in it is waiting to come back."""
+    try:
+        return max((int(i) for i in read(json.loads(blob))), default=0)
+    except (TypeError, ValueError, OverflowError, KeyError, IndexError, AttributeError) as exc:
+        log.warning("db: a stored JSON blob could not be read (%s); its ids are not counted", exc)
+        return 0
+
+
+def _trashed_max(conn, table: str) -> int:
+    """The largest `table` id kept in calc_trash (rows: {table: [columns, rows]}). Read by Python, not SQLite's
+    json_each: Python's json.dumps wrote them, NaN and Infinity included, which SQLite before 3.42 refuses."""
+    def ids(kept):
+        cols, rows = kept.get(table) or (["id"], [])
+        i = cols.index("id")
+        return [r[i] for r in rows]
+    return max((_ids_in(b, ids) for (b,) in conn.execute("SELECT rows FROM calc_trash WHERE rows IS NOT NULL")),
+               default=0)
+
+
+def _judged_again_max(conn) -> int:
+    """The largest calc_failed id a judge-again audit row names (its detail's "span")."""
+    return max((_ids_in(d, lambda x: [x["span"]] if x.get("span") is not None else []) for (d,) in conn.execute(
+        "SELECT detail FROM calc_audit WHERE action = 'judge-again' AND detail IS NOT NULL")), default=0)
 
 
 def _dirty_log_autoincrement(conn) -> None:

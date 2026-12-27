@@ -110,12 +110,13 @@ def test_two_calcs_deleted_and_restored_in_any_order_keep_their_records(app, ord
 # ------------------------------------------------------------------ a file from before #426
 
 
-def downgrade(path):
-    """The three tables as Baler made them before #426: INTEGER PRIMARY KEY without AUTOINCREMENT (every column,
-    row and index kept), and no sequence."""
+def downgrade(path, tables=TABLES):
+    """The tables as Baler made them before they had AUTOINCREMENT (#426; points #425, alarms #418, dirty_log): INTEGER
+    PRIMARY KEY without it (every column, row, index and trigger kept), and no sequence."""
     c = sqlite3.connect(path, isolation_level=None)
+    c.execute("PRAGMA legacy_alter_table = ON")  # the rename leaves other tables' triggers naming it as they are
     c.execute("BEGIN IMMEDIATE")
-    for t in TABLES:
+    for t in tables:
         sql = c.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (t,)).fetchone()[0]
         if " AUTOINCREMENT" not in sql:  # the code before #426 made it so already
             continue
@@ -373,3 +374,123 @@ def test_a_calc_deleted_on_an_install_made_before_426_is_restored_there(tmp_path
         assert all(not (every[0][t] & every[1][t]) for t in TABLES)
     finally:
         new.close()
+
+
+# ------------------------------------------------------------------ an older file whose table is empty
+
+# every table start-up rebuilds with AUTOINCREMENT, and a row of it to add
+REBUILT = {"points": "INSERT INTO points (uri) VALUES ('urn:point:t/new')",
+           "alarms": "INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at) VALUES ('r', 'p', 'm', 'w', 1)",
+           "dirty_log": "INSERT INTO dirty_log (p, from_ms) VALUES (1, 0)",
+           **{t: INSERT[t] for t in TABLES}}
+
+
+def declared(path, t):
+    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return (c.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (t,)).fetchone()[0],
+                c.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (t,)).fetchone(),
+                c.execute("PRAGMA schema_version").fetchone()[0])
+    finally:
+        c.close()
+
+
+def add(path, t):
+    c = sqlite3.connect(path, isolation_level=None)
+    try:
+        return c.execute(REBUILT[t]).lastrowid
+    finally:
+        c.close()
+
+
+@pytest.mark.parametrize("table", sorted(REBUILT))
+def test_an_older_file_whose_table_is_empty_starts_and_its_first_row_is_id_1(tmp_path, table):
+    path = str(tmp_path / "baler.db")
+    db.Pool(path).close()
+    downgrade(path, [table])
+    assert "AUTOINCREMENT" not in declared(path, table)[0]
+    db.Pool(path).close()  # before: RuntimeError "the rebuilt table is not what was asked for" (points, the calc tables)
+    sql, seq, version = declared(path, table)
+    assert "AUTOINCREMENT" in sql and seq in (None, (0,))
+    db.Pool(path).close()  # started again: nothing to do
+    assert declared(path, table) == (sql, seq, version)
+    assert add(path, table) == 1
+
+
+def test_an_empty_calc_table_starts_past_the_ids_the_trash_holds(tmp_path):
+    path = str(tmp_path / "baler.db")
+    db.Pool(path).close()
+    downgrade(path)
+    c = sqlite3.connect(path)
+    kept = {"calcs": [["id", "name"], [[9, "gone"]]], "calc_runs": [["id", "calc_id"], [[40, 9]]],
+            "calc_checks": [["id", "calc_id"], [[7, 9]]], "calc_failed": [["id", "calc_id"], []]}
+    c.execute("INSERT INTO calc_trash (id, name, deleted_at, rows) VALUES (9, 'gone', 0, ?)", (json.dumps(kept),))
+    c.commit()
+    c.close()
+    db.Pool(path).close()
+    assert [add(path, t) for t in TABLES] == [41, 8, 1]
+
+
+def test_some_tables_empty_some_not_and_a_start_that_stopped_after_one_table(tmp_path, monkeypatch):
+    path = str(tmp_path / "baler.db")
+    old_file(path)  # every calc record table full
+    downgrade(path, ["points", "alarms", "dirty_log"])
+    c = sqlite3.connect(path)
+    c.execute("DELETE FROM calc_failed")  # empty, as on most installs
+    c.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at) VALUES ('r', 'p', 'm', 'w', 0)")
+    c.commit()
+    c.close()
+    conn = db.Db(path)  # a start that rebuilt calc_runs and calc_checks, then stopped (the failing start before)
+    with monkeypatch.context() as m:
+        m.setattr(db, "CALC_RECORDS", ("calc_runs", "calc_checks"))
+        db._calc_records_autoincrement(conn)
+    conn.sql.close()
+    before = {t: declared(path, t)[:2] for t in ("calc_runs", "calc_checks")}
+    db.Pool(path).close()
+    for t in REBUILT:
+        assert "AUTOINCREMENT" in declared(path, t)[0], t
+    assert {t: declared(path, t)[:2] for t in ("calc_runs", "calc_checks")} == before  # not rebuilt again
+    version = declared(path, "points")[2]
+    db.Pool(path).close()
+    assert declared(path, "points")[2] == version
+    assert {t: add(path, t) for t in REBUILT} == {"points": 1, "alarms": 2, "dirty_log": 1, "calc_runs": SEQ["calc_runs"] + 1,
+                                                  "calc_checks": SEQ["calc_checks"] + 1, "calc_failed": 1}
+
+
+def test_a_trash_or_audit_blob_that_cannot_be_read_does_not_stop_the_start(tmp_path, caplog):
+    path = str(tmp_path / "baler.db")
+    db.Pool(path).close()
+    downgrade(path)
+    c = sqlite3.connect(path)
+    c.executemany("INSERT INTO calc_trash (id, name, deleted_at, rows) VALUES (?, 'x', 0, ?)", [
+        (1, "{not json"), (2, json.dumps({"calc_runs": "neither"})),
+        (3, json.dumps({"calc_runs": [["id"], [[500]]], "calc_failed": [["id"], [[70]]], "v": float("nan")})),
+        (4, json.dumps({"calc_checks": [["id"], [[float("inf")]]]}))])  # NaN, Infinity: what json.dumps writes
+    c.executemany("INSERT INTO calc_audit (ts, calc_id, action, detail) VALUES (0, 1, ?, ?)", [
+        ("judge-again", json.dumps({"span": 90, "retried": 1})), ("judge-again", "{bad"),
+        ("judge-again", json.dumps({"span": None})), ("restore", json.dumps({"span": 999}))])
+    c.commit()
+    c.close()
+    db.Pool(path).close()
+    assert [add(path, t) for t in TABLES] == [501, 1, 91]  # past the trash's 500 and the judged-again span 90
+    assert "could not be read" in caplog.text
+
+
+def test_a_check_that_ends_after_its_calc_was_deleted_is_not_kept(app, monkeypatch):
+    a, b = two_calcs(app)
+    real, kept = calc_engine.compute_many, {}
+
+    def compute_many(app_, d, jobs, params=None):
+        got = real(app_, d, jobs, params)
+        if d["name"] == "A":  # while A's check computes, it is deleted
+            kept.update(records(app_, a))
+            calcs.delete(app_, a, P.WHO)
+        return got
+
+    monkeypatch.setattr(calc_engine, "compute_many", compute_many)
+    calc_engine.check_target(app, a, now_ms=P.ms(4))
+    monkeypatch.undo()
+    assert records(app, a) == {t: [] for t in TABLES}  # before: the check was kept, for a calc that does not exist
+    ran(app, b, 5)
+    calcs.restore(app, a, P.WHO)
+    assert records(app, a) == kept and calcs.calc_audit(app, a)[0]["detail"] is None
