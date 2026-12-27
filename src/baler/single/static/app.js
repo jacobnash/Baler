@@ -1073,6 +1073,7 @@
     const state = !st.installed ? "Windrow isn't installed on this server (pip install 'baler[single,mqtt,bacnet]')"
       : !st.broker ? "the MQTT broker is off, so Windrow has nowhere to send readings"
       : st.running ? `running since ${fmtEpoch(st.started_at)}` + (st.restarts ? `, restarted ${st.restarts}×` : "")
+      : cfg.enabled && st.problem ? st.problem
       : cfg.enabled ? "starting…" + (st.last_exit ? ` (last exit ${st.last_exit.code} after ${st.last_exit.ran_s} s)` : "") : "off";
     const kids = [h("h2", { class: "sub" }, "BACnet"),
       h("p", { id: "bacnet-state" }, h("strong", {}, st.running ? "On" : "Off"), ": ", state,
