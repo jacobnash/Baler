@@ -418,7 +418,7 @@ def test_a_closed_period_of_a_muted_rule_and_point_is_not_shown_muted(server, ap
 @pytest.mark.parametrize("body, code, says", [
     ({"until": "2099-01-01T00:00:00Z"}, 400, "needs a reason"),
     ({"reason": "x"}, 400, "until is when the mute ends"),
-    ({"reason": "x", "until": "2001-01-01T00:00:00Z"}, 400, "in the future"),
+    ({"reason": "x", "until": "2001-01-01T00:00:00Z"}, 400, "that time has already passed: choose a later one"),
     ({"reason": "x", "until": "2099-01-01T00:00:00Z"}, 400, "30 days at most"),
 ])
 def test_a_mute_is_refused_without_a_reason_or_a_sound_end(server, app, body, code, says):

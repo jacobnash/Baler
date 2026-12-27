@@ -308,6 +308,34 @@ def classify(app, rule: dict | None, rule_id: str | None) -> str:
     return "equipment"
 
 
+def needs_on(app, rule: dict | None, subject: str) -> tuple[list[str], list[str]]:
+    """#452: (missing, not checked) of the points a rule pack's rule reads beside its target on unit `subject`: the
+    filters its code reads with sib() (rule_packs.needs) and has no alternative for, in words. A pack's "needs" are plain words for people,
+    never run as a filter. A filter the graph can't read is "not checked", never "missing"."""
+    import re
+
+    from baler import haystack_api as ha
+    from baler.single import rule_packs
+
+    key = (rule or {}).get("pack_rule")
+    if key not in rule_packs.RULES or not subject.startswith("urn:equip"):
+        return [], []
+    code = (rule or {}).get("code") or rule_packs.RULES[key]["code"]
+    missing, unchecked = [], []
+    # one with an alternative (sib(...).fillna(...): the site's outside air) is never missing
+    for flt in dict.fromkeys(m[1] for m in re.finditer(r"sib\('([^']+)'\)(\.fillna\()?", code) if not m[2]):
+        words = rule_packs._says_points(flt)
+        try:
+            found = app.backend.read_filter(f"point and equipRef=={_hq.ref(ha.uri_to_ref(subject))} and ({flt})", 1)
+        except Exception as exc:  # noqa: BLE001 - said on the evidence: not checked
+            log.info("findings: %s on %s not checked: %s", words, subject, exc)
+            unchecked.append(words)
+            continue
+        if not found:
+            missing.append(words)
+    return missing, unchecked
+
+
 def _pack_rule(key: str | None) -> dict:
     from baler.single import rule_packs
 
@@ -544,30 +572,22 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
     cfg = rule_settings(app, f.get("rule_id"))
     main = [x for x in series if x["role"] == "flagged"]
     cov = min((x["coverage"] for x in main), default=0.0)
-    missing = []
-    pack = _pack_rule((rule or {}).get("pack_rule"))
-    if pack and f["subject"].startswith("urn:equip"):
-        try:
-            for need in pack.get("needs") or []:
-                found = app.backend.read_filter(f"point and equipRef=={_hq.ref(ha.uri_to_ref(f['subject']))} and "
-                                                + " and ".join(need.split()), 5)
-                if not found:
-                    missing.append(need)
-        except Exception:  # a filter the graph can't read: said in the log, the needs left unchecked
-            log.warning("findings: needs of %s on %s not checked", pack.get("key"), f["subject"], exc_info=True)
+    missing, unchecked = needs_on(app, rule, f["subject"])
     if not main or all(x["n"] == 0 for x in main):
         outcome = "not judged: no readings from the flagged point in the window"
     elif cov < s["clear_coverage"]:
         outcome = f"not judged: readings cover {cov:.0%} of the window (at least {s['clear_coverage']:.0%} needed)"
     elif missing:
         outcome = "not judged: " + ", ".join(missing) + " missing"
+    elif unchecked:
+        outcome = "not judged: " + ", ".join(unchecked) + " not checked"
     else:
         outcome = "judged"
     sufficiency = {"points": [{"dis": x["dis"], "present": x["n"] > 0, "interval_s": x["interval_s"],
                                "samples": x["n"], "coverage": x["coverage"],
                                "first": local(x["t"][0] / 1000, tz) if x["t"] else None,
                                "last": local(x["t"][-1] / 1000, tz) if x["t"] else None} for x in series],
-                   "missing": missing, "coverage": cov, "outcome": outcome}
+                   "missing": missing, "not_checked": unchecked, "coverage": cov, "outcome": outcome}
     tariff_cost = _cost(app, rule, f.get("rule_id"), f["class"], f["subject"], f["site"] or None,
                         [r[:5] for r in rows], a, b, tz)
     assumptions = [
@@ -1401,7 +1421,7 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
             raise FindingError(f"a {WORDS[st].lower()} finding isn't snoozed", 409)
         until = _when(req.get("until"), "until", tz)
         if until <= now:
-            raise FindingError("until is in the future")
+            raise FindingError("that date has already come: choose tomorrow or later")
         if until > now + 366 * 86400:
             raise FindingError("a snooze lasts a year at most")
         upd = {"snooze_until": until}
