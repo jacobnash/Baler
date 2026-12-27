@@ -327,10 +327,15 @@ CREATE TRIGGER IF NOT EXISTS findings_not_replaced BEFORE INSERT ON findings
     WHEN EXISTS (SELECT 1 FROM findings WHERE id = NEW.id OR (site = NEW.site AND number = NEW.number)
                  OR (NEW.kind != 'manual' AND kind != 'manual' AND rule_id = NEW.rule_id AND subject = NEW.subject))
     BEGIN SELECT RAISE(ABORT, 'a finding is never replaced'); END;
--- what a finding is (its number, site, rule, subject, first seen, created) never changes after it is raised
+-- what a finding is (its number, site, rule, subject, created) never changes after it is raised. Its first seen
+-- only ever moves earlier (#396: a period found in stored history later shows the fault began before)
 DROP TRIGGER IF EXISTS findings_identity;
-CREATE TRIGGER IF NOT EXISTS findings_identity_v2 BEFORE UPDATE OF id, site, number, kind, rule_id, subject,
-    first_seen, created_at, created_by ON findings
+DROP TRIGGER IF EXISTS findings_identity_v2;
+CREATE TRIGGER IF NOT EXISTS findings_identity_v3 BEFORE UPDATE OF id, site, number, kind, rule_id, subject,
+    created_at, created_by ON findings
+    BEGIN SELECT RAISE(ABORT, 'what a finding is never changes'); END;
+CREATE TRIGGER IF NOT EXISTS findings_first_seen BEFORE UPDATE OF first_seen ON findings
+    WHEN NEW.first_seen IS NULL OR NEW.first_seen <= 0 OR NEW.first_seen > OLD.first_seen
     BEGIN SELECT RAISE(ABORT, 'what a finding is never changes'); END;
 """ + frozen.ddl("finding_snapshots", "finding_id")  # frozen evidence: append-only, checksummed
 
@@ -474,6 +479,12 @@ COLUMNS_ADDED = [
     ("users", "code", "INTEGER NOT NULL DEFAULT 0"),
     ("rules", "cost_per_hour", "REAL"),  # what an hour of this fault costs (fault history, baler.single.faults)
     ("alarms", "backfilled", "INTEGER NOT NULL DEFAULT 0"),
+    # #396: a period found in stored history (a rule pack's replay) ends here; its back-filled alarm row is replaced
+    # by the next replay, so the occurrence keeps its own end. NULL: a live occurrence, its end is its alarm's
+    ("finding_occurrences", "ended", "REAL"),
+    # #396: the rule pack entry a finding's rule was switched on from: the rule deleted and switched on again
+    # (another row, another id) adds to the same finding, never a second one for the same fault
+    ("findings", "pack_rule", "TEXT"),
     ("rules", "form", "TEXT"),  # window (code on the last hour) or frame (one expression over any period)
     ("rules", "lookback_min", "INTEGER"),  # a frame rule's history before each moment (held, rolling windows)
     ("rules", "pack_rule", "TEXT"),  # the rule pack entry it was switched on from (baler.single.rule_packs)
@@ -655,6 +666,7 @@ def _dirty_log_autoincrement(conn) -> None:
 # writes is either here or in META_NOT_ALARM_IDS (tests/test_single_alarm_ids.py checks the code against both)
 ALARM_ID_META = ("findings_alarm_seen", "findings_from_alarm")
 META_NOT_ALARM_IDS = ("jwt_secret", "snapshot_links_from", "findings_rescan_judged", "findings_history_taken",
+                      "findings_replays_taken",  # a time (#396: the stored replays read once), not an alarm id
                       "system_alarms_notify_from",  # a time (#416 upgrade watermark), not an alarm id
                       "points_gen")  # a count of point deletions and renames (#425), not an alarm id
 

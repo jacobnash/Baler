@@ -111,7 +111,8 @@ def test_findings_arriving_take_the_recent_cleared_valid_faults_with_their_real_
         assert conn.execute("SELECT v FROM meta WHERE k = 'findings_from_alarm'").fetchone()[0] == str(max(ids.values()))
     out = fx.sync(app, NOW)
     fs = _rule_findings(app, NOW)
-    assert out["created"] == 3 and len(fs) == 3, fs.keys()  # AHU-1 (2 periods), AHU-2, and the open one on AHU-1
+    # AHU-1 (2 periods), AHU-2, the open one on AHU-1, and (#396) the rule pack's replayed period on Zulu AHU-1
+    assert out["created"] == 4 and len(fs) == 4, fs.keys()
     a1, a2 = fs[("r-hc", AHU1)], fs[("r-hc", AHU2)]
     for f, first, last, n in ((a1, NOW - 30 * H, NOW - 19 * H, 2), (a2, NOW - 10 * H, NOW - 9 * H, 1)):
         # its true end state: the fault cleared then, so a recently cleared finding, never one open now
@@ -124,8 +125,12 @@ def test_findings_arriving_take_the_recent_cleared_valid_faults_with_their_real_
         assert fx.HISTORY in page["state_word"] and page["history"][0]["note"] == fx.HISTORY
     with app.pool.connection() as conn:
         held = {r[0] for r in conn.execute("SELECT alarm_id FROM finding_occurrences")}
-    # stale-judged, older than new_since_days, a backfill: never taken
-    assert held == {ids["ahu1_a"], ids["ahu1_b"], ids["ahu2"], ids["open"]}
+    # stale-judged, older than new_since_days: never taken. A rule pack's replayed period (backfilled) that cleared
+    # within it is found in history too (#396), as on a fresh install
+    assert held == {ids["ahu1_a"], ids["ahu1_b"], ids["ahu2"], ids["open"], ids["backfilled"]}
+    zulu = fs[("r-hc", "urn:equip:haystack:site:zulu.ahu1")]
+    assert zulu["from_history"] == fx.REPLAYED and not zulu["occurring"]
+    assert (zulu["first_seen"], zulu["last_seen"]) == (NOW - 8 * H, NOW - 7 * H)
     on = fs[("r-two", AHU1)]
     assert on["occurring"] and on["from_history"] is None and "found in history" not in on["state_word"]
 
@@ -134,29 +139,31 @@ def test_findings_arriving_take_the_recent_cleared_valid_faults_with_their_real_
     unit = next(u for u in m["units"] if u["equip"] == AHU2)
     # #403 rule 9: a fault not happening now is its own part of the census, in its own words, never "fault"
     assert unit["state"] == "fault_earlier" and unit["words"] == f"Fault earlier, not now ({fx.HISTORY})", unit
-    new = {r["id"]: r for r in m["marks"]["new"]}
+    # one statement for the period (#386): found in history is its own line (#396: never "new"), said as not now;
+    # nobody saw it clear
+    found = {r["id"]: r for r in m["marks"]["found_in_history"]}
     for f in (a1, a2):
-        assert new[f["id"]]["from_history"] == fx.HISTORY and "Fault now" not in new[f["id"]]["state_word"]
-    # one statement for the period (#386): found in history is new, said as not now; nobody saw it clear
+        assert found[f["id"]]["from_history"] == fx.HISTORY and "Fault now" not in found[f["id"]]["state_word"]
+    assert not {r["id"] for r in m["marks"]["new"]} & {a1["id"], a2["id"]}, m["marks"]["new"]
     assert not {r["id"] for r in m["marks"]["cleared"]} & {a1["id"], a2["id"]}, m["marks"]["cleared"]
-    assert [new[f["id"]]["cleared_local"] for f in (a1, a2)] == [None, None]  # it had cleared before the record
 
     # a second run, and a third, create nothing and add nothing
     for at in (NOW + 60, NOW + 3600):
         again = fx.sync(app, at)
         assert (again["created"], again["occurrences"], again["recurred"]) == (0, 0, 0)
     assert {k: (f["last_seen"], f["occurrences"]) for k, f in _rule_findings(app, NOW + 3600).items()
-            if k[0] == "r-hc"} == {("r-hc", AHU1): (NOW - 19 * H, 2), ("r-hc", AHU2): (NOW - 9 * H, 1)}
+            if k[0] == "r-hc"} == {("r-hc", AHU1): (NOW - 19 * H, 2), ("r-hc", AHU2): (NOW - 9 * H, 1),
+                                   ("r-hc", "urn:equip:haystack:site:zulu.ahu1"): (NOW - 7 * H, 1)}
 
 
 def test_the_back_fill_is_silent_now_and_after_the_next_sync_and_notify_pass(arrived):
     app, ids, sent, t = arrived
-    history = {ids["ahu1_a"], ids["ahu1_b"], ids["ahu2"]}
+    history = {ids["ahu1_a"], ids["ahu1_b"], ids["ahu2"], ids["backfilled"]}
     before = _alarms(app)
     owed = {(a["id"], tg["id"], ev) for tg, ev, a in notify.owed(app, NOW)}
     # the open period is owed by the normal path (once to each target that wants it); no history period is
     assert owed == {(ids["open"], t["old"], "open"), (ids["open"], t["esc"], "escalate")}
-    assert fx.sync(app, NOW)["created"] == 3
+    assert fx.sync(app, NOW)["created"] == 4
     assert _alarms(app) == before  # the back-fill reads the alarms; it writes none
     # nothing new owed by the back-fill: neither its periods nor anything else
     assert {(a["id"], tg["id"], ev) for tg, ev, a in notify.owed(app, NOW)} == owed

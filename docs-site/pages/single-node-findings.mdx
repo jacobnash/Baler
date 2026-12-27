@@ -15,8 +15,20 @@ Baler keeps one finding for each piece of equipment and each rule, for as long a
 - Findings are numbered per site (`F-1`, `F-2`, ...). A number is never reused.
 - A finding is never deleted. The database itself refuses to delete one.
 
-Findings come from the alarm list once a minute. A rule replayed over stored history doesn't open
-findings, but a person can raise one from any fault in fault history (`POST /findings {rule_id, equip}`).
+Findings come from the alarm list once a minute. A rule of your own replayed over stored history doesn't
+open findings, but a person can raise one from any fault in fault history (`POST /findings {rule_id, equip}`).
+Rule pack rules are the exception. When a pack is switched on, its rules are replayed over the stored history,
+and the faults that replay finds that cleared in the last 30 days become findings marked "found in stored
+history when its rule pack was switched on". The same happens when a new site's history is checked, or when
+you replay a pack rule by hand. These findings never send a notification, and the morning view never lists
+them as new: it lists them on their own line, "Found in stored history, not new". The Findings page says how
+many of its findings were found in stored history. If a fault found in history is still happening, it is one
+finding: it's marked found in history and its state says "Fault now". Replaying the same history again (a
+second switch-on, a site's catch-up, a rule deleted and switched on again) never adds a finding or a period
+twice, and never changes a finding's state, owner or notes. A period found in history never reopens a finding
+marked fixed. A fresh install and an upgraded one get the same findings from the same history. On an
+upgraded install whose packs were replayed before this version, the first sync reads those stored replays
+once, so the count of open findings can rise then.
 A person can also raise one by hand against a unit (`{equip, title, class, action}`). Only faults from
 the last 30 days open findings on their own (setting `findings.new_since_days`).
 

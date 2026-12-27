@@ -651,6 +651,7 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str) 
         hand = by_hand.get(e, [])
         off = sorted({c.name for c in checks if c.off and c.targets and c.targets & uris})
         reasons: list[dict] = []
+        said: set = set()  # a fault earlier: what its findings say of history (#396)
         if "outOfService" in r:
             st, why = "out_of_service", "Out of service"
         elif not mine:
@@ -683,9 +684,12 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str) 
             elif not judged_by:
                 st, why = "not_judged", "Not judged: no rule checks it"
                 reasons = [reason("no_rule_checks", "no rule checks it")]
-            elif mine_open:  # every rule ran, nothing now: a fault earlier (cleared before findings arrived: fx.HISTORY)
+            elif mine_open:  # every rule ran, nothing now: a fault earlier (found in history: fx.HISTORY, or a
+                # rule pack's replay, fx.REPLAYED, in the words its findings say)
+                said = {f.get("from_history") for f in mine_open}
                 st, why = "fault_earlier", "Fault earlier, not now" + (
-                    f" ({fx.HISTORY})" if all(f.get("from_history") for f in mine_open) else "")
+                    f" ({next(iter(said))})" if len(said) == 1 and None not in said else
+                    " (found in stored history)" if None not in said else "")
             elif hand:
                 st = "open_finding"
                 why = "; ".join(f"Open finding {ref}, raised by hand ({w}; no rule judges it)" for ref, w in hand)
@@ -698,6 +702,8 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str) 
         out.append({"equip": e, "dis": str(r.get("dis") or e), "state": st, "words": why, "last": last,
                     "fault": st == "fault", "reasons": reasons if st in ("not_judged", "not_reporting") else [],
                     "went_quiet": bool(st == "not_reporting" and last),
+                    # a fault earlier known only from stored history (#396): the census says how many
+                    "from_history": bool(st == "fault_earlier" and said and None not in said),
                     "by_hand": [ref for ref, _w in hand]})
     return sorted(out, key=lambda x: x["dis"].lower())
 

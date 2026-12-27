@@ -129,20 +129,25 @@
       cell("open_finding", "open finding, raised by hand"), cell("healthy", "healthy"),
       cell("not_judged", "not judged"), cell("not_reporting", "not reporting"), cell("out_of_service", "out of service"),
       h("span", { class: "muted" }, ` = ${t.units} units`)),
+    // #396: a count that grew because stored history was read says so
+    ((n) => n ? h("p", { class: "small muted", id: "mv-from-history" },
+      `${n} of the ${t.fault_earlier} "fault earlier" ${n === 1 ? "unit is" : "units are"} known only from faults found in stored history, not from anything seen happening since.`) : null)(
+      m.units.filter((u) => u.from_history).length),
     h("details", {}, h("summary", { class: "small" }, "Every unit"),
       h("ul", { class: "small" }, m.units.map((u) => h("li", {}, h("b", {}, u.dis), `: ${u.words}`)))));
   }
 
   function sinceBlock(m) {
     const k = m.marks;
-    const lines = [["New", k.new], ["Cleared", k.cleared], ["Came back", k.came_back], ["Reported fixed", k.reported_fixed],
+    // found in stored history (#396): recorded since, but faults that had happened before anyone looked, never "New"
+    const lines = [["New", k.new], ["Found in stored history, not new", k.found_in_history || []], ["Cleared", k.cleared], ["Came back", k.came_back], ["Reported fixed", k.reported_fixed],
       ["Done by the last shift", k.done_by_last_shift]].filter(([, xs]) => xs.length);
     const quiet = k.went_quiet.length ? h("li", {}, h("b", {}, "Went quiet: "), k.went_quiet.map((u) => `${u.dis} (${u.last_local})`).join(", ")) : null;
     if (!lines.length && !quiet) return card("Since last shift", h("p", { class: "muted small" }, "Nothing changed."));
     return card("Since last shift", h("ul", { class: "small" }, lines.map(([label, xs]) => h("li", {}, h("b", {}, `${label}: `),
       xs.flatMap((x, i) => [i ? ", " : "", h("a", { href: `#findings/${x.id}` }, x.ref),
         // New: its state in the words Today's list says it ("Not judged since ...")
-        label === "New" && x.state_word ? h("span", { class: "mv-state" }, ` (${x.state_word})`) : "",
+        (label === "New" || label.startsWith("Found")) && x.state_word ? h("span", { class: "mv-state" }, ` (${x.state_word})`) : "",
         x.who ? ` (${x.who}${x.action && label.startsWith("Done") ? `: ${x.action}` : ""})` : ""]))), quiet));
   }
 
@@ -183,8 +188,12 @@
           f.snoozed ? h("div", { class: "muted snoozed" }, `snoozed until ${f.snooze_local}`) : null), h("td", {}, f.first_seen_local),
         h("td", {}, f.owner_name || ""), h("td", { class: f.overdue ? "warn" : "" }, f.due_local || "")))))
       : h("p", { class: "muted small" }, "No findings here.");
+    // #396: a count that grew because stored history was read says so (faults that had happened, not new events)
+    const past = rows.filter((f) => f.from_history).length;
+    const pastNote = past ? h("p", { class: "muted small", id: "findings-from-history" },
+      `${past} of these ${rows.length} ${past === 1 ? "was" : "were"} found in stored history (faults that had happened before Baler was watching): not new events, and finding them sent no notification.`) : null;
     box.replaceChildren(h("div", { class: "row wrap" }, h("h1", {}, system ? "System: data and connections" : "Findings"), pick, hide, exp, pdf, logo),
-      ...[system ? h("p", { class: "muted small" }, "Data and connection items; not counted as building faults. ", h("a", { href: "#findings" }, "All findings")) : null, table]
+      ...[system ? h("p", { class: "muted small" }, "Data and connection items; not counted as building faults. ", h("a", { href: "#findings" }, "All findings")) : null, pastNote, table]
         .filter(Boolean));  // replaceChildren writes a null as the text "null"
   }
 
@@ -263,6 +272,9 @@
       h("h1", {}, `${f.ref} ${f.title}`),
       h("p", { class: "muted" }, f.location || ""),
       h("p", {}, h("b", {}, f.state_word), " · ", f.sentence, f.snoozed ? ` · snoozed until ${f.snooze_local}` : ""),
+      // #396: found in stored history, and whether it is happening now
+      f.from_history ? h("p", { class: "small muted", id: "finding-from-history" },
+        `${f.from_history[0].toUpperCase()}${f.from_history.slice(1)}; ${f.occurring ? "still happening now" : "not happening now"}.`) : null,
       check,
       f.action ? h("p", { class: "card" }, h("b", {}, "Check first: "), f.action) : null,
       f.owner_name ? h("p", { class: "small" }, `With ${f.owner_name}${f.owner_email ? ` <${f.owner_email}>` : ""}${f.due_local ? `, due ${f.due_local}` : ""}${f.overdue ? " (overdue)" : ""}`) : null,
