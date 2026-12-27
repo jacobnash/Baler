@@ -379,7 +379,7 @@ class SingleAccounts:
     # Each one moves tokens_after, so every session issued before it is refused at its next request (revoked).
     @staticmethod
     def _stamp() -> float:
-        # whole milliseconds, rounded down: a token's iat is rounded to the millisecond, and a login
+        # whole milliseconds, rounded down: a token's iat is cut to the millisecond, and a login
         # straight after the change must not land below it
         return math.floor(time.time() * 1000) / 1000
 

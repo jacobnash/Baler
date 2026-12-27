@@ -84,7 +84,7 @@ def issue_session_token(user: dict, site_ids: list[str], *, mfa: str | None = No
         "jti": jti,
         # milliseconds, not whole seconds: a session cutoff (end_user_sessions)
         # in the same second as a login must still end that login (#50)
-        "iat": round(time.time(), 3),
+        "iat": int(time.time() * 1000) / 1000,  # cut, never rounded up: a token is never issued in its own future
         "exp": int(time.time()) + SESSION_TTL_SECONDS,
     }
     if mfa == "otp":
@@ -362,7 +362,7 @@ _USER_CUTOFF = "user:{}:{}"
 
 
 def end_user_sessions(conn: psycopg.Connection, user_id: str) -> None:
-    now = f"{time.time():.3f}"  # ms, like session iat (#50)
+    now = f"{int(time.time() * 1000) / 1000:.3f}"  # ms, cut like session iat (#50): a login after this is never before it
     conn.execute(
         "INSERT INTO revoked_tokens (jti, revoked_at, expires_at) VALUES (%s, now(), now() + make_interval(secs => %s)) "
         "ON CONFLICT (jti) DO NOTHING",
