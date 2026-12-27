@@ -1825,6 +1825,7 @@ _ACCESSOR_CASES = {
     "hunting_frame": ("hunting_frame(setpoint='inp and sp')", "sib", False),
     "short_cycles": ("short_cycles(analog=True)", "run", False),
     "silent": ("silent(60)", "self", None),
+    "stale": ("stale(60)", "self", None),  # (#424: it reads the target's last reading before the frame)
 }
 
 

@@ -601,11 +601,28 @@ def _own_reporting(cols):
         if p in _PEND and not _PEND[p]:
             del _PEND[p]
 def stale(minutes):
-    "true where a point has no stored sample in the last `minutes`"
+    "true where a point has no stored sample in the last `minutes`, counted from its last reading however old. Judged at every reading, the frame's end and, replayed, every step; live, at the time the rule runs, so for a source that delivers in batches make `minutes` longer than its batch interval. A point never read is not judged"
+    # #424: it was a rolling window over the frame's rows, so a point with no reading in the frame (alone in it, or
+    # every point of it quiet) was never stale, and live it was judged at the last row of any point, not now
+    global _AT_STEPS
     _own_reporting(raw.columns)
-    if not len(raw.index):
+    if not len(raw.columns):
         return raw.astype(bool)
-    return raw.notna().astype(float).rolling(f"{int(minutes)}min").max().lt(1)
+    idx = raw.index.union(pd.DatetimeIndex([B]))
+    step = globals().get("STEP_S")
+    if globals().get("MODE") != "live" and step:  # silence has no readings to judge at: judge every step too
+        _AT_STEPS = True
+        idx = idx.union(pd.date_range(pd.Timestamp(A).ceil(f"{int(step)}s"), B, freq=f"{int(step)}s"))
+    sec = _secs(idx)
+    own = raw.notna().reindex(index=idx, fill_value=False).values
+    last = np.where(own, sec[:, None], np.nan)
+    prior = _input(list(raw.columns), last=True)  # each point's last reading before the frame, however old
+    for j, c in enumerate(raw.columns):
+        if prior.get(c) is not None and len(idx) and np.isnan(last[0, j]):
+            last[0, j] = prior[c].timestamp()
+    last = pd.DataFrame(last, index=idx, columns=raw.columns).ffill().values
+    with np.errstate(invalid="ignore"):
+        return pd.DataFrame((sec[:, None] - last) >= float(minutes) * 60, index=idx, columns=raw.columns)
 def silent(minutes=None, factor=None, q=None):
     "true where a point's own reading is no longer valid (baler.single.validity, the one definition: by default no reading for @@VALIDITY@@). Its floor and factor are this rule's (its parameters, else the site's `validity` setting); `minutes` sets the floor, either way (silent(30): 30 minutes), `factor` the multiple; `q` is unused. A point with one reading (its rate unknown) is not judged, never silent. Judged at every reading, the frame's end and, replayed, every step. Nothing ever read: live, silent; replayed, not judged (it may not have existed yet)"
     # round 6 (orchestrator): it estimated a rhythm of its own (factor x the 95th percentile of gaps, at least
