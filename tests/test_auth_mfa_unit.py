@@ -221,3 +221,20 @@ def test_a_session_token_is_never_issued_in_its_own_future(monkeypatch):
     monkeypatch.setattr(auth.time, "time", lambda: 1_800_000_000.0006)
     token = auth.issue_session_token({"id": "u1", "org_id": "o1", "role": "operator"}, [])
     assert pyjwt.decode(token, options={"verify_signature": False})["iat"] == 1_800_000_000.0
+
+
+def test_a_login_just_after_a_users_sessions_were_ended_is_not_before_that_cutoff(monkeypatch):
+    """The cutoff and a token's issue time are cut to the millisecond the same way, so a login half a millisecond
+    after the cutoff never reads as issued before it."""
+    stored = []
+
+    class Conn:
+        def execute(self, sql, args=()):
+            stored.append(args)
+
+    monkeypatch.setattr(auth.time, "time", lambda: 1_800_000_000.0006)
+    auth.end_user_sessions(Conn(), "u1")
+    cutoff = float(stored[0][0].rsplit(":", 1)[1])
+    monkeypatch.setattr(auth.time, "time", lambda: 1_800_000_000.0007)
+    token = auth.issue_session_token({"id": "u1", "org_id": "o1", "role": "operator"}, [])
+    assert not pyjwt.decode(token, options={"verify_signature": False})["iat"] < cutoff

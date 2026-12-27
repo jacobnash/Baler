@@ -362,7 +362,7 @@ _USER_CUTOFF = "user:{}:{}"
 
 
 def end_user_sessions(conn: psycopg.Connection, user_id: str) -> None:
-    now = f"{time.time():.3f}"  # ms, like session iat (#50)
+    now = f"{int(time.time() * 1000) / 1000:.3f}"  # ms, cut like session iat (#50): a login after this is never before it
     conn.execute(
         "INSERT INTO revoked_tokens (jti, revoked_at, expires_at) VALUES (%s, now(), now() + make_interval(secs => %s)) "
         "ON CONFLICT (jti) DO NOTHING",
