@@ -20,6 +20,7 @@ jobs:
   # passed.
   unit-shard:
     runs-on: ubuntu-latest
+    timeout-minutes: 45  # Deploy waits on CI: a hung test must not hold it for hours
     strategy:
       fail-fast: false
       matrix:
