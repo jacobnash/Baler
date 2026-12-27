@@ -319,7 +319,7 @@
       }) : null,
       open && f.class !== "safety" && !f.snoozed ? b("Snooze", async () => {
         // days in the site's zone, as the server reads the date; a snooze ends as its day starts, so tomorrow is the first
-        const [y, m, d] = new Intl.DateTimeFormat("en-CA", { timeZone: f.tz, year: "numeric", month: "2-digit", day: "2-digit" })
+        const [y, m, d] = new Intl.DateTimeFormat("sv-SE", { timeZone: f.tz, year: "numeric", month: "2-digit", day: "2-digit" })
           .format(new Date()).split("-").map(Number);
         const day = (n) => new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
         const quick = (label, n) => h("button", { type: "button", "data-snooze": label, title: day(n), onclick: (ev) => {
