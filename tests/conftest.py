@@ -216,6 +216,7 @@ SLOW_FILES = {
     "tests/test_single_writes.py": 64.0,
     "tests/test_single_access.py": 61.0,
     "tests/test_single_calcui.py": 58.0,
+    "tests/test_single_calc_identity_legacy.py": 57.0,  # measured locally, alone: builds a pre-#414 install by running that code
     "tests/test_single_mqtt_broker_regressions.py": 56.0,
     "tests/test_audit_followups.py": 50.0,
     "tests/test_single_calcs_each.py": 45.0,
@@ -225,6 +226,7 @@ SLOW_FILES = {
     "tests/test_single_routes.py": 31.0,
     "tests/test_single_sources.py": 31.0,
     "tests/test_single_signed_commands.py": 29.0,
+    "tests/test_single_calc_identity.py": 20.0,  # measured locally, alone
     "tests/test_single_roles.py": 10.0,
     "tests/test_haystack_type_matrix.py": 7.0,
     "tests/test_single_bad_input.py": 6.0,

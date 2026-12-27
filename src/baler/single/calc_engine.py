@@ -1189,6 +1189,11 @@ def _run_calc(app, calc_id: int, d: dict, now_ms: int | None = None, deadline: f
 
         return calc_periods.run(app, calc_id, d, now_ms, deadline, pre, stage=stage)
     now_ms = now_ms or int(time.time() * 1000)
+    try:  # nothing is written into a target's own point before its noting (calcs.mixed: its spans cleared, what
+        # was staged into the mixed point thrown away) is committed; held by another writer: the next pass does it
+        calcs.mixed(app, wait="short")
+    except calcs.Busy:
+        return {"targets": 0, "rows": 0, "skipped": [], "errors": [], "behind": True, "catchup": False}
     bound = calcs.bind(app, d, calc_id)
     pv = calc_params.values(app, calc_id, d)  # each target's overrides
     if stage is None:  # an input got its first reading or was tagged in or out: what wasn't judged, again

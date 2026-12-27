@@ -618,6 +618,13 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
                 if access.limited(sc):  # marks are a tile's only for the points its viewer may read
                     tm = {i: {pid: m for pid, m in ms.items() if sc.allows(access.to_uri(pid))} for i, ms in tm.items()}
                 results = [_carry_marks(r, tm.get(str(i))) for i, r in enumerate(results)]
+                used = set(res.get("tile_used") or [])
+                # a function tile whose every point read was left out (a mixed history, Baler#414) has nothing to
+                # compute from: no figure ("–") whatever the function, beside the LEFT OUT note; never the 0 of an
+                # empty sum or count, nor the error of an empty series
+                results = [{"kind": "kpi", "rows": [], "total": None, "unit": None, "shared_by": r["shared_by"]}
+                           if t["type"] == "function" and isinstance(r, dict) and r.get("shared_by")
+                           and str(i) not in used else r for i, (t, r) in enumerate(zip(tiles, results))]
     else:
         results = [{} for _ in tiles]
     out = []

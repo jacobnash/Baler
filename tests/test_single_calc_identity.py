@@ -498,5 +498,48 @@ def test_a_snapshot_renamed_by_adding_a_name_is_not_called_mixed(app):
     ingest_tags(app.store, "derived/hq/daily-energy", {"dis": "Daily energy (Daily KPIs job, retired)"})
     two = _old(app, "derived/hq/gas-a-b", "Gas A/B", [equip("east", "hq")], 1.0, kpi=True)
     ingest_tags(app.store, "derived/hq/gas-a-b", {"dis": "Gas A-B"})
+    assert calcs.shared(app) == {}, calcs.shared(app)  # two names on a record are no evidence (review 2, HIGH-3)
+    hq = ha.uri_to_ref(equip("east", "hq"))
+    run(app, "\n".join(f"derive_once({n!r}, {SERIES.format(v='3.0')}, site={hq!r}, unit='kWh', tags={{'kpi': True}})"
+                       for n in ("Daily energy", "Daily energy (Daily KPIs job, retired)")))
+    assert old not in calcs.shared(app)  # both names in one run, but only one is that point's own
+    run(app, "\n".join(f"derive_once({n!r}, {SERIES.format(v='3.0')}, site={hq!r}, unit='kWh', tags={{'kpi': True}})"
+                       for n in ("Gas A/B", "Gas A-B")))
     assert set(calcs.shared(app)) == {two}, calcs.shared(app)
-    assert old not in calcs.shared(app)
+
+
+def test_a_mixed_output_stages_again_only_its_own_targets_and_the_calcs_other_targets_keep_theirs(app):
+    """Review 2 of #414: noting one target's output mixed threw away the whole pending version, every target. Only
+    the targets whose output was noted are staged again; the others keep what they staged, which stays sound, and
+    the version is ready (can be accepted) only once the noted ones are staged again."""
+    from rdflib import URIRef
+
+    from baler.ingest import link_point_to_equip
+    from baler.single import calc_versions
+
+    cid = calcs.save(app, KPI, WHO)["id"]
+    calc_engine.tick(app, NOW.timestamp() * 1000)
+    v = calcs.save(app, {**KPI, "id": cid, "expr": "e * 2"}, WHO)["version"]
+    for _ in range(4):
+        calc_versions.stage_tick(app, NOW.timestamp() * 1000)
+    east, west = equip("east", "hq"), equip("west", "hq")
+    with app.pool.connection() as conn:
+        before = {t: (a, b) for t, a, b in conn.execute(
+            "SELECT target, start_ts, end_ts FROM calc_stage_spans WHERE calc_id = ? AND version = ?", (cid, v))}
+    assert set(before) == {east, west} and calc_versions.stage_row(app, cid, v)["state"] == "ready"
+    out = calcs.output_uri(cid, east)  # a second owner on east's output: two writers in its history
+    link_point_to_equip(app.store, URIRef(out), URIRef(equip("east")))
+    assert out in calcs.shared(app)
+    with app.pool.connection() as conn:
+        after = {t: (a, b) for t, a, b in conn.execute(
+            "SELECT target, start_ts, end_ts FROM calc_stage_spans WHERE calc_id = ? AND version = ?", (cid, v))}
+        live = {t for (t,) in conn.execute("SELECT target FROM calc_spans WHERE calc_id = ?", (cid,))}
+    assert after == {west: before[west]}, after  # west's stage kept as it was; east's gone
+    assert live == {west}
+    assert calc_versions.stage_row(app, cid, v)["state"] == "staging"
+    calc_engine.tick(app, NOW.timestamp() * 1000)
+    for _ in range(4):
+        calc_versions.stage_tick(app, NOW.timestamp() * 1000)
+    assert calc_versions.stage_row(app, cid, v)["state"] == "ready"
+    calc_versions.accept(app, cid, v, WHO)
+    assert stored(app, calcs.output_of(app, cid, east)) and stored(app, calcs.output_uri(cid, west))

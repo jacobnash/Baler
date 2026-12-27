@@ -120,25 +120,49 @@ def _end(conn, cid: int, version: int, state: str, why: str | None = None, who: 
                      (state, cid, version))
 
 
-def stage_again(conn, cid: int, why: str) -> None:
-    """What every version staged beside the live one was staged into no longer stands (an output found to hold a
-    mixed history, calcs.mixed: each target now writes a point of its own). A pending version is staged again from
-    the start, so it is never accepted from a stage that holds part of its days; the values kept for a rollback go
-    (a rollback then recomputes, as for any version whose values were not kept). Audited. In the caller's
-    transaction."""
+def stage_again(conn, cid: int, why: str, targets: list[str], point: str) -> None:
+    """What every version staged beside the live one holds for `targets` was staged into `point`, which no longer
+    stands (found to hold a mixed history, or computed from one, calcs.mixed: each of those targets now writes a
+    point of its own). For those targets alone (the calc's others keep what they staged, which is sound): a pending
+    version stages them again from the start, and is not ready (so never accepted) until it has, so it is never
+    accepted from a stage that holds part of their days; the values kept for a rollback go for them (a rollback
+    then recomputes them, as for any version whose values were not kept). Audited. In the caller's transaction."""
     from baler.single.calcs import audit_calc
 
+    ts = sorted(set(targets))
     for v, kind, state in conn.execute("SELECT version, kind, state FROM calc_stage WHERE calc_id = ? "
                                        "AND state IN ('staging', 'ready', 'kept')", (cid,)).fetchall():
-        _drop(conn, cid, v)
+        _drop_point(conn, cid, v, point)
+        conn.execute("DELETE FROM calc_stage_spans WHERE calc_id = ? AND version = ? AND target IN "
+                     f"({','.join('?' * len(ts))})", (cid, v, *ts))
+        conn.execute("DELETE FROM calc_failed WHERE calc_id = ? AND version = ? AND stage = 1 AND target IN "
+                     f"({','.join('?' * len(ts))})", (cid, v, *ts))
         if kind == "kept":
-            _end(conn, cid, v, "dropped", why)
+            left = conn.execute("SELECT 1 FROM calc_stage_spans WHERE calc_id = ? AND version = ? LIMIT 1",
+                                (cid, v)).fetchone()
+            if not left:
+                _drop(conn, cid, v)
+                _end(conn, cid, v, "dropped", why)
         else:
             conn.execute("UPDATE calc_stage SET state = 'staging', ready_at = NULL, error = NULL, seconds = 0 "
                          "WHERE calc_id = ? AND version = ?", (cid, v))
-        audit_calc(conn, cid, "staged again" if kind != "kept" else "kept values dropped", "the engine", None,
-                   version=v, before={"state": state}, after={"state": "staging" if kind != "kept" else "dropped"},
-                   reason=why[:500])
+        audit_calc(conn, cid, "staged again" if kind != "kept" else "kept values dropped", "the engine",
+                   {"targets": ts}, version=v, before={"state": state},
+                   after={"state": "staging" if kind != "kept" else state}, reason=why[:500])
+
+
+def _drop_point(conn, cid: int, version: int, out: str) -> None:
+    """One output's staged values for a version (its staging point and its samples, watermarks and coverage)."""
+    from baler.single import history
+    from baler.single.calc_engine import stage_uri
+
+    u = stage_uri(cid, version, out)
+    got = dict(conn.execute("SELECT uri, id FROM points WHERE uri = ?", (u,)).fetchall())
+    history.drop_staged(conn, got)
+    for pid in got.values():
+        conn.execute("DELETE FROM dirty_log WHERE p = ?", (pid,))
+        conn.execute("DELETE FROM points WHERE id = ?", (pid,))
+    conn.execute("DELETE FROM calc_quality WHERE uri = ?", (u,))
 
 
 def drop_all(conn, cid: int) -> None:
@@ -541,12 +565,35 @@ def _diff_periods(app, cid: int, v: int, d_new: dict, d_old: dict, staged: dict)
 
 # ------------------------------------------------------------------ accept, reject, rollback
 
+def noted_first(app) -> None:
+    """Every mixed point noted and committed (calcs.mixed) before staged or kept values are looked at: noting one
+    throws away what was staged into it (stage_again), so a swap that read the stage first would apply what was
+    just thrown away. If another writer holds the database past the usual wait: refused, try again; never read on
+    without it."""
+    try:
+        calcs.mixed(app, wait="long")
+    except calcs.Busy as exc:
+        raise VersionError(str(exc)) from None
+
+
+def _same_stage(conn, cid: int, v: int, state: str, staged: dict) -> None:
+    """Inside the swap's own transaction: the stage is as it was read (a noting since, calcs.mixed, may have thrown
+    some of it away and staged it again): if not, nothing is swapped."""
+    now = conn.execute("SELECT state FROM calc_stage WHERE calc_id = ? AND version = ?", (cid, v)).fetchone()
+    if not now or now[0] != state or _stage_spans(conn, cid, v) != staged:
+        raise VersionError(f"version {v}'s staged values changed while it was being applied (a point it was staged "
+                           "into was found to hold a mixed history, and its days are staged again): nothing was "
+                           "changed; try again when it is ready")
+
+
 @_locked
 def accept(app, cid: int, v: int, who: str, override: bool = False, reason: str | None = None,
            _via: str | None = None) -> dict:
     """Version `v`'s staged values become the live ones, target by target; it becomes current and the version it
     replaced is kept for a rollback. A pending version with steps that raised is accepted only with `override`
-    and a `reason` (audited)."""
+    and a `reason` (audited). All in one transaction, which first reads the stage again: one that changed since
+    it was read (a mixed point noted meanwhile) is refused, nothing swapped."""
+    noted_first(app)
     st = stage_row(app, cid, v)
     if not st or st["state"] not in ("ready", "kept"):
         raise VersionError(f"version {v} isn't ready to accept" + (f" ({st['state']})" if st else ""))
@@ -557,14 +604,22 @@ def accept(app, cid: int, v: int, who: str, override: bool = False, reason: str 
     with app.pool.connection() as conn:
         cur = conn.execute("SELECT version FROM calcs WHERE id = ?", (cid,)).fetchone()[0]
         d_new = _definition(conn, cid, v)
+        staged = _stage_spans(conn, cid, v)
     if v == cur:
         raise VersionError(f"version {v} is already current")
     t0 = time.time()
     if d_new["shape"] == "periods":
-        n = _swap_periods(app, cid, cur, v, d_new, who)
+        from baler.single import calc_periods
+
+        prep = calc_periods.rule_of(cid, d_new)
     else:
-        n = _swap_series(app, cid, cur, v, d_new)
+        prep = _series_outputs(app, cid, v, d_new, staged)
     with app.pool.connection() as conn, conn.transaction():
+        _same_stage(conn, cid, v, st["state"], staged)
+        if d_new["shape"] == "periods":
+            n = _swap_periods(app, conn, cid, cur, v, d_new, prep, staged)
+        else:
+            n = _swap_series(conn, cid, cur, v, prep, staged)
         seen = conn.execute("SELECT dirty_seen FROM calc_stage WHERE calc_id = ? AND version = ?", (cid, v)).fetchone()[0]
         conn.execute("UPDATE calc_versions SET state = 'superseded' WHERE calc_id = ? AND state = 'current'", (cid,))
         conn.execute("UPDATE calc_versions SET state = 'current' WHERE calc_id = ? AND version = ?", (cid, v))
@@ -597,83 +652,89 @@ def accept(app, cid: int, v: int, who: str, override: bool = False, reason: str 
     return {"id": cid, "version": v, "state": "current", "replaced": cur, "changed": n, "seconds": round(time.time() - t0, 3)}
 
 
-def _swap_series(app, cid: int, cur: int, v: int, d_new: dict) -> int:
-    from baler.single import history
-    from baler.single.calc_engine import _site_tz, ensure_output, output_unit, stage_uri
+def _series_outputs(app, cid: int, v: int, d_new: dict, staged: dict) -> dict:
+    """{target: (its output point, unit)} for the staged targets the new version binds, records made: before the
+    swap's transaction (they write the graph)."""
+    from baler.single.calc_engine import _site_tz, ensure_output, output_unit
 
-    with app.pool.connection() as conn:
-        staged, live = _stage_spans(conn, cid, v), _live_spans(conn, cid)
-        hashes, live_h = _stage_hashes(conn, cid, v), _live_hashes(conn, cid)
     bound = {r["target"]: r for r in calcs.bind(app, d_new, cid)["bound"] if not r["problems"]}
-    changed = 0
-    for t, (a, b) in staged.items():
+    out = {}
+    for t in staged:
         row = bound.get(t)
         if row is None:
             continue
         unit, _problem = output_unit(d_new, row)
-        out = ensure_output(app, cid, d_new, row, unit, _site_tz(app, t, row))
+        out[t] = (ensure_output(app, cid, d_new, row, unit, _site_tz(app, t, row)), unit)
+    return out
+
+
+def _swap_series(conn, cid: int, cur: int, v: int, outs: dict, staged: dict) -> int:
+    from baler.single import history
+    from baler.single.calc_engine import stage_uri
+
+    live, live_h, hashes = _live_spans(conn, cid), _live_hashes(conn, cid), _stage_hashes(conn, cid, v)
+    changed = 0
+    for t, (a, b) in staged.items():
+        if t not in outs:
+            continue
+        out, unit = outs[t]
         lo = int(min(a, live.get(t, (a, b))[0]) * 1000)
         hi = int(max(b, live.get(t, (a, b))[1]) * 1000)
-        with app.pool.connection() as conn, conn.transaction():
-            # what is live now is kept for a rollback; then the staged values replace it: one transaction a target
-            ot, ov = history.read_arrays(conn, out, lo, hi)
-            nt, nv = history.read_arrays(conn, stage_uri(cid, v, out), lo, hi)
-            history.replace_point_range(conn, stage_uri(cid, cur, out), lo, hi, ot, ov, unit)
-            changed += history.replace_point_range(conn, out, lo, hi, nt, nv, unit)
-            calc_quality.copy(conn, out, stage_uri(cid, cur, out), lo, hi)  # its coverage goes with the values
-            calc_quality.copy(conn, stage_uri(cid, v, out), out, lo, hi)
-            if t in live:
-                conn.execute("INSERT OR REPLACE INTO calc_stage_spans (calc_id, version, target, start_ts, end_ts, "
-                             "params_hash) VALUES (?, ?, ?, ?, ?, ?)", (cid, cur, t, *live[t], live_h.get(t) or ""))
+        # what is live now is kept for a rollback; then the staged values replace it
+        ot, ov = history.read_arrays(conn, out, lo, hi)
+        nt, nv = history.read_arrays(conn, stage_uri(cid, v, out), lo, hi)
+        history.replace_point_range(conn, stage_uri(cid, cur, out), lo, hi, ot, ov, unit)
+        changed += history.replace_point_range(conn, out, lo, hi, nt, nv, unit)
+        calc_quality.copy(conn, out, stage_uri(cid, cur, out), lo, hi)  # its coverage goes with the values
+        calc_quality.copy(conn, stage_uri(cid, v, out), out, lo, hi)
+        if t in live:
+            conn.execute("INSERT OR REPLACE INTO calc_stage_spans (calc_id, version, target, start_ts, end_ts, "
+                         "params_hash) VALUES (?, ?, ?, ?, ?, ?)", (cid, cur, t, *live[t], live_h.get(t) or ""))
+        conn.execute("DELETE FROM calc_spans WHERE calc_id = ? AND target = ?", (cid, t))
+        # the overrides staging computed with: if they changed since, the target is recomputed
+        conn.execute("INSERT INTO calc_spans (calc_id, target, start_ts, end_ts, version, params_hash) "
+                     "VALUES (?, ?, ?, ?, ?, ?)", (cid, t, a, b, v, hashes.get(t, "")))
+    for t in live:  # a target the new version doesn't have: its output keeps its history, and stops
+        if t not in staged:
+            conn.execute("INSERT OR REPLACE INTO calc_stage_spans (calc_id, version, target, start_ts, end_ts) "
+                         "VALUES (?, ?, ?, ?, ?)", (cid, cur, t, *live[t]))
             conn.execute("DELETE FROM calc_spans WHERE calc_id = ? AND target = ?", (cid, t))
-            # the overrides staging computed with: if they changed since, the target is recomputed
-            conn.execute("INSERT INTO calc_spans (calc_id, target, start_ts, end_ts, version, params_hash) "
-                         "VALUES (?, ?, ?, ?, ?, ?)", (cid, t, a, b, v, hashes.get(t, "")))
-    with app.pool.connection() as conn, conn.transaction():
-        for t in live:  # a target the new version doesn't have: its output keeps its history, and stops
-            if t not in staged:
-                conn.execute("INSERT OR REPLACE INTO calc_stage_spans (calc_id, version, target, start_ts, end_ts) "
-                             "VALUES (?, ?, ?, ?, ?)", (cid, cur, t, *live[t]))
-                conn.execute("DELETE FROM calc_spans WHERE calc_id = ? AND target = ?", (cid, t))
     return changed
 
 
-def _swap_periods(app, cid: int, cur: int, v: int, d_new: dict, who: str) -> int:
+def _swap_periods(app, conn, cid: int, cur: int, v: int, d_new: dict, rule, staged: dict) -> int:
     from baler.single import calc_periods
 
-    with app.pool.connection() as conn:
-        staged, live = _stage_spans(conn, cid, v), _live_spans(conn, cid)
-        hashes, live_h = _stage_hashes(conn, cid, v), _live_hashes(conn, cid)
+    live, live_h, hashes = _live_spans(conn, cid), _live_hashes(conn, cid), _stage_hashes(conn, cid, v)
     a, b = staged["*"]
     la, lb = live.get("*", (a, b))
     lo, hi = min(a, la), max(b, lb)
-    rule = calc_periods.rule_of(cid, d_new)
-    with app.pool.connection() as conn, conn.transaction():
-        new = _staged_periods(conn, cid, v)
-        old = conn.execute("SELECT point_uri, opened_at, cleared_at, message FROM alarms WHERE calc_id = ? "
-                           "AND opened_at < ? AND coalesce(cleared_at, 1e18) > ?", (cid, hi, lo)).fetchall()
-        # kept for a rollback: the periods as they are now, and where they were judged to
-        conn.execute("DELETE FROM calc_stage_periods WHERE calc_id = ? AND version = ?", (cid, cur))
-        conn.executemany("INSERT INTO calc_stage_periods (calc_id, version, point_uri, opened_at, cleared_at, message) "
-                         "VALUES (?, ?, ?, ?, ?, ?)", [(cid, cur, *r) for r in old])
-        conn.execute("DELETE FROM calc_stage_spans WHERE calc_id = ? AND version = ?", (cid, cur))
-        conn.executemany("INSERT INTO calc_stage_spans (calc_id, version, target, start_ts, end_ts, params_hash) "
-                         "VALUES (?, ?, ?, ?, ?, ?)", [(cid, cur, t, x, y, live_h.get(t) or "") for t, (x, y) in live.items()])
-        # an open fault the new version no longer finds: cleared where it was judged to, with the reason
-        open_new = {u for u, _s, e in new if e is None}
-        protect = set()
-        for aid, u in conn.execute("SELECT id, point_uri FROM alarms WHERE calc_id = ? AND cleared_at IS NULL",
-                                   (cid,)).fetchall():
-            if u not in open_new:
-                conn.execute("UPDATE alarms SET cleared_at = ?, message = coalesce(message, '') || ? WHERE id = ?",
-                             (hi, f" (cleared: rule changed, version {v})", aid))
-                protect.add(aid)
-        found = [[u, s0, e0 if e0 is not None else hi, None] for u, s0, e0 in new]
-        n = calc_periods._replace(app, conn, cid, v, rule, lo, hi, found, hi, False, protect=protect)
-        conn.execute("DELETE FROM calc_spans WHERE calc_id = ?", (cid,))
-        conn.executemany("INSERT INTO calc_spans (calc_id, target, start_ts, end_ts, version, params_hash) "
-                         "VALUES (?, ?, ?, ?, ?, ?)", [(cid, t, x, y, v, hashes.get(t, ""))
-                                                      for t, (x, y) in staged.items()])
+    # in the accept's transaction
+    new = _staged_periods(conn, cid, v)
+    old = conn.execute("SELECT point_uri, opened_at, cleared_at, message FROM alarms WHERE calc_id = ? "
+                       "AND opened_at < ? AND coalesce(cleared_at, 1e18) > ?", (cid, hi, lo)).fetchall()
+    # kept for a rollback: the periods as they are now, and where they were judged to
+    conn.execute("DELETE FROM calc_stage_periods WHERE calc_id = ? AND version = ?", (cid, cur))
+    conn.executemany("INSERT INTO calc_stage_periods (calc_id, version, point_uri, opened_at, cleared_at, message) "
+                     "VALUES (?, ?, ?, ?, ?, ?)", [(cid, cur, *r) for r in old])
+    conn.execute("DELETE FROM calc_stage_spans WHERE calc_id = ? AND version = ?", (cid, cur))
+    conn.executemany("INSERT INTO calc_stage_spans (calc_id, version, target, start_ts, end_ts, params_hash) "
+                     "VALUES (?, ?, ?, ?, ?, ?)", [(cid, cur, t, x, y, live_h.get(t) or "") for t, (x, y) in live.items()])
+    # an open fault the new version no longer finds: cleared where it was judged to, with the reason
+    open_new = {u for u, _s, e in new if e is None}
+    protect = set()
+    for aid, u in conn.execute("SELECT id, point_uri FROM alarms WHERE calc_id = ? AND cleared_at IS NULL",
+                               (cid,)).fetchall():
+        if u not in open_new:
+            conn.execute("UPDATE alarms SET cleared_at = ?, message = coalesce(message, '') || ? WHERE id = ?",
+                         (hi, f" (cleared: rule changed, version {v})", aid))
+            protect.add(aid)
+    found = [[u, s0, e0 if e0 is not None else hi, None] for u, s0, e0 in new]
+    n = calc_periods._replace(app, conn, cid, v, rule, lo, hi, found, hi, False, protect=protect)
+    conn.execute("DELETE FROM calc_spans WHERE calc_id = ?", (cid,))
+    conn.executemany("INSERT INTO calc_spans (calc_id, target, start_ts, end_ts, version, params_hash) "
+                     "VALUES (?, ?, ?, ?, ?, ?)", [(cid, t, x, y, v, hashes.get(t, ""))
+                                                  for t, (x, y) in staged.items()])
     return n + len(protect)
 
 
@@ -713,7 +774,9 @@ def rollback(app, cid: int, v: int, who: str, reason: str | None = None, replace
     accepted those values once, and asks for them back), else computed again as a new pending version with its
     definition, which a person accepts like any other. Only a version that was once accepted can be rolled
     back to: a rejected, failed, expired or replaced one never was (QA step 3: rolling back to a rejected
-    version made it live with nobody accepting it)."""
+    version made it live with nobody accepting it). Whether its values are kept is read only once every mixed
+    point is noted (noted_first): noting one drops the kept values staged into it."""
+    noted_first(app)
     with app.pool.connection() as conn:
         cur = conn.execute("SELECT version FROM calcs WHERE id = ?", (cid,)).fetchone()
         if not cur:

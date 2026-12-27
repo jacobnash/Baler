@@ -127,6 +127,27 @@ def main(data):
     for day, v in ((0, 1.0), (1, 100.0)):
         write(app, gas[0], v, day=day)
     out["points"]["gas"] = gas[0]
+    # Daily energy: one site's script named its KPI snapshot 'Daily Energy' on day 0 and corrected the capitals the
+    # next day: one series, renamed, which that code kept in one point with both names on its record (as Gas)
+    daily = [derive_point(app, n, site=ref("east", "hq"), unit="kWh", tags={"kpi": True})
+             for n in ("Daily Energy", "Daily energy")]
+    assert daily[0] == daily[1], daily
+    write(app, daily[0], 10.0, day=0)
+    write(app, daily[1], 10.0, day=1)
+    out["points"]["daily"] = daily[0]
+    # calcs computed from Plant's mixed output: by the calc (Chain), by a reference to the point (Ref), by a filter
+    # that matches it (Pick); and one more step on (Next, from Chain)
+    plant_out = calcs.output_uri(plant, "urn:site:plant")
+    one = {**KPI, "targets": "site and plant", "expr": "a"}
+    chain = calcs.save(app, {**one, "name": "Chain kWh", "inputs": {"a": {"calc": plant}}}, WHO)["id"]
+    by_ref = calcs.save(app, {**one, "name": "Ref kWh", "inputs": {"a": "@" + ha.uri_to_ref(plant_out)}}, WHO)["id"]
+    pick = calcs.save(app, {**one, "name": "Pick kWh", "inputs": {"a": f"kpi and calcId=={plant}"}}, WHO)["id"]
+    tick()
+    nxt = calcs.save(app, {**one, "name": "Next kWh", "inputs": {"a": {"calc": chain}}}, WHO)["id"]
+    tick()
+    out["chain"] = {"chain": chain, "ref": by_ref, "pick": pick, "next": nxt}
+    out["chain_outputs"] = {k: calcs.output_uri(c, "urn:site:plant") for k, c in out["chain"].items()}
+    out["chain_before"] = {n: figure(app, n) for n in ("Chain kWh", "Ref kWh", "Pick kWh", "Next kWh")}
     # a new version of Plant kWh (twice the figure), staged beside the live one and waiting to be accepted
     plant_def = calcs.get(app, plant)["definition"]
     staged = calcs.save(app, {**plant_def, "id": plant, "expr": "e * 2"}, WHO)
