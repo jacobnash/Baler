@@ -109,7 +109,9 @@ const inZone = (ms, zone) => {
   await p.click('.node.point:has-text("Discharge Air Temp"):not(:has-text("Setpoint"))');
   const [his] = await Promise.all([p.waitForRequest((r) => /last7Days|\d{4}-\d\d-\d\d,/.test(decodeURIComponent(r.url() + (r.postData() || "")))),
     p.click('#range-bar [data-range="7d"]')]);
-  check((his.url() + (his.postData() || "")).includes("last7Days") && (await his.response()).ok(), "Points: the last 7 days are the point's own");
+  const grid = await (await his.response()).json();  // a refusal is a 200 too: the grid says it
+  check(his.url().includes("last7Days") && !grid.meta.err && grid.rows.length > 0,
+    `Points: the last 7 days are the point's own: ${grid.meta.dis || `${grid.rows.length} readings`}`);
 
   check(errs.length === 0, "no page errors: " + errs.join("; "));
   // the account can't be read just now: said, and the sign-in is kept for the next try

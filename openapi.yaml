@@ -293,7 +293,7 @@ paths:
           structure, since BACnet-sourced entities never got those as explicit
           tags. Not supported: `->` tag paths, arithmetic, unit conversion.
         - **span**: `today`, `yesterday`, `thisWeek`, `lastWeek`, `pastWeek`,
-          `thisMonth`, `lastMonth`, `pastMonth`, `thisQuarter`, `lastQuarter`,
+          `last7Days` (seven dates, today the last), `thisMonth`, `lastMonth`, `pastMonth`, `thisQuarter`, `lastQuarter`,
           `thisYear`, `lastYear`, `pastYear` (with or without `()`), a date
           `2026-09-03`, a month `2026-09`, a year `2026`, or a range
           `2026-09-01..2026-09-07`. Resolved in `tz`; weeks start Monday.
