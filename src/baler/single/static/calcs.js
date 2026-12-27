@@ -436,7 +436,7 @@
     const chart = h("div", { class: "chart", id: "calc-test-chart", style: "height:220px" });
     put(el, h("p", { class: "okc small", id: "calc-test-ok" }, `${plural(r.values, "value")} on ${r.dis} (${r.start} to ${r.end}), the last ${last == null ? "empty" : last} ${r.unit || ""}; `,
       `fits ${plural(r.targets, "target")}${(r.left_out || []).length ? `, ${r.left_out.length} left out` : ""}. Nothing is stored.`), chart);
-    window.BalerChart.draw(chart, [{ name: `${r.dis} (test)`, unit: r.unit || "", t: Float64Array.from(r.t), v: Float64Array.from(r.v, (x) => (x == null ? NaN : x)) }], {});
+    window.BalerChart.draw(chart, [{ name: `${r.dis} (test)`, unit: r.unit || "", t: Float64Array.from(r.t), v: Float64Array.from(r.v, (x) => (x == null ? NaN : x)) }], { zone: r.tz });
   }
   async function switchOn(c) {
     const got = await uiDialog({ title: `Switch on ${c.name}`, fields: [{ name: "reason", label: "Why (the site may require a reason)" }], ok: "Switch on" });
@@ -502,7 +502,7 @@
       chart ? [h("p", { class: "small muted" }, `Old against new on ${d.chart.dis}, the target that changed most:`), chart] : null));
     if (chart) window.BalerChart.draw(chart, [
       { name: "live", unit: "", t: Float64Array.from(d.chart.t), v: Float64Array.from(d.chart.old, (x) => (x == null ? NaN : x)) },
-      { name: `version ${d.version}`, unit: "", t: Float64Array.from(d.chart.t), v: Float64Array.from(d.chart.new, (x) => (x == null ? NaN : x)) }], {});
+      { name: `version ${d.version}`, unit: "", t: Float64Array.from(d.chart.t), v: Float64Array.from(d.chart.new, (x) => (x == null ? NaN : x)) }], { zone: d.chart.tz });
   }
   async function params(c, el) {
     let t;
@@ -568,6 +568,7 @@
     let e;
     try { ({ data: e } = await api("GET", `/calcs/${cid}/explain?${qs}`)); } catch (err) { put(box, h("h2", { class: "sub" }, "Explain"), h("p", { class: "error", id: "explain-error" }, err.message)); return; }
     const c = e.calc;
+    const fmtIso = (s) => (s ? BalerChart.fmtTime(BalerChart.parse(s), true, e.tz) : "");  // the target's zone, as its chart here
     const close = h("button", { type: "button", onclick: () => { box.hidden = true; } }, "Close");
     const headline = h("div", { class: "row wrap" }, h("h2", { class: "sub grow", id: "explain-title" },
       `Explain: ${c.name} (calc ${c.id}, version ${c.version})${e.dis ? ` on ${e.dis}` : ""}${q.day ? `, day ${q.day}` : ""}`), close);
@@ -598,7 +599,7 @@
       e.quality ? h("p", { class: "small", id: "explain-coverage" }, `Coverage ${e.quality.coverage ?? "–"}`) : null,
       (e.masked || []).length ? h("p", { class: "small" }, `Masked: ${e.masked.map((m) => `${m.point} ${fmtIso(m.start)}–${fmtIso(m.end) || "open"} (${m.fault})`).join("; ")}`) : null,
       series.length ? chart : null);
-    if (series.length) window.BalerChart.draw(chart, series.map(([k, , v]) => ({ name: k, unit: "", t: Float64Array.from(v, (p) => p[0]), v: Float64Array.from(v, (p) => (p[1] == null ? NaN : p[1])) })), {});
+    if (series.length) window.BalerChart.draw(chart, series.map(([k, , v]) => ({ name: k, unit: "", t: Float64Array.from(v, (p) => p[0]), v: Float64Array.from(v, (p) => (p[1] == null ? NaN : p[1])) })), { zone: e.tz });
     box.scrollIntoView({ block: "start" });
   }
 

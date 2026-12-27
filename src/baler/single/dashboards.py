@@ -136,6 +136,11 @@ def _fold(s, how):
         return None
     return _num(s.iloc[-1] if how == "last" else getattr(s.astype(float), how)())
 
+def _zone(sites):
+    # the zone a chart of these sites' points is drawn in: theirs when they share one (#473)
+    zones = {ZONES.get(s) for s in sites}
+    return zones.pop() if len(zones) == 1 else None
+
 def _chart(df, labels=None):
     df = df.dropna(how="all")
     return {"kind": "chart", "ts": [t.isoformat() for t in df.index],
@@ -240,12 +245,15 @@ def _chart_tile(t):
         for pid, m in _marks_of(pts).items():
             for key, why in m.items():
                 marks.setdefault(SITE_DIS.get(site_of.get(pid), site_of.get(pid)), {}).setdefault(key, why)
-        return _marked({**_chart(his, SITE_DIS), "fold": fold, "rollup_note": note}, marks)
+        return _marked({**_chart(his, SITE_DIS), "tz": _zone(his.columns), "fold": fold, "rollup_note": note}, marks)
     if gone is not None:
         his = his.mask(gone)
     labels = _labels(pts)
+    site_of = dict(zip(pts["id"], pts["siteRef"])) if "siteRef" in pts else {}
+    his = his.iloc[:, :20]
     marks = {labels.get(pid, pid): m for pid, m in _marks_of(pts).items()}
-    return _marked({**_chart(his.iloc[:, :20], labels), "fold": fold, "rollup_note": note}, marks)
+    return _marked({**_chart(his, labels), "tz": _zone(site_of.get(c) for c in his.columns), "fold": fold,
+                    "rollup_note": note}, marks)
 
 def _labels(pts):
     # each point's series label: its name, and where names repeat (a KPI's points all carry the KPI's name), its
@@ -606,7 +614,8 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
                 "TILES": tiles, "SITES": s_arg, "EQUIPS": e_arg, "RANGE": rng, "NOT_ADDED_UNITS": _not_added_units(app),
                 "KPI_MEMBERS": _kpi_members(app, tiles),
                 "RANGE_START": datetime.fromtimestamp(resolved["start"], timezone.utc).isoformat(),
-                "RANGE_END": datetime.fromtimestamp(resolved["end"], timezone.utc).isoformat(), "SPANS": spans})
+                "RANGE_END": datetime.fromtimestamp(resolved["end"], timezone.utc).isoformat(), "SPANS": spans,
+                "ZONES": {sid: x["tz"] for sid, x in resolved["sites"].items()}})
         if not res.get("ok"):
             results = [{"kind": "error", "error": res.get("error") or "failed"} for _ in tiles]
         else:

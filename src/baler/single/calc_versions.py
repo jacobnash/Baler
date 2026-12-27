@@ -438,7 +438,7 @@ def _tol(d: dict) -> float:
 
 def _diff_series(app, cid: int, v: int, d: dict, d_old: dict, staged: dict, chart_points: int) -> dict:
     from baler.single import history
-    from baler.single.calc_engine import stage_uri
+    from baler.single.calc_engine import _site_tz, stage_uri
 
     tol = _tol(d)
     with app.pool.connection() as conn:
@@ -479,7 +479,7 @@ def _diff_series(app, cid: int, v: int, d: dict, d_old: dict, staged: dict, char
         keys = sorted(old.keys() | new.keys())
         k = max(1, math.ceil(len(keys) / chart_points))
         pick = keys[::k]
-        res["chart"] = {"target": r["target"], "dis": r["dis"], "t": pick, "first_utc": _iso(pick[0] / 1000),
+        res["chart"] = {"target": r["target"], "dis": r["dis"], "tz": _site_tz(app, r["target"]), "t": pick, "first_utc": _iso(pick[0] / 1000),
                         "last_utc": _iso(pick[-1] / 1000), "old": [old.get(x) for x in pick],
                         "new": [new.get(x) for x in pick]}
     if d["shape"] == "kpi":

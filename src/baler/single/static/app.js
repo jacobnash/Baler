@@ -370,7 +370,7 @@
     prov.hidden = !(v.provisional && v.provisional.length);
     prov.replaceChildren(...(prov.hidden ? [] : [h("b", {}, "PROVISIONAL"), `: ${v.provisional.join("; ")}`]));
     $("#dash-tiles").replaceChildren(...v.tiles.map(renderTile), routineNote(v.tiles.filter((t) => t.data.rollup_routine).map(tileTitle), v.tiles.filter((t) => t.type === "kpi").length));
-    v.tiles.forEach((t, i) => { if (t.data.kind === "chart") drawTileChart(t.data, i); });
+    v.tiles.forEach((t, i) => { if (t.data.kind === "chart") drawTileChart(t.data, i, t.data.tz || (v.resolved || {}).tz); });
   }
   // a KPI's goal mark (baler.single.kpis): within, near or outside the goal and its band, said in words
   function goalMark(status, goal) {
@@ -502,12 +502,12 @@
     (d.without || []).forEach((w) => body.push(h("p", { class: "small muted without-says" }, w)));
     return h("section", { class: `card tile tile-${t.type}`, "data-tile": i }, h("h3", {}, tileTitle(t)), body);
   }
-  function drawTileChart(d, i) {
+  function drawTileChart(d, i, zone) {
     const el = $(`#tile-chart-${i}`);
     if (!d.ts.length) { el.replaceWith(h("p", { class: "muted small" }, "No data in this period.")); return; }
     const t = Float64Array.from(d.ts, BalerChart.parse);
     BalerChart.draw(el, d.series.map((s) => ({ name: s.not_trusted ? `${s.name} (not trusted)` : s.shared_by ? `${s.name} (a point left out)` : s.name, unit: "", t,
-      faint: !!s.not_trusted, v: Float64Array.from(s.values, (x) => (x == null ? NaN : x)) })), {});
+      faint: !!s.not_trusted, v: Float64Array.from(s.values, (x) => (x == null ? NaN : x)) })), { zone });
   }
   $("#dash-pick").addEventListener("change", (ev) => { location.hash = ev.target.value ? `dash/${ev.target.value}` : "dash"; });
   function dashQuery() {
@@ -751,10 +751,12 @@
         h("p", { class: "small muted partial-note" }, `${r.dis}: `,
           `${plural(Object.keys(r.partial_days).length, "partial day")} (dashed, left out of the daily mean${r.daily_mean == null ? "" : ` of ${fmt1(r.daily_mean)} kWh over ${plural(r.whole_days, "whole day")}`} and of baselines): `,
           Object.entries(r.partial_days).sort().map(([d, c]) => `${d} (${fmt1(c.hours)} of ${c.of} h)`).join(", "), ".")));
-    const series = e.sites.filter((r) => Object.keys(r.daily).length).flatMap((r) => {
+    const drawn = e.sites.filter((r) => Object.keys(r.daily).length), zones = new Set(drawn.map((r) => r.tz));
+    const zone = zones.size === 1 ? drawn[0].tz : null;  // sites in several zones: a day is each site's own, and the axis says so
+    const series = drawn.flatMap((r) => {
       const days = Object.keys(r.daily).sort();
       const part = r.partial_days || {};
-      const t = Float64Array.from(days, (d) => BalerChart.parse(d + "T12:00"));
+      const t = Float64Array.from(days, (d) => BalerChart.unwall(d + "T12:00", zone));
       const v = (keep) => Float64Array.from(days, (d) => (r.daily[d] == null || keep(d in part) ? NaN : r.daily[d]));
       const out = [{ name: r.dis, unit: "kWh/day", t, v: v((p) => p) }];
       if (Object.keys(part).length) out.push({ name: `${r.dis}, partial days`, unit: "kWh/day", t, v: v((p) => !p), faint: true, color: "#999" });
@@ -765,7 +767,7 @@
       return out;
     });
     $("#en-chart").hidden = !series.length;
-    if (series.length) BalerChart.draw($("#en-chart"), series, {});
+    if (series.length) BalerChart.draw($("#en-chart"), series, { zone, says: zones.size > 1 ? "each site's local days" : "" });
     $("#en-legend").replaceChildren(...series.map((x) => h("span", {}, h("span", { class: "sw", style: `background:${x.color}` }), `${x.name} (kWh/day)`)));
   }
   $("#en-show").addEventListener("click", showEnergy);
@@ -819,12 +821,12 @@
       h("p", { class: "muted small" }, "Limits from ASHRAE Guideline 14 as LBNL's M&V 2.0 guidance applies them to daily models. " +
         "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
       ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []));
-    const t = Float64Array.from(r.daily, (d) => BalerChart.parse(d.day + "T12:00"));
+    const t = Float64Array.from(r.daily, (d) => BalerChart.unwall(d.day + "T12:00", r.tz));
     $("#bl-chart").hidden = false;
     BalerChart.draw($("#bl-chart"), [{ name: "actual", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.actual) },
       { name: "expected", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.expected) },
       { name: "expected, low", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.low), color: "#999", faint: true },
-      { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], {});
+      { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], { zone: r.tz });
   });
   // QA portfolio audit 2: each site's closed days and holidays, read by baselines, TOU and occupied()
   async function loadCalendar() {
@@ -2188,7 +2190,7 @@
     }
     // the span the server resolved the range to (in the point's tz)
     const start = meta.hisStart ? BalerChart.parse(meta.hisStart.val) : NaN, end = meta.hisEnd ? BalerChart.parse(meta.hisEnd.val) : NaN;
-    return { t, v, start, end };
+    return { t, v, start, end, zone: meta.zone };
   }
   async function hisFor(r, spec) {
     const id = refVal(r.id), key = `${id}|${spec.param}|${spec.start}`;  // a word means other days tomorrow
@@ -2218,7 +2220,8 @@
       const series = list.map((r, i) => ({ name: dis(r), unit: r.unit || "", bool: r.kind === "Bool", t: data[i].t, v: data[i].v }));
       // chart the span the server used for the range (the points' tz), not the browser's
       const starts = data.map((d) => d.start).filter(Number.isFinite), ends = data.map((d) => d.end).filter(Number.isFinite);
-      BalerChart.draw($("#chart"), series, {
+      const zones = new Set(data.map((d) => d.zone));  // points in several zones: the pages' zone, and the chart says which
+      BalerChart.draw($("#chart"), series, { zone: zones.size === 1 ? data[0].zone : null,
         start: starts.length ? Math.min(...starts) : spec.start, end: ends.length ? Math.max(...ends) : spec.end });
       const n = data.reduce((a, d) => a + d.t.length, 0);
       msg.textContent = `${n.toLocaleString()} samples, ${Math.round(performance.now() - t)} ms`;
@@ -2669,17 +2672,18 @@
     try { ({ data: d } = await api("GET", `/analysis/${osc ? "oscillation" : "cycling"}?${q}`)); }
     catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error small" }, e.message)); return; }
     if (!ok()) return;
+    const at = (s) => BalerChart.fmtTime(s * 1000, true, d.tz);  // the point's zone, as its charts here
     const close = h("button", { class: "link small", type: "button", onclick: () => { box.hidden = true; } }, "close");
     const pick = r.point_ids.length > 1 ? h("select", { id: "evidence-point", onchange: (e) => showEvidence(r, f, e.target.value, 0, occ) },
       r.point_ids.map((p) => h("option", { value: p, selected: p === point }, p.split("~2F").pop()))) : null;
     const occPick = r.intervals.length > 1 ? h("label", { class: "small" }, "Occurrence ",
       h("select", { id: "evidence-occ", onchange: (e) => showEvidence(r, f, point, 0, +e.target.value) },
-        r.intervals.map(([x, y], i) => h("option", { value: i, selected: i === occ }, `${fmtEpoch(x)} – ${fmtEpoch(y)}`)))) : null;
+        r.intervals.map(([x, y], i) => h("option", { value: i, selected: i === occ }, `${at(x)} – ${at(y)}`)))) : null;
     const head = h("div", { class: "row wrap" }, h("h3", {}, `${r.rule} · ${d.dis || r.equip_dis}`), occPick, pick, close);
     const verdict = { hunting: "Hunting", cycling: "Short cycling", steady: "Steady in this span", too_coarse: "Can't judge" }[d.verdict] || d.verdict;
     const words = d.episodes.length
       ? h("ol", { class: "evidence-words" }, d.episodes.map((e, i) => h("li", { class: i === d.episode ? "on" : "" },
-          h("span", { class: "muted" }, `${fmtEpoch(e.start)} – ${fmtEpoch(e.end)}: `), e.words,
+          h("span", { class: "muted" }, `${at(e.start)} – ${at(e.end)}: `), e.words,
           osc && d.episodes.length > 1 && i !== d.episode
             ? [" ", h("button", { class: "link small", type: "button", onclick: () => { ev.episode = i; loadEvidence(); } }, "show")] : null)))
       : null;
@@ -2697,10 +2701,10 @@
     }
     box.replaceChildren(...parts.filter(Boolean));
     const bands = d.episodes.map((e, i) => ({ start: e.start * 1000, end: e.end * 1000, strong: i === (d.episode || 0) }));
-    const opts = { start: d.start * 1000, end: d.end * 1000, bands };
+    const opts = { start: d.start * 1000, end: d.end * 1000, bands, zone: d.tz };
     if (osc) {
       BalerChart.draw(trend, [{ name: d.dis || "value", unit: d.unit || "", t: Float64Array.from(d.trend.t, (x) => x * 1000), v: Float64Array.from(d.trend.v) }], opts);
-      if (win) BalerChart.draw(win, [{ name: d.dis || "value", unit: d.unit || "", t: Float64Array.from(d.window.t, (x) => x * 1000), v: Float64Array.from(d.window.v) }], {});
+      if (win) BalerChart.draw(win, [{ name: d.dis || "value", unit: d.unit || "", t: Float64Array.from(d.window.t, (x) => x * 1000), v: Float64Array.from(d.window.v) }], { zone: d.tz });
     } else {
       const series = [{ name: "running", bool: true, t: Float64Array.from(d.trend.t, (x) => x * 1000), v: Float64Array.from(d.trend.on), step: true }];
       if (d.value) series.push({ name: d.dis || "value", unit: d.unit || "", t: Float64Array.from(d.value.t, (x) => x * 1000), v: Float64Array.from(d.value.v) });

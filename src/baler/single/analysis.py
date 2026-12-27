@@ -55,7 +55,7 @@ def _read(app, uri: str, rng: str):
 
 def oscillation(app, uri: str, rng: str = "pastWeek", deadband: float | None = None, method: str = "fft",
                 episode: int = 0) -> dict:
-    from baler.single import cycling
+    from baler.single import cycling, ranges
 
     start, end, t, vals, unit, label, marks = _read(app, uri, rng)
     x = np.asarray(vals, float) if not isinstance(vals, list) else np.array(
@@ -67,6 +67,7 @@ def oscillation(app, uri: str, rng: str = "pastWeek", deadband: float | None = N
         "verdict": "too_coarse", "reason": "too few samples in this range to judge", "sampling": None, "episodes": []}
     eps = [{**e, "words": cycling.words_hunting(e, unit or "")} for e in res["episodes"]]
     out = {"id": ha.uri_to_ref(uri), "dis": label, "unit": unit, "start": start, "end": end, "deadband": db,
+           "tz": ranges.zone_of(app, point=uri),
            "method": method, "verdict": res["verdict"], "reason": res.get("reason"),
            "sampling": res.get("sampling"), "episodes": eps, "trend": dict(zip(("t", "v"), _thin(t, x))), **marks}
     if eps:
@@ -82,7 +83,7 @@ def oscillation(app, uri: str, rng: str = "pastWeek", deadband: float | None = N
 
 def short_cycling(app, uri: str, rng: str = "pastWeek", min_on: float = 600, min_off: float = 300,
                   per_hour: int = 3) -> dict:
-    from baler.single import cycling
+    from baler.single import cycling, ranges
 
     start, end, t, vals, unit, label, marks = _read(app, uri, rng)
     if isinstance(vals, list):
@@ -98,6 +99,7 @@ def short_cycling(app, uri: str, rng: str = "pastWeek", min_on: float = 600, min
     ch = np.concatenate(([0], np.flatnonzero(on[1:] != on[:-1]) + 1, [len(on) - 1])) if len(on) else np.array([], int)
     ch = np.unique(ch)
     return {"id": ha.uri_to_ref(uri), "dis": label, "unit": unit, "start": start, "end": end,
+            "tz": ranges.zone_of(app, point=uri),
             "from": "power or speed" if analog else "run status", "min_on_s": min_on, "min_off_s": min_off,
             "verdict": res["verdict"], "reason": res.get("reason"), "starts": res.get("starts"), "episodes": eps,
             "trend": {"t": t[ch].tolist(), "on": on[ch].astype(int).tolist()},

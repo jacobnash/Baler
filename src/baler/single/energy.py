@@ -1247,7 +1247,7 @@ def register(app) -> None:
                 bs, be, rs, re_ = b["start"], b["end"], r["start"], r["end"]
                 if not (bs < be and rs < re_):
                     raise ValueError("each period needs its start before its end")
-                send_json(h, 200, baseline(app, site, bs, be, rs, re_))
+                send_json(h, 200, {**baseline(app, site, bs, be, rs, re_), "tz": r["tz"]})
             except (hisquery.HisQueryError, ValueError) as exc:
                 send_json(h, 400, {"error": str(exc)})
             except EnergyError as exc:

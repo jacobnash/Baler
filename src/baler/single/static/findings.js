@@ -224,7 +224,7 @@
       name: `${s.dis} (${s.role})`, unit: s.unit || "", t: Float64Array.from(s.t), bool: s.kind === "bool", step: s.kind === "bool",
       v: Float64Array.from(s.v, (x) => (x == null ? NaN : x)) }));
     if (!series.length) { el.replaceChildren(h("p", { class: "muted small" }, "No samples were recorded with this finding.")); return; }
-    BalerChart.draw(el, series, { start: snap.window.start * 1000, end: snap.window.end * 1000,
+    BalerChart.draw(el, series, { start: snap.window.start * 1000, end: snap.window.end * 1000, zone: snap.tz,
       bands: (snap.faults || []).map(([a, b]) => ({ start: a * 1000, end: b * 1000, strong: true })) });
   }
 

@@ -109,6 +109,7 @@ def test_a_change_is_computed_beside_the_live_values_which_stay_until_it_is_acce
     row = d["rows"][0]
     assert (row["moved"], row["median_change"], row["largest_change"]) == (3, 2.0, 3.0)
     assert d["chart"]["old"] == [0.0, 1.0, 2.0, 3.0] and d["chart"]["new"] == [0.0, 2.0, 4.0, 6.0]
+    assert d["chart"]["tz"] == "America/Toronto"  # what the chart is drawn in (#473)
     assert (d["chart"]["first_utc"], d["chart"]["last_utc"]) == ("2026-06-01T12:00:00Z", "2026-06-01T12:03:00Z")
     out = calc_versions.accept(app, cid, 2, WHO)
     assert out["state"] == "current" and out["replaced"] == 1 and out["changed"] == 3

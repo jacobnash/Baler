@@ -102,6 +102,8 @@ const inZone = (ms, zone) => {
   check(shown.length >= 3 && shown.every((x) => x.includes(`: ${want[x.slice(0, 10)]} kWh`)),
     "Energy: each day's figure is on the server's day: " + JSON.stringify([shown, want]));
 
+  check(/^times in E[SD]T$/.test(await p.textContent("#en-chart .chart-zone")), "Energy: the axis names the sites' zone (#473)");
+
   // "last 7 days" is asked for by the word, so the server reads it as each point's own days
   await p.click("a[data-tab=points]");
   await p.click("#tree > ul > li:first-child > .node");

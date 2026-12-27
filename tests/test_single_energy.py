@@ -162,6 +162,7 @@ def test_a_weather_normalised_baseline_finds_the_savings(live):
     b = requests.get(base + "/energy/baseline", headers=hdr(), params={
         "site": s1, "baseline": _rng(START, MID), "range": _rng(MID, END)}).json()
     m = b["model"]
+    assert b["tz"] == "America/New_York"  # its chart's days (#473)
     assert m["terms"] == ["intercept", "per HDD"] and m["days"] == 14 and m["r2"] > 0.99, b
     assert m["reliable"] and all(c["ok"] for c in m["checks"]) and len(m["candidates"]) >= 3
     assert m["coefficients"]["per HDD"] == pytest.approx(48.0, rel=0.02)  # 2 kWh/h per HDD = 48 kWh/day

@@ -1968,7 +1968,7 @@ def test_run(app, d: dict, cid: int | None = None, target: str | None = None, da
         got = compute_many(app, d, [_job(app, d, r, tz, a, b)])[0]
     finally:
         _CALL.limit = None
-    out = {"target": ha.uri_to_ref(r["target"]), "dis": r.get("dis"), "unit": unit, "start": local(a / 1000, tz),
+    out = {"target": ha.uri_to_ref(r["target"]), "dis": r.get("dis"), "unit": unit, "tz": tz, "start": local(a / 1000, tz),
            "end": local(b / 1000, tz), "targets": bound["targets"], "left_out": left_out[:50],
            "bound": {n: (x.get("point") or x.get("points")) for n, x in r["inputs"].items()},
            "seconds": round(time.time() - t0, 3)}
