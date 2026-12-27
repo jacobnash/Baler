@@ -21,8 +21,10 @@ from __future__ import annotations
 import datetime as dt
 import time
 
+# AUTOINCREMENT: an id is never handed out twice. An entry is shown and deleted by its id: a reused id would let a
+# delete sent from a page opened before the entry it named was deleted remove a newer entry (#437)
 SCHEMA = """CREATE TABLE IF NOT EXISTS site_calendar (
-    id INTEGER PRIMARY KEY, site_ref TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, site_ref TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL,
     kind TEXT NOT NULL, label TEXT, created_by TEXT, created_at REAL)"""
 KINDS = ("closed", "holiday")
 MAX_DAYS = 400  # one entry: a year's closure at most (a long refit is a few entries)
@@ -86,7 +88,18 @@ def entries(app, site: str | None = None) -> list[dict]:
              "created_by": r[6]} for r in rows]
 
 
+def create(conn) -> None:
+    """The table; and once, on a file from before #437, rebuilt with AUTOINCREMENT (db._autoincrement: one
+    transaction, every row, index and trigger kept), its sequence started past the largest id it holds. Nothing
+    else stores an entry's id. An id deleted before the upgrade is not known any more: it may be given out once."""
+    from baler.single.db import _autoincrement
+
+    conn.execute(SCHEMA)
+    _autoincrement(conn, "site_calendar", ["SELECT seq FROM sqlite_sequence WHERE name = 'site_calendar'"])
+
+
 def delete(app, entry_id: int) -> bool:
+    """False when no entry has the id (deleted already): nothing is removed, never another entry."""
     with app.pool.connection() as conn, conn.transaction():
         return conn.execute("DELETE FROM site_calendar WHERE id = ?", (entry_id,)).rowcount > 0
 
@@ -113,7 +126,7 @@ def register(app) -> None:
     from baler.single.app import json_body, require, send_json
 
     with app.pool.connection() as conn:
-        conn.execute(SCHEMA)
+        create(conn)
 
     @app.route("GET", "/calendar")
     def get_cal(h, app, path, query, body):

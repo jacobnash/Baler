@@ -259,7 +259,7 @@ def test_the_energy_page_keeps_the_calendar(live):
                                                    "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                        capture_output=True, text=True, timeout=180, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 9, r.stdout
+    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 11, r.stdout
 
 
 def test_a_cold_spell_is_not_two_load_levels():
