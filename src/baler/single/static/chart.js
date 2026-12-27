@@ -44,15 +44,17 @@
   // ponytail: one zone a sign-in (the sites' shared one, else the install's); a zone per row if sites in
   // different zones must each read in their own on one page
   let fmt;
+  const fmtIn = (z) => new Intl.DateTimeFormat("en-US", { timeZone: z, hourCycle: "h23", year: "numeric", month: "2-digit",
+    day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
   function setZone(z) {
     try {
-      fmt = new Intl.DateTimeFormat("en-US", { timeZone: z || "UTC", hourCycle: "h23", year: "numeric", month: "2-digit",
-        day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+      fmt = fmtIn(z || "UTC");
     } catch (e) { setZone("UTC"); }  // a zone this browser has no rules for
   }
   setZone("UTC");
-  const parts = (ms) => Object.fromEntries(fmt.formatToParts(ms).map((p) => [p.type, p.value]));
-  const wall = (ms) => { const p = parts(ms); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; };
+  const parts = (ms, f = fmt) => Object.fromEntries(f.formatToParts(ms).map((p) => [p.type, p.value]));
+  // in `z` when given: one site's own clock, for a day the server reads there (a snooze)
+  const wall = (ms, z) => { const p = parts(ms, z ? fmtIn(z) : fmt); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; };
   const zoneOff = (ms) => ms - (ms % MIN) - Date.parse(wall(ms) + "Z");  // UTC minus the zone's clock, in ms
   const unwall = (s) => { const u = Date.parse(s + "Z"); return Number.isNaN(u) ? NaN : u + zoneOff(u + zoneOff(u)); };
   // a time the server or a script gave: by its own offset, else (a daily figure's day, a script's times without a

@@ -276,7 +276,8 @@ def test_no_page_formats_a_time_outside_the_shared_formatter():
     offsets, and one Intl.DateTimeFormat, the shared one."""
     import re
 
-    browser_zone = re.compile(r"toLocale(Time|Date)String|getTimezoneOffset|\.get(Hours|Minutes|Date|Month|FullYear)\("
+    browser_zone = re.compile(r'toLocale(Time|Date)String(?!\("en-GB", \{ timeZone: "UTC", weekday)'  # a bare date's label, UTC in and out
+                              r"|getTimezoneOffset|\.get(Hours|Minutes|Date|Month|FullYear)\("
                               r"|\.set(Hours|Date)\(|Date\([^()]*\)\.toLocaleString|\.toISOString\(\)\.slice\(0, 19\)"
                               r'|replace\("T", " "\)')
     for f in sorted(STATIC.glob("*.js")):
