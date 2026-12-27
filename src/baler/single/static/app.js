@@ -827,7 +827,11 @@
         h("td", {}, admin ? h("button", { type: "button", class: "danger del", onclick: async () => {
           if (!(await askConfirm(`Delete ${e.kind} ${e.from} to ${e.to}${e.label ? ` (${e.label})` : ""}?`, "Delete"))) return;
           changing("calendar");
-          try { await api("DELETE", `/calendar/${e.id}`); } catch (err) { $("#cal-msg").textContent = err.message; return; }
+          try { await api("DELETE", `/calendar/${e.id}`); } catch (err) {
+            // gone already (deleted in another tab or by someone else): nothing was removed; show what is there now
+            $("#cal-msg").textContent = err.status === 404 ? "That entry was already deleted. The list now shows what is there." : err.message;
+            if (err.status !== 404) return;
+          }
           loadCalendar();
         } }, "Delete") : null))))) : h("p", { class: "muted small" }, "No closed days or holidays for this site."));
   }

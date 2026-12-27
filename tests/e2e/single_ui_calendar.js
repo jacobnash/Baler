@@ -1,5 +1,6 @@
 // QA portfolio audit 2: the site calendar on the Energy page. An admin adds a closed week and sees it listed,
-// deletes it through the in-page dialog; a viewer sees the calendar but no form and no Delete.
+// deletes it through the in-page dialog; a viewer sees the calendar but no form and no Delete; a Delete from a tab
+// showing an entry deleted since removes nothing, says so and reloads the list (#437).
 const { chromium } = require("playwright");
 const BASE = process.env.BASE, PASS = process.env.PASS, SHOTS = process.env.SHOTS;
 const T = 20000;
@@ -55,6 +56,21 @@ async function login(b, email) {
   await v.waitForSelector('#cal-table tr[data-cal="Family Day"]', { timeout: T });
   check(await v.$eval("#cal-form", (f) => f.hidden), "a viewer has no form");
   check(!(await v.$('#cal-table button.del')), "and no Delete");
-  check(p.errs.length === 0 && v.errs.length === 0, "no page errors or native dialogs: " + [...p.errs, ...v.errs].join("; "));
+  // a second admin tab still shows "Family Day" after the first deleted it (#437): its Delete removes nothing,
+  // says so, and lists what is there now
+  const q = await login(b, "admin@example.com");
+  await q.selectOption("#cal-site", { label: "Riverside Hospital" });
+  await q.waitForSelector('#cal-table tr[data-cal="Family Day"]', { timeout: T });
+  await p.click('#cal-table tr[data-cal="Family Day"] button.del');
+  await p.waitForSelector("#ui-dialog-ok", { timeout: T });
+  await p.click("#ui-dialog-ok");
+  await p.waitForSelector("#cal-list p", { timeout: T });
+  await q.click('#cal-table tr[data-cal="Family Day"] button.del');
+  await q.waitForSelector("#ui-dialog-ok", { timeout: T });
+  await q.click("#ui-dialog-ok");
+  await q.waitForSelector("#cal-list p", { timeout: T });
+  check((await q.textContent("#cal-msg")).startsWith("That entry was already deleted"), "a stale tab's Delete says the entry was already deleted");
+  check(!(await q.$("#cal-table")), "and its list is reloaded");
+  check(p.errs.length === 0 && v.errs.length === 0 && q.errs.length === 0, "no page errors or native dialogs: " + [...p.errs, ...v.errs, ...q.errs].join("; "));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
