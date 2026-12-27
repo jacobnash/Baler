@@ -319,13 +319,15 @@
       }) : null,
       open && f.class !== "safety" && !f.snoozed ? b("Snooze", async () => {
         // days in the site's zone, as the server reads the date; a snooze ends as its day starts, so tomorrow is the first
-        const [y, m, d] = new Intl.DateTimeFormat("sv-SE", { timeZone: f.tz, year: "numeric", month: "2-digit", day: "2-digit" })
-          .format(new Date()).split("-").map(Number);
-        const day = (n) => new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
-        const quick = (label, n) => h("button", { type: "button", "data-snooze": label, title: day(n), onclick: (ev) => {
-          ev.target.form.elements.until.value = day(n); ev.target.form.querySelector("#ui-dialog-ok").click(); } }, label);
-        const v = await uiDialog({ title: "Snooze until", ok: "Snooze",
-          body: h("p", {}, quick("Tomorrow", 1), " ", quick("Monday", (8 - new Date(day(0)).getUTCDay()) % 7 || 7), " ", quick("One week", 7)),
+        const now = Object.fromEntries(new Intl.DateTimeFormat("en", { timeZone: f.tz }).formatToParts(new Date()).map((p) => [p.type, p.value]));
+        const day = (n) => new Date(Date.UTC(now.year, now.month - 1, +now.day + n)).toISOString().slice(0, 10);
+        const word = (n) => new Date(day(n)).toLocaleDateString("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).replace(",", "");
+        const quick = [["Tomorrow", 1], ["Monday", (8 - new Date(day(0)).getUTCDay()) % 7 || 7], ["One week", 7]]
+          .filter(([, n], i, all) => all.findIndex((x) => x[1] === n) === i) // on a Sunday or a Monday two are the same day
+          .flatMap(([label, n]) => [h("button", { type: "button", "data-snooze": day(n), onclick: (ev) => {
+            if (ev.detail > 1) return; // the second click of a double-click on Snooze lands here
+            ev.target.form.elements.until.value = day(n); ev.target.form.querySelector("#ui-dialog-ok").click(); } }, `${label}, ${word(n)}`), " "]);
+        const v = await uiDialog({ title: "Snooze until", ok: "Snooze", body: h("p", {}, quick),
           fields: [{ name: "until", label: "or another day", type: "date", min: day(1), required: true }] });
         if (v) step(f, "snooze", v);
       }) : null,

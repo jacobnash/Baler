@@ -22,7 +22,7 @@ def test_a_day_that_has_come_is_refused_in_plain_words(app):  # noqa: F811 - fix
     fx.sync(app, NOW)
     f = only(app, subject=EQ["alpha.ahu1"])
     today = datetime.fromtimestamp(NOW, ZoneInfo(f["tz"])).date()
-    with pytest.raises(fx.FindingError, match="^that date has already come: a snooze ends on a later day$"):
+    with pytest.raises(fx.FindingError, match="^that date has already come: choose tomorrow or later$"):
         fx.act(app, f["id"], "snooze", {"until": today.isoformat()}, OPERATOR, now=NOW)
     fx.act(app, f["id"], "snooze", {"until": (today + timedelta(days=1)).isoformat()}, OPERATOR, now=NOW)
     assert only(app, subject=EQ["alpha.ahu1"])["snoozed"]
@@ -42,10 +42,10 @@ def test_snooze_to_monday_in_two_clicks_in_a_browser(live):  # noqa: F811 - fixt
     monday = day((7 - site.weekday()) % 7 or 7)
     script = Path(__file__).resolve().parent / "e2e" / "single_ui_findings_snooze.js"
     r = subprocess.run(["node", str(script)], env={**os.environ, "BASE": base, "PASS": PW, "FID": str(f["id"]), "TZ": browser,
-                                                   "TOMORROW": day(1), "MONDAY": monday, "WEEK": day(7),
+                                                   "TOMORROW": day(1), "MONDAY": monday,
                                                    "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                        capture_output=True, text=True, timeout=240, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 5, r.stdout
+    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 10, r.stdout
     until = next(x for x in fx.listing(app, _everything(), state="all", now=time.time()) if x["id"] == f["id"])["snooze_until"]
     assert datetime.fromtimestamp(until, ZoneInfo(f["tz"])).isoformat()[:16] == monday + "T00:00"
