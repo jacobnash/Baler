@@ -168,6 +168,13 @@ def test_a_weather_normalised_baseline_finds_the_savings(live):
     rep = b["report"]
     assert rep["days"] == 14 and rep["savings_pct"] == pytest.approx(10.0, abs=0.3)
     assert rep["finding"] and rep["verdict"].startswith("Saved ") and 0 <= rep["uncertainty_kwh"] < rep["savings_kwh"]
+    assert rep["calendar"].startswith("Site calendar not used: ")
+    day = (START + timedelta(days=2)).date().isoformat()
+    e = requests.post(base + "/calendar", headers=hdr(), json={"site": s1, "from": day, "kind": "holiday"}).json()["added"][0]
+    used = requests.get(base + "/energy/baseline", headers=hdr(), params={
+        "site": s1, "baseline": _rng(START, MID), "range": _rng(MID, END)}).json()["report"]["calendar"]
+    requests.delete(base + f"/calendar/{e['id']}", headers=hdr())
+    assert used == "Site calendar used: it has 1 holiday in the baseline and this period."
     # ten baseline days are too few to judge a model on: said so, and no saving claimed
     short = requests.get(base + "/energy/baseline", headers=hdr(), params={
         "site": s1, "baseline": _rng(START, START + timedelta(days=10)), "range": _rng(MID, END)}).json()

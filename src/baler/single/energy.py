@@ -1181,8 +1181,9 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
     rep["partial_days_left_out"] = sorted(r.get("partial_days") or {})
     # #468: always said, so a reader knows whether closures were accounted for
     kinds = [cal[d]["kind"] for d in {*series(b)[0], *series(r)[0]} if d in cal]
-    rep["calendar"] = (f"Site calendar used: closed days {kinds.count('closed')}, holidays {kinds.count('holiday')}, "
-                       "across the baseline and this period." if kinds else
+    counts = [f"{n} {what}{'s' if n != 1 else ''}" for n, what in
+              ((kinds.count("closed"), "closed day"), (kinds.count("holiday"), "holiday")) if n]
+    rep["calendar"] = (f"Site calendar used: it has {' and '.join(counts)} in the baseline and this period." if kinds else
                        "Site calendar not used: it has no closed days or holidays in the baseline or this period, so "
                        "every weekday counts as a working day.")
     return {"site": site, "dis": r["dis"], "model": model, "report": rep}
