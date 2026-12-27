@@ -57,6 +57,7 @@ from __future__ import annotations
 import contextvars
 import html
 import json
+import logging
 import re
 import threading
 import time
@@ -64,6 +65,8 @@ import uuid
 from datetime import datetime, timezone
 
 from baler.single import ranges, write_guard
+
+log = logging.getLogger(__name__)
 
 TILE_TYPES = ("kpi", "chart", "table", "alarms", "faults", "energy", "function")
 FOLDS = ("last", "sum", "mean", "min", "max")
@@ -635,7 +638,11 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
         if isinstance(r, dict) and r.get("kind") in ("alarms", "faults") and not_judged():
             r = {**r, "units_not_judged": not_judged()}  # (not "not_judged": the faults tile's list of equipment)
         if t["type"] == "kpi" and isinstance(r, dict) and r.get("kind") == "kpi":
-            r = _kpi_marks(app, t, r, rng, s_arg)
+            try:
+                r = _kpi_marks(app, t, r, rng, s_arg)
+            except Exception:  # one tile's failure stays in that tile: the dashboard, report and email go on
+                log.exception("dashboard %s: KPI tile %r could not be computed", d.get("id"), t.get("name"))
+                r = {"kind": "error", "error": KPI_TILE_FAILED}
             if e_arg:  # the KPI is its sites': an equip filter doesn't make another figure of it, and the tile says so
                 r = {**r, "rollup_note": " ".join(x for x in (r.get("rollup_note"), EQUIPS_NOT_USED) if x)}
         if hide_rates:  # energy.redact: costs without the rates, charges or basis that give them away
@@ -686,6 +693,7 @@ def _not_added_units(app) -> list:
     return sorted((u for u in us if kpi_rollup.decide("sum", u)[1]), key=lambda u: (u is None, u or ""))
 
 
+KPI_TILE_FAILED = "This tile could not be computed."
 EQUIPS_NOT_USED = ("The equip filter isn't applied to a KPI tile: it shows each site's KPI figure, as the KPI page "
                    "does.")
 
@@ -750,9 +758,12 @@ def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
             for row in rows:
                 if row["value"] is None:
                     continue
-                v = dict(page[row["site"]].get("daily") or []).get(st["day"])
+                x = page[row["site"]]
+                # a site the page doesn't count (switched off, stale) has no figure for the day, whatever it stored
+                v = dict(x.get("daily") or []).get(st["day"]) if kpis.counted(x) and st["day"] else None
                 if v is None:
-                    why = f"no figure for {kpi_rollup.day_text(st['day'])}: {kpi_rollup.why_no_day(page[row['site']], st['day'])}"
+                    on = f"for {kpi_rollup.day_text(st['day'])}" if st["day"] else "for any day in this range"
+                    why = f"no figure {on}: {kpi_rollup.why_no_day(x, st['day'])}"
                     row.update(value=None, not_shown=why)
                     missed.append(f"{row['dis']} has {why}.")
                 else:
@@ -760,7 +771,8 @@ def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
             days_said = " ".join(missed) or None
         elif st["fold"] is not None:
             for row in rows:
-                if row["value"] is not None:
+                # a row the page doesn't count keeps the page's figure and mark: never folded into a figure shown
+                if row["value"] is not None and kpis.counted(page[row["site"]]):
                     row["value"] = kpis._r(kpi_rollup.fold_days([v for _d, v in page[row["site"]].get("daily") or []],
                                                                 st["fold"]))
         vals = [row["value"] for row in rows if kpis.counted(row)]

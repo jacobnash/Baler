@@ -537,8 +537,13 @@ def day_of(sites: list[dict]) -> str | None:
     return max((d for x in sites for d, _v in (x.get("daily") or [])), default=None)
 
 
-def why_no_day(x: dict, day: str) -> str:
-    """Why the KPI page counts no figure for site row `x` on `day`, in its own words."""
+def why_no_day(x: dict, day: str | None) -> str:
+    """Why the KPI page counts no figure for site row `x` on `day` (None: no day in the range has one), in its own
+    words: switched off past its freshness budget, still in progress where the site is, left out as partial."""
+    if x.get("switched_off_stale"):
+        return x["switched_off_stale"]
+    if day is None:
+        return x.get("not_shown") or "no day in this range has a figure"
     for why, ds in (x.get("excluded") or {}).items():
         if day in ds:
             return ("the day is still in progress, so it is left out" if why == "in progress" else
@@ -546,6 +551,15 @@ def why_no_day(x: dict, day: str) -> str:
     for why, ds in (x.get("unweighed") or {}).items():
         if day in ds:
             return why
+    if x.get("tz"):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        try:
+            if datetime.now(ZoneInfo(x["tz"])).date().isoformat() <= day:  # the day hasn't ended where the site is
+                return "the day is still in progress there, so it has no figure yet"
+        except (KeyError, ValueError):
+            pass
     return "no figure was stored for it"
 
 
