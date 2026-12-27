@@ -187,33 +187,34 @@ SLOW_FILES = {
     "tests/test_auth.py": 3.0,
     "tests/test_webhooks.py": 2.5,
     # Unit files (-m "not integration") whose time is far from SECONDS_PER_TEST
-    # per test: serial seconds from full local runs (-n 2), measured the way
-    # scripts/ci/shard_seconds.py does. Without these the four unit shards got
+    # per test: serial seconds from a full local run (-n 2), or from CI's runner
+    # where a file is slower there (test_single_calc_late_equivalence.py: 883 s
+    # against 523), as scripts/ci/shard_seconds.py measures them. Without these the four unit shards got
     # equal test counts and took 6 to 35 minutes. tests/test_ci_shards.py splits
     # by these weights and fails if the shards are then uneven by the measured
     # seconds in tests/shard_seconds.json. Neither sees a file that got slow
     # since that json was written: the unit job's log lists its slowest tests.
-    "tests/test_single_calc_late_equivalence.py": 515.0,
+    "tests/test_single_calc_late_equivalence.py": 883.0,
+    "tests/test_single_command_markers.py": 479.0,
+    "tests/test_rule_engine_review.py": 431.0,
     "tests/test_hs_selection.py": 420.0,
-    "tests/test_single_command_markers.py": 401.0,
-    "tests/test_rule_engine_review.py": 381.0,
+    "tests/test_single_demo_fast.py": 373.0,
+    "tests/test_single_calcs_due.py": 354.0,
     "tests/test_single_demo.py": 327.0,
-    "tests/test_single_calcs_due.py": 292.0,
-    "tests/test_single_findings_judgeable.py": 207.0,
-    "tests/test_single_demo_fast.py": 191.0,
+    "tests/test_single_findings_judgeable.py": 175.0,
     "tests/test_single_calcs_periods.py": 154.0,
+    "tests/test_rule_engine_audit.py": 143.0,
+    "tests/test_single_records.py": 137.0,
     "tests/test_hs_decisions.py": 131.0,
     "tests/test_single_niagara.py": 129.0,
     "tests/test_single_calcs_runaway.py": 120.0,
-    "tests/test_rule_engine_audit.py": 111.0,
     "tests/test_single_calcs_chunks.py": 103.0,
     "tests/test_single_writes_audit.py": 99.0,
-    "tests/test_single_records.py": 81.0,
+    "tests/test_single_output_marks_walk.py": 97.0,
+    "tests/test_single_history_writers.py": 92.0,
     "tests/test_single_ui_browser.py": 73.0,
     "tests/test_single_calclib.py": 71.0,
-    "tests/test_single_history_writers.py": 71.0,
     "tests/test_single_kpis.py": 71.0,
-    "tests/test_single_output_marks_walk.py": 70.0,
     "tests/test_single_writes.py": 64.0,
     "tests/test_single_kpi_rollup_review.py": 62.0,
     "tests/test_single_access.py": 61.0,
@@ -226,10 +227,13 @@ SLOW_FILES = {
     "tests/test_single_field_connectors.py": 45.0,
     "tests/test_single_users.py": 35.0,
     "tests/test_single_mqtt.py": 33.0,
+    "tests/test_single_rule_packs.py": 33.0,
     "tests/test_single_routes.py": 31.0,
     "tests/test_single_sources.py": 31.0,
     "tests/test_single_kpi_rollup.py": 30.0,
+    "tests/test_mapping_eval.py": 29.0,
     "tests/test_single_signed_commands.py": 29.0,
+    "tests/test_single_energy_billing.py": 28.0,
     "tests/test_single_roles.py": 10.0,
     "tests/test_haystack_type_matrix.py": 7.0,
     "tests/test_single_bad_input.py": 6.0,
