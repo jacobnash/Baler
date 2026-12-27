@@ -284,6 +284,14 @@ CREATE TABLE IF NOT EXISTS findings (
     created_at REAL NOT NULL, created_by TEXT, updated_at REAL NOT NULL, UNIQUE (site, number)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS findings_one ON findings (rule_id, subject) WHERE kind != 'manual';
+-- #396: when a replay (alarms.backfill) that stopped at `end` finished, with the switch-on that ran it (a rule
+-- pack's, or a site's catch-up: site, its uri; '' for every site): a period still on at its end is the live fault
+-- the rule opens by then. (replays: its first form, one finish for every site, never released)
+DROP TABLE IF EXISTS replays;
+CREATE TABLE IF NOT EXISTS replay_runs (
+    rule_id TEXT NOT NULL, site TEXT NOT NULL, end REAL NOT NULL, done REAL NOT NULL, took REAL,
+    PRIMARY KEY (rule_id, site, end)
+);
 CREATE TABLE IF NOT EXISTS finding_occurrences (
     finding_id INTEGER NOT NULL, alarm_id INTEGER NOT NULL, point_uri TEXT NOT NULL, opened_at REAL NOT NULL,
     seen_at REAL NOT NULL, PRIMARY KEY (finding_id, alarm_id)
@@ -327,12 +335,41 @@ CREATE TRIGGER IF NOT EXISTS findings_not_replaced BEFORE INSERT ON findings
     WHEN EXISTS (SELECT 1 FROM findings WHERE id = NEW.id OR (site = NEW.site AND number = NEW.number)
                  OR (NEW.kind != 'manual' AND kind != 'manual' AND rule_id = NEW.rule_id AND subject = NEW.subject))
     BEGIN SELECT RAISE(ABORT, 'a finding is never replaced'); END;
--- what a finding is (its number, site, rule, subject, first seen, created) never changes after it is raised
+-- what a finding is (its number, site, rule, subject, created) never changes after it is raised. Its first seen
+-- only ever moves earlier (#396: a period found in stored history later shows the fault began before). Its rule
+-- changes only to follow its pack rule: the rule it was raised by is deleted and that pack rule switched on again
+-- (another row, another id; findings._adopt)
 DROP TRIGGER IF EXISTS findings_identity;
-CREATE TRIGGER IF NOT EXISTS findings_identity_v2 BEFORE UPDATE OF id, site, number, kind, rule_id, subject,
-    first_seen, created_at, created_by ON findings
+DROP TRIGGER IF EXISTS findings_identity_v2;
+DROP TRIGGER IF EXISTS findings_identity_v3;
+CREATE TRIGGER IF NOT EXISTS findings_identity_v4 BEFORE UPDATE OF id, site, number, kind, subject,
+    created_at, created_by ON findings
+    BEGIN SELECT RAISE(ABORT, 'what a finding is never changes'); END;
+CREATE TRIGGER IF NOT EXISTS findings_rule BEFORE UPDATE OF rule_id ON findings
+    WHEN NEW.rule_id IS NOT OLD.rule_id AND (OLD.pack_rule IS NULL OR NEW.rule_id IS NULL
+         OR EXISTS (SELECT 1 FROM rules WHERE id = OLD.rule_id)
+         OR NOT EXISTS (SELECT 1 FROM rules WHERE id = NEW.rule_id AND pack_rule = OLD.pack_rule))
+    BEGIN SELECT RAISE(ABORT, 'what a finding is never changes'); END;
+CREATE TRIGGER IF NOT EXISTS findings_first_seen BEFORE UPDATE OF first_seen ON findings
+    WHEN NEW.first_seen IS NULL OR NEW.first_seen <= 0 OR NEW.first_seen > OLD.first_seen
     BEGIN SELECT RAISE(ABORT, 'what a finding is never changes'); END;
 """ + frozen.ddl("finding_snapshots", "finding_id")  # frozen evidence: append-only, checksummed
+
+
+# #396: the rows a rule finding held before its rows said how each was counted. They add up to its counts (every
+# row was counted once, in occurrences or, once it was won't-fix, in silent), so the newest `silent` rows were the
+# silent ones, the newest of the rest its `recurrences` (a recurrence comes after a fix), the next `occurrences -
+# recurrences` counted, any older beyond those none: findings._recount then gives every finding its counts as
+# they were. A row folded into another is none. Not-reporting items keep their counts (findings._recount)
+COUNTED_FILL = """
+UPDATE finding_occurrences SET counted = CASE WHEN x.folded THEN 'none' WHEN x.rn <= x.silent THEN 'silent'
+    WHEN x.rn <= x.silent + x.rec THEN 'recurrence' WHEN x.rn <= x.silent + x.occ THEN 'counted' ELSE 'none' END
+FROM (SELECT o.rowid AS rid, o.folded_into IS NOT NULL AS folded, f.silent, f.recurrences AS rec,
+             f.occurrences AS occ, row_number() OVER (PARTITION BY o.finding_id, o.folded_into IS NULL
+                                                       ORDER BY o.seen_at DESC, o.opened_at DESC, o.alarm_id DESC) AS rn
+      FROM finding_occurrences o JOIN findings f ON f.id = o.finding_id) x
+WHERE finding_occurrences.rowid = x.rid AND finding_occurrences.counted IS NULL
+"""
 
 
 def cache_kb() -> int:
@@ -474,6 +511,21 @@ COLUMNS_ADDED = [
     ("users", "code", "INTEGER NOT NULL DEFAULT 0"),
     ("rules", "cost_per_hour", "REAL"),  # what an hour of this fault costs (fault history, baler.single.faults)
     ("alarms", "backfilled", "INTEGER NOT NULL DEFAULT 0"),
+    # #396: a period found in stored history (a rule pack's replay) ends here; its back-filled alarm row is replaced
+    # by the next replay, so the occurrence keeps its own end. NULL: a live occurrence, its end is its alarm's
+    ("finding_occurrences", "ended", "REAL"),
+    # #396: the rule pack entry a finding's rule was switched on from: the rule deleted and switched on again
+    # (another row, another id) adds to the same finding, never a second one for the same fault
+    ("findings", "pack_rule", "TEXT"),
+    # #396: an occurrence found in stored history that was still on where its replay stopped (alarms.REPLAY_END)
+    ("finding_occurrences", "to_end", "INTEGER NOT NULL DEFAULT 0"),
+    # #396: the occurrence row this one is part of (one fault: a live fault going on from a period found in
+    # history, or periods a wider one bridged); NULL: an occurrence of its own, counted
+    ("finding_occurrences", "folded_into", "INTEGER"),
+    # #396: how the occurrence is counted: counted, silent (won't-fix), recurrence, or none (part of another);
+    # findings._recount sets a rule finding's counts from these. Filled for the rows already there: COUNTED_FILL
+    ("finding_occurrences", "counted", "TEXT"),
+    ("replay_runs", "took", "REAL"),  # #396: how long the replay took, from when its end was the present
     ("rules", "form", "TEXT"),  # window (code on the last hour) or frame (one expression over any period)
     ("rules", "lookback_min", "INTEGER"),  # a frame rule's history before each moment (held, rolling windows)
     ("rules", "pack_rule", "TEXT"),  # the rule pack entry it was switched on from (baler.single.rule_packs)
@@ -655,6 +707,7 @@ def _dirty_log_autoincrement(conn) -> None:
 # writes is either here or in META_NOT_ALARM_IDS (tests/test_single_alarm_ids.py checks the code against both)
 ALARM_ID_META = ("findings_alarm_seen", "findings_from_alarm")
 META_NOT_ALARM_IDS = ("jwt_secret", "snapshot_links_from", "findings_rescan_judged", "findings_history_taken",
+                      "findings_replays_taken",  # a time (#396: the stored replays read once), not an alarm id
                       "system_alarms_notify_from",  # a time (#416 upgrade watermark), not an alarm id
                       "points_gen")  # a count of point deletions and renames (#425), not an alarm id
 
@@ -847,11 +900,19 @@ class Pool:
                         if column in {r[1] for r in conn.sql.execute(f"PRAGMA table_info({table})")}:
                             continue  # another process opening the same file added it first
                         conn.sql.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                        if (table, column) == ("finding_occurrences", "counted"):
+                            conn.sql.execute(COUNTED_FILL)
                         if (table, column) == ("users", "code"):
                             _grant_code_to_existing_admins(conn.sql)
                         if (table, column) == ("finding_snapshots", "event_id"):
                             conn.sql.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('snapshot_links_from', "
                                              "(SELECT coalesce(max(id), 0) FROM finding_snapshots))")
+            # #396: the pack rule of each finding raised by a rule pack's rule before findings kept it (or by a
+            # release before it, after a downgrade): what a finding of a rule deleted and switched on again is found
+            # by. Only where it is not set; one statement, so safe to run again
+            conn.sql.execute("UPDATE findings SET pack_rule = (SELECT r.pack_rule FROM rules r WHERE r.id = "
+                             "findings.rule_id) WHERE pack_rule IS NULL AND kind != 'manual' AND EXISTS (SELECT 1 "
+                             "FROM rules r WHERE r.id = findings.rule_id AND r.pack_rule IS NOT NULL)")
             _dirty_log_autoincrement(conn)
             _alarms_autoincrement(conn)
             conn.sql.execute(RULES_CODE_EDITED)

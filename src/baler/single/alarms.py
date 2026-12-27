@@ -1555,12 +1555,45 @@ def _backfill_calc(app, rule: dict, start: float, end: float, site: str | None) 
             "says": f"judged again by calc {c['id']} on its next pass"}
 
 
-def backfill(app, rule: dict, start: float, end: float, step_s: int = 3600, site: str | None = None) -> dict:
+REPLAY_END = "replay end: still on where its replay stopped (not a clear)"  # cleared_why (backfill)
+REPLAY_PAST = "replay end: still on where a replay asked to stop in the past stopped (not a clear; no later fault " \
+              "joined to it)"  # cleared_why (backfill)
+
+
+def _replays_done(conn, rule_ids, end: float, done: float, site: str | None = None,
+                  started: float | None = None) -> None:
+    """When the replay up to the present (`end`) of each rule finished, and how long it took from `started` (#396:
+    findings._reach), over one site (a site's catch-up: its own finish) or every one. A switch-on that runs
+    several (a rule pack's, a site's catch-up) says so again once all are done: the live loop looks after that.
+    Without `started` the time it took is not known, and a period on at `end` reaches no further than its end."""
+    from baler import haystack_api as ha
+
+    s = ha.ref_to_uri(site) if site else ""
+    took = 0.0 if started is None else max(0.0, done - started)  # not known: it reaches nothing past its end
+    conn.executemany("INSERT INTO replay_runs (rule_id, site, end, done, took) VALUES (?, ?, ?, ?, ?) ON CONFLICT "
+                     "(rule_id, site, end) DO UPDATE SET done = max(done, excluded.done), took = max(coalesce(took, "
+                     "0), excluded.took)", [(r, s, end, done, took) for r in rule_ids])
+
+
+def replays_done(app, rule_ids, end: float, site: str | None = None) -> None:
+    """A switch-on that fixed `end` (the present) when it began, and replayed its rules up to it, is done."""
+    with app.pool.connection() as conn, conn.transaction():
+        _replays_done(conn, list(rule_ids), end, time.time(), site, end)
+
+
+def backfill(app, rule: dict, start: float, end: float, step_s: int = 3600, site: str | None = None,
+             present: bool | None = None) -> dict:
     """Replay `rule` and store its intervals as alarms marked backfilled:
     they show in fault history and its cost, never in the alarm list, and
     are never notified. Replaces the rule's earlier backfill in the period.
-    With `site` (a site's id), only that site's records: replayed and replaced."""
+    With `site` (a site's id), only that site's records: replayed and replaced.
+    present: whether its end is the present (a switch-on that fixed its end when it began says so; else: an end
+    within a minute of when this began). Only then is a period on at the end the live fault's beginning (#396)."""
     from baler import haystack_api as ha
+
+    began = time.time()
+    if present is None:
+        present = end >= began - 60
 
     if rule.get("calc_id"):  # moved to a periods calc: its engine judges the span again, as a late write
         return _backfill_calc(app, rule, start, end, site)
@@ -1593,6 +1626,16 @@ def backfill(app, rule: dict, start: float, end: float, step_s: int = 3600, site
         fault_validity.stamp_ids(app, ids)  # judged now: whether its inputs were valid then, written once
         # one that began on stale data and went on once its point reported again: split there, as live
         fault_validity.split_replayed(app, conn, rule, ids, min(step_s, 900) if rule.get("form") == "frame" else step_s)
+        # one still on where the replay stopped: its end is the replay's, not a clear. A replay up to the present:
+        # findings joins it to the live fault that goes on from it, however long the switch-on took (#396), and
+        # this says when it finished. One that stopped in the past joins nothing: it ends there, and says so
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            conn.execute(f"UPDATE alarms SET cleared_why = ? WHERE cleared_at >= ? AND cleared_why IS NULL AND (id IN "
+                         f"({','.join('?' * len(part))}) OR continues IN ({','.join('?' * len(part))}))",
+                         (REPLAY_END if present else REPLAY_PAST, end - 1, *part, *part))
+        if present:
+            _replays_done(conn, [rule["id"]], end, time.time(), site, min(began, end))
     if site is None and end >= time.time() - 3600:  # it reaches now: what it could not judge is said so
         record_judgement(app, rule, res)
     return {"ok": True, "stored": n, "replaced": removed, **{k: res[k] for k in (

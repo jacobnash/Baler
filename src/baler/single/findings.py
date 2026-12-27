@@ -277,6 +277,11 @@ def actor_of(app, claims: dict) -> dict:
 SYSTEM = {"who": "Baler", "email": None, "kind": "system", "role": None, "sub": None}
 # a finding sync made, once, from a fault that had already cleared when findings arrived on the database (sync)
 HISTORY = "found in history when findings started"
+# #396: a finding sync made from the periods a rule pack's replay found in the stored history (alarms.backfill: a
+# pack switched on, a site's catch-up, a replay by hand), on a fresh install and an upgraded one alike. Never
+# notified, never new, never a recurrence
+REPLAYED = "found in stored history when its rule pack was switched on"
+TOUCH_S = 900  # a replayed period this close to another of the same point (a replay's step) is the same fault
 
 
 # ------------------------------------------------------------------ what a finding is about
@@ -656,9 +661,10 @@ def event(conn, fid: int, actor: dict, action: str, frm: str | None, to: str | N
 def _create(app, *, site: str, kind: str, rule_id: str | None, subject: str, title: str, equip_dis: str,
             location: str, cls: str, first_seen: float, last_seen: float, occurring: bool, actor: dict, now: float,
             action: str | None = None, flagged: list[str] | None = None, occ: list[tuple] = (),
-            from_history: bool = False) -> int:
+            from_history: bool | str = False) -> int:
     """The finding, its occurrences, its "created" event and its creation snapshot, all or none: the evidence is
-    read first, so a finding never exists without its frozen evidence."""
+    read first, so a finding never exists without its frozen evidence. from_history: found in history (True:
+    HISTORY, or the words to say, REPLAYED), said on its "created" event."""
     draft = {"id": None, "site": site, "kind": kind, "rule_id": rule_id, "subject": subject, "class": cls,
              "first_seen": first_seen, "last_seen": last_seen}
     body, digest = evidence(app, draft, "creation", now, flagged=flagged)
@@ -666,14 +672,20 @@ def _create(app, *, site: str, kind: str, rule_id: str | None, subject: str, tit
         number = conn.execute("SELECT coalesce(max(number), 0) + 1 FROM findings WHERE site = ?", (site,)).fetchone()[0]
         fid = conn.execute(
             "INSERT INTO findings (site, number, kind, rule_id, subject, title, equip_dis, location, class, state, "
-            "action, first_seen, last_seen, occurring, occurrences, created_at, created_by, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,'new',?,?,?,?,?,?,?,?) RETURNING id",
+            "action, first_seen, last_seen, occurring, occurrences, created_at, created_by, updated_at, pack_rule) "
+            "VALUES (?,?,?,?,?,?,?,?,?,'new',?,?,?,?,?,?,?,?,(SELECT pack_rule FROM rules WHERE id = ?)) RETURNING id",
             (site, number, kind, rule_id, subject, title[:300], equip_dis, location, cls, action, first_seen, last_seen,
-             int(occurring), max(1, len(occ)), now, actor["who"], now)).fetchone()[0]
-        for aid, uri, opened, *_began in occ:
-            conn.execute("INSERT OR IGNORE INTO finding_occurrences (finding_id, alarm_id, point_uri, opened_at, seen_at) "
-                         "VALUES (?,?,?,?,?)", (fid, aid, uri, opened, now))
-        ev = event(conn, fid, actor, "created", None, "new", note=HISTORY if from_history else None,
+             int(occurring), max(1, len(occ)), now, actor["who"], now, rule_id)).fetchone()[0]
+        for aid, uri, opened, *rest in occ:  # rest: (when its fault began[, where a period found in history ended,
+            # whether it ran to its replay's end])
+            conn.execute("INSERT OR IGNORE INTO finding_occurrences (finding_id, alarm_id, point_uri, opened_at, seen_at, "
+                         "ended, to_end, counted) VALUES (?,?,?,?,?,?,?,'counted')",
+                         (fid, aid, uri, opened, now, rest[1] if len(rest) > 1 else None,
+                          int(bool(rest[2])) if len(rest) > 2 else 0))
+        _recount(conn, fid)
+        if from_history is True:
+            from_history = HISTORY
+        ev = event(conn, fid, actor, "created", None, "new", note=from_history or None,
                    detail={"rule": rule_id, "subject": subject, "evidence": digest,
                            **({"from_history": True} if from_history else {})}, now=now)
         _store(conn, fid, "creation", now, actor["who"], body, digest, ev)
@@ -718,29 +730,96 @@ def reporting(app, now: float) -> dict:
 
 
 def _occurred(app, fid: int, actor: dict, now: float, alarm_ids: list[tuple], conn, recur_ev=None,
-              seen: float | None = None) -> str | None:
+              seen: float | None = None, cont: dict | None = None, widen: list = (), first: float | None = None,
+              snap: tuple | None = None, folds: list = ()) -> str | None:
     """A1/A2/A3: a fault fired again on an existing finding. Runs inside the caller's write transaction and reads
     the state there, so a person's change made a moment before is never overwritten. Returns "recurred" when it
     reopened a fixed or verified finding (only for a fault that began after the fix: a period written for the
-    past is an occurrence, not a recurrence)."""
+    past is an occurrence, not a recurrence). alarm_ids: (alarm id, point, opened, began[, ended]); one with
+    `ended` is a period found in stored history (#396): held, counted, never a recurrence. cont: live alarms that
+    go on from a period it holds (the same fault), {row: the row it is folded into}: held, never counted again. widen: (alarm id, start, end) of
+    occurrences a period found in history shows reaching further (never narrower), and whether it then ran to
+    its replay's end; first: where a fault found in
+    history began (its first seen moves back to it). snap: the evidence (body, checksum) read for its new window,
+    stored with the "history" event. folds: (row, into) of occurrences a wider period found in history bridged:
+    folded into the one kept, which no longer counts them (_plan)."""
     f = _row(conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE id = ?", (fid,)).fetchone())
-    new = []  # (opened, began): began (where a split period's fault began, sync) decides a recurrence only; every
-    # time shown or stored for it is the valid part's own opened time, never before its first valid evaluation
-    for aid, uri, opened, *began in alarm_ids:
+    new = []  # (opened, began, found in history): began (where a split period's fault began, sync) decides a
+    # recurrence only; every time shown or stored for it is the valid part's own opened time, never before its
+    # first valid evaluation
+    cont = cont or {}
+    for aid, uri, opened, *rest in alarm_ids:
+        ended = rest[1] if len(rest) > 1 else None
+        # how it is counted (counted; silent on a won't-fix finding; the recurrence, below): _recount
+        how = "none" if aid in cont else "silent" if f["state"] == "wontfix" else "counted"
         if conn.execute("INSERT OR IGNORE INTO finding_occurrences (finding_id, alarm_id, point_uri, opened_at, "
-                        "seen_at) VALUES (?,?,?,?,?)", (fid, aid, uri, opened, now)).rowcount:
-            new.append((opened, began[0] if began else opened))
-    if not new:
+                        "seen_at, ended, to_end, folded_into, counted) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (fid, aid, uri, opened, now, ended, int(bool(rest[2])) if len(rest) > 2 else 0,
+                         cont.get(aid), how)).rowcount \
+                and aid not in cont:
+            new.append((opened, rest[0] if rest else opened, ended is not None, aid))
+    wide = 0
+    for aid, a, e, to_end in widen:  # the same occurrence, longer than was known: start earlier, end later,
+        # never narrower (a live one's end is its alarm's)
+        wide += conn.execute(
+            "UPDATE finding_occurrences SET opened_at = min(opened_at, ?), to_end = CASE WHEN ended < ? THEN ? ELSE "
+            "to_end END, ended = CASE WHEN ended IS NULL THEN NULL ELSE max(ended, ?) END WHERE finding_id = ? AND "
+            "alarm_id = ? AND (opened_at > ? OR ended < ?)", (a, e, int(bool(to_end)), e, fid, aid, a, e)).rowcount
+    # one fault, not two: the rows a wider period bridged, and every row folded into them, are the kept one's now.
+    # The rows stay (their alarms, notifications and mutes are untouched). The kept one is counted if any of them
+    # was (else silent): _recount then counts it once. A recurrence stays one, folded or not: a fix that did not
+    # hold is not undone by history showing the fault never stopped
+    merged = 0
+    for aid, into in folds:
+        merged += bool(conn.execute("UPDATE finding_occurrences SET folded_into = ? WHERE finding_id = ? AND "
+                                    "(alarm_id = ? OR folded_into = ?)", (into, fid, aid, aid)).rowcount)
+    for into in {i for _a, i in folds}:
+        conn.execute(
+            "UPDATE finding_occurrences SET counted = CASE WHEN counted = 'recurrence' THEN counted ELSE (SELECT CASE "
+            "WHEN sum(o.counted IN ('recurrence', 'counted')) THEN 'counted' WHEN sum(o.counted = 'silent') THEN "
+            "'silent' ELSE 'none' END FROM finding_occurrences o WHERE o.finding_id = ? AND (o.alarm_id = ? OR "
+            "o.folded_into = ?)) END WHERE finding_id = ? AND alarm_id = ?", (fid, into, into, fid, into))
+    past = [o for o, _b, h, _a in new if h]
+    early = min([*past, *([first] if first is not None else []), *(w[1] for w in widen)], default=None)
+    if not new and not wide and not merged and not (early is not None and early < f["first_seen"]):
         return None
-    if f["state"] == "wontfix":  # A3: ignore means ignore; counted silently
-        conn.execute("UPDATE findings SET silent = silent + ?, last_seen = max(last_seen, ?), updated_at = ? WHERE "
-                     "id = ?", (len(new), seen or now, now, fid))
+    _recount(conn, fid)
+    if past or wide or merged or (early is not None and early < f["first_seen"]):
+        # said in its history; a first seen only ever moves earlier, to where a period found began
+        tz = site_tz(app, f["site"] or None)
+        said = []
+        if past:
+            said.append(f"{len(past)} period{'' if len(past) == 1 else 's'} found in stored history")
+        if wide:
+            said.append(f"{wide} period{'' if wide == 1 else 's'} it holds found longer in stored history")
+        if merged:
+            said.append(f"{merged} occurrence{'' if merged == 1 else 's'} it held found in stored history to be "
+                        f"part of {'another' if merged == 1 else 'others'} (a longer period bridging them): one "
+                        f"fault, counted once")
+        note = "; ".join(said) or "found in stored history to have begun earlier"
+        to = f["first_seen"]
+        if early is not None and early < f["first_seen"]:
+            to = early
+            conn.execute("UPDATE findings SET first_seen = ? WHERE id = ?", (early, fid))
+            note += f"; first seen moved from {local(f['first_seen'], tz)} to {local(early, tz)}"
+        ev = event(conn, fid, SYSTEM, "history", f["state"], f["state"], note=note + " (not notified)", now=now,
+                   detail={"periods": len(past), "widened": wide, "merged": merged, "first_seen_from": f["first_seen"],
+                           "first_seen_to": to, **({"evidence": snap[1]} if snap else {})})
+        if snap:  # the cost and evidence over its new window
+            _store(conn, fid, "history", now, "Baler", *snap, ev)
+    if f["state"] == "wontfix":  # A3: ignore means ignore; counted silently (its rows: silent)
+        conn.execute("UPDATE findings SET last_seen = max(last_seen, ?), updated_at = ? WHERE id = ?",
+                     (seen or now, now, fid))
         return None
-    after = [o for o, b in new if f["fixed_at"] and b > f["fixed_at"]]
-    if f["state"] in ("fixed", "verified") and after:  # A2: the same finding, recurred
-        conn.execute("UPDATE findings SET state = 'recurred', recurrences = recurrences + 1, occurrences = occurrences + ?, "
-                     "last_seen = ?, check_state = NULL, updated_at = ? WHERE id = ?", (len(new), now, now, fid))
-        when = min(after)
+    # a period found in history is never a recurrence, nor reopens anything: it was read from history already stored
+    after = [(o, a) for o, b, past, a in new if f["fixed_at"] and b > f["fixed_at"] and not past]
+    if f["state"] in ("fixed", "verified") and after:  # A2: the same finding, recurred; its first row the recurrence
+        when, aid = min(after)
+        conn.execute("UPDATE finding_occurrences SET counted = 'recurrence' WHERE finding_id = ? AND alarm_id = ?",
+                     (fid, aid))
+        _recount(conn, fid)
+        conn.execute("UPDATE findings SET state = 'recurred', last_seen = ?, check_state = NULL, updated_at = ? WHERE "
+                     "id = ?", (now, now, fid))
         ev = event(conn, fid, actor, "recurred", f["state"], "recurred",
                    note=f"fired again {local(when, site_tz(app, f['site'] or None))}",
                    detail={"reversal_at": when, **({"evidence": recur_ev[1]} if recur_ev else {})}, now=now)
@@ -748,15 +827,29 @@ def _occurred(app, fid: int, actor: dict, now: float, alarm_ids: list[tuple], co
             _store(conn, fid, "recurrence", now, "Baler", *recur_ev, ev)
         return "recurred"
     # seen: when its faults were last seen (sync: the clear time of faults found in history), never moved back
-    conn.execute("UPDATE findings SET occurrences = occurrences + ?, last_seen = max(last_seen, ?), updated_at = ? "
-                 "WHERE id = ?", (len(new), seen or now, now, fid))
+    conn.execute("UPDATE findings SET last_seen = max(last_seen, ?), updated_at = ? WHERE id = ?",
+                 (seen or now, now, fid))
     return None
+
+
+def _recount(conn, fid: int) -> None:
+    """A rule finding's counts, from its occurrence rows as they stand (in the caller's transaction): occurrences
+    (counted and recurrences), silent (counted while it was won't-fix), each unfolded row once (a row folded into
+    another is part of that one's fault, never counted itself); recurrences, every recurrence row, folded or not
+    (a fix that did not hold stays counted when history shows the fault never stopped). Never kept by adding and taking away, so never adrift of the
+    rows. (The not-reporting data items count stops, not rows: kept as they are.)"""
+    conn.execute(
+        "UPDATE findings SET occurrences = max(1, (SELECT count(*) FROM finding_occurrences WHERE finding_id = ? AND "
+        "folded_into IS NULL AND counted IN ('counted', 'recurrence'))), silent = (SELECT count(*) FROM "
+        "finding_occurrences WHERE finding_id = ? AND folded_into IS NULL AND counted = 'silent'), recurrences = "
+        "(SELECT count(*) FROM finding_occurrences WHERE finding_id = ? AND counted = 'recurrence') WHERE id = ? AND "
+        "kind != 'manual' AND rule_id != ?", (fid, fid, fid, fid, NOT_REPORTING))
 
 
 # a period sync reads, and when its fault BEGAN: a period split where its inputs became valid (fault_validity)
 # began where the stale-judged one it continues did. The split is no clear: never "cleared and came back" (A2)
 _ALARM_COLS = ("a.rule_id, a.point_uri, a.opened_at, a.cleared_at, a.backfilled, a.id, a.inputs_valid, "
-               "coalesce((SELECT p.opened_at FROM alarms p WHERE p.id = a.continues), a.opened_at)")
+               "coalesce((SELECT p.opened_at FROM alarms p WHERE p.id = a.continues), a.opened_at), a.cleared_why")
 
 
 def sync(app, now: float | None = None) -> dict:
@@ -775,10 +868,22 @@ def sync(app, now: float | None = None) -> dict:
     # here, from the readings around when it began, before anything below reads it
     fault_validity.stamp_pending(app, since, now)
     out = {"created": 0, "occurrences": 0, "recurred": 0, "proposed": 0, "failed": 0}
+    # #396: the rule pack rules. The periods their replays found in the stored history (back-filled) that cleared
+    # within new_since_days are faults found in history (REPLAYED), on a fresh install and an upgraded one alike.
+    # Not a data-health rule's (a sensor that flatlined last week is not a building fault, nor reporting now)
+    packs = {rid for rid, r in rules.items() if r.get("pack_rule") and classify(app, r, rid) != "data"}
     with app.pool.connection() as conn:
         seen = int((conn.execute("SELECT v FROM meta WHERE k = 'findings_alarm_seen'").fetchone() or ["0"])[0])
         before = int((conn.execute("SELECT v FROM meta WHERE k = 'findings_from_alarm'").fetchone() or ["0"])[0])
-        fresh = conn.execute(f"SELECT {_ALARM_COLS} FROM alarms a WHERE id > ? ORDER BY id", (seen,)).fetchall()
+        # the alarms new since the last run, in one statement with the newest id (one snapshot: none is skipped).
+        # A replay's periods that cleared before new_since_days are fault history only: never read (a year's
+        # replay is not loaded to be dropped)
+        got = conn.execute(
+            f"WITH m AS (SELECT max(id) AS top FROM alarms) SELECT m.top, {_ALARM_COLS} FROM m LEFT JOIN alarms a ON "
+            "a.id > ? AND (a.backfilled = 0 OR a.cleared_at IS NULL OR a.cleared_at > ?) ORDER BY a.id",
+            (seen, since)).fetchall()
+        newest = got[0][0] if got and got[0][0] is not None else seen
+        fresh = [r[1:] for r in got if r[6] is not None]
         # open faults judged on valid inputs no finding holds yet (one failed to be made, say): looked at again
         held_back = conn.execute(
             f"SELECT {_ALARM_COLS} FROM alarms a WHERE "
@@ -802,22 +907,37 @@ def sync(app, now: float | None = None) -> dict:
                 f"SELECT {_ALARM_COLS} FROM alarms a WHERE id <= ? AND cleared_at > ? AND backfilled = 0 AND "
                 "inputs_valid = 1 AND NOT EXISTS (SELECT 1 FROM finding_occurrences o WHERE o.alarm_id = a.id)",
                 (before, since)).fetchall()}
-    history_failed = False
-    top = max([seen] + [r[5] for r in fresh])  # the watermark is the newest id read, never one read separately
+        # #396, once, on a database whose rule packs were replayed before this: the replayed periods this sync
+        # passed over then (id <= seen) are read as a fresh install's are, so both hold the same findings
+        replays: list = []
+        replays_due = not conn.execute("SELECT 1 FROM meta WHERE k = 'findings_replays_taken'").fetchone()
+        if replays_due and packs and seen:
+            replays = conn.execute(
+                f"SELECT {_ALARM_COLS} FROM alarms a WHERE id <= ? AND backfilled = 1 AND cleared_at > ? AND "
+                "inputs_valid = 1 AND NOT EXISTS (SELECT 1 FROM finding_occurrences o WHERE o.alarm_id = a.id)",
+                (seen, since)).fetchall()
+    history_failed = replays_failed = False
+    replay_ids = {r[5] for r in replays}
+    top = max(seen, newest)  # the watermark is the newest id there was when the new ones were read
     health = {rid for rid, r in rules.items() if r.get("pack_rule") == "sensor_stale"}
     # OP-1: every fault still open is held, however it was stored (a period a calc or a backfill wrote that is
     # still open now is a fault now). A cleared one becomes a finding only if it was stored after findings arrived
     # on this database (findings_from_alarm, db.Pool): the history before is not read again.
     # A6 and OP-1: only a fault judged on valid inputs is a building fault (the stored flag, r[6]), whatever its
     # unit's state is now; one judged on stale data is the connection's data item's to say
-    # The one exception is the back-fill above (history): the recent cleared ones, once, when findings arrive.
-    rows = list({r[5]: r for r in fresh + held_back + list(history.values())}.values())
+    # The exceptions are the faults found in history: the back-fill above (history), the recent cleared ones, once,
+    # when findings arrive; and a rule pack's replayed periods that cleared within new_since_days (#396)
+    rows = list({r[5]: r for r in fresh + held_back + list(history.values()) + replays}.values())
+
+    def replayed(r) -> bool:
+        return bool(r[4]) and r[3] is not None and r[0] in packs and r[3] > since
     rows = [r for r in rows if r[0] not in health and r[6] == 1 and (
-        r[3] is None or r[5] in history or (r[5] > before and not r[4] and r[3] > since))]
+        r[3] is None or r[5] in history or replayed(r) or (r[5] > before and not r[4] and r[3] > since))]
+    past_ids = set(history) | {r[5] for r in rows if replayed(r)}  # faults found in history: silent, never new
     groups: dict[tuple, list] = {}
     if rows:
         start = max(min(r[2] for r in rows), now - 2 * 86400)  # grouping needs the faults, not months of pricing
-        if history:  # the back-fill, once: every fault it read, back to new_since_days, is grouped (none dropped)
+        if past_ids:  # found in history: every fault read, back to new_since_days, is grouped (none dropped)
             start = min(r[2] for r in rows)
         summary = faults.summarize(app, [r[:5] + (r[5],) for r in rows], start, now, rules)
         by_point: dict = {}
@@ -836,34 +956,62 @@ def sync(app, now: float | None = None) -> dict:
                 key = (r[0], e or r[1])
                 if key in groups:
                     groups[key][1].append(r)
+    runs_after: dict = {}  # (rule, time, site): when the switch-on of a replay that stopped then finished (_reach)
     for (rule_id, subject), (g, members) in groups.items():
         # rows holds only faults judged on valid inputs: positive evidence, held whatever the unit's state is now;
         # judgeable() then says whether the finding can be judged NOW (an overlay, never this)
         if not members:
             continue
         rule = rules.get(rule_id) or {}
-        occ = [(m[5], m[1], m[2], m[7]) for m in members]
-        # found in history: every one of its faults read by the back-fill; it keeps its true end (cleared then)
-        past = all(m[5] in history for m in members)
-        ended = max(m[3] for m in members) if past else now
+
+        def reach(e, to_end, uri, rid=rule_id):
+            return _reach(app, rid, e, to_end, runs_after, rep["map"].get(uri, (None, None))[1] or "")
+        # #396: the periods found in history, one fault per point where they touch (TOUCH_S: however many replays
+        # they came in), and the live faults they run into: one fault, the live one's, from where the first began
+        runs = _runs([m for m in members if m[5] in past_ids])
+        live = [m for m in members if m[5] not in past_ids]
+        joins = {x[5]: [r for r in runs if _touch(x[1], x[2], x[3] if x[3] is not None else 1e18, False, r, reach)]
+                 for x in live}
+        joined = {id(r) for rs in joins.values() for r in rs}
+        occ = [(x[5], x[1], min([x[2], *(r["a"] for r in joins[x[5]])]), x[7]) for x in live]
+        occ += [(r["id"], r["uri"], r["a"], r["began"], r["e"], r["to_end"]) for r in runs if id(r) not in joined]
+        # found in history: every one of its faults read from history; it keeps its true end (cleared then)
+        past = not live
+        ended = max(r["e"] for r in runs) if past else now
+        # said "found in history" when its faults were (whether it is on now is its own state word); never when a
+        # live fault of it runs into none of them: that one is new
+        said = (HISTORY if any(m[5] in history for m in members) else REPLAYED) if runs and all(
+            joins.values()) else False
         try:
             with app.pool.connection() as conn:
-                got = conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE rule_id = ? AND subject = ? AND "
-                                   "kind != 'manual'", (rule_id, subject)).fetchone()
+                # this rule's finding on the unit; of a pack rule, whichever of its rows raised it (#396: deleted
+                # and switched on again, it is the same rule and the same fault)
+                got = conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE subject = ? AND kind != 'manual' "
+                                   "AND (rule_id = ? OR (pack_rule IS NOT NULL AND pack_rule = ?)) "
+                                   "ORDER BY rule_id = ? DESC, id LIMIT 1",
+                                   (subject, rule_id, rule.get("pack_rule"), rule_id)).fetchone()
             if got:
-                f = _row(got)
+                f = _adopt(app, _row(got), rule_id, now)
                 known = _known(app, f["id"], [m[5] for m in members])
                 occ = [o for o in occ if o[0] not in known]
-                if not occ:
+                plan = _plan(_held(app, f["id"]) if occ else [], occ, f["fixed_at"], reach,
+                             {m[5]: m[3] for m in live})
+                occ, widen, folds, cont, first = plan
+                moves = first is not None and first < f["first_seen"]
+                if not occ and not widen and not folds and not moves:
                     continue
-                recur_ev = None
+                recur_ev = snap = None
                 # a fault that began after the fix recurs it (A2), a replayed one still open now too: it cleared
-                # and came back. (A replayed one already cleared is never read: sync's rows above.)
-                if f["state"] in ("fixed", "verified") and any(o[3] > (f["fixed_at"] or now) for o in occ):
+                # and came back. (A period found in history never does: _occurred.)
+                if f["state"] in ("fixed", "verified") and any(
+                        len(o) < 5 and o[0] not in cont and o[3] > (f["fixed_at"] or now) for o in occ):
                     recur_ev = evidence(app, f, "recurrence", now)
+                if moves or widen or folds:  # its window grew: the evidence and cost over it, read before the write
+                    snap = evidence(app, {**f, "first_seen": min(first, f["first_seen"])}, "history", now)
                 with app.pool.connection() as conn, conn.transaction():
-                    what = _occurred(app, f["id"], SYSTEM, now, occ, conn, recur_ev, seen=ended)
-                out["occurrences"] += len(occ)
+                    what = _occurred(app, f["id"], SYSTEM, now, occ, conn, recur_ev, seen=ended, cont=cont,
+                                     widen=widen, first=first, snap=snap, folds=folds)
+                out["occurrences"] += len(occ) - len(cont) - len(folds)
                 if what == "recurred":
                     out["recurred"] += 1
                     _tell_sender(app, f["id"], "recurred")
@@ -874,10 +1022,10 @@ def sync(app, now: float | None = None) -> dict:
             _create(app, site=site, kind="data" if cls == "data" else "rule", rule_id=rule_id, subject=subject,
                     title=f"{g['equip_dis']}: {g['rule']}", equip_dis=g["equip_dis"],
                     location=location_of(app, equip_rec, g.get("site_dis") or ""), cls=cls,
-                    first_seen=min(m[2] for m in members), last_seen=ended,
+                    first_seen=min(o[2] for o in occ), last_seen=ended,
                     occurring=any(m[3] is None for m in members), actor=SYSTEM, now=now,
                     action=ACTIONS.get(rule.get("pack_rule") or ""), flagged=sorted({m[1] for m in members}), occ=occ,
-                    from_history=past)
+                    from_history=said)
             out["created"] += 1
         except sqlite3.IntegrityError:
             continue  # a person raised the same finding a moment ago: the next run adds these to it
@@ -885,17 +1033,20 @@ def sync(app, now: float | None = None) -> dict:
             log.exception("findings: %s on %s", rule_id, subject)
             out["failed"] += 1
             history_failed = history_failed or any(m[5] in history for m in members)  # read again next run
+            replays_failed = replays_failed or any(m[5] in replay_ids for m in members)
             top = min(top, min(m[5] for m in members) - 1) if any(m[5] > seen for m in members) else top
     _not_reporting(app, rep, now, out)
     with app.pool.connection() as conn, conn.transaction():
         conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('findings_alarm_seen', ?)", (str(top),))
         if history and not history_failed:
             conn.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('findings_history_taken', ?)", (str(now),))
+        if replays_due and not replays_failed:
+            conn.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('findings_replays_taken', ?)", (str(now),))
         # occurring now: any of its faults still open (one statement, whatever the number of findings)
         conn.execute(
             "UPDATE findings SET occurring = n, updated_at = ? FROM (SELECT f.id AS fid, EXISTS (SELECT 1 FROM "
             "finding_occurrences o JOIN alarms a ON a.id = o.alarm_id WHERE o.finding_id = f.id AND a.cleared_at IS "
-            "NULL) AS n FROM findings f WHERE f.kind != 'manual' AND f.rule_id != ?) WHERE id = fid AND occurring != n",
+            "NULL AND o.ended IS NULL) AS n FROM findings f WHERE f.kind != 'manual' AND f.rule_id != ?) WHERE id = fid AND occurring != n",
             (now, NOT_REPORTING))
         conn.execute("UPDATE findings SET last_seen = ? WHERE occurring = 1 AND rule_id != ? AND last_seen < ?",
                      (now, NOT_REPORTING, now - 300))
@@ -903,6 +1054,145 @@ def sync(app, now: float | None = None) -> dict:
     out["proposed"] = _check_fixed(app, rep, now)
     out["health"] = len(calc_quality.HEALTH)
     return out
+
+
+def _held(app, fid: int) -> list[list]:
+    """[alarm id, point, start, end, ended, ran to a replay's end, folded into] of each occurrence row a finding
+    holds: one found in history, or closed when its rule was switched on again (_adopt), ends where it was stored
+    (ended); a live one where its alarm cleared, or now while it is on. folded into: the row of the one fault it is
+    part of (a live fault going on from a period found in history, or periods a wider one bridged), else None."""
+    with app.pool.connection() as conn:
+        return [list(r) for r in conn.execute(
+            "SELECT o.alarm_id, o.point_uri, o.opened_at, coalesce(o.ended, al.cleared_at, CASE WHEN al.id IS NOT NULL "
+            "THEN 1e18 END, o.opened_at), o.ended IS NOT NULL, o.to_end, o.folded_into FROM finding_occurrences o "
+            "LEFT JOIN alarms al ON al.id = o.alarm_id WHERE o.finding_id = ?", (fid,))]
+
+
+def _plan(held: list, occ: list, fixed_at: float | None, reach, ends: dict | None = None) -> tuple:
+    """#396: what the faults read this minute do to the occurrences a finding holds, as one fault per point
+    wherever periods touch (_touch), so the same stored history gives the same occurrences however the replays
+    came (one, two, in any order, again). Each held fault is its row and the rows folded into it.
+    A period found in history: none it touches, a new occurrence; else the earliest it touches is widened over
+    it, and any other it also touches (a wider period bridging two) is folded into that one. A live fault: one
+    that began after the fix is a new occurrence (a recurrence, A2); else one going on from a held fault that
+    ended (found in history, or its rule's before that rule was switched on again) is folded into it, never
+    counted; else new. Returns (rows to add, widen [(row, start, end, to_end)], folds [(row, into)], cont {row:
+    into}, the earliest start read). ends: where each live fault read ended (None: on now)."""
+    comps: dict = {}
+    for aid, uri, a, e, ended, to_end, into in sorted(held, key=lambda h: h[6] is not None):
+        c = comps.get(into if into is not None and into in comps else aid)
+        if c is None:
+            comps[aid] = {"id": aid, "uri": uri, "a": a, "e": e, "to_end": bool(to_end), "hist": bool(ended)}
+            continue
+        c["hist"] = c["hist"] or bool(ended)
+        if e > c["e"]:
+            c["e"], c["to_end"] = e, bool(to_end)
+        c["a"] = min(c["a"], a)
+    for c in comps.values():
+        c["was"] = (c["a"], c["e"])
+    add, folds, cont, firsts = [], [], {}, []
+
+    def fold(hits):
+        keep = min(hits, key=lambda c: (c["a"], c["id"]))
+        for c in hits:
+            if c is not keep:
+                folds.append((c["id"], keep["id"]))
+                del comps[c["id"]]
+                keep["a"], keep["hist"] = min(keep["a"], c["a"]), keep["hist"] or c["hist"]
+                if c["e"] > keep["e"]:
+                    keep["e"], keep["to_end"] = c["e"], c["to_end"]
+        return keep
+    for o in sorted(occ, key=lambda o: (len(o) < 5, o[2])):  # the periods found in history first
+        firsts.append(o[2])
+        if len(o) > 4:
+            hits = [c for c in comps.values() if _touch(o[1], o[2], o[4], o[5], c, reach)]
+            if not hits:
+                add.append(o)
+                continue
+            keep = fold(hits)
+            keep["a"] = min(keep["a"], o[2])
+            if o[4] > keep["e"]:
+                keep["e"], keep["to_end"] = o[4], bool(o[5])
+            continue
+        add.append(o)
+        if fixed_at and o[3] > fixed_at:
+            continue
+        e = (ends or {}).get(o[0])
+        hits = [c for c in comps.values() if c["hist"] and _touch(o[1], o[2], 1e18 if e is None else e, False, c,
+                                                                     reach)]
+        if hits:
+            cont[o[0]] = fold(hits)["id"]
+    widen = [(c["id"], c["a"], c["e"], c["to_end"]) for c in comps.values() if "was" in c and (c["a"], c["e"]) !=
+             c["was"] and c["e"] < 1e17] + [(c["id"], c["a"], 0.0, False) for c in comps.values() if "was" in c and
+                                            c["e"] >= 1e17 and c["a"] < c["was"][0]]
+    return add, widen, folds, cont, min(firsts, default=None)
+
+
+
+def _runs(hist: list) -> list[dict]:
+    """#396: periods found in history (alarm rows), one run per point where they touch (TOUCH_S, a replay's step):
+    the same fault, whether they came in one replay or in two. A run is its earliest period's row, from the first
+    start to the last end; to_end: it was still on where its replay stopped (alarms.REPLAY_END)."""
+    from baler.single import alarms
+
+    out: list[dict] = []
+    for m in sorted(hist, key=lambda m: (m[1], m[2])):
+        r = out[-1] if out else None
+        if r and r["uri"] == m[1] and m[2] <= r["e"] + TOUCH_S:
+            if m[3] >= r["e"]:
+                r["e"], r["to_end"] = m[3], m[8] == alarms.REPLAY_END
+            continue
+        out.append({"id": m[5], "uri": m[1], "a": m[2], "e": m[3], "began": m[7], "to_end": m[8] == alarms.REPLAY_END})
+    return out
+
+
+def _reach(app, rule_id: str, e: float, to_end: bool, cache: dict, site: str = "") -> float:
+    """Where a fault that ended at `e` still touches the next one: TOUCH_S after. One still on where its replay
+    stopped (alarms.REPLAY_END: only a replay up to the present) reaches TOUCH_S past when that switch-on finished
+    (replay_runs; never past the replay's end and the time it took: a switch-on that
+    took 20 minutes is no gap in the fault), and no further: a server stopped, or the rule switched off, between
+    the replay and the next live run is a gap, and the fault after it a new one."""
+    if not to_end:
+        return e + TOUCH_S
+    if (rule_id, e, site) not in cache:  # the replay over its site (a catch-up), else over every site
+        with app.pool.connection() as conn:
+            done = conn.execute("SELECT done, took FROM replay_runs WHERE rule_id = ? AND end BETWEEN ? AND ? AND site "
+                                "IN (?, '') ORDER BY site = ? DESC, end DESC LIMIT 1",
+                                (rule_id, e - 1, e + 1, site, site)).fetchone()
+        # and never past its end and the time the replay took: a wrong or stale record glues nothing
+        cache[(rule_id, e, site)] = min(max(done[0], e), e + (done[1] or 0)) + TOUCH_S if done else e + TOUCH_S
+    return cache[(rule_id, e, site)]
+
+
+def _touch(uri: str, a: float, e: float, to_end: bool, r: dict, reach) -> bool:
+    """Whether a fault on `uri` from a to e and run r (a period, or one held) are one fault: the same point,
+    overlapping or within TOUCH_S of each other (_reach)."""
+    return uri == r["uri"] and a <= reach(r["e"], r["to_end"], uri) and r["a"] <= reach(e, to_end, uri)
+
+
+def _adopt(app, f: dict, rule_id: str, now: float) -> dict:
+    """#396, H1: a finding follows its pack rule. Its rule deleted and that pack rule switched on again (another
+    row, another id): the finding is the new rule's from now, judged by it, and says so. The deleted rule's alarm
+    still open can never clear (nothing judges it): the occurrence it is ends here, and the new rule's live fault
+    that goes on from it is the same occurrence (sync: cont), never a second."""
+    if f["rule_id"] == rule_id:
+        return f
+    with app.pool.connection() as conn, conn.transaction():
+        ok = conn.execute("SELECT (SELECT 1 FROM rules WHERE id = f.rule_id) IS NULL AND (SELECT pack_rule FROM rules "
+                          "WHERE id = ?) = f.pack_rule FROM findings f WHERE f.id = ? AND f.rule_id = ?",
+                          (rule_id, f["id"], f["rule_id"])).fetchone()
+        if not (ok and ok[0]):
+            return f
+        closed = conn.execute(
+            "UPDATE finding_occurrences SET ended = ? WHERE finding_id = ? AND ended IS NULL AND alarm_id IN (SELECT "
+            "id FROM alarms WHERE rule_id = ? AND cleared_at IS NULL)", (now, f["id"], f["rule_id"])).rowcount
+        conn.execute("UPDATE findings SET rule_id = ?, updated_at = ? WHERE id = ?", (rule_id, now, f["id"]))
+        event(conn, f["id"], SYSTEM, "rule", f["state"], f["state"],
+              note="its rule was switched on again: judged by the rule now on"
+                   + (f"; the deleted rule's fault still open ends here ({closed} point"
+                      f"{'' if closed == 1 else 's'})" if closed else ""),
+              detail={"from_rule": f["rule_id"], "to_rule": rule_id, "closed": closed}, now=now)
+    return {**f, "rule_id": rule_id}
 
 
 def _known(app, fid: int, alarm_ids: list[int]) -> set[int]:
@@ -1050,6 +1340,32 @@ def restarted_words(r: dict, data: str = "its data stopped") -> str:
     return f"{data} {r['since_local']} to {r['until_local']}"
 
 
+def _on_after_fix(app, f: dict) -> tuple | None:
+    """#396: (seconds, until, words) a period found in stored history shows the fault still on after the finding was
+    marked fixed, or None. An old event: it never reopens the finding nor notifies, but the finding says so and the
+    clear-period clock runs only from its end."""
+    if not f.get("fixed_at") or f["kind"] == "manual":
+        return None
+    with app.pool.connection() as conn:
+        late = conn.execute("SELECT max(o.ended) FROM finding_occurrences o WHERE o.finding_id = ? AND o.ended > ? "
+                            "AND NOT EXISTS (SELECT 1 FROM alarms a WHERE a.id = o.alarm_id AND a.backfilled = 0)",
+                            (f["id"], f["fixed_at"])).fetchone()[0]
+    if late is None:
+        return None
+    secs = late - f["fixed_at"]
+    return secs, late, f"still on for {_span_words(secs)} after it was marked fixed, found in stored history"
+
+
+def _span_words(secs: float) -> str:
+    m = max(1, round(secs / 60))
+    if m < 120:
+        return f"{m} minute{'' if m == 1 else 's'}"
+    h = round(m / 60, 1)
+    if h < 48:
+        return f"{h:g} hours"
+    return f"{round(h / 24, 1):g} days"
+
+
 def clear_check(app, f: dict, rep: dict, now: float, known: list[tuple] = (), seen: tuple | None = None) -> dict:
     """Where a fixed finding stands: waiting (n of N days clear), not judged since (A5), conditions not seen, the
     fault still on, or ready (propose verified). A day the fault was on is never a clear day. Never changes the
@@ -1058,6 +1374,12 @@ def clear_check(app, f: dict, rep: dict, now: float, known: list[tuple] = (), se
     tz = site_tz(app, f["site"] or None)
     since = f["fixed_at"] or now
     base0 = {"days_clear": 0, "of": cfg["clear_days"], "checked_at": now}
+    # #396: stored history found after the fix was reported that shows the fault still on after it: never a clear
+    # day, and the clock runs only from where that period ended (its alarm rows can be replaced by a later replay:
+    # the occurrence keeps its end). Said whatever else the check says
+    late = _on_after_fix(app, f)
+    if late:
+        base0["history_after_fix"] = {"until": late[1], "until_local": local(late[1], tz), "words": late[2]}
     if f["kind"] == "manual":
         return {**base0, "status": "manual", "rule": "no rule checks a finding raised by hand: a person confirms it "
                                                     "after looking at the equipment"}
@@ -1073,6 +1395,8 @@ def clear_check(app, f: dict, rep: dict, now: float, known: list[tuple] = (), se
         faults_since = []
     if f["occurring"] or any(r[3] is None for r in faults_since):
         return {**base0, "status": "still_on", "reason": "the fault is still on since the fix was reported"}
+    if late:
+        faults_since = [*faults_since, (None, None, since, late[1])]
     fault_days = set()
     for _r, _p, o, c, *_x in faults_since:
         d = datetime.fromtimestamp(max(o, since), ZoneInfo(tz)).date()
@@ -1136,6 +1460,8 @@ def clear_check(app, f: dict, rep: dict, now: float, known: list[tuple] = (), se
         restarted = {"since": g["start"], "until": g["end"], "since_local": local(g["start"], tz),
                      "until_local": local(g["end"], tz), "code": g["code"], "why": g["words"]}
         first_day = max(first_day, datetime.fromtimestamp(g["end"], ZoneInfo(tz)).date().isoformat())
+    if late:
+        first_day = max(first_day, datetime.fromtimestamp(late[1], ZoneInfo(tz)).date().isoformat())
     today = datetime.fromtimestamp(now, ZoneInfo(tz)).date().isoformat()
     good = [d for d in good if first_day < d < today]
     seen = {("weekend" if datetime.fromisoformat(d).weekday() >= 5 else "weekday") for d in good}
@@ -1555,12 +1881,13 @@ def raise_finding(app, req: dict, actor: dict, sc, now: float | None = None) -> 
     site_dis = _dis(_records(app, [site]).get(site)) if site else ""
     rule_id = _text(req, "rule_id", 300)
     if rule_id:
-        with app.pool.connection() as conn:
-            got = conn.execute("SELECT id FROM findings WHERE rule_id = ? AND subject = ? AND kind != 'manual'",
-                               (rule_id, uri)).fetchone()
-        if got:
-            return load(app, got[0]), False
         rule = all_rules(app).get(rule_id)
+        with app.pool.connection() as conn:  # of a pack rule, whichever of its rows raised it (#396), as sync finds it
+            got = conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE subject = ? AND kind != 'manual' AND "
+                               "(rule_id = ? OR (pack_rule IS NOT NULL AND pack_rule = ?)) ORDER BY rule_id = ? DESC, "
+                               "id LIMIT 1", (uri, rule_id, (rule or {}).get("pack_rule"), rule_id)).fetchone()
+        if got:
+            return load(app, _adopt(app, _row(got), rule_id, now)["id"]), False
         if rule is None:
             raise FindingError("no such rule", 404)
         pts = [u for u, (e, _s) in _point_map(app).items() if e == uri] or [uri]
@@ -1617,9 +1944,9 @@ def visible(sc, f: dict) -> bool:
 # the action of the event that produces each kind of snapshot (findings_events): a snapshot is presented as evidence
 # only when its event is there and says so
 PRODUCED_BY = {"creation": "created", "recurrence": "recurred", "verification": "verified proposed",
-               "recompute": "recomputed"}
+               "recompute": "recomputed", "history": "history"}
 UNLINKED = "unlinked evidence, not used"
-CHART_OF = {"Evidence": ("creation", "recurrence", "recompute"), "After the fix": ("verification",)}
+CHART_OF = {"Evidence": ("creation", "recurrence", "recompute", "history"), "After the fix": ("verification",)}
 
 
 def no_chart_why(full: dict, label: str) -> str | None:
@@ -1756,7 +2083,7 @@ def _on_points(app, fid: int, opened_by: float | None = None) -> set[str]:
     with app.pool.connection() as conn:
         return {u for (u,) in conn.execute(
             "SELECT DISTINCT o.point_uri FROM finding_occurrences o JOIN alarms a ON a.id = o.alarm_id LEFT JOIN "
-            "alarms p ON p.id = a.continues WHERE o.finding_id = ? AND a.cleared_at IS NULL AND (? IS NULL OR "
+            "alarms p ON p.id = a.continues WHERE o.finding_id = ? AND a.cleared_at IS NULL AND o.ended IS NULL AND (? IS NULL OR "
             "coalesce(p.opened_at, a.opened_at) <= ?)",
             (fid, opened_by, opened_by))}
 
@@ -2031,7 +2358,7 @@ def state_word(f: dict, now: float) -> str:
     if not j["ok"]:
         w = j["words"]
         return w[0].upper() + w[1:]
-    if f.get("from_history"):  # it had cleared when findings arrived: never "Fault now" from that
+    if f.get("from_history"):  # it had cleared when found in history: never "Fault now" from that
         return f"Fault, not now ({f['from_history']})"
     return "Fault, not now"
 
@@ -2042,9 +2369,14 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
     tz = site_tz(app, f["site"] or None)
     j = judgeable(app, f, now)
     with app.pool.connection() as conn:
-        past = conn.execute("SELECT 1 FROM finding_events WHERE finding_id = ? AND action = 'created' AND "
+        past = conn.execute("SELECT note FROM finding_events WHERE finding_id = ? AND action = 'created' AND "
                             "json_valid(detail) AND json_extract(detail, '$.from_history')", (f["id"],)).fetchone()
-    f = {**f, "judgeable": j.asdict(), "from_history": HISTORY if past else None}
+    # found in history (HISTORY, or a rule pack's replay: REPLAYED), in the words its "created" event says
+    f = {**f, "judgeable": j.asdict(), "from_history": (past[0] or HISTORY) if past else None}
+    if past:  # how far back a fault found in stored history can be: one that cleared longer ago is not read
+        f["history_days"] = settings(app)["new_since_days"]
+    late = _on_after_fix(app, f)
+    f["history_after_fix"] = late[2] if late else None
     if f["state"] == "fixed" and j.persists:  # the fault still on since the fix: the clock is not running
         f["check_state"] = {**(f.get("check_state") or {}), "status": "still_on", "days_clear": 0,
                             "reason": j.persists}
@@ -2065,11 +2397,14 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
            "due_local": local(f["due_at"], tz), "snooze_local": local(f["snooze_until"], tz),
            "can_verify": f["state"] == "fixed" and j.ok and (f.get("check_state") or {}).get("status") in
            ("ready", "manual")}
+    # the cost and judgement of its window: its creation's, or (#396) the newest one stored when a period found in
+    # stored history moved its first seen earlier or showed one it holds longer
     with app.pool.connection() as conn:  # only the two fields, not the samples
         first = conn.execute("SELECT CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.cost') END, "
                              "CASE WHEN json_valid(evidence) THEN json_extract(evidence, '$.sufficiency.outcome') "
                              "ELSE 'not judged: its evidence no longer reads' END "
-                             "FROM finding_snapshots WHERE finding_id = ? ORDER BY id LIMIT 1", (f["id"],)).fetchone()
+                             "FROM finding_snapshots WHERE finding_id = ? ORDER BY kind = 'history' DESC, CASE WHEN kind = "
+                             "'history' THEN -id ELSE id END LIMIT 1", (f["id"],)).fetchone()
     if first:
         out["cost"] = json.loads(first[0]) if first[0] else None
         out["judged"] = first[1]

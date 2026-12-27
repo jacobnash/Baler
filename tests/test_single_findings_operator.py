@@ -233,7 +233,10 @@ def test_a_fault_a_finding_holds_names_it_in_fault_history_and_raising_needs_a_c
     from baler.single import faults
 
     alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 2 * H)
-    alarm(app, "r-hc", "alpha.ahu2.dat", NOW - 30 * H, NOW - 29 * H, backfilled=1)  # history: no finding
+    with app.pool.connection() as conn:  # a rule of a person's own (a rule pack's replay is found in history: #396)
+        conn.execute("INSERT INTO rules (id, name, filter, code, created_at) VALUES ('r-own', 'Own rule', 'point', "
+                     "'his.gt(0)', 0)")
+    alarm(app, "r-own", "alpha.ahu2.dat", NOW - 30 * H, NOW - 29 * H, backfilled=1)  # history: no finding
     fx.sync(app, NOW)
     held = only(app, subject=EQ["alpha.ahu1"])
     rows = faults.public(faults.history(app, f"{time.strftime('%Y-%m-%d', time.gmtime(NOW - 3 * D))}.."
