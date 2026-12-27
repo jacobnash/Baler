@@ -282,5 +282,10 @@ def test_no_page_formats_a_time_outside_the_shared_formatter():
     for f in sorted(STATIC.glob("*.js")):
         text = f.read_text()
         assert not browser_zone.findall(text), f.name
+        # a time without an offset is read on the browser's clock by Date.parse and new Date: BalerChart.parse reads
+        # it on the sites'. `ymd` is a bare date, UTC by the language's rules, and goes back to a UTC date
+        if f.name != "chart.js":
+            assert not re.findall(r"Date\.parse\((?!ymd\)).*", text), f.name
+            assert not re.findall(r"new Date\((?!\)|Date\.parse\(ymd\)|BalerChart\.unwall\().*", text), f.name
         assert text.count("Intl.DateTimeFormat") == (1 if f.name == "chart.js" else 0), f.name
     assert "BalerChart.setZone(user.tz)" in (STATIC / "app.js").read_text()

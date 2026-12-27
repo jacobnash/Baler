@@ -520,7 +520,7 @@
     }
     const target = h("input", { name: "target", placeholder: "target id (blank: the first)", class: "mono" });
     const now = BalerChart.wall(Date.now());
-    const at = h("input", { name: "at", type: "datetime-local", value: now });
+    const at = h("input", { name: "at", type: "datetime-local", value: now, required: true });
     put(el, h("h3", {}, "Explain"), h("form", { class: "row wrap", id: "calc-explain-ask", onsubmit: (ev) => {
       ev.preventDefault(); explain(c.id, { target: target.value.replace(/^@/, ""), at: String(BalerChart.unwall(at.value)) });
     } }, target, h("label", {}, c.shape === "kpi" ? "the day of " : "at ", at), h("button", { type: "submit" }, "Explain")));

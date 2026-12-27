@@ -615,12 +615,14 @@ def _core_routes(app: App) -> None:
 
     def _reach(app, claims) -> dict:
         """The caller's sites, and the one zone the pages show every time in (#407): those sites' when they
-        share one, else the install's."""
+        share one, else the install's (as for an account with no site: never the zone of sites it can't see)."""
+        from baler import haystack_api as ha
         from baler.single import ranges
 
         sites = access.caller_sites(app, claims)
         try:
-            tz = ranges.zone_of(app, list(sites) if sites else None)
+            none = sites is not None and not sites
+            tz = ha._iana(ha.DEFAULT_TZ) if none else ranges.zone_of(app, list(sites or []))
         except Exception:  # noqa: BLE001 - no graph, a site since deleted: the times still show, in UTC
             tz = "UTC"
         return {"sites": sites, "tz": tz}

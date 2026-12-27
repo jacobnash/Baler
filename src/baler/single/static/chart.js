@@ -54,7 +54,10 @@
   const parts = (ms) => Object.fromEntries(fmt.formatToParts(ms).map((p) => [p.type, p.value]));
   const wall = (ms) => { const p = parts(ms); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; };
   const zoneOff = (ms) => ms - (ms % MIN) - Date.parse(wall(ms) + "Z");  // UTC minus the zone's clock, in ms
-  const unwall = (s) => { const u = Date.parse(s + "Z"); return u + zoneOff(u + zoneOff(u)); };
+  const unwall = (s) => { const u = Date.parse(s + "Z"); return Number.isNaN(u) ? NaN : u + zoneOff(u + zoneOff(u)); };
+  // a time the server or a script gave: by its own offset, else (a daily figure's day, a script's times without a
+  // zone) on the zone's clock. Date.parse alone would read those on the browser's
+  const parse = (s) => (/T.*(Z|[+-]\d\d:?\d\d)$/.test(s) ? Date.parse(s) : unwall(s));
   const fmtDay = (ms) => { const p = parts(ms); return `${MON[p.month - 1]} ${+p.day}`; };
 
   function fmtTime(ms, full) {
@@ -299,5 +302,5 @@
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   }
 
-  window.BalerChart = { draw, downsample, nearest, fmtTime, fmtNum, COLORS, setZone, wall, unwall };
+  window.BalerChart = { draw, downsample, nearest, fmtTime, fmtNum, COLORS, setZone, wall, unwall, parse };
 })();

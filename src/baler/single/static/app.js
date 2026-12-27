@@ -23,7 +23,7 @@
     return el;
   }
   const fmtEpoch = (s) => (s ? BalerChart.fmtTime(s * 1000, true) : "");
-  const fmtIso = (s) => (s ? BalerChart.fmtTime(Date.parse(s), true) : "");  // an ISO time with its offset
+  const fmtIso = (s) => (s ? BalerChart.fmtTime(BalerChart.parse(s), true) : "");  // an ISO time with its offset
 
   // in-page dialogs (no native prompt/confirm/alert: they block the page and trip automation)
   function uiDialog({ title, text, body = null, fields = [], ok = "OK", danger = false, cancel = "Cancel" }) {
@@ -492,7 +492,7 @@
   function drawTileChart(d, i) {
     const el = $(`#tile-chart-${i}`);
     if (!d.ts.length) { el.replaceWith(h("p", { class: "muted small" }, "No data in this period.")); return; }
-    const t = Float64Array.from(d.ts, (s) => Date.parse(s));
+    const t = Float64Array.from(d.ts, BalerChart.parse);
     BalerChart.draw(el, d.series.map((s) => ({ name: s.not_trusted ? `${s.name} (not trusted)` : s.name, unit: "", t,
       faint: !!s.not_trusted, v: Float64Array.from(s.values, (x) => (x == null ? NaN : x)) })), {});
   }
@@ -738,7 +738,7 @@
     const series = e.sites.filter((r) => Object.keys(r.daily).length).flatMap((r) => {
       const days = Object.keys(r.daily).sort();
       const part = r.partial_days || {};
-      const t = Float64Array.from(days, (d) => Date.parse(d + "T12:00:00"));
+      const t = Float64Array.from(days, (d) => BalerChart.parse(d + "T12:00"));
       const v = (keep) => Float64Array.from(days, (d) => (r.daily[d] == null || keep(d in part) ? NaN : r.daily[d]));
       const out = [{ name: r.dis, unit: "kWh/day", t, v: v((p) => p) }];
       if (Object.keys(part).length) out.push({ name: `${r.dis}, partial days`, unit: "kWh/day", t, v: v((p) => !p), faint: true, color: "#999" });
@@ -803,7 +803,7 @@
       h("p", { class: "muted small" }, "Limits from ASHRAE Guideline 14 as LBNL's M&V 2.0 guidance applies them to daily models. " +
         "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
       ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []));
-    const t = Float64Array.from(r.daily, (d) => Date.parse(d.day + "T12:00:00"));
+    const t = Float64Array.from(r.daily, (d) => BalerChart.parse(d.day + "T12:00"));
     $("#bl-chart").hidden = false;
     BalerChart.draw($("#bl-chart"), [{ name: "actual", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.actual) },
       { name: "expected", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.expected) },
@@ -1551,7 +1551,7 @@
   function pointStatus(r) {
     const el = $("#point-status");
     const st = r.curStatus, err = r.curErr == null ? "" : String(r.curErr.val != null ? r.curErr.val : r.curErr);
-    const end = r.hisEnd && r.hisEnd.val ? Date.parse(r.hisEnd.val) : NaN;
+    const end = r.hisEnd && r.hisEnd.val ? BalerChart.parse(r.hisEnd.val) : NaN;
     const age = (() => { const x = (Date.now() - end) / 1000; return isNaN(x) ? "" : x < 90 ? `${Math.round(x)} s ago` : x < 5400 ? `${Math.round(x / 60)} min ago` : x < 172800 ? `${(x / 3600).toFixed(1)} h ago` : `${Math.round(x / 86400)} days ago`; })();
     el.hidden = !st;
     el.className = "small" + (st === "stale" ? " warn point-stale" : st === "unknown" ? " muted" : "");
@@ -2129,7 +2129,8 @@
   }
 
   // range -> {param for hisRead, start, end (ms), label}
-  // days are the sites' days (the zone every time is shown in), as the server reads "today": not the browser's
+  // the server reads the word (today, last7Days) as each point's own days, whatever zone the pages show; start and
+  // end here only bound a chart the server gave no span for
   function rangeSpec() {
     const addDays = (ymd, n) => new Date(Date.parse(ymd) + n * 86400e3).toISOString().slice(0, 10);
     const at = (ymd) => BalerChart.unwall(ymd + "T00:00");
@@ -2137,7 +2138,7 @@
     switch (P.range) {
       case "today": return { param: "today", start: at(today), end: at(addDays(today, 1)), label: "today" };
       case "yesterday": return { param: "yesterday", start: at(addDays(today, -1)), end: at(today), label: "yesterday" };
-      case "7d": { const s = addDays(today, -6); return { param: `${s},${today}`, start: at(s), end: at(addDays(today, 1)), label: "last 7 days" }; }
+      case "7d": return { param: "last7Days", start: at(addDays(today, -6)), end: at(addDays(today, 1)), label: "last 7 days" };
       default: {
         const [a, b] = P.range.split(",");
         return { param: `${a},${b}`, start: at(a), end: at(addDays(b, 1)), label: `${a} to ${b}` };
@@ -2158,18 +2159,18 @@
     const t = new Float64Array(rows.length), v = new Float64Array(rows.length);
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
-      t[i] = Date.parse(r.ts && r.ts.val);
+      t[i] = BalerChart.parse(r.ts && r.ts.val);
       const x = r.val;
       v[i] = x == null ? NaN : typeof x === "boolean" ? (x ? 1 : 0) : typeof x === "number" ? x
         : x._kind === "number" ? (x.val === "NaN" ? NaN : +x.val) : NaN;
       if (bool && typeof x === "object" && x && x._kind === "number") v[i] = x.val ? 1 : 0;
     }
     // the span the server resolved the range to (in the point's tz)
-    const start = meta.hisStart ? Date.parse(meta.hisStart.val) : NaN, end = meta.hisEnd ? Date.parse(meta.hisEnd.val) : NaN;
+    const start = meta.hisStart ? BalerChart.parse(meta.hisStart.val) : NaN, end = meta.hisEnd ? BalerChart.parse(meta.hisEnd.val) : NaN;
     return { t, v, start, end };
   }
   async function hisFor(r, spec) {
-    const id = refVal(r.id), key = `${id}|${spec.param}`;
+    const id = refVal(r.id), key = `${id}|${spec.param}|${spec.start}`;  // a word means other days tomorrow
     if (!P.his.has(key)) {
       const p = hay("hisRead", { id: "@" + id, range: spec.param }).then(({ grid }) => hisArrays(grid, r.kind === "Bool"));
       P.his.set(key, p);
@@ -3014,7 +3015,7 @@
   }
   function resultChart() { return h("div", { class: "chart", id: "result-chart" }); }
   function drawResultChart(r) {
-    const t = Float64Array.from(r.index, (s) => Date.parse(s));
+    const t = Float64Array.from(r.index, BalerChart.parse);
     const series = [];
     r.columns.forEach((c, j) => {
       const vals = r.rows.map((row) => row[j]).filter((x) => x != null);
@@ -3070,7 +3071,7 @@
       const { data } = await api("GET", "/auth/me");
       loggedIn(data);
     } catch (e) {
-      if (e.status !== 401) { localStorage.removeItem(TOKEN); showLogin(); }
+      if (e.status !== 401) { await showLogin(); $("#login-error").textContent = `Could not open your account: ${e.message}. Reload the page to try again.`; }
     }
   }
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login

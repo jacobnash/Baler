@@ -81,6 +81,45 @@ const inZone = (ms, zone) => {
     check(bad.length === 0, `${tab}: every time is named, in the same zone: ` + bad.join(" | "));
   }
 
+  // a daily figure is drawn on its own day: the chart's tooltips against the server's figures by date
+  const daily = await p.evaluate(async () => (await (await fetch("/energy?range=pastWeek",
+    { headers: { Authorization: "Bearer " + localStorage.getItem("baler.token") } })).json()).sites.find((s) => Object.keys(s.daily).length).daily);
+  await p.click("a[data-tab=energy]");
+  await p.waitForSelector("#view-energy:not([hidden])");
+  await p.selectOption("#en-range", "pastWeek");
+  await Promise.all([p.waitForResponse((r) => r.url().includes("/energy?range=pastWeek")), p.click("#en-show")]);
+  await p.waitForSelector("#en-chart canvas");
+  await p.waitForFunction(() => document.querySelector("#en-msg").textContent !== "loading…");
+  await p.locator("#en-chart").scrollIntoViewIfNeeded();
+  const box = await p.locator("#en-chart").boundingBox();
+  const tips = new Set();
+  for (let x = 60; x < box.width - 10; x += 15) {
+    await p.mouse.move(box.x + x, box.y + 60);
+    tips.add(await p.evaluate(() => (document.querySelector("#tip").hidden ? "" : document.querySelector("#tip").innerText)));
+  }
+  const shown = [...tips].filter((x) => /kWh/.test(x));
+  const want = await p.evaluate((d) => Object.fromEntries(Object.entries(d).map(([k, v]) => [k, BalerChart.fmtNum(v)])), daily);
+  check(shown.length >= 3 && shown.every((x) => x.includes(`: ${want[x.slice(0, 10)]} kWh`)),
+    "Energy: each day's figure is on the server's day: " + JSON.stringify([shown, want]));
+
+  // "last 7 days" is asked for by the word, so the server reads it as each point's own days
+  await p.click("a[data-tab=points]");
+  await p.click("#tree > ul > li:first-child > .node");
+  await p.click('#tree .node:has-text("AHU-1")');
+  await p.click('.node.point:has-text("Discharge Air Temp"):not(:has-text("Setpoint"))');
+  const [his] = await Promise.all([p.waitForRequest((r) => /last7Days|\d{4}-\d\d-\d\d,/.test(decodeURIComponent(r.url() + (r.postData() || "")))),
+    p.click('#range-bar [data-range="7d"]')]);
+  check((his.url() + (his.postData() || "")).includes("last7Days") && (await his.response()).ok(), "Points: the last 7 days are the point's own");
+
   check(errs.length === 0, "no page errors: " + errs.join("; "));
+  // the account can't be read just now: said, and the sign-in is kept for the next try
+  await p.route("**/auth/me", (r) => r.fulfill({ status: 503, contentType: "application/json", body: '{"error": "starting up"}' }));
+  await p.reload();
+  await p.waitForFunction(() => document.querySelector("#login-error").textContent.includes("starting up"));
+  check(true, "a sign-in that can't be read says why");
+  await p.unroute("**/auth/me");
+  await p.reload();
+  await p.waitForFunction(() => document.querySelector("#view-login").hidden);
+  check(true, "and is still there on the next try");
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -201,10 +201,14 @@ def test_every_time_is_in_the_sites_zone_and_says_so_whatever_the_browsers(tmp_p
     import_records(app.store, [oh.from_hayson(r) for r in json.loads(json.dumps(dataset.records(dataset.SMALL)))], "site")
     pw = "zone-pass-2026"
     app.accounts.create_user("admin@example.com", pw, "admin")
+    app.accounts.create_user("none@example.com", pw, "viewer", sites=[])
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     with app.pool.connection() as conn:  # readings for the rule the page adds, so a fault is open
         history.write_point_values(conn, [("urn:point:haystack/site/s1.ahu1.dat", 55.0, now - timedelta(minutes=15 * i), "°F")
                                           for i in range(8)])
+        history.write_point_values(conn, [  # 100 kW, 200 kW...: each day's energy tells which day it is
+            ("urn:point:haystack/site/s1.mtr1.kw", 100.0 * (1 + (now - t).days), t, "kW")
+            for t in (now - timedelta(minutes=15 * i) for i in range(4 * 96))])
     calcs.save(app, {"name": "DAT copy", "targets": "ahu", "inputs": {"t": "discharge and air and temp and sensor"},
                      "interval": "15min", "fold": "mean", "unit": "°F", "expr": "t"}, "admin@example.com")
     calc_engine.tick(app)  # so its state says when it was last computed
@@ -212,21 +216,22 @@ def test_every_time_is_in_the_sites_zone_and_says_so_whatever_the_browsers(tmp_p
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         assert _me(srv, pw)["tz"] == dataset.IANA  # how the zone reaches the page
+        assert _me(srv, pw, "none@example.com")["tz"] == "UTC"  # no site: the install's, not that of sites it can't see
         env = {**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}", "PASS": pw}
         r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_time_zone.js"))], env=env, capture_output=True,
                            text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 14, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 18, r.stdout
     finally:
         srv.shutdown()
         app.close()
 
 
-def _me(srv, pw: str) -> dict:
+def _me(srv, pw: str, email: str = "admin@example.com") -> dict:
     import urllib.request
 
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    req = urllib.request.Request(base + "/auth/login", json.dumps({"email": "admin@example.com", "password": pw}).encode(),
+    req = urllib.request.Request(base + "/auth/login", json.dumps({"email": email, "password": pw}).encode(),
                                  {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as f:
         token = json.load(f)["token"]
