@@ -1421,7 +1421,10 @@ def _spread(conn, todo: list, rows: dict, rec: dict) -> None:
         if ends:
             got = conn.execute("SELECT min(start_ts), max(end_ts) FROM calc_spans WHERE calc_id = ? AND target IN "
                                f"({','.join('?' * len(tts))})", (cid, *tts)).fetchone()
-            history.delete_point_history(conn, o)
+            # the calc's own output, deleted as the calc's (whoever's read found the point): never the reader's
+            # writer, never nobody's; marked for the recompute (history._apply)
+            with history.writer("machine", f"calc {cid}"):
+                history.delete_point_history(conn, o)
             audit_calc(conn, cid, "computing again", "the engine",
                        {"targets": sorted(ends), "output": o, "deleted": {"from": got[0], "to": got[1]}, "point": src},
                        reason=f"computed from {src}, found to hold a mixed history (Baler#414): its values were "

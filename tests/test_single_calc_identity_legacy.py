@@ -1313,3 +1313,111 @@ def test_a_mixed_point_from_the_graph_cannot_be_called_one_series(legacy):
     app, made = legacy
     with pytest.raises(calcs.NotFound):
         calcs.decide(app, made["outputs"]["plant"], WHO, "one", "no")
+
+
+# ------------------------------------------------------------------ who writes (round 5 of #414)
+
+
+@pytest.mark.parametrize("path", ["page", "kpi", "tick", "decide", "note_written"])
+def test_values_deleted_for_a_mixed_point_are_written_as_the_calcs_on_every_path(legacy, monkeypatch, path):
+    """_spread deletes a dependent's stale values. On every path that can note a point (a page read under a viewer's
+    request, a KPI read and an engine tick under no writer at all, an admin's decide, a script run's note_written)
+    the delete is the calc's own: written under the writer "calc <id>", never the reader's and never nobody's, so
+    it is never refused (Unattributed) and is marked for the recompute. _rehome's write (a run's values moved into a
+    name's own point) is the script run's: its starter's writer."""
+    app, made = legacy
+    seen = []
+    real_del, real_write = hist.delete_point_history, hist.write_point_values
+
+    def deleting(conn, uri, *a, **k):
+        seen.append(("delete", uri, dict(hist.WRITER.get() or {})))
+        return real_del(conn, uri, *a, **k)
+
+    def writing(conn, rows, *a, **k):
+        seen.append(("write", sorted({r[0] for r in rows}), dict(hist.WRITER.get() or {})))
+        return real_write(conn, rows, *a, **k)
+
+    if path in ("decide", "note_written"):
+        calcs.shared(app)  # the upgrade's noting, under the test's setup writer
+        cid, _v2, gas = _sx(app, gas_in_live=True, gas_in_staged=False)
+    monkeypatch.setattr(hist, "delete_point_history", deleting)
+    monkeypatch.setattr(hist, "write_point_values", writing)
+    tok = hist.WRITER.set(None)  # as in production: a loop's thread starts with no writer
+    try:
+        if path == "page":
+            with hist.writer("human", "viewer@example.com"):
+                calcs.shared(app)
+        elif path == "kpi":
+            figure(app, "Chain kWh")
+        elif path == "tick":
+            tick(app)
+        elif path == "decide":
+            with hist.writer("human", WHO):
+                calcs.decide(app, gas, WHO, "two", "two series")
+        else:
+            code = "\n".join(f"derive_once('{n}', {DAY2.format(v=v)}, site='{ref(EAST)}', unit='kWh', "
+                             "tags={'kpi': True})" for n, v in (("Gas A/B", "2.0"), ("Gas A-B", "200.0")))
+            with hist.writer("machine", "job gas"):
+                _console(app, code)
+    finally:
+        hist.WRITER.reset(tok)
+    deletes = [(u, w) for kind, u, w in seen if kind == "delete"]
+    want = ({made["chain_outputs"][k] for k in ("chain", "ref", "pick", "next")} if path in ("page", "kpi", "tick")
+            else {calcs.output_uri(cid, EAST)})
+    assert want <= {u for u, _w in deletes}, deletes
+    for u, w in deletes:
+        assert w.get("kind") == "machine" and w.get("actor") == f"calc {calcs.calc_of(u)}", (u, w)
+    if path == "note_written":  # the values rehomed into Gas A/B's own point: the script run's
+        moved = [w for kind, us, w in seen if kind == "write" and us and all(u.startswith("urn:point:derived/") for u in us)]
+        assert moved and all(w.get("actor") == "job gas" for w in moved), seen
+
+
+def test_an_undo_leaves_no_output_record_for_a_target_only_the_new_version_had(legacy, monkeypatch):
+    """Round 5 of #414: a target only the new version has (Westbrook, here) got an output record for its swap; an
+    undo put its values back to none and left the empty record. It goes, as for a refused swap; a target the old
+    version has keeps its record and its values."""
+    from baler.single import calc_engine, calc_versions
+
+    app, _made = legacy
+    calcs.shared(app)
+    cid, _v, _gas = _sx(app, gas_in_live=False, gas_in_staged=False)
+    d = calcs.get(app, cid)["definition"]
+    v3 = calcs.save(app, {**d, "id": cid, "targets": "site", "replace": True}, WHO)["version"]
+    _ready(app, cid, v3)
+    east, west = calcs.output_uri(cid, EAST), calcs.output_uri(cid, WEST)
+    before = stored(app, east)
+    assert before and not record_edit.exists(app.store, west)
+    real = _restage_on(monkeypatch, app, cid, v3, "urn:site:plant")  # Eastfield and Westbrook swapped, then stopped
+    with pytest.raises(calc_versions.VersionError, match="2 of 4 targets are swapped"):
+        calc_versions.accept(app, cid, v3, WHO)
+    monkeypatch.setattr(calc_engine, "ensure_output", real)
+    assert record_edit.exists(app.store, west) and stored(app, west)
+    calc_versions.reject(app, cid, v3, WHO, reason="x")
+    assert not record_edit.exists(app.store, west) and stored(app, west) == []
+    assert record_edit.exists(app.store, east) and stored(app, east) == before
+
+
+def test_an_undo_that_fails_in_the_expiry_pass_leaves_it_held_and_the_pass_goes_on(legacy, monkeypatch):
+    """Round 5 of #414: an exception from undo inside stage_tick stopped that pass for every other calc. Now the
+    held calc says so in the pass's result and stays held (tried again next pass); the others are expired as ever."""
+    from baler.single import calc_versions
+
+    app, _made, cid, v, cur, out, old = _held(legacy, monkeypatch)
+    sx, v2, _gas = _sx(app, gas_in_live=False, gas_in_staged=False)
+    with app.pool.connection() as conn, conn.transaction():
+        conn.execute("UPDATE calc_stage SET created_at = 0 WHERE kind = 'pending' AND calc_id IN (?, ?)", (cid, sx))
+    real = calc_versions.undo
+
+    def fails(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(calc_versions, "undo", fails)
+    got = {(r["id"], r["version"]): r for r in calc_versions.stage_tick(app, NOW.timestamp() * 1000)}
+    assert got[(cid, v)]["state"] == "held" and "disk full" in got[(cid, v)]["error"], got
+    assert got[(sx, v2)]["state"] == "expired", got
+    with app.pool.connection() as conn:
+        assert conn.execute("SELECT version FROM calc_accepting WHERE calc_id = ?", (cid,)).fetchone()[0] == v
+    monkeypatch.setattr(calc_versions, "undo", real)
+    calc_versions.stage_tick(app, NOW.timestamp() * 1000)
+    assert calc_versions.stage_row(app, cid, v)["state"] == "expired"
+    _computing(app, cid, cur, out, 48.0, old)

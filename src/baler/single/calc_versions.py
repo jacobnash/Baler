@@ -219,8 +219,12 @@ def stage_tick(app, now_ms: int | None = None, deadline: float | None = None, on
             with app.pool.connection() as conn:
                 held = (accepting(conn, cid) or (None,))[0] == v
             if held:  # a stopped accept that waited too long: undone, never left holding the calc
-                with lock(cid), stage_lock(cid):
-                    undo(app, cid, "the engine", f"expired: version {v} pending more than {PENDING_DAYS:g} days")
+                try:
+                    with lock(cid), stage_lock(cid):
+                        undo(app, cid, "the engine", f"expired: version {v} pending more than {PENDING_DAYS:g} days")
+                except Exception as exc:  # noqa: BLE001 - still held: tried again next pass; the other calcs go on
+                    out.append({"id": cid, "version": v, "state": "held", "error": f"{type(exc).__name__}: {exc}"})
+                    continue
             with app.pool.connection() as conn, conn.transaction():
                 _drop(conn, cid, v)
                 _end(conn, cid, v, "expired", f"expired, not applied: pending more than {PENDING_DAYS:g} days")
@@ -629,13 +633,18 @@ def undo(app, cid: int, who: str, why: str) -> int:
             "SELECT target, start_ts, end_ts, params_hash FROM calc_stage_spans WHERE calc_id = ? AND version = ?",
             (cid, cur)).fetchall()}
         d_cur, d_new = _definition(conn, cid, cur), _definition(conn, cid, v)
-    rows = {}
+    from baler import record_edit
+
+    rows, old_ts = {}, set()
     for d in (d_new, d_cur):  # the old version's unit where it binds the target
         try:
-            rows.update({r["target"]: (r, d) for r in calcs.bind(app, d, cid)["bound"]})
+            got = calcs.bind(app, d, cid)["bound"]
         except calcs.CalcError:
-            pass
-    n = 0
+            continue
+        rows.update({r["target"]: (r, d) for r in got})
+        if d is d_cur:
+            old_ts = {r["target"] for r in got}
+    n, gone = 0, []
     for t, (a, b) in sorted(swapped.items()):
         out = calcs.output_of(app, cid, t)
         row, d = rows.get(t, (None, d_cur))
@@ -647,13 +656,20 @@ def undo(app, cid: int, who: str, why: str) -> int:
             if not now or now[0] != v:  # put back already (an undo resumed)
                 continue
             ot, ov = history.read_arrays(conn, stage_uri(cid, cur, out), lo, hi)
-            history.replace_point_range(conn, out, lo, hi, ot, ov, unit)
+            with history.writer("machine", f"calc {cid}"):  # the calc's own output, put back as the calc's
+                history.replace_point_range(conn, out, lo, hi, ot, ov, unit)
             calc_quality.copy(conn, stage_uri(cid, cur, out), out, lo, hi)
             conn.execute("DELETE FROM calc_spans WHERE calc_id = ? AND target = ?", (cid, t))
+            if not k and t not in old_ts and not len(history.read_arrays(conn, out)[0]):
+                gone.append(out)  # only the new version had it: its record goes too, as for a refused swap
             if k:  # the old version's span again; a target it never had has none (computed from the start)
                 conn.execute("INSERT INTO calc_spans (calc_id, target, start_ts, end_ts, version, params_hash) "
                              "VALUES (?, ?, ?, ?, ?, ?)", (cid, t, k[0], k[1], cur, k[2] or ""))
             n += 1
+    for out in gone:  # the graph: outside the database's transactions, as the swap makes it
+        if record_edit.exists(app.store, out):
+            record_edit.delete_record(app.store, out)
+        app.__dict__.get("_calc_outputs", {}).pop(out, None)
     with app.pool.connection() as conn, conn.transaction():
         left = [t for t, ver in conn.execute("SELECT target, version FROM calc_spans WHERE calc_id = ?", (cid,)).fetchall()
                 if ver == v]

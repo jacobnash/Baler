@@ -677,7 +677,8 @@ def _rehome(app, name: str, w: dict) -> None:
             from rdflib import URIRef
 
             link_point_to_equip(app.store, uri, URIRef(w["owner"]))
-    with app.pool.connection() as conn:
+    # the run's own values, moved: written as the run's (its starter's writer), else as this script snapshot's
+    with app.pool.connection() as conn, hist.own(f"script snapshot {name}"):
         hist.write_point_values(conn, [(str(uri), *r[1:]) for r in w["rows"]])
 
 
