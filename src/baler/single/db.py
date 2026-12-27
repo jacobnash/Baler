@@ -328,11 +328,19 @@ CREATE TRIGGER IF NOT EXISTS findings_not_replaced BEFORE INSERT ON findings
                  OR (NEW.kind != 'manual' AND kind != 'manual' AND rule_id = NEW.rule_id AND subject = NEW.subject))
     BEGIN SELECT RAISE(ABORT, 'a finding is never replaced'); END;
 -- what a finding is (its number, site, rule, subject, created) never changes after it is raised. Its first seen
--- only ever moves earlier (#396: a period found in stored history later shows the fault began before)
+-- only ever moves earlier (#396: a period found in stored history later shows the fault began before). Its rule
+-- changes only to follow its pack rule: the rule it was raised by is deleted and that pack rule switched on again
+-- (another row, another id; findings._adopt)
 DROP TRIGGER IF EXISTS findings_identity;
 DROP TRIGGER IF EXISTS findings_identity_v2;
-CREATE TRIGGER IF NOT EXISTS findings_identity_v3 BEFORE UPDATE OF id, site, number, kind, rule_id, subject,
+DROP TRIGGER IF EXISTS findings_identity_v3;
+CREATE TRIGGER IF NOT EXISTS findings_identity_v4 BEFORE UPDATE OF id, site, number, kind, subject,
     created_at, created_by ON findings
+    BEGIN SELECT RAISE(ABORT, 'what a finding is never changes'); END;
+CREATE TRIGGER IF NOT EXISTS findings_rule BEFORE UPDATE OF rule_id ON findings
+    WHEN NEW.rule_id IS NOT OLD.rule_id AND (OLD.pack_rule IS NULL OR NEW.rule_id IS NULL
+         OR EXISTS (SELECT 1 FROM rules WHERE id = OLD.rule_id)
+         OR NOT EXISTS (SELECT 1 FROM rules WHERE id = NEW.rule_id AND pack_rule = OLD.pack_rule))
     BEGIN SELECT RAISE(ABORT, 'what a finding is never changes'); END;
 CREATE TRIGGER IF NOT EXISTS findings_first_seen BEFORE UPDATE OF first_seen ON findings
     WHEN NEW.first_seen IS NULL OR NEW.first_seen <= 0 OR NEW.first_seen > OLD.first_seen
@@ -485,6 +493,8 @@ COLUMNS_ADDED = [
     # #396: the rule pack entry a finding's rule was switched on from: the rule deleted and switched on again
     # (another row, another id) adds to the same finding, never a second one for the same fault
     ("findings", "pack_rule", "TEXT"),
+    # #396: an occurrence found in stored history that was still on where its replay stopped (alarms.REPLAY_END)
+    ("finding_occurrences", "to_end", "INTEGER NOT NULL DEFAULT 0"),
     ("rules", "form", "TEXT"),  # window (code on the last hour) or frame (one expression over any period)
     ("rules", "lookback_min", "INTEGER"),  # a frame rule's history before each moment (held, rolling windows)
     ("rules", "pack_rule", "TEXT"),  # the rule pack entry it was switched on from (baler.single.rule_packs)
@@ -864,6 +874,12 @@ class Pool:
                         if (table, column) == ("finding_snapshots", "event_id"):
                             conn.sql.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('snapshot_links_from', "
                                              "(SELECT coalesce(max(id), 0) FROM finding_snapshots))")
+            # #396: the pack rule of each finding raised by a rule pack's rule before findings kept it (or by a
+            # release before it, after a downgrade): what a finding of a rule deleted and switched on again is found
+            # by. Only where it is not set; one statement, so safe to run again
+            conn.sql.execute("UPDATE findings SET pack_rule = (SELECT r.pack_rule FROM rules r WHERE r.id = "
+                             "findings.rule_id) WHERE pack_rule IS NULL AND kind != 'manual' AND EXISTS (SELECT 1 "
+                             "FROM rules r WHERE r.id = findings.rule_id AND r.pack_rule IS NOT NULL)")
             _dirty_log_autoincrement(conn)
             _alarms_autoincrement(conn)
             conn.sql.execute(RULES_CODE_EDITED)

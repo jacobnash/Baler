@@ -141,9 +141,9 @@ def test_a_fault_in_history_still_on_now_is_one_finding_found_in_history_and_on_
     alarms.evaluate_all(app)  # the live rule: the same fault, open now
     f = _one(_settle(app))
     assert f["occurring"] and f["state_word"].startswith("Fault now")
-    assert f["from_history"] == fx.REPLAYED
+    assert f["first_seen"] <= R0 - 2 * H  # it began where the replay found it, not when the live rule looked
     assert f["occurrences"] == 1  # one fault: the replayed stretch and the live alarm it runs into
-    assert f["first_seen"] <= R0 - 2 * H
+    assert f.get("from_history") and f["from_history"] == fx.REPLAYED
     # the live alarm is today's event (notified as every live fault is); nothing for the replayed stretch
     with app.pool.connection() as conn:
         live = {a for (a,) in conn.execute("SELECT id FROM alarms WHERE backfilled = 0")}
@@ -158,8 +158,9 @@ def test_the_live_rule_first_then_the_replayed_stretch_is_still_one_finding(fres
     rule_packs.apply(app, [HC], backfill_days=1)
     alarms.evaluate_all(app)  # the live rule opens it before any sync
     f = _one(_settle(app))
-    assert f["occurring"] and f["occurrences"] == 1 and f["from_history"] == fx.REPLAYED
+    assert f["occurring"] and f["occurrences"] == 1
     assert f["first_seen"] <= R0 - 2 * H
+    assert f.get("from_history") and f["from_history"] == fx.REPLAYED
 
 
 def test_replaying_the_history_again_never_adds_a_finding_or_a_period_twice(fresh):
@@ -287,3 +288,228 @@ def test_a_fresh_install_and_one_that_got_findings_later_hold_the_same_findings(
         _quiet(app, sent)
         app.close()
     assert got["a"] == got["b"] == got["c"]
+
+
+# ------------------------------------------------------------------ review of 0669bab
+
+HCV = "urn:point:haystack/site/s1.ahu1.hcv"
+
+
+def _units_reporting(app):
+    """Every other point of AHU-1 reporting too, so the unit is judged (the census)."""
+    from baler.single import history as hist
+
+    rows: list = []
+    for u, (e, _s) in fx._point_map(app).items():
+        if e == AHU and not u.endswith(("hcv", "ccv", "sfs")):
+            _series(rows, u.rsplit("/", 1)[-1].replace("~2F", "/").rsplit("/", 1)[-1], lambda t: 0.0)
+    with app.pool.connection() as conn:
+        hist.write_point_values(conn, rows)
+
+
+def _pack_rule(app):
+    """The pack's rule, switched on without a replay (the tests write its periods themselves)."""
+    from baler.single import alarms, rule_packs
+
+    rule_packs.apply(app, [HC], backfill_days=0)
+    return next(r for r in alarms.rules(app) if r.get("pack_rule") == HC)
+
+
+def _period(app, rule_id, a, b, backfilled=1):
+    """A period of the rule on AHU-1's heating valve, judged on valid inputs (a replay's row, or a live one)."""
+    with app.pool.connection() as conn:
+        return conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, cleared_at, "
+                            "backfilled, inputs_valid) VALUES (?, ?, 'm', 'warning', ?, ?, ?, 1) RETURNING id",
+                            (rule_id, HCV, a, b, backfilled)).fetchone()[0]
+
+
+def _occurrences(app, fid):
+    with app.pool.connection() as conn:
+        return conn.execute("SELECT alarm_id, opened_at, ended FROM finding_occurrences WHERE finding_id = ? "
+                            "ORDER BY opened_at", (fid,)).fetchall()
+
+
+def test_a_pack_rule_deleted_and_switched_on_again_while_its_fault_is_on_is_judged_by_the_new_rule(fresh):
+    """H1: the finding follows its pack rule. Judged by the rule now on ("Fault now", never "deleted"), says so in
+    its history, and the one continuous fault is one occurrence: the deleted rule's alarm still open (it can never
+    clear: nothing judges it) ends where the new rule took over."""
+    from baler.single import rule_packs
+
+    app, _sent = fresh
+    _fight(app, (R0 - 3 * H, R0 + 2 * H))
+    _units_reporting(app)
+    r = rule_packs.apply(app, [HC], backfill_days=1)
+    f = _one(_settle(app))
+    assert f["state_word"].startswith("Fault now") and f["occurrences"] == 1
+    old = r["rules"][0]["rule_id"]
+    with app.pool.connection() as conn:  # what DELETE /rules/<id> does
+        conn.execute("DELETE FROM rules WHERE id = ?", (old,))
+    new = rule_packs.apply(app, [HC], backfill_days=1)["rules"][0]["rule_id"]
+    g = _one(_settle(app))
+    assert g["id"] == f["id"] and g["rule_id"] == new
+    assert g["state_word"].startswith("Fault now"), g["state_word"]
+    assert g["occurring"] and g["occurrences"] == 1 and g["first_seen"] == f["first_seen"]
+    said = [e for e in fx.history(app, g["id"]) if e["action"] == "rule"]
+    assert len(said) == 1 and "its rule was switched on again" in said[0]["note"], said
+    with app.pool.connection() as conn:  # the deleted rule's alarm stays open (as before); its occurrence ended
+        gone = conn.execute("SELECT o.ended FROM finding_occurrences o JOIN alarms a ON a.id = o.alarm_id WHERE "
+                            "o.finding_id = ? AND a.rule_id = ? AND a.cleared_at IS NULL", (g["id"], old)).fetchall()
+        assert gone and all(e is not None for (e,) in gone)
+    # the unit census: a fault now on that unit, judged
+    m = fm.morning(app, ADMIN, SITE1, time.time() + 180, record=False)
+    unit = next(u for u in m["units"] if u["equip"] == AHU)
+    assert unit["state"] == "fault", unit
+    # its rule changes only that way: never to a rule that is not its pack rule's, never while its rule exists
+    with app.pool.connection() as conn:
+        for rid in (old, "r-other"):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute("UPDATE findings SET rule_id = ? WHERE id = ?", (rid, g["id"]))
+    # a sync later changes nothing more
+    fx.sync(app, time.time() + 600)
+    assert fx.load(app, g["id"])["occurrences"] == 1
+    assert len([e for e in fx.history(app, g["id"]) if e["action"] == "rule"]) == 1
+
+
+def test_raising_a_finding_by_hand_after_its_pack_rule_was_switched_on_again_gives_the_one_there(fresh):
+    from baler.single import access, rule_packs
+
+    app, _sent = fresh
+    _fight(app, (R0 - 8 * H, R0 - 6 * H))
+    r = rule_packs.apply(app, [HC], backfill_days=1)
+    f = _one(_settle(app))
+    with app.pool.connection() as conn:
+        conn.execute("DELETE FROM rules WHERE id = ?", (r["rules"][0]["rule_id"],))
+    new = rule_packs.apply(app, [HC], backfill_days=1)["rules"][0]["rule_id"]
+    got, created = fx.raise_finding(app, {"rule_id": new, "equip": AHU}, fx.actor_of(app, OPERATOR),
+                                    access.scope(app, ADMIN))
+    assert not created and got["id"] == f["id"] and got["rule_id"] == new
+    assert len(_settle(app)) == 1
+
+
+def test_an_upgrade_fills_the_pack_rule_of_findings_raised_before_it_was_kept(tmp_path, monkeypatch):
+    from baler.single import rule_packs
+
+    sent: list = []
+    app = _app(tmp_path, monkeypatch, sent)
+    _fight(app, (R0 - 8 * H, R0 - 6 * H))
+    rule = rule_packs.apply(app, [HC], backfill_days=1)["rules"][0]["rule_id"]
+    f = _one(_settle(app))
+    with app.pool.connection() as conn:  # as a release before #396 left it
+        conn.execute("UPDATE findings SET pack_rule = NULL")
+    app.close()
+    for _ in range(2):  # opened again, and again: the same
+        app = _app(tmp_path, monkeypatch, sent)
+        with app.pool.connection() as conn:
+            assert conn.execute("SELECT rule_id, pack_rule FROM findings WHERE id = ?", (f["id"],)).fetchone() == (
+                rule, HC)
+        app.close()
+
+
+def test_a_later_replay_that_finds_a_period_longer_widens_the_one_held(fresh):
+    """H2: a period found again reaching earlier and later (a later replay over more history, a site's catch-up
+    after older readings were imported) widens the occurrence: first seen moves earlier, its history says so, its
+    cost and evidence are read over the new window. One occurrence, never a recurrence, never notified."""
+    from baler.single import alarms
+
+    app, sent = fresh
+    _fight(app, (R0 - 8 * H, R0 - 6 * H))
+    rule = _pack_rule(app)
+    alarms.backfill(app, rule, R0 - 7 * H, R0 - 6.5 * H, step_s=900)  # a replay over a part of it
+    f = _one(_settle(app))
+    with app.pool.connection() as conn:
+        a0, e0 = conn.execute("SELECT opened_at, cleared_at FROM alarms WHERE backfilled = 1").fetchone()
+    assert f["first_seen"] == a0 and f["occurrences"] == 1 and a0 > R0 - 8 * H
+    alarms.backfill(app, rule, R0 - 86400, time.time(), step_s=900)  # the whole of it
+    with app.pool.connection() as conn:
+        a1, e1 = conn.execute("SELECT opened_at, cleared_at FROM alarms WHERE backfilled = 1").fetchone()
+    assert a1 < a0 and e1 > e0
+    fx.sync(app, time.time() + 300)
+    g = fx.load(app, f["id"])
+    assert g["first_seen"] == a1 and g["occurrences"] == 1 and g["recurrences"] == 0 and g["state"] == "new"
+    assert [(o[1], o[2]) for o in _occurrences(app, g["id"])] == [(a1, e1)]
+    said = fx.history(app, g["id"])[-1]
+    assert said["action"] == "history" and "found longer" in said["note"] and "first seen moved" in said["note"]
+    page = fx.public(app, g, ADMIN, time.time(), full=True)
+    snap = next(s for s in page["snapshots"] if s["kind"] == "history")
+    assert snap["window"]["start"] < a1 and page["cost"] == snap["cost"]
+    # found again as it is now: nothing more
+    alarms.backfill(app, rule, R0 - 86400, time.time(), step_s=900)
+    fx.sync(app, time.time() + 400)
+    assert fx.history(app, g["id"])[-1]["id"] == said["id"]
+    _quiet(app, sent)
+
+
+@pytest.mark.parametrize("gap", [900, 901])
+def test_two_periods_the_same_distance_apart_are_one_fault_or_two_whether_in_one_replay_or_two(tmp_path, monkeypatch,
+                                                                                             gap):
+    """M3: periods of one point TOUCH_S apart are one fault, a second more are two: the same answer whether both
+    came in one replay or the second in a later one (which writes the first again under a new id)."""
+    assert fx.TOUCH_S == 900
+    got = {}
+    for way in ("one", "two"):
+        sent: list = []
+        app = _app(tmp_path / way, monkeypatch, sent)
+        rule = _pack_rule(app)["id"]
+        a, b = R0 - 10 * H, R0 - 9 * H
+        if way == "two":
+            first = _period(app, rule, a, b)
+            fx.sync(app, time.time())
+            with app.pool.connection() as conn:  # the next replay replaces its rows
+                conn.execute("DELETE FROM alarms WHERE id = ?", (first,))
+        _period(app, rule, a, b)
+        _period(app, rule, b + gap, b + gap + H)
+        fx.sync(app, time.time() + 60)
+        f = _one(_rule_findings(app, time.time() + 60))
+        got[way] = (f["occurrences"], f["first_seen"], f["last_seen"])
+        app.close()
+    assert got["one"] == got["two"]
+    assert got["one"][0] == (1 if gap <= fx.TOUCH_S else 2)
+
+
+def test_a_fault_on_where_a_replay_stopped_is_one_with_the_live_one_however_long_the_switch_on_took(fresh):
+    """M2: rule_packs.apply fixes its end once and replays rule after rule; the live rule first looks once the
+    switch-on is done. A period still on where its replay stopped joins the live fault the rule's first run opens,
+    20 minutes later as one second later."""
+    from baler.single import alarms
+
+    app, _sent = fresh
+    _fight(app, (R0 - 3 * H, R0 + 2 * H))
+    rule = _pack_rule(app)
+    alarms.backfill(app, rule, R0 - 86400, time.time() - 1200, step_s=900)  # a switch-on that took 20 minutes
+    fx.sync(app, time.time())  # the sync before the live rule looked: found in history
+    f = _one(_settle(app))
+    assert f["occurring"] and f["occurrences"] == 1 and f["first_seen"] <= R0 - 2 * H
+    assert f["from_history"] == fx.REPLAYED and f["state_word"].startswith("Fault now")
+    with app.pool.connection() as conn:  # its end is the replay's, never a clear
+        assert conn.execute("SELECT cleared_why FROM alarms WHERE backfilled = 1").fetchone()[0] == alarms.REPLAY_END
+
+
+def test_a_live_fault_that_touches_no_period_found_in_history_is_new_not_found_in_history(fresh):
+    """A replay finds an old period; the fault starts again the same minute, after the replay looked: that one is
+    a new live fault, and the finding is not said to be found in history."""
+    from baler.single import alarms, rule_packs
+
+    app, _sent = fresh
+    _fight(app, (R0 - 8 * H, R0 - 6 * H))
+    rule_packs.apply(app, [HC], backfill_days=1)
+    _fight(app, (R0 - 8 * H, R0 - 6 * H), (R0 - 0.2 * H, R0 + 2 * H))  # on again, after the replay looked
+    alarms.evaluate_all(app)
+    f = _one(_settle(app))
+    assert f["occurring"] and f["occurrences"] == 2
+    assert not f["from_history"] and f["state_word"].startswith("Fault now")
+
+
+def test_a_live_fault_after_the_fix_close_to_a_period_found_in_history_is_a_recurrence(fresh):
+    """However close to a period found in history it opens, a live fault that began after the fix is a recurrence."""
+    app, _sent = fresh
+    rule = _pack_rule(app)["id"]
+    t = time.time()
+    _period(app, rule, t - 3 * H, t - 300)
+    fx.sync(app, t)
+    f = _one(_rule_findings(app, t))
+    assert f["from_history"] == fx.REPLAYED
+    fx.act(app, f["id"], "fixed", {"done": "valve replaced"}, fx.actor_of(app, OPERATOR), now=t - 200)
+    _period(app, rule, t - 100, None, backfilled=0)  # 200 s after the period ended, after the fix
+    out = fx.sync(app, t + 60)
+    g = fx.load(app, f["id"])
+    assert out["recurred"] == 1 and g["state"] == "recurred" and g["recurrences"] == 1 and g["occurrences"] == 2

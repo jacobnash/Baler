@@ -705,7 +705,8 @@ def test_a_findings_id_cannot_be_changed_or_used_to_replace_another(app, tmp_pat
     # a database made before this guard gets it on opening
     other = App(tmp_path / "old", graph_in_memory=True)
     with other.pool.connection() as conn:
-        conn.execute("DROP TRIGGER findings_identity_v3")
+        conn.execute("DROP TRIGGER findings_identity_v4")
+        conn.execute("DROP TRIGGER findings_rule")
         conn.execute("DROP TRIGGER findings_first_seen")
         conn.execute("CREATE TRIGGER findings_identity BEFORE UPDATE OF site ON findings "
                      "BEGIN SELECT RAISE(ABORT, 'old'); END")
@@ -714,7 +715,13 @@ def test_a_findings_id_cannot_be_changed_or_used_to_replace_another(app, tmp_pat
     with other.pool.connection() as conn:
         names = {n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
     other.close()
-    assert {"findings_identity_v3", "findings_first_seen"} <= names and "findings_identity" not in names
+    assert {"findings_identity_v4", "findings_rule", "findings_first_seen"} <= names
+    assert not names & {"findings_identity", "findings_identity_v3"}
+    # its rule changes only to follow its pack rule switched on again (#396): never for a rule of its own
+    with app.pool.connection() as conn:
+        for sql in ("UPDATE findings SET rule_id = 'r-other' WHERE id = ?", "UPDATE findings SET rule_id = NULL WHERE id = ?"):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(sql, (a,))
     # a first seen only ever moves earlier (#396: a period found in stored history), never later, never away
     with app.pool.connection() as conn:
         conn.execute("UPDATE findings SET first_seen = first_seen - 60 WHERE id = ?", (a,))

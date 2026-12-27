@@ -146,6 +146,7 @@ def test_findings_arriving_take_the_recent_cleared_valid_faults_with_their_real_
         assert found[f["id"]]["from_history"] == fx.HISTORY and "Fault now" not in found[f["id"]]["state_word"]
     assert not {r["id"] for r in m["marks"]["new"]} & {a1["id"], a2["id"]}, m["marks"]["new"]
     assert not {r["id"] for r in m["marks"]["cleared"]} & {a1["id"], a2["id"]}, m["marks"]["cleared"]
+    assert [found[f["id"]]["cleared_local"] for f in (a1, a2)] == [None, None]  # it had cleared before the record
 
     # a second run, and a third, create nothing and add nothing
     for at in (NOW + 60, NOW + 3600):

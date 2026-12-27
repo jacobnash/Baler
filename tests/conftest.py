@@ -220,7 +220,7 @@ SLOW_FILES = {
     "tests/test_audit_followups.py": 50.0,
     "tests/test_single_calcs_each.py": 45.0,
     "tests/test_single_field_connectors.py": 45.0,
-    "tests/test_single_findings_pack_history.py": 43.0,  # measured locally: rule packs replayed over a site's history
+    "tests/test_single_findings_pack_history.py": 51.0,  # measured locally: rule packs replayed over a site's history
     "tests/test_single_users.py": 35.0,
     "tests/test_single_mqtt.py": 33.0,
     "tests/test_single_routes.py": 31.0,

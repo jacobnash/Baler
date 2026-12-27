@@ -1555,6 +1555,9 @@ def _backfill_calc(app, rule: dict, start: float, end: float, site: str | None) 
             "says": f"judged again by calc {c['id']} on its next pass"}
 
 
+REPLAY_END = "replay end: still on where its replay stopped (not a clear)"  # cleared_why (backfill)
+
+
 def backfill(app, rule: dict, start: float, end: float, step_s: int = 3600, site: str | None = None) -> dict:
     """Replay `rule` and store its intervals as alarms marked backfilled:
     they show in fault history and its cost, never in the alarm list, and
@@ -1593,6 +1596,13 @@ def backfill(app, rule: dict, start: float, end: float, step_s: int = 3600, site
         fault_validity.stamp_ids(app, ids)  # judged now: whether its inputs were valid then, written once
         # one that began on stale data and went on once its point reported again: split there, as live
         fault_validity.split_replayed(app, conn, rule, ids, min(step_s, 900) if rule.get("form") == "frame" else step_s)
+        # one still on where the replay stopped: its end is the replay's, not a clear (#396: findings joins it to
+        # the live fault that goes on from it, however long the switch-on took)
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            conn.execute(f"UPDATE alarms SET cleared_why = ? WHERE cleared_at >= ? AND cleared_why IS NULL AND (id IN "
+                         f"({','.join('?' * len(part))}) OR continues IN ({','.join('?' * len(part))}))",
+                         (REPLAY_END, end - 1, *part, *part))
     if site is None and end >= time.time() - 3600:  # it reaches now: what it could not judge is said so
         record_judgement(app, rule, res)
     return {"ok": True, "stored": n, "replaced": removed, **{k: res[k] for k in (
