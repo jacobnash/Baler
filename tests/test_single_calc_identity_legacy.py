@@ -482,3 +482,29 @@ def test_two_processes_starting_at_once_note_each_point_once(legacy_dir, tmp_pat
         c.close()
     assert sorted(p for p, _n in rows) == want and all(n == 1 for _p, n in rows)
     assert not left & {"urn:site:works", "urn:equip:works", "urn:site:plant", "urn:equip:plant"}
+
+
+@pytest.mark.parametrize("fold, rollup", [(None, None), ("sum", "sum"), ("mean", "mean"), ("last", "max"),
+                                          ("max", "min")])
+def test_a_kpi_tile_under_any_fold_says_a_shared_point_as_no_figure_like_the_kpi_page(legacy, fold, rollup):
+    """The tile is made from the KPI page's figures (#412): a site whose only point is shared has no figure there, so
+    it has none on the tile under any fold and roll-up, is named in "no figure" with the reason, and never enters a
+    total. A site with a point of its own besides keeps its own figure, and the shared one is said beside it."""
+    app, _made = legacy
+    tick(app)  # Plant's site computes into its own point; Use has only the shared one
+    for name, want in (("Use", None), ("Plant kWh", "own")):
+        t = {"type": "kpi", "name": name, **({"fold": fold} if fold else {}), **({"rollup": rollup} if rollup else {})}
+        d = dashboards.save(app, {"name": f"T {name} {fold}", "tiles": [t]}, WHO)
+        v = dashboards.view(app, dashboards.get(app, d["id"]), rng=RNG)
+        data = v["tiles"][0]["data"]
+        k = kpis.kpi(app, name, RNG)
+        if want is None:
+            assert data["total"] is None and not [r for r in data["rows"] if r["value"] is not None], data
+            assert sorted(x.split(" (")[0] for x in data["no_figure"]) == ["Eastfield", "Westbrook"], data["no_figure"]
+            assert all(LEFT in x for x in data["no_figure"]), data["no_figure"]
+            assert "no figure: " in dashboards.render_text(v) and LEFT in dashboards.render_html(v)
+        else:
+            [row] = data["rows"]
+            page = {x["site"]: x for x in k["sites"]}[row["site"]]
+            assert row["value"] is not None and data["counted"] == 1 and page["value"] is not None, data
+            assert LEFT in data["rollup_says"], data["rollup_says"]

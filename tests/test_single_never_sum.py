@@ -211,6 +211,6 @@ def test_a_chart_tile_averages_a_level_it_would_add_up(tmp_path):
             got[tile["type"]] = v["tiles"][0]["data"]
         assert [s["values"] for s in got["chart"]["series"]] == [[60.0]], got["chart"]
         assert "aren't added up" in (got["chart"].get("rollup_note") or ""), got["chart"]
-        assert got["kpi"]["total"] == 60.0 and "aren't added up" in got["kpi"]["rollup_note"]
+        assert got["kpi"]["total"] == 60.0 and "can't be added up" in got["kpi"]["rollup_note"]
     finally:
         app.close()

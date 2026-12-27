@@ -366,7 +366,7 @@
     const prov = $("#dash-provisional");
     prov.hidden = !(v.provisional && v.provisional.length);
     prov.replaceChildren(...(prov.hidden ? [] : [h("b", {}, "PROVISIONAL"), `: ${v.provisional.join("; ")}`]));
-    $("#dash-tiles").replaceChildren(...v.tiles.map(renderTile));
+    $("#dash-tiles").replaceChildren(...v.tiles.map(renderTile), routineNote(v.tiles.filter((t) => t.data.rollup_routine).map(tileTitle), v.tiles.filter((t) => t.type === "kpi").length));
     v.tiles.forEach((t, i) => { if (t.data.kind === "chart") drawTileChart(t.data, i); });
   }
   // a KPI's goal mark (baler.single.kpis): within, near or outside the goal and its band, said in words
@@ -401,6 +401,14 @@
     return h("p", { class: "small muted excluded-note" }, `${plural(n, "partial day")} left out`,
       rule && rule.length ? ` (partial days: ${rule.join(", ")})` : "", ".");
   }
+  // the routine roll-up note, once a page and collapsed, with a count (#412): KPIs saved before roll-ups were
+  // declared, each rolled up as it was saved. A note where a figure was made differently stays on its KPI.
+  function routineNote(names, of) {
+    if (!names.length) return "";
+    return h("details", { class: "small muted rollup-routine" },
+      h("summary", {}, `No roll-up was chosen for ${names.length} of ${plural(of, "KPI")}`),
+      h("p", {}, `${names.join(", ")}. Each is rolled up the way its calc was saved; if one is wrong, save its calc with the roll-up you mean (Calculations page).`));
+  }
   function tileTitle(t) { return t.title || t.name || t.filter || t.fn || ({ alarms: "Open alarms", faults: "Faults", energy: "Energy" })[t.type] || t.type; }
   const num = (x) => (x == null ? "–" : BalerChart.fmtNum ? BalerChart.fmtNum(x) : String(x));
   function renderTile(t, i) {
@@ -412,16 +420,20 @@
       if (d.rows && d.rows.length) {
         const counted = d.counted != null ? d.counted : d.rows.filter((r) => r.value != null).length;
         const missing = d.no_figure || [];
-        body.push(h("div", { class: "muted small" }, `${d.rollup} of ${counted} site${counted === 1 ? "" : "s"}`,
+        body.push(h("div", { class: "muted small" }, d.rollup_words || `${d.rollup} of ${counted} site${counted === 1 ? "" : "s"}`,
           missing.length ? ` · no figure: ${missing.join(", ")}` : ""));
         if (d.rollup_note) body.push(h("div", { class: "small muted rollup-note" }, d.rollup_note));
         if (d.rollup_says) body.push(h("div", { class: "small rollup-says" }, d.rollup_says));
+        if (d.rollup_text) body.push(h("div", { class: "small muted rollup-text" }, d.rollup_text));
+        if (d.days_text) body.push(h("div", { class: "small muted days-text" }, d.days_text));
+        if (d.total_says) body.push(h("div", { class: "small total-says" }, d.total_says));
         body.push(h("table", { class: "grid small" }, h("thead", {}, h("tr", {}, ["Site", "Value", "Data", "Goal"].map((c) => h("th", {}, c)))),
           h("tbody", {}, d.rows.map((r) =>
             h("tr", { "data-site": r.dis }, h("td", {}, r.dis), h("td", { class: "num" }, num(r.value),
               r.not_trusted ? h("span", { class: "warn not-trusted", title: r.not_trusted }, " ⚠ not trusted") : ""),
               h("td", {}, dataMark(r)), h("td", { class: "goal-cell" }, siteGoal(r)))))));
-        const said = d.rows.filter((r) => r.data_status && r.data_status !== "good");
+        // each reason once: a row whose reason is the tile's "Not trusted" line below isn't listed here as well
+        const said = d.rows.filter((r) => r.data_status && r.data_status !== "good" && !(d.not_trusted || []).includes(r.data_says));
         if (said.length) body.push(h("ul", { class: "small mark-says" }, said.map((r) => h("li", { "data-site": r.dis }, `${r.dis}: ${r.data_status}: ${r.data_says}`))));
       } else {  // no site has a figure: what was left out of the total, and why, is still said
         if ((d.no_figure || []).length) body.push(h("div", { class: "muted small" }, `no figure: ${d.no_figure.join(", ")}`));
@@ -475,6 +487,8 @@
       h("tr", {}, h("td", {}, a.severity), h("td", {}, a.point), h("td", {}, a.message), h("td", {}, a.acked ? "acked" : "")))))
       : h("p", { class: "muted small" }, "No open alarms."));
     }
+    // a table's figures of a KPI the bound refuses are blank, and why is said (a chart and a KPI tile say it above) (#412)
+    if (d.kind === "table") (d.not_trusted || []).filter((w) => !d.rows.some((r) => r.some((x) => typeof x === "string" && x.includes(w)))).forEach((w) => body.push(h("p", { class: "small warn not-trusted-says" }, "Not trusted (not shown): ", w)));
     // open alarms and fault hours count only what rules found: the units in scope no rule judged now, said (#403)
     if (d.units_not_judged && d.units_not_judged.words) body.push(h("p", { class: "small warn not-judged" }, h("b", {}, "NOT JUDGED"), ": ", d.units_not_judged.words));
     // what the tile read that has a mixed history (a function's figure over one is not trusted), with the reason
@@ -568,7 +582,11 @@
   $("#tile-add-btn").addEventListener("click", () => {
     const f = $("#dash-form"), type = f.t_type.value;
     const t = { type, title: f.t_title.value.trim() };
-    if (type === "kpi") Object.assign(t, { name: f.t_kpi.value, fold: f.t_fold.value, rollup: f.t_rollup.value });
+    if (type === "kpi") {  // a fold or roll-up only when chosen: without one the tile shows the KPI's own figure (#412)
+      t.name = f.t_kpi.value;
+      if (f.t_fold.value) t.fold = f.t_fold.value;
+      if (f.t_rollup.value) t.rollup = f.t_rollup.value;
+    }
     if (type === "chart") Object.assign(t, { filter: f.t_filter.value.trim(), interval: f.t_interval.value, by: f.t_by.value });
     if (type === "table") Object.assign(t, { filter: f.t_filter.value.trim(), columns: f.t_columns.value.split(",").map((c) => c.trim()).filter(Boolean) });
     if (type === "function") t.fn = f.t_fn.value;
@@ -642,18 +660,30 @@
     if (!k.kpis.length) { box.replaceChildren(h("p", { class: "muted small" }, "No KPIs yet.")); return; }
     box.replaceChildren(h("table", { class: "grid small kpis" },
       h("thead", {}, h("tr", {}, ["KPI", "Portfolio", "Per day", "Sites", "Goal", "Partial days left out", "Sites: data and goal"].map((c) => h("th", {}, c)))),
-      h("tbody", {}, k.kpis.map((x) => x.error ? h("tr", { "data-kpi": x.kpi }, h("td", {}, x.kpi), h("td", { colspan: 6, class: "error" }, x.error))
-        : h("tr", { "data-kpi": x.kpi }, h("td", {}, x.kpi, x.rollup_note ? h("div", { class: "small muted rollup-note" }, x.rollup_note) : "",
+      h("tbody", {}, k.kpis.flatMap((x) => x.error ? [h("tr", { "data-kpi": x.kpi }, h("td", {}, x.kpi), h("td", { colspan: 6, class: "error" }, x.error))]
+        : [h("tr", { "data-kpi": x.kpi }, h("td", {}, x.kpi, x.rollup_note && !x.rollup_routine ? h("div", { class: "small muted rollup-note" }, x.rollup_note) : "",
           (x.library || []).map((l) => h("div", { class: "small muted library-differs" }, `${l.says || `differs from the current template (${l.key})`}${l.what ? `: ${l.what}` : ""}`))),
           h("td", { class: "num" }, x.portfolio.by_currency ? Object.entries(x.portfolio.by_currency).map(([c, v]) => `${fmt2(v.value)} ${c}`).join("; ")
             : `${num(x.portfolio.value)} ${x.value_unit || ""}`),
           h("td", { class: "num" }, x.portfolio.rate == null ? "–" : `${num(x.portfolio.rate)} ${x.rate_unit || ""}`),
           h("td", { class: "num" }, String(x.sites)),
           h("td", {}, goalMark(x.portfolio.status, x.portfolio.goal ? { ...x.portfolio.goal, basis: "portfolio" } : null),
-            x.portfolio.says ? h("div", { class: "small rollup-says" }, x.portfolio.says) : ""),
+            x.portfolio.says ? h("div", { class: "small rollup-says" }, x.portfolio.says) : "",
+            x.portfolio.rollup_text ? h("div", { class: "small muted rollup-text" }, x.portfolio.rollup_text) : ""),
           h("td", { class: "num excluded" }, String(x.excluded_days)),
           h("td", { class: "marks" }, (x.site_marks || []).flatMap((m) => [h("span", { class: "small site-pair", "data-site": m.dis },
-            `${m.dis} `, dataMark(m), " ", siteGoal(m)), " "])))))));
+            `${m.dis} `, dataMark(m), " ", siteGoal(m)), " "]))), kpiWhy(x)]))),
+      routineNote(k.kpis.filter((x) => x.rollup_routine).map((x) => x.kpi), k.kpis.length));
+  }
+  // why a KPI's figure is blank or marked, as text under its row: read in print and on touch, never only on hover
+  function kpiWhy(x) {
+    const p = x.portfolio, why = [];
+    if (p.value == null && !p.by_currency && p.not_shown) why.push(`Portfolio: no figure. ${p.not_shown}`);
+    (x.site_marks || []).forEach((m) => {
+      if (m.value == null && (m.data_says || m.not_shown)) why.push(`${m.dis}: no figure. ${m.not_shown && m.data_status !== "failed" ? m.not_shown : m.data_says}`);
+    });
+    const said = [...new Set(why)];
+    return said.length ? h("tr", { class: "kpi-why", "data-kpi-why": x.kpi }, h("td", { colspan: 7, class: "small" }, said.map((w) => h("div", {}, w)))) : "";
   }
   async function showEnergy() {
     const q = new URLSearchParams({ range: $("#en-range").value });

@@ -437,11 +437,22 @@ class Console:
         app = self.app
         if op == "tile":  # a dashboard program starts tile i: what it reads from here on is that tile's
             _RUN_MARKS.tile = int(req["i"])
+            _RUN_MARKS.raw = bool(req.get("raw"))  # a KPI tile: its figures are the KPI views' own (dashboards)
+            # a chart tile: a value its KPI refuses reads as inf, not NaN, so the tile can tell it from no data and
+            # leave a gap where any member of a site is refused, as the KPI page has no figure (#412)
+            _RUN_MARKS.gap = bool(req.get("gap"))
             return True
         if op == "read_all":
             rows = app.backend.read_filter(str(req["filter"]), int(req["limit"]) if req.get("limit") else None)
-            _note_marks({str(r["id"].id): {k: r[k] for k in ha.OUTPUT_MARKS if isinstance(r.get(k), str)}
-                         for r in rows if any(isinstance(r.get(k), str) for k in ha.OUTPUT_MARKS)})
+            if getattr(_RUN_MARKS, "tile", None) is not None and not getattr(_RUN_MARKS, "raw", False):
+                # a dashboard tile reading KPI points' records (a table, a function): the KPI's own bound on their
+                # current value, as on their history below (#412)
+                from baler.single import kpis
+
+                rows = [kpis.bounded_record(app, r) for r in rows]
+            keys = ha.OUTPUT_MARKS
+            _note_marks({str(r["id"].id): {k: r[k] for k in keys if isinstance(r.get(k), str)}
+                         for r in rows if any(isinstance(r.get(k), str) for k in keys)})
             return [{k: _plain(v) for k, v in r.items()} for r in rows]
         if op == "his_read":
             ids = [str(i) for i in req["ids"]][:5000]
@@ -462,6 +473,18 @@ class Console:
                         vals = np.array(vals, dtype=object)
                     out[pid] = (ts, vals)
                 marks = hist.output_marks(conn, [ha.ref_to_uri(pid) for pid in ids])
+            if getattr(_RUN_MARKS, "tile", None) is not None and not getattr(_RUN_MARKS, "raw", False):
+                # a dashboard tile reading KPI points (a chart, a function): the KPI's own bound, here, so no tile
+                # plots or prints a percentage the KPI views refuse (#412)
+                from baler.single import kpis
+
+                for pid in ids:
+                    u = ha.ref_to_uri(pid)
+                    vals, mark = kpis.bounded_read(app, u, out[pid][1],
+                                                   refused=float("inf") if getattr(_RUN_MARKS, "gap", False) else None)
+                    if mark:
+                        out[pid] = (out[pid][0], vals)
+                        marks.setdefault(u, {}).update({k: v for k, v in mark.items() if k not in marks.get(u, {})})
             _note_marks({ha.uri_to_ref(u): m for u, m in marks.items()})
             return {"series": out, "tz": tz}
         if op == "units":  # points' unit tags, for a script's convert() and the console's column headings

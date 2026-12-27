@@ -771,7 +771,7 @@ def test_a_legacy_kpi_that_sums_what_doesnt_add_says_so(app, monkeypatch):
     why = [r["refused"][0]["reason"] for r in rows.values()]
     assert all("fold sum adds °F" in w and "which means nothing" in w and "re-save the calc" in w for w in why), why
     m = get(app, "Legacy mean pct", normalise="none")
-    assert m["rollup"] == "mean" and "°F figures aren't added up (°F figures are absolute" in m["rollup_note"], m
+    assert m["rollup"] == "mean" and "°F figures can't be added up, so they are averaged" in m["rollup_note"], m
     assert all(r["value"] is not None for r in by_site(m).values()), by_site(m)
 
 
@@ -888,22 +888,27 @@ def test_a_legacy_calc_that_sums_what_doesnt_add_is_not_run_and_marked_everywher
     rows = by_site(get(app, "Legacy pct", normalise="none"))
     assert rows and all(r["value"] is None and mark in r["refused"][0]["reason"] for r in rows.values()), rows
 
-    # a KPI tile and a chart tile: the stored figure shown, marked; the KPI's total leaves it out
+    # a KPI tile: no figure, as the KPI page, with the same reason (#412: before, the tile showed the stored 1,680
+    # marked "not trusted" while the page showed none). A chart tile: the stored series, marked
     d = dashboards.save(app, {"name": "D", "tiles": [
         {"type": "kpi", "title": "k", "name": "Legacy pct", "fold": "mean"},
         {"type": "chart", "title": "c", "filter": "kpi and dis==\"Legacy pct\"", "interval": "1day"}]}, WHO)
     v = dashboards.view(app, dashboards.get(app, d["id"]), rng=RNG)
     k, c = v["tiles"][0]["data"], v["tiles"][1]["data"]
     [row] = k["rows"]
-    assert row["value"] == 1680.0 and mark in row.get("not_trusted", ""), k
+    paged = by_site(get(app, "Legacy pct"))["s4"]
+    assert row["value"] is None and paged["value"] is None and mark in row.get("not_trusted", ""), k
+    assert row["data_says"] == paged["data_says"] and mark in row["data_says"], (row, paged)
     assert k["total"] is None and k["counted"] == 0 and any(mark in w for w in k.get("not_trusted", [])), k
     [sr] = c["series"]
     assert mark in sr.get("not_trusted", "") and any(mark in w for w in c.get("not_trusted", [])), c
     page = dashboards.render_html(v)
-    assert "1,680 ⚠ not trusted" in page and 'stroke-dasharray="5 4"' in page and "(not trusted)" in page, page
+    assert "1,680 ⚠ not trusted" not in page and "⚠ not trusted" in page, page
+    assert 'stroke-dasharray="5 4"' in page and "(not trusted)" in page, page
     assert page.count("NOT TRUSTED") == 2, page
     text = dashboards.render_text(v)
-    assert "S4: 1,680 NOT TRUSTED" in text and f"NOT TRUSTED: {mark}" in text, text
+    assert "S4: 1,680" not in text and "NOT TRUSTED" in text.split("S4: ", 1)[1].splitlines()[0], text
+    assert f"NOT TRUSTED: {mark}" in text, text
 
     # hisRead and the history export
     g = app.backend.his_read(oh.Ref(ha.uri_to_ref(out[0]["output"])), RNG)
