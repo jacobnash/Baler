@@ -485,7 +485,9 @@ def test_a_fault_on_where_a_replay_stopped_is_one_with_the_live_one_however_long
     app, _sent = fresh
     _fight(app, (R0 - 3 * H, R0 + 2 * H))
     rule = _pack_rule(app)
-    alarms.backfill(app, rule, R0 - 86400, time.time() - 1200, step_s=900)  # a switch-on that took 20 minutes
+    end = time.time() - 1200  # a switch-on that fixed its end (the present) when it began, 20 minutes ago
+    alarms.backfill(app, rule, R0 - 86400, end, step_s=900, present=True)
+    alarms.replays_done(app, [rule["id"]], end)  # and is done now
     fx.sync(app, time.time())  # the sync before the live rule looked: found in history
     f = _one(_settle(app))
     assert f["occurring"] and f["occurrences"] == 1 and f["first_seen"] <= R0 - 2 * H
@@ -643,8 +645,8 @@ def test_a_live_fault_long_after_a_replay_finished_is_a_new_occurrence_of_the_fi
     h2 = _period(app, rule, t - 50 * H, t - 48 * H)
     with app.pool.connection() as conn:
         conn.execute("UPDATE alarms SET cleared_why = ? WHERE id = ?", (alarms.REPLAY_END, h2))
-        conn.execute("INSERT INTO replay_runs (rule_id, site, end, done) VALUES (?, '', ?, ?)",
-                     (rule, t - 48 * H, t - 47.8 * H))
+        conn.execute("INSERT INTO replay_runs (rule_id, site, end, done, took) VALUES (?, '', ?, ?, ?)",
+                     (rule, t - 48 * H, t - 47.8 * H, 0.2 * H))  # a switch-on that took 12 minutes
     _period(app, rule, t - 47.7 * H, t - 47 * H, backfilled=0)
     fx.sync(app, t + 60)
     assert fx.load(app, f["id"])["occurrences"] == 4
@@ -684,10 +686,11 @@ def _counted(app, fid):
         try:
             rows = dict(conn.execute("SELECT counted, count(*) FROM finding_occurrences WHERE finding_id = ? AND "
                                      "folded_into IS NULL GROUP BY counted", (fid,)).fetchall())
+            rec = conn.execute("SELECT count(*) FROM finding_occurrences WHERE finding_id = ? AND counted = "
+                               "'recurrence'", (fid,)).fetchone()[0]  # every fix that did not hold, folded or not
         except sqlite3.OperationalError:  # rows that never said how they were counted
             return said, None
-    return said, (max(1, rows.get("counted", 0) + rows.get("recurrence", 0)), rows.get("silent", 0),
-                  rows.get("recurrence", 0))
+    return said, (max(1, rows.get("counted", 0) + rows.get("recurrence", 0)), rows.get("silent", 0), rec)
 
 
 def test_a_fold_on_a_wont_fix_finding_takes_the_silent_one_off_silent(fresh):
@@ -763,7 +766,7 @@ def test_each_site_of_a_catch_up_records_its_own_finish(fresh):
     clock = [time.time()]
     start = clock[0]
 
-    def backfill(app, r, a, end, step_s=900, site=None):  # an hour a site; s1's fault on where it stopped
+    def backfill(app, r, a, end, step_s=900, site=None, present=None):  # an hour a site; s1's fault on where it stopped
         if site == "s1":
             i = _period(app, r["id"], end - 2 * H, end)
             with app.pool.connection() as conn:
@@ -820,3 +823,78 @@ def test_rows_from_before_their_count_was_kept_get_it_on_upgrade_and_keep_every_
 def _all_counts(app):
     with app.pool.connection() as conn:
         return conn.execute("SELECT id, occurrences, silent, recurrences FROM findings ORDER BY id").fetchall()
+
+
+
+# ------------------------------------------------------------------ review of 870c72d
+
+def test_a_replay_by_hand_that_ends_in_the_past_joins_nothing(fresh):
+    """A replay by hand over a stretch in the past whose fault is on where it was asked to stop: that period ends
+    there, and says so. The live fault the finding holds, which began later, stays its own: two occurrences, the
+    live one's start unchanged, the finding not said to be found in history."""
+    from baler.single import alarms
+
+    app, _sent = fresh
+    _fight(app, (R0 - 10 * H, R0 - 6 * H), (R0 - 1.5 * H, R0 + 2 * H))  # on, off for hours, on again
+    rule = _pack_rule(app)
+    live = _period(app, rule["id"], R0 - 1.5 * H, None, backfilled=0)
+    fx.sync(app, R0)
+    f = _one(_rule_findings(app, R0))
+    end = R0 - 7 * H
+    alarms.backfill(app, rule, R0 - 11 * H, end, step_s=900)  # by hand: {start, end}, the end in the past
+    fx.sync(app, R0 + 60)
+    g = fx.load(app, f["id"])
+    assert g["occurrences"] == 2
+    with app.pool.connection() as conn:
+        assert conn.execute("SELECT opened_at FROM finding_occurrences WHERE finding_id = ? AND alarm_id = ?",
+                            (f["id"], live)).fetchone()[0] == R0 - 1.5 * H
+    assert not fx.public(app, g, ADMIN, R0 + 120)["from_history"]
+    with app.pool.connection() as conn:  # its last period ends where the replay stopped, says so, and records no finish
+        why = conn.execute("SELECT cleared_at, cleared_why FROM alarms WHERE backfilled = 1").fetchall()
+        runs = conn.execute("SELECT count(*) FROM replay_runs").fetchone()[0]
+    assert why == [(end, getattr(alarms, "REPLAY_PAST", None))] and runs == 0
+
+
+def test_a_stale_record_of_when_a_replay_finished_glues_nothing(fresh):
+    """A record saying the switch-on finished ten days after the replay's end (wrong, or stale): a period on at
+    that end reaches no further than the end and the time its replay took."""
+    from baler.single import alarms
+
+    app, _sent = fresh
+    rule = _pack_rule(app)["id"]
+    t = R0
+    i = _period(app, rule, t - 5 * H, t - 3 * H)
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE alarms SET cleared_why = ? WHERE id = ?", (alarms.REPLAY_END, i))
+        conn.execute("INSERT INTO replay_runs (rule_id, site, end, done) VALUES (?, '', ?, ?)",
+                     (rule, t - 3 * H, t - 3 * H + 10 * 86400))
+    _period(app, rule, t - 1 * H, None, backfilled=0)
+    fx.sync(app, t)
+    f = _one(_rule_findings(app, t))
+    assert f["occurrences"] == 2 and not f["from_history"]
+
+
+def test_history_folding_two_recurrences_keeps_both_fixes_that_did_not_hold(fresh):
+    """Fixed, on again (a recurrence), fixed, on again (another); then history shows the fault never stopped
+    between the two: one occurrence where there were two, but still two fixes that did not hold."""
+    app, _sent = fresh
+    rule = _pack_rule(app)["id"]
+    t = R0
+    actor = fx.actor_of(app, OPERATOR)
+    _period(app, rule, t - 10 * H, t - 9 * H)
+    fx.sync(app, t - 8.9 * H)
+    fid = _one(_rule_findings(app, t - 8.9 * H))["id"]
+    fx.act(app, fid, "fixed", {"done": "valve replaced"}, actor, now=t - 8.5 * H)
+    _period(app, rule, t - 8 * H, t - 7 * H, backfilled=0)
+    fx.sync(app, t - 6.9 * H)
+    fx.act(app, fid, "fixed", {"done": "actuator replaced"}, actor, now=t - 6.5 * H)
+    _period(app, rule, t - 6 * H, t - 5 * H, backfilled=0)
+    fx.sync(app, t - 4.9 * H)
+    g = fx.load(app, fid)
+    assert (g["occurrences"], g["recurrences"], g["state"]) == (3, 2, "recurred")
+    _period(app, rule, t - 8.1 * H, t - 4.9 * H)  # stored history: on from before the first recurrence to past both
+    fx.sync(app, t - 4 * H)
+    g = fx.load(app, fid)
+    assert (g["occurrences"], g["recurrences"], g["state"]) == (2, 2, "recurred")
+    said, rows = _counted(app, fid)
+    assert rows == said

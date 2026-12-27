@@ -289,7 +289,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS findings_one ON findings (rule_id, subject) WH
 -- the rule opens by then. (replays: its first form, one finish for every site, never released)
 DROP TABLE IF EXISTS replays;
 CREATE TABLE IF NOT EXISTS replay_runs (
-    rule_id TEXT NOT NULL, site TEXT NOT NULL, end REAL NOT NULL, done REAL NOT NULL, PRIMARY KEY (rule_id, site, end)
+    rule_id TEXT NOT NULL, site TEXT NOT NULL, end REAL NOT NULL, done REAL NOT NULL, took REAL,
+    PRIMARY KEY (rule_id, site, end)
 );
 CREATE TABLE IF NOT EXISTS finding_occurrences (
     finding_id INTEGER NOT NULL, alarm_id INTEGER NOT NULL, point_uri TEXT NOT NULL, opened_at REAL NOT NULL,
@@ -524,6 +525,7 @@ COLUMNS_ADDED = [
     # #396: how the occurrence is counted: counted, silent (won't-fix), recurrence, or none (part of another);
     # findings._recount sets a rule finding's counts from these. Filled for the rows already there: COUNTED_FILL
     ("finding_occurrences", "counted", "TEXT"),
+    ("replay_runs", "took", "REAL"),  # #396: how long the replay took, from when its end was the present
     ("rules", "form", "TEXT"),  # window (code on the last hour) or frame (one expression over any period)
     ("rules", "lookback_min", "INTEGER"),  # a frame rule's history before each moment (held, rolling windows)
     ("rules", "pack_rule", "TEXT"),  # the rule pack entry it was switched on from (baler.single.rule_packs)

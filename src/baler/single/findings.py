@@ -746,18 +746,19 @@ def _occurred(app, fid: int, actor: dict, now: float, alarm_ids: list[tuple], co
             "to_end END, ended = CASE WHEN ended IS NULL THEN NULL ELSE max(ended, ?) END WHERE finding_id = ? AND "
             "alarm_id = ? AND (opened_at > ? OR ended < ?)", (a, e, int(bool(to_end)), e, fid, aid, a, e)).rowcount
     # one fault, not two: the rows a wider period bridged, and every row folded into them, are the kept one's now.
-    # The rows stay (their alarms, notifications and mutes are untouched). The kept one is counted as the most
-    # any of them was (a recurrence, else counted, else silent): _recount then counts it once
+    # The rows stay (their alarms, notifications and mutes are untouched). The kept one is counted if any of them
+    # was (else silent): _recount then counts it once. A recurrence stays one, folded or not: a fix that did not
+    # hold is not undone by history showing the fault never stopped
     merged = 0
     for aid, into in folds:
         merged += bool(conn.execute("UPDATE finding_occurrences SET folded_into = ? WHERE finding_id = ? AND "
                                     "(alarm_id = ? OR folded_into = ?)", (into, fid, aid, aid)).rowcount)
     for into in {i for _a, i in folds}:
         conn.execute(
-            "UPDATE finding_occurrences SET counted = (SELECT CASE WHEN sum(counted = 'recurrence') THEN 'recurrence' "
-            "WHEN sum(counted = 'counted') THEN 'counted' WHEN sum(counted = 'silent') THEN 'silent' ELSE 'none' END "
-            "FROM finding_occurrences WHERE finding_id = ? AND (alarm_id = ? OR folded_into = ?)) WHERE finding_id = ? "
-            "AND alarm_id = ?", (fid, into, into, fid, into))
+            "UPDATE finding_occurrences SET counted = CASE WHEN counted = 'recurrence' THEN counted ELSE (SELECT CASE "
+            "WHEN sum(o.counted IN ('recurrence', 'counted')) THEN 'counted' WHEN sum(o.counted = 'silent') THEN "
+            "'silent' ELSE 'none' END FROM finding_occurrences o WHERE o.finding_id = ? AND (o.alarm_id = ? OR "
+            "o.folded_into = ?)) END WHERE finding_id = ? AND alarm_id = ?", (fid, into, into, fid, into))
     past = [o for o, _b, h, _a in new if h]
     early = min([*past, *([first] if first is not None else []), *(w[1] for w in widen)], default=None)
     if not new and not wide and not merged and not (early is not None and early < f["first_seen"]):
@@ -813,15 +814,16 @@ def _occurred(app, fid: int, actor: dict, now: float, alarm_ids: list[tuple], co
 
 def _recount(conn, fid: int) -> None:
     """A rule finding's counts, from its occurrence rows as they stand (in the caller's transaction): occurrences
-    (counted and recurrences), silent (counted while it was won't-fix), recurrences; a row folded into another is
-    part of that one's fault, never counted itself. Never kept by adding and taking away, so never adrift of the
+    (counted and recurrences), silent (counted while it was won't-fix), each unfolded row once (a row folded into
+    another is part of that one's fault, never counted itself); recurrences, every recurrence row, folded or not
+    (a fix that did not hold stays counted when history shows the fault never stopped). Never kept by adding and taking away, so never adrift of the
     rows. (The not-reporting data items count stops, not rows: kept as they are.)"""
     conn.execute(
         "UPDATE findings SET occurrences = max(1, (SELECT count(*) FROM finding_occurrences WHERE finding_id = ? AND "
         "folded_into IS NULL AND counted IN ('counted', 'recurrence'))), silent = (SELECT count(*) FROM "
         "finding_occurrences WHERE finding_id = ? AND folded_into IS NULL AND counted = 'silent'), recurrences = "
-        "(SELECT count(*) FROM finding_occurrences WHERE finding_id = ? AND folded_into IS NULL AND counted = "
-        "'recurrence') WHERE id = ? AND kind != 'manual' AND rule_id != ?", (fid, fid, fid, fid, NOT_REPORTING))
+        "(SELECT count(*) FROM finding_occurrences WHERE finding_id = ? AND counted = 'recurrence') WHERE id = ? AND "
+        "kind != 'manual' AND rule_id != ?", (fid, fid, fid, fid, NOT_REPORTING))
 
 
 # a period sync reads, and when its fault BEGAN: a period split where its inputs became valid (fault_validity)
@@ -1126,17 +1128,19 @@ def _runs(hist: list) -> list[dict]:
 
 def _reach(app, rule_id: str, e: float, to_end: bool, cache: dict, site: str = "") -> float:
     """Where a fault that ended at `e` still touches the next one: TOUCH_S after. One still on where its replay
-    stopped (alarms.REPLAY_END) reaches TOUCH_S past when that switch-on finished (alarms.replays: a switch-on that
+    stopped (alarms.REPLAY_END: only a replay up to the present) reaches TOUCH_S past when that switch-on finished
+    (replay_runs; never past the replay's end and the time it took: a switch-on that
     took 20 minutes is no gap in the fault), and no further: a server stopped, or the rule switched off, between
     the replay and the next live run is a gap, and the fault after it a new one."""
     if not to_end:
         return e + TOUCH_S
     if (rule_id, e, site) not in cache:  # the replay over its site (a catch-up), else over every site
         with app.pool.connection() as conn:
-            done = conn.execute("SELECT done FROM replay_runs WHERE rule_id = ? AND end BETWEEN ? AND ? AND site IN "
-                                "(?, '') ORDER BY site = ? DESC, end DESC LIMIT 1",
+            done = conn.execute("SELECT done, took FROM replay_runs WHERE rule_id = ? AND end BETWEEN ? AND ? AND site "
+                                "IN (?, '') ORDER BY site = ? DESC, end DESC LIMIT 1",
                                 (rule_id, e - 1, e + 1, site, site)).fetchone()
-        cache[(rule_id, e, site)] = max(done[0] if done else e, e) + TOUCH_S
+        # and never past its end and the time the replay took: a wrong or stale record glues nothing
+        cache[(rule_id, e, site)] = min(max(done[0], e), e + (done[1] or 0)) + TOUCH_S if done else e + TOUCH_S
     return cache[(rule_id, e, site)]
 
 
