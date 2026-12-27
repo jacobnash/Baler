@@ -616,8 +616,8 @@ def _create_table_parts(sql: str, column: str) -> tuple[tuple[int, int], int, bo
 def _autoincrement(conn, table: str, held: list[str]) -> None:
     """Once, on a file from before `table` had AUTOINCREMENT: the table rebuilt with it, in one transaction (a crash
     leaves the file as it was, or done), every column, row, constraint, index and trigger kept, and its sequence
-    started past the largest id the table or any of `held` holds (`held`: a SELECT of one number for each other
-    place an id of this table is stored), so no new row takes an id that still means an old one. Whether it is
+    started past the largest id the table or any of `held` holds (`held`: a SELECT of one number, or a function of
+    the connection that returns one, for each other place an id of this table is stored), so no new row takes an id that still means an old one. Whether it is
     done is read from the table's own definition (_create_table_parts). What it cannot carry over (a view, or
     another table's trigger, that reads the table) stops it with the file unchanged."""
     def plan():
@@ -658,7 +658,8 @@ def _autoincrement(conn, table: str, held: list[str]) -> None:
             conn.execute(f'ALTER TABLE "{new}" RENAME TO "{table}"')  # refuses while a view or trigger reads the table
             for (ddl,) in kept:
                 conn.execute(ddl)
-            seq = max(conn.execute(q).fetchone()[0] or 0 for q in [f'SELECT max(rowid) FROM "{table}"', *held])
+            seq = max((q(conn) if callable(q) else conn.execute(q).fetchone()[0]) or 0
+                      for q in [f'SELECT max(rowid) FROM "{table}"', *held])
             if conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0] != rows or \
                     (own != 1 if rows else own > 1) or plan() is not None:
                 raise sqlite3.DatabaseError("the rebuilt table is not what was asked for")
