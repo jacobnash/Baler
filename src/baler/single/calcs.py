@@ -60,13 +60,13 @@ import time
 from datetime import datetime, timezone
 
 from baler import hisquery as _hq  # record ids into filters: _hq.ref
-from baler.single import site_settings, units
+from baler.single import kpi_rollup, site_settings, units
 
 SHAPES = ("series", "periods", "kpi")
 FOLDS = ("mean", "sum", "max", "min", "last", "expr")
 INTERVALS = {"1min": 60, "5min": 300, "15min": 900, "30min": 1800, "1h": 3600, "1day": 86400}
 PARAM_TYPES = ("number", "bool", "text", "duration")
-ROLLUPS = ("sum", "mean", "area_mean", "worst", "latest")
+ROLLUPS = kpi_rollup.ROLLUPS
 PARTIAL = ("exclude", "include", "prorate")
 NAME = re.compile(r"^[a-z_][A-Za-z0-9_]*$")
 # names an expression may not take for an input or parameter: they mean something already
@@ -408,7 +408,7 @@ def parse(req: dict) -> dict:
             raise CalcError(f"kpi: rollup one of {', '.join(ROLLUPS)}; better lower or higher")
         # not given: sum, except for a quantity that doesn't add (a %, a temperature, a pressure: no_sum below),
         # whose days and sites are averaged
-        rollup = k.get("rollup", "mean" if not_added(d["unit"]) else "sum")
+        rollup = k.get("rollup", kpi_rollup.decide(None, d["unit"])[0])
         d["kpi"] = {"rollup": rollup, "better": k.get("better", "lower")}
         _kpi_view(d, k)
     no_sum(d, d["unit"])
@@ -749,6 +749,10 @@ def _kpi_view(d: dict, k: dict) -> None:
     with a band. Each is kept out of the definition unless given, so a KPI saved before them is unchanged."""
     from baler.single import kpis
 
+    try:  # the roll-up as declared, or a safe default (a percentage is never summed): kpi_rollup, #412
+        kpi_rollup.declare(d, k)
+    except ValueError as exc:
+        raise CalcError(f"kpi: {exc}") from None
     if "normalise" in k:
         try:
             d["kpi"]["normalise"] = kpis.parse_normalise(k["normalise"], d)
@@ -996,11 +1000,36 @@ def _same_as_current(app, cid: int | None, d: dict) -> bool:
     return bool(cur) and json.loads(cur[0]) == d
 
 
+def _kpi_at_save(app, d: dict, cid: int | None, rollback: int | None) -> None:
+    """What a KPI's save decides with the other calcs in view (#412). A percentage KPI that doesn't say whether it
+    is bounded: a new one is stored bounded (0 to 100: a figure outside is not shown), and a new version keeps what
+    the one before it said; one that says nothing is bounded all the same (kpi_rollup.rule: absent is bounded). And
+    a weight that names a KPI there isn't is refused here, not left to give no figure later."""
+    k = d["kpi"]
+    if "bounded" not in k and kpi_rollup.percent(d.get("unit")):
+        prev = ((get(app, cid) or {}).get("definition") or {}).get("kpi") if cid is not None else None
+        if prev is None:
+            k["bounded"] = True
+        elif "bounded" in prev:
+            k["bounded"] = prev["bounded"]
+    w = kpi_rollup.weight_kpi(k)
+    if w and rollback is None:
+        from baler.single import kpis
+
+        with app.pool.connection() as conn:
+            known = conn.execute("SELECT 1 FROM calcs WHERE name = ? AND shape = 'kpi'", (w,)).fetchone()
+        if not known and w not in kpis.names(app):
+            raise CalcError(f"kpi: weight names the KPI {w!r}, and there is no KPI of that name. Choose one there is "
+                            f"({', '.join(n for n in kpis.names(app) if n != d['name']) or 'none yet: save it first'})")
+
+
 def save(app, req: dict, who: str, _rollback_of: int | None = None) -> dict:
     """Save a calc (new, or a new version of `req["id"]`). A calc with nothing computed yet takes the new
     version at once; one with stored outputs gets it as pending (applied in step 3, after a diff)."""
     d = parse(req)
     cid = calc_id_field(req)
+    if d["shape"] == "kpi":
+        _kpi_at_save(app, d, cid, _rollback_of)
     if d["shape"] != "periods":  # a rule's code: its own lookback is its reach, its result true/false
         _check_units(app, d, cid)
     from baler.single.calc_engine import check_reach

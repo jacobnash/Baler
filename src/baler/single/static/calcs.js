@@ -261,8 +261,14 @@
       unit: h("input", { name: "unit", value: d.unit || "", style: "width:7em" }),
       precision: h("input", { name: "precision", type: "number", min: 0, max: 6, value: d.precision ?? "", style: "width:5em" }),
       params: h("textarea", { name: "params", class: "mono code short", rows: 2, placeholder: '{"min_ratio": {"type": "number", "unit": "%", "default": 50}}' }),
-      rollup: h("select", { name: "rollup" }, ["sum", "mean", "area_mean", "worst", "latest"].map((x) => h("option", { selected: ((d.kpi || {}).rollup || "sum") === x }, x))),
+      rollup: h("select", { name: "rollup" }, ["sum", "mean", "weighted", "ratio", "area_mean", "worst", "min", "max", "latest", "none"].map((x) => h("option", { selected: ((d.kpi || {}).rollup || "sum") === x }, x))),
       better: h("select", { name: "better" }, ["lower", "higher"].map((x) => h("option", { selected: ((d.kpi || {}).better || "lower") === x }, x))),
+      // a percentage KPI is bounded unless its calc says no (#412)
+      bounded: h("select", { name: "bounded" }, [["true", "yes: 0 to 100, a figure outside is not shown"], ["false", "no: it can pass 100 or fall below 0"]]
+        .map(([v, t]) => h("option", { value: v, selected: String((d.kpi || {}).bounded ?? true) === v }, t))),
+      // what a weighted average or a ratio is weighed by: floor area, or another KPI (filled below from the KPIs there are)
+      weight: h("select", { name: "weight" }, [h("option", { value: "" }, "choose…"), h("option", { value: "area", selected: (d.kpi || {}).weight === "area" }, "floor area"),
+        (d.kpi || {}).weight && (d.kpi || {}).weight !== "area" ? h("option", { value: d.kpi.weight, selected: true }, d.kpi.weight.slice(4)) : null]),
       goal: h("input", { name: "goal", type: "number", step: "any", value: ((d.params || {}).goal || {}).default ?? ((d.kpi || {}).goal || {}).value ?? "", style: "width:7em" }),
       band: h("input", { name: "band", type: "number", step: "any", value: ((d.params || {}).goal_band || {}).default ?? ((d.kpi || {}).goal || {}).band ?? "", style: "width:6em" }),
       partial: h("select", { name: "partial" }, ["exclude", "include", "prorate"].map((x) => h("option", { selected: ((d.quality || {}).partial || "exclude") === x }, x))),
@@ -276,6 +282,26 @@
     const msg = h("div", { class: "small", id: "calc-msg", role: "status" });
     const out = h("div", { id: "calc-test-out" });
     const isKpi = sh === "kpi", isRule = sh === "periods";
+    const isPct = () => ["%", "pct", "percent", "percentage", "%rh", "pctrh", "percentrh"].includes(f.unit.value.trim().toLowerCase().replace(/ /g, ""));  // kpi_rollup.unit_name
+    const weighted = () => ["weighted", "ratio"].includes(f.rollup.value);
+    const boundedLabel = h("label", { id: "calc-bounded" }, "Bounded ", f.bounded);
+    const weightLabel = h("label", { id: "calc-weight" }, "Weight ", f.weight, h("span", { class: "muted small", id: "calc-weight-hint" }));
+    function kpiFields() {
+      boundedLabel.hidden = !isPct();
+      weightLabel.hidden = !weighted();
+      weightLabel.lastChild.textContent = !weighted() || f.weight.value ? ""
+        : f.rollup.value === "ratio" ? " pick the KPI it is a ratio over (its denominator)" : " pick floor area, or the KPI that weighs each figure";
+    }
+    f.unit.addEventListener("input", kpiFields);
+    f.rollup.addEventListener("change", kpiFields);
+    f.weight.addEventListener("change", kpiFields);
+    kpiFields();
+    if (isKpi) {
+      api("GET", "/dashboards/_/kpis").then(({ data }) => {  // the KPIs there are: what a weight can name
+        const have = new Set([...f.weight.options].map((o) => o.value));
+        data.filter((n) => n !== d.name && !have.has(`kpi:${n}`)).forEach((n) => f.weight.append(h("option", { value: `kpi:${n}` }, n)));
+      }).catch(() => { /* the stored one, and floor area, stay */ });
+    }
     function body() {
       const b = { ...d, name: f.name.value.trim(), description: f.description.value.trim(), targets: f.targets.value.trim(),
         expr: f.expr.value, shape: f.shape.value };
@@ -288,6 +314,18 @@
       if (f.shape.value === "kpi") {
         b.kpi = { ...(d.kpi || {}), rollup: f.rollup.value, better: f.better.value };
         delete b.kpi.goal;
+        delete b.kpi.declared;  // the server's own mark: this save declares the roll-up
+        // the weight goes with weighted and ratio only: back to mean, a stored one is dropped, not sent to be refused
+        delete b.kpi.weight;
+        if (weighted()) {
+          if (!f.weight.value || (f.rollup.value === "ratio" && f.weight.value === "area")) {
+            throw new Error(f.rollup.value === "ratio" ? "Ratio needs its denominator: under Weight, pick the KPI whose figures each one is divided over (occupied hours, say)."
+              : "Weighted needs a weight: under Weight, pick floor area, or the KPI whose figures weigh each one (occupied hours, say).");
+          }
+          b.kpi.weight = f.weight.value;
+        }
+        delete b.kpi.bounded;
+        if (isPct()) b.kpi.bounded = f.bounded.value === "true";
         delete b.fold;
         b.fold = f.fold.value || "sum";
         if (f.goal.value !== "") b.kpi.goal = { value: Number(f.goal.value), ...(f.band.value !== "" ? { band: Number(f.band.value) } : {}) };
@@ -339,7 +377,7 @@
       field(isRule ? "Code (Python; true opens a fault) " : "Expression (pandas; several lines end with result = …) ", f.expr),
       h("div", { class: "row wrap" }, isRule ? null : [h("label", {}, "Interval ", f.interval), h("label", {}, "Fold ", f.fold)],
         h("label", {}, "Unit ", f.unit), isRule ? null : h("label", {}, "Decimals ", f.precision)),
-      isKpi ? h("div", { class: "row wrap" }, h("label", {}, "Roll-up ", f.rollup), h("label", {}, "Better ", f.better),
+      isKpi ? h("div", { class: "row wrap" }, h("label", {}, "Roll-up ", f.rollup), weightLabel, h("label", {}, "Better ", f.better), boundedLabel,
         h("label", {}, "Goal ", f.goal), h("label", {}, "± band ", f.band), h("label", {}, "Partial days ", f.partial)) : null,
       field("Parameters (JSON) ", f.params),
       field("Note ", f.note),
