@@ -45,9 +45,11 @@ So every BALER_HISTORY_KEEPER_INTERVAL_S (300 s) the keeper:
   again) on every pass;
 - **reclaims** the space after a recompression, or whenever a compressed
   chunk takes more than BALER_HISTORY_RECLAIM_RATIO (1.5) x its stats size
-  on disk: VACUUM the chunk (truncates the emptied heap), REINDEX it
-  CONCURRENTLY (the heap's indexes, empty but full-size; never the plain
-  form on a chunk still taking writes, see _reindex), VACUUM its compressed relation, and
+  on disk: wait for transactions that can still see the moved rows
+  (_unseen; VACUUM frees nothing while one can), then VACUUM the chunk
+  (truncates the emptied heap), REINDEX it CONCURRENTLY (the heap's
+  indexes, empty but full-size; never the plain form on a chunk still
+  taking writes, see _reindex), VACUUM its compressed relation, and
   VACUUM FULL that relation only if it is still over the ratio;
 - reports what it found (on-disk bytes of the compressed chunks next to
   the stats figure, partial and failing chunks, the policy's last error)
@@ -112,6 +114,9 @@ RECLAIM_SLACK_BYTES = 8 * 1024 * 1024
 RECLAIM_AGAIN = 1.25
 EVENT_RETENTION = "30 days"
 LOCK_TIMEOUT = "5s"
+# How long a reclaim waits for the transactions open when it starts. The
+# keeper holds no lock and no snapshot meanwhile.
+SNAPSHOT_WAIT_S = 60.0
 STATUS_LOCK_TIMEOUT = "1s"
 # Chunk status bits (_timescaledb_functions.chunk_status).
 COMPRESSED, PARTIAL = 1, 8
@@ -402,12 +407,36 @@ def _reindex(conn, c: Chunk, settled: bool) -> str:
     return f"plain (concurrently failed: {why})"
 
 
+# Sessions of this database whose snapshot or transaction is older than %s:
+# what VACUUM must keep dead rows for (a plain autovacuum it disregards).
+_OLDER_SQL = """
+SELECT count(*) FROM pg_stat_activity
+WHERE datname = current_database() AND pid <> pg_backend_pid() AND COALESCE(query, '') NOT LIKE 'autovacuum: VACUUM%%'
+  AND greatest(age(backend_xmin), age(backend_xid)) > age(%s::xid)
+"""
+
+
+def _unseen(conn) -> bool:
+    """Wait until no transaction can see the rows deleted before now; False
+    if one still can after SNAPSHOT_WAIT_S. VACUUM right after the
+    recompression kept every row, and so the heap's full size, when any
+    query that began before its commit was still running (#453)."""
+    (now_xid,) = conn.execute("SELECT pg_snapshot_xmax(pg_current_snapshot())::xid::text").fetchone()
+    deadline = time.monotonic() + SNAPSHOT_WAIT_S
+    while conn.execute(_OLDER_SQL, (now_xid,)).fetchone()[0]:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
 def attempt(conn, c: Chunk, action: str, ratio: float = RECLAIM_RATIO, settled: bool = False) -> dict:
     """One action on one chunk, recorded in history_compression_events
     either way. Never raises for a database error: it's the result.
     `settled`: the chunk had no writes for SETTLE_S before this pass (see
     _reindex). A successful reclaim's event carries the REINDEX form that
-    ran in `message` ("reindex: concurrently")."""
+    ran in `message` ("reindex: concurrently"); with an older transaction
+    still open (_unseen) nothing can be freed yet, and `held` says so."""
     if not conn.autocommit:
         raise ValueError("history_keeper needs an autocommit connection (VACUUM, REINDEX CONCURRENTLY)")
     t0 = time.monotonic()
@@ -420,7 +449,12 @@ def attempt(conn, c: Chunk, action: str, ratio: float = RECLAIM_RATIO, settled: 
     out: dict[str, Any] = {"chunk": c.name, "action": action, "ok": True, "disk_before": c.disk_bytes}
     try:
         _run(conn, stmts)
-        if action in ("recompress", "reclaim"):
+        if action in ("recompress", "reclaim") and not _unseen(conn):
+            out["held"] = True
+            out["reindex"] = "skipped (an older transaction can still see the moved rows; left for a later reclaim)"
+            log.warning("history_keeper: %s of %s: a transaction open for over %.0f s can still see the moved rows, so "
+                        "their space can't be freed yet: left for a later reclaim", action, c.name, SNAPSHOT_WAIT_S)
+        elif action in ("recompress", "reclaim"):
             # the heap the late rows went into, its indexes, the dead batches
             rel = sql.SQL(c.name)  # format('%I.%I'): already quoted
             conn.execute(sql.SQL("VACUUM {}").format(rel))
@@ -524,7 +558,8 @@ class Keeper:
             self.status.update("working_on", {"chunk": c.name, "action": action, "why": why,
                                               "since": datetime.now(timezone.utc).isoformat()})
             result = attempt(self.conn, c, action, self.ratio, self.settle.settled(c.name, now, self.settle_s))
-            if result["ok"] and action in ("recompress", "reclaim") and result.get("disk_after") is not None:
+            if (result["ok"] and action in ("recompress", "reclaim") and result.get("disk_after") is not None
+                    and not result.get("held")):  # held: nothing was reclaimed, so the next pass tries again
                 self.reclaimed[c.name] = result["disk_after"]
             done.append(result)
         self.status.update("working_on", None)
