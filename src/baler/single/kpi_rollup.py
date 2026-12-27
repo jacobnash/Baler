@@ -404,16 +404,26 @@ def tile_text(d: dict, n: int, days: int | None = None, of: int | None = None) -
            "area_mean": f"averaged across {sites}, weighted by floor area",
            "weighted": f"averaged across {sites}, weighted by {(k.get('weight') or '')[4:]}",
            "ratio": f"taken as a ratio of totals over {(k.get('weight') or '')[4:]} across {sites}",
-           "worst": f"then the worst of {sites}", "min": f"then the lowest of {sites}",
-           "max": f"then the highest of {sites}"}[r]
+           "worst": f"then the worst of {_some(n, of)}", "min": f"then the lowest of {_some(n, of)}",
+           "max": f"then the highest of {_some(n, of)}"}[r]
     return f"{lead} {_span(days)}, {how}."
 
 
-_FOLD = {"last": "each site's last daily figure", "sum": "each site's daily figures added up",
-         "mean": "each site's daily figures averaged", "min": "each site's lowest daily figure",
-         "max": "each site's highest daily figure"}
-_HOW = {"sum": "added up across sites", "mean": "averaged across sites", "min": "the lowest site",
-        "max": "the highest site"}
+_FOLD = {"last": "the latest day", "sum": "each site's total over the days", "mean": "each site's average day",
+         "min": "each site's lowest day", "max": "each site's highest day"}
+_HOW = {"sum": "added up across sites", "mean": "averaged across sites", "min": "then the lowest site",
+        "max": "then the highest site"}
+_HOW_ALONE = {"sum": "its sites added up", "mean": "its sites averaged", "min": "the lowest site",
+              "max": "the highest site"}
+
+
+def _was(fold: str | None, how: str | None) -> str:
+    """What a tile was set to show, as the end of "This tile was set to show ...": "each site's average day, added
+    up across sites", "its sites added up"."""
+    if not fold:
+        return _HOW_ALONE.get(how, how or "")
+    f = _FOLD.get(fold, fold)
+    return f"{f}, {_HOW.get(how, how)}" if how else f
 
 
 # a KPI tile's own settings (dashboards FOLDS, and its roll-up across sites), as the KPI's roll-up says them
@@ -422,8 +432,33 @@ _OWN_HOW = {"sum": "sum", "mean": "mean", "latest": "mean", "min": "min", "max":
 _TILE_FOLD = {"sum": "Total for {span}", "mean": "Each site's average day over {span}", "last": "Each site's latest day",
               "max": "Each site's highest day over {span}", "min": "Each site's lowest day over {span}",
               None: "Each site's figure for {span}"}
-_TILE_HOW = {"sum": "added up across {sites}", "mean": "averaged across {sites}", "min": "then the lowest of {sites}",
-             "max": "then the highest of {sites}"}
+_TILE_HOW = {"sum": "added up across {sites}", "mean": "averaged across {sites}", "min": "then the lowest of {some}",
+             "max": "then the highest of {some}"}
+
+
+def _some(n: int, of: int | None = None) -> str:
+    """The sites a highest, lowest or worst is taken of: "3 sites", or "the 1 site with a figure (of 2)"."""
+    of = n if of is None or of < n else of
+    if n == of:
+        return f"{n} site{'' if n == 1 else 's'}"
+    return f"the {n} site{' with a figure' if n == 1 else 's with a figure'} (of {of})"
+
+
+def own_words(k: dict, n: int, of: int | None = None) -> str:
+    """A KPI tile's short line for the KPI's own roll-up across sites: "averaged across 2 sites", "the highest of the
+    1 site with a figure (of 2)"."""
+    r, better = k.get("rollup", "sum"), k.get("better", "lower")
+    if r == "none":
+        return words(r)
+    if not n:
+        return NO_SITE
+    sites, by = sites_of(n, of), "floor area" if r == "area_mean" or k.get("weight") == "area" else (k.get("weight") or "")[4:]
+    return {"sum": f"added up across {sites}", "mean": f"averaged across {sites}", "latest": f"averaged across {sites}",
+            "area_mean": f"averaged across {sites}, weighted by floor area",
+            "weighted": f"averaged across {sites}, weighted by {by}",
+            "ratio": f"taken as a ratio of totals over {by} across {sites}",
+            "worst": f"the worst ({'highest' if better == 'lower' else 'lowest'}) of {_some(n, of)}",
+            "min": f"the lowest of {_some(n, of)}", "max": f"the highest of {_some(n, of)}"}.get(r, words(r))
 
 
 def _own(k: dict) -> tuple[str | None, str | None]:
@@ -452,7 +487,8 @@ def tile_setting(t: dict, d: dict, unit: str | None, why_not: str | None = None,
     of, oh = _own(k)
     fold, how = t.get("fold"), t.get("rollup")
     f, h = fold or of, how or oh
-    if f == of and h == oh:
+    # "last" is one day for the whole tile (day_of), which the KPI's own "latest" is not: said, it is honoured
+    if f == of and h == oh and fold != "last":
         return {"use": False, "fold": f, "rollup": h, "note": None}
     adds = own == "sum" and rule({"rollup": "sum"}, unit)["why"] is None
     why = None
@@ -467,10 +503,9 @@ def tile_setting(t: dict, d: dict, unit: str | None, why_not: str | None = None,
                "figure) or taken as the lowest or highest site")
     if why is None:
         return {"use": True, "fold": f, "rollup": h, "note": None}
-    was = ", ".join(x for x in (_FOLD.get(fold, fold) if fold else "", _HOW.get(how, how) if how else "") if x)
     return {"use": False, "fold": of, "rollup": oh,
-            "note": f"This tile was set to show {was}. That setting is not used: {why}, so the tile shows the KPI's "
-                    "own figure."}
+            "note": f"This tile was set to show {_was(fold, how)}. That setting is not used: {why}, so the tile shows "
+                    "the KPI's own figure."}
 
 
 def tile_line(s: dict, n: int, days: int | None = None, of: int | None = None) -> str:
@@ -478,12 +513,66 @@ def tile_line(s: dict, n: int, days: int | None = None, of: int | None = None) -
     over the 366 days shown, added up across 3 sites."."""
     if not n:
         return NO_SITE
+    if s["fold"] == "last" and s.get("day"):  # one day for the whole tile
+        return f"Figures for {day_text(s['day'])}, {tile_words(s, n, of)}."
     return f"{_TILE_FOLD[s['fold']].format(span=_span(days))}, {tile_words(s, n, of)}."
 
 
 def tile_words(s: dict, n: int, of: int | None = None) -> str:
     """The short line of tile_line's roll-up across sites: "added up across 3 sites"."""
-    return _TILE_HOW[s["rollup"]].format(sites=sites_of(n, of)) if n else NO_SITE
+    return _TILE_HOW[s["rollup"]].format(sites=sites_of(n, of), some=_some(n, of)) if n else NO_SITE
+
+
+def day_text(day: str) -> str:
+    """A site-local day as the pages write one: "3 Jun 2026"."""
+    from datetime import date
+
+    d = date.fromisoformat(day)
+    return f"{d.day} {d:%b %Y}"
+
+
+def day_of(sites: list[dict]) -> str | None:
+    """The one day a tile's "latest day" shows: the most recent day in the range on which a site counted on the KPI
+    page has a figure the page counts (each site's `daily`, kpis.kpi(daily=True))."""
+    return max((d for x in sites for d, _v in (x.get("daily") or [])), default=None)
+
+
+def why_no_day(x: dict, day: str) -> str:
+    """Why the KPI page counts no figure for site row `x` on `day`, in its own words."""
+    for why, ds in (x.get("excluded") or {}).items():
+        if day in ds:
+            return ("the day is still in progress, so it is left out" if why == "in progress" else
+                    f"a partial day, left out ({why})" if why != "partial" else "a partial day, left out")
+    for why, ds in (x.get("unweighed") or {}).items():
+        if day in ds:
+            return why
+    return "no figure was stored for it"
+
+
+def counted_text(sites: list[dict]) -> str | None:
+    """Where sites count fewer days than the range holds, said once: "S1 counts 3 of the 4 days: 1 partial day left
+    out."; sites said alike are named together. None where every site counts every day."""
+    said: dict[str, list[str]] = {}
+    for x in sites:
+        n, of = x.get("days_counted") or 0, x.get("days_in_range") or 0
+        if x.get("value") is None or not of or n >= of:
+            continue
+        ex = x.get("excluded") or {}
+        busy = len(ex.get("in progress") or [])
+        part = sum(len(v) for w, v in ex.items() if w != "in progress")
+        unw = sum(len(v) for v in (x.get("unweighed") or {}).values())
+        rest = of - n - busy - part - unw
+        parts = ([f"{busy} day still in progress" if busy == 1 else f"{busy} days still in progress"] if busy else []) + \
+            ([f"{part} partial day{'' if part == 1 else 's'}"] if part else []) + \
+            ([f"{unw} day{'' if unw == 1 else 's'} with no weight"] if unw else [])
+        tail = f"{n} of the {of} days: " + "; ".join(
+            ([" and ".join(parts) + " left out"] if parts else []) + ([f"no figure on {rest} day{'' if rest == 1 else 's'}"] if rest > 0 else []))
+        said.setdefault(tail, []).append(str(x.get("dis")))
+    out = []
+    for tail, who in said.items():
+        names = who[0] if len(who) == 1 else f"{', '.join(who[:-1])} and {who[-1]}"
+        out.append(f"{names} count{'s' if len(who) == 1 else ''} {tail}.")
+    return " ".join(out) or None
 
 
 def fold_days(xs: list[float], fold: str | None) -> float | None:
@@ -501,20 +590,13 @@ def fold_sites(xs: list[float], how: str) -> float | None:
 
 
 def old_setting(t: dict, d: dict, unit: str | None, said: bool = False) -> str | None:
-    """The one line a KPI tile says when its stored fold or roll-up (a setting from before #412) isn't the KPI's
-    own: the tile shows the KPI's figure, and the setting is no longer used. None when they agree, or none is stored.
-    `said`: the KPI's own note already says its figures can't be added up (not said twice)."""
-    k = d.get("kpi") or {}
+    """The one line a tile of a KPI that isn't rolled up says when it carries a fold or roll-up: there is no figure
+    to fold. None when it carries none."""
     fold, how = t.get("fold"), t.get("rollup")
-    same_fold = fold is None or {"last": "latest"}.get(fold, fold) == OVER_TIME[k.get("rollup", "sum")]
-    same_how = how is None or how == k.get("rollup", "sum")
-    if same_fold and same_how:
+    if not (fold or how):
         return None
-    was = ", ".join(x for x in (_FOLD.get(fold, fold) if fold else "", _HOW.get(how, how) if how else "") if x)
-    out = f"This tile was set to show {was}. That setting is no longer used: the tile shows the KPI's own figure."
-    if "sum" in (fold, how) and rule({"rollup": "sum"}, unit)["why"] and not said:
-        out += f" {unit + ' figures' if unit else 'Figures with no unit'} can't be added up, so the tile's sum would be wrong."
-    return out
+    return (f"This tile was set to show {_was(fold, how)}. That setting is not used: this KPI is not rolled up, so "
+            "there is no figure to fold.")
 
 
 def differ_text(name: str, ms: list[dict]) -> str:

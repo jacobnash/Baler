@@ -424,6 +424,7 @@
         if (d.rollup_note) body.push(h("div", { class: "small muted rollup-note" }, d.rollup_note));
         if (d.rollup_says) body.push(h("div", { class: "small rollup-says" }, d.rollup_says));
         if (d.rollup_text) body.push(h("div", { class: "small muted rollup-text" }, d.rollup_text));
+        if (d.days_text) body.push(h("div", { class: "small muted days-text" }, d.days_text));
         if (d.total_says) body.push(h("div", { class: "small total-says" }, d.total_says));
         body.push(h("table", { class: "grid small" }, h("thead", {}, h("tr", {}, ["Site", "Value", "Data", "Goal"].map((c) => h("th", {}, c)))),
           h("tbody", {}, d.rows.map((r) =>

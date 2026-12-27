@@ -7,6 +7,7 @@ from __future__ import annotations
 import email
 import email.policy
 import json
+import re
 import socketserver
 import threading
 import time
@@ -132,7 +133,8 @@ def test_a_portfolio_dashboard_rolls_up_and_a_site_picker_narrows_it(live):
     assert kpi["kind"] == "kpi" and kpi["total"] == 140.0 and kpi["unit"] == "kWh", kpi
     assert {r["dis"]: r["value"] for r in kpi["rows"]} == {"Riverside Hospital": 100.0, "Northgate Clinic": 40.0}
     assert _page(base, h, "Energy use") == ({"Riverside Hospital": 103.0, "Northgate Clinic": 43.0}, 146.0)
-    assert kpi["rollup_text"] == "Each site's latest day, added up across 2 sites."
+    # the latest day is one day for the whole tile, named (#412, round 6)
+    assert re.fullmatch(r"Figures for \d{1,2} [A-Z][a-z]{2} \d{4}, added up across 2 sites\.", kpi["rollup_text"]), kpi["rollup_text"]
     assert kpi["rollup_words"] == "added up across 2 sites" and "not used" not in (kpi["rollup_note"] or "")
     assert chart["kind"] == "chart" and {s["name"] for s in chart["series"]} == {"Riverside Hospital",
                                                                                 "Northgate Clinic"}, chart

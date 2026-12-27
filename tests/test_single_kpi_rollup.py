@@ -339,7 +339,7 @@ def test_a_percentage_outside_0_to_100_is_blanked_with_why_and_never_read_as_zer
     # the tile: the site's figure (mean of 150 and 50: 100) is blanked too, under every fold the tile can be set
     # to (each is made from the page's daily figures, and the page has none for S1), and left out of the total
     own = "Average of the daily figures over the 4 days shown"
-    for t, lead in (({"fold": "last", "rollup": "mean"}, "Each site's latest day"), ({"fold": "sum", "rollup": "sum"}, own),
+    for t, lead in (({"fold": "last", "rollup": "mean"}, "Figures for 4 Jun 2026"), ({"fold": "sum", "rollup": "sum"}, own),
                     ({"fold": "mean", "rollup": "mean"}, own), ({"fold": "max", "rollup": "mean"},
                                                                "Each site's highest day over the 4 days shown"),
                     ({"fold": "min", "rollup": "mean"}, "Each site's lowest day over the 4 days shown"), ({}, own)):

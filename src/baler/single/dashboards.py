@@ -739,13 +739,34 @@ def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
     note = " ".join(x for x in (own, st["note"]) if x) or None
     total, n = p["value"], p["sites"]
     days = max((x["days_in_range"] for x in k["sites"]), default=None)
+    # how many days each site counts, where fewer than the range holds: said once, next to the line
+    days_said = kpi_rollup.counted_text(sorted(k["sites"], key=lambda x: str(x["dis"])))
     if st["use"]:  # the tile's own fold and roll-up, over the page's daily figures
-        daily = {x["site"]: x.get("daily") for x in k["sites"]}
-        for row in rows:
-            if row["value"] is not None and st["fold"] is not None:
-                row["value"] = kpis._r(kpi_rollup.fold_days(daily.get(row["site"]) or [], st["fold"]))
+        page = {x["site"]: x for x in k["sites"]}
+        if st["fold"] == "last":
+            # the latest day is ONE day for the whole tile: each site's figure for it, or none and why (#412, round 6)
+            st = {**st, "day": kpi_rollup.day_of([x for x in k["sites"] if kpis.counted(x)])}
+            missed = []
+            for row in rows:
+                if row["value"] is None:
+                    continue
+                v = dict(page[row["site"]].get("daily") or []).get(st["day"])
+                if v is None:
+                    why = f"no figure for {kpi_rollup.day_text(st['day'])}: {kpi_rollup.why_no_day(page[row['site']], st['day'])}"
+                    row.update(value=None, not_shown=why)
+                    missed.append(f"{row['dis']} has {why}.")
+                else:
+                    row["value"] = kpis._r(v)
+            days_said = " ".join(missed) or None
+        elif st["fold"] is not None:
+            for row in rows:
+                if row["value"] is not None:
+                    row["value"] = kpis._r(kpi_rollup.fold_days([v for _d, v in page[row["site"]].get("daily") or []],
+                                                                st["fold"]))
         vals = [row["value"] for row in rows if kpis.counted(row)]
         total, n = kpis._r(kpi_rollup.fold_sites(vals, st["rollup"])), len(vals)
+        for row in rows:  # the goal was judged on the KPI's own figure, not this one: no mark on it
+            row.update(status=None, goal_result=None, goal_says=None)
     nt = list(dict.fromkeys([row["not_trusted"] for row in rows if row.get("not_trusted")]
                             + ([p["not_trusted"]] if p.get("not_trusted") else []) + list(r.get("not_trusted") or [])))
     out = {**r, "rows": rows, "total": total, "unit": k["value_unit"] or r.get("unit"), "rollup": k["rollup"],
@@ -757,10 +778,10 @@ def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
            "rollup_text": p["rollup_text"] if k["rollup"] == "none" else
            kpi_rollup.tile_line(st, n, days, len(k["sites"])) if st["use"] else
            kpi_rollup.tile_text(kd, n, days, len(k["sites"])),
-           "excluded_days": p["excluded_days"],
-           "partial_rule": k["partial_rule"], "status": p.get("status"), "marks": p["marks"],
-           "goal_unit": k["goal_unit"], "rollup_says": p["says"], "by_data_status": p["by_data_status"],
-           "by_goal_result": p["by_goal_result"]}
+           "days_text": None if k["rollup"] == "none" else days_said, "excluded_days": p["excluded_days"],
+           "partial_rule": k["partial_rule"], "status": None if st["use"] else p.get("status"),
+           "marks": {} if st["use"] else p["marks"], "goal_unit": k["goal_unit"], "rollup_says": p["says"],
+           "by_data_status": p["by_data_status"], "by_goal_result": None if st["use"] else p["by_goal_result"]}
     out.pop("not_trusted", None)
     if nt:
         out["not_trusted"] = nt
@@ -773,13 +794,10 @@ def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
 
 
 def _across(rollup: str, n: int, better: str = "lower", weight: str | None = None, of: int | None = None) -> str:
-    """A KPI tile's short line, in the roll-up's one wording (kpi_rollup.words): "averaged across 2 sites"."""
+    """A KPI tile's short line for the KPI's own roll-up (kpi_rollup.own_words): "averaged across 2 sites"."""
     from baler.single import kpi_rollup
 
-    w = kpi_rollup.words(rollup, better or "lower", weight)
-    if rollup == "none":
-        return w
-    return f"{w} across {kpi_rollup.sites_of(n, of)}" if n else kpi_rollup.NO_SITE
+    return kpi_rollup.own_words({"rollup": rollup, "better": better or "lower", "weight": weight}, n, of)
 
 
 def _tile_bounds(r: dict) -> dict:
@@ -1037,6 +1055,8 @@ def render_html(v: dict) -> str:
                     out.append(f'<p class=note>{html.escape(d["rollup_says"])}</p>')
                 if d.get("rollup_text"):
                     out.append(f'<p class=note>{html.escape(d["rollup_text"])}</p>')
+                if d.get("days_text"):
+                    out.append(f'<p class=note>{html.escape(d["days_text"])}</p>')
                 if d.get("total_says"):
                     out.append(f'<p class=note>{html.escape(d["total_says"])}</p>')
                 out.append(_html_table(["Site", "Value", "Data", "Goal"],
@@ -1136,6 +1156,8 @@ def render_text(v: dict) -> str:
                 lines.append(f"  {d['rollup_says']}")
             if d.get("rollup_text"):
                 lines.append(f"  {d['rollup_text']}")
+            if d.get("days_text"):
+                lines.append(f"  {d['days_text']}")
             if d.get("total_says"):
                 lines.append(f"  {d['total_says']}")
             lines += [f"  {r['dis']}: {_fmt(r['value'])}" + (" NOT TRUSTED" if r.get("not_trusted") else "")

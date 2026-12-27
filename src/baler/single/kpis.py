@@ -744,9 +744,9 @@ def _site_figures(app, conn, name, ms: list[dict], span: dict, view: _View, home
                unit=utext or _unit_text(num_unit, view.norm, view.area_unit, d, False, view.dd_base),
                rate_unit=_unit_text(num_unit, view.norm, view.area_unit, d, _per_day(d, view.norm), view.dd_base),
                not_shown=why, _num=None if val is None else val * den, _den=den, _days=row["days_counted"],
-               # the page's own figure for each counted day, in order: what a KPI tile folds its own way (#412).
-               # Only where each day has one (not divided by something summed over the range)
-               _daily=None if val is None or view.norm else [by_view[x] for x in sorted(by_view)])
+               # the page's own figure for each counted day, [day, figure] in order: what a KPI tile folds its own
+               # way (#412). Only where each day has one (not divided by something summed over the range)
+               _daily=None if val is None or view.norm else [[x, by_view[x]] for x in sorted(by_view)])
     if with_goal and "goal" in params:
         g, band = params.get("goal"), params.get("goal_band") or 0
         hv = _View(homev.norm, home_num, homev.area_unit, homev.dd_base)
@@ -887,7 +887,7 @@ def kpi(app, name: str, rng: str = "pastMonth", sites: list[str] | None = None, 
         units_arg: str | None = None, area_unit: str | None = None, compare: str | None = None,
         now: datetime | None = None, daily: bool = False) -> dict:
     """One KPI over a range: each site's figures, ranked, and the portfolio's roll-up. `daily`: each site also
-    carries `daily`, its figure for each counted day in order (None where it has no figure, or the view divides
+    carries `daily`, [day, figure] for each counted day in order (None where it has no figure, or the view divides
     by something), the figures a KPI tile folds its own way (dashboards._kpi_marks)."""
     t0 = time.perf_counter()
     if compare not in (None, "", *COMPARE):
