@@ -44,7 +44,7 @@ def mute(app, alarm_id: int, who: str, reason, until, now: float | None = None) 
     if not isinstance(until, (int, float)) or isinstance(until, bool):
         raise MuteError("until is when the mute ends: an ISO time or epoch ms")
     if until <= now:
-        raise MuteError("until is in the future")
+        raise MuteError("that time has already passed: choose a later one")
     if until > now + MAX_DAYS * 86400 + 60:
         raise MuteError(f"a mute lasts {MAX_DAYS} days at most; renew it with a new reason when it ends")
     with app.pool.connection() as conn, conn.transaction():
