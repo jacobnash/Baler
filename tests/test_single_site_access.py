@@ -94,9 +94,8 @@ def two(tmp_path_factory):
                                          f"{s} note: check the chiller")["id"] for s in SITE}
     site_calendar.add(app, [{"site": SITE[s], "from": "2026-12-25", "kind": "closed", "label": f"{s} holiday"}
                             for s in SITE], "admin")
-    t = energy.save_tariff(app, {"name": "Flat"})
-    for uri in SITE.values():
-        energy.assign(app, uri, t["id"])
+    for s, name in (("alpha", "Flat"), ("zulu", "Zulu rate card")):
+        energy.assign(app, SITE[s], energy.save_tariff(app, {"name": name, "energy_rate": 0.1})["id"])
     calc = calcs.save(app, OFFSET, "admin@example.com")["id"]
     boards = {s: dashboards.save(app, {"name": f"{s} board", "scope": {"sites": [SITE[s]]},
                                        "tiles": [{"type": "table", "filter": "point", "columns": "dis, siteRef"}]},
@@ -284,7 +283,36 @@ def test_faults_kpis_energy_and_the_portfolio(two):
     assert call(env, "viewer", "GET", "/calendar?site=" + quote(SITE["zulu"])).status_code == 404
     assert call(env, "viewer", "GET", "/energy/baseline?site=" + quote(SITE["zulu"])).status_code == 404
     tariffs = call(env, "viewer", "GET", "/energy/tariffs").json()
-    assert tariffs[0]["sites"] == [SITE["alpha"]]
+    assert [(t["name"], t["sites"]) for t in tariffs] == [("Flat", [SITE["alpha"]])]
+
+
+def test_a_limited_user_reads_only_the_tariffs_that_price_their_sites(two):
+    """#594: not another site's tariff, nor a default none of their sites is on; and changing one is an admin's."""
+    from baler.single import energy
+
+    env, app = two, two["app"]
+    ids = {t["name"]: t["id"] for t in call(env, "admin", "GET", "/energy/tariffs").json()}
+
+    def names(who):
+        return {t["name"] for t in call(env, who, "GET", "/energy/tariffs").json()}
+
+    std = energy.save_tariff(app, {"name": "Standard", "energy_rate": 0.2, "default": True})["id"]
+    try:
+        for who in LIMITED:
+            assert names(who) == {"Flat"}, who  # alpha has its own, so the default prices none of theirs
+            for m, path, body in (("POST", "/energy/tariffs", {"id": ids["Zulu rate card"], "name": "x"}),
+                                  ("POST", "/energy/sites", {"site": SITE["zulu"], "tariff_id": None}),
+                                  ("DELETE", "/energy/tariffs/" + ids["Zulu rate card"], None)):
+                assert call(env, who, m, path, body).status_code == 403, (who, m, path)
+        assert names("admin") == names("wide") == {"Flat", "Zulu rate card", "Standard"}
+        energy.assign(app, SITE["alpha"], None)  # alpha is on the default now
+        assert names("viewer") == {"Standard"}
+        energy.assign(app, SITE["alpha"], ids["Zulu rate card"])  # shared: theirs to read, without the other site
+        got = call(env, "viewer", "GET", "/energy/tariffs").json()
+        assert [(t["name"], t["sites"]) for t in got] == [("Zulu rate card", [SITE["alpha"]])]
+    finally:
+        energy.assign(app, SITE["alpha"], ids["Flat"])
+        assert call(env, "admin", "DELETE", "/energy/tariffs/" + std).status_code == 200
 
 
 def test_dashboards_and_reports(two):

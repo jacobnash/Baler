@@ -25,7 +25,8 @@ figure is marked doubtful, with the two figures and the difference
 figure: it is what a utility bills from.
 
 Tariffs are rates, assigned to sites (a site with none gets the default, if
-one is marked default). Every role reads them; only an admin changes them.
+one is marked default). Every role reads them, a person limited to some sites
+only those that price their sites; only an admin changes them.
 BALER_HIDE_TARIFF_RATES=1 shows the rates to admins only (others see which
 tariff prices a site, and the costs). On a flat tariff a rate can still be
 worked out from a total: a site's cost divided by its kWh.
@@ -796,6 +797,21 @@ def tariffs(app) -> list[dict]:
     return [{"id": r[0], **json.loads(r[1]), "default": bool(r[2]), "sites": by.get(r[0], [])} for r in rows]
 
 
+def visible_tariffs(app, sc) -> list[dict]:
+    """The tariffs a caller may read, each with the sites it prices: every one, or for a caller limited to some sites
+    only those that price one of theirs, naming no other site (#594). The default counts when it prices a site of
+    theirs, one with no tariff of its own."""
+    from baler.single import access
+
+    ts = tariffs(app)
+    if not access.limited(sc):
+        return ts
+    chosen = {access.to_uri(s) for t in ts for s in t["sites"]}
+    on_default = any(s not in chosen for s in sc.sites)
+    ts = [{**t, "sites": [s for s in t["sites"] if sc.allows_site(s)]} for t in ts]
+    return [t for t in ts if t["sites"] or (t["default"] and on_default)]
+
+
 def save_tariff(app, req: dict) -> dict:
     t = _clean_tariff(req)
     tid = str(req.get("id") or uuid.uuid4())
@@ -1220,9 +1236,8 @@ def register(app) -> None:
             return
         sc = access.scope(app, claims)
         part = path.strip("/").split("/")[1]
-        if part == "tariffs":  # a tariff is shared; which sites it prices, only the caller's
-            ts = [{**t, "sites": [x for x in t.get("sites") or [] if sc.allows_site(x)]}
-                  if access.limited(sc) else t for t in tariffs(app)]
+        if part == "tariffs":
+            ts = visible_tariffs(app, sc)
             if claims.get("role") != "admin" and rates_hidden():
                 ts = [{k: t[k] for k in ("id", "name", "currency", "default", "sites") if k in t} | {"rates_hidden": True}
                       for t in ts]
