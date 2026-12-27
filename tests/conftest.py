@@ -162,10 +162,10 @@ def _no_leaked_site_prefixes(request):
 # its own stack) and the unit suite. Shards are balanced by estimated duration.
 
 
-# Seconds per file, measured from CI's log timestamps (run 42376887272, the
-# gap between consecutive per-file progress lines). Every file not listed
-# counts SECONDS_PER_TEST per test. Re-measure when a shard gets slow: the
-# job log prints each file's line as it finishes.
+# Seconds per file. The integration files' were measured from CI's log
+# timestamps (run 42376887272, the gap between consecutive per-file progress
+# lines); the unit files' on a local run (below). Every file not listed counts
+# SECONDS_PER_TEST per test. Re-measure when a shard gets slow.
 SLOW_FILES = {
     "tests/test_gateway_auth.py": 50.0,  # waits out the gateway's 30 s revocation poll
     "tests/test_restore_drill.py": 40.0,
@@ -187,11 +187,15 @@ SLOW_FILES = {
     "tests/test_auth.py": 3.0,
     "tests/test_webhooks.py": 2.5,
     # Unit files (-m "not integration") whose time is far from SECONDS_PER_TEST
-    # per test: serial seconds from a full local run of main at #438 (-n 2, each
-    # worker's gap between consecutive test finishes, summed per file). Without
-    # these the four unit shards got equal test counts and took 6 to 35 minutes.
-    # Re-measure when a shard gets slow; tests/test_ci_shards.py checks the split
-    # is even by these weights.
+    # per test: serial seconds from full local runs (-n 2), measured the way
+    # scripts/ci/shard_seconds.py does. Without these the four unit shards got
+    # equal test counts and took 6 to 35 minutes. tests/test_ci_shards.py splits
+    # by these weights and fails if the shards are then uneven by the measured
+    # seconds in tests/shard_seconds.json. Neither sees a file that got slow
+    # since that json was written: the unit job's log lists its slowest tests.
+    # Even shards still finish minutes apart: one hosted runner takes up to 1.9x
+    # as long as another over the same test, so before changing a weight compare
+    # a test with itself in another run (#448).
     "tests/test_single_calc_late_equivalence.py": 515.0,
     "tests/test_hs_selection.py": 420.0,
     "tests/test_single_command_markers.py": 401.0,
@@ -214,16 +218,20 @@ SLOW_FILES = {
     "tests/test_single_kpis.py": 71.0,
     "tests/test_single_output_marks_walk.py": 70.0,
     "tests/test_single_writes.py": 64.0,
+    "tests/test_single_kpi_rollup_review.py": 62.0,
     "tests/test_single_access.py": 61.0,
+    "tests/test_single_stale_sensor_72h.py": 61.0,
     "tests/test_single_calcui.py": 58.0,
     "tests/test_single_mqtt_broker_regressions.py": 56.0,
     "tests/test_audit_followups.py": 50.0,
+    "tests/test_single_kpi_rollup_walk.py": 49.0,
     "tests/test_single_calcs_each.py": 45.0,
     "tests/test_single_field_connectors.py": 45.0,
     "tests/test_single_users.py": 35.0,
     "tests/test_single_mqtt.py": 33.0,
     "tests/test_single_routes.py": 31.0,
     "tests/test_single_sources.py": 31.0,
+    "tests/test_single_kpi_rollup.py": 30.0,
     "tests/test_single_signed_commands.py": 29.0,
     "tests/test_single_roles.py": 10.0,
     "tests/test_haystack_type_matrix.py": 7.0,
