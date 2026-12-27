@@ -595,12 +595,15 @@ def _closure(best: dict, days: list[str], actual, expected, hdd, cdd, calendar: 
     if len(judged) < MIN_RUN:
         return {**row, "not_judged": f"fewer than {MIN_RUN} working days on which a weekend day would use at least "
                                      f"{MIN_WEEKEND_DROP_PCT:g} % less, so a closure can't be told from a saving"}, ""
-    longest, run = [], []
+    longest, run, missing = [], [], 0
     d, last = (_dt.date.fromisoformat(x) for x in (days[0], days[-1]))
     while d <= last:
         i = work.get(d.isoformat())
-        if i is None:  # a weekend, a holiday or a recorded closure doesn't end a run; a working day with no data does
-            if not _weekend([d.isoformat()], calendar).any():
+        if i is not None:
+            missing = 0
+        if i is None:  # a weekend, a holiday or a recorded closure doesn't end a run, nor does one working day with
+            missing += not _weekend([d.isoformat()], calendar).any()  # no data; two with none between them do
+            if missing > 1:
                 run = []
         elif actual[i] >= (expected[i] + weekend[i]) / 2:
             run = []

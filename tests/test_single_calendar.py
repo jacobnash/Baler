@@ -145,14 +145,25 @@ def test_a_partly_entered_break_is_still_asked_about():
 
 
 def test_in_a_row_does_not_bridge_days_with_no_data():
-    """Two low days, no data for 12 days, two low days: not four in a row. Nor is a week whose Wednesday was left
-    out as a partial day. A recorded closed day or a holiday between low days doesn't end the run."""
+    """Two low days, no data for 12 days, two low days: not four in a row. One working day with no data (a partial
+    day, left out) neither counts nor ends the run; two in a row end it, a weekend between them or not. A recorded
+    closed day or a holiday between low days doesn't end the run."""
     f = mv.fit(BASE, _use(BASE))
     low = {"2026-03-05", "2026-03-06", "2026-03-19", "2026-03-20"}
-    for days in (["2026-03-05", "2026-03-06", "2026-03-19", "2026-03-20"],
-                 [d for d in _days("2026-03-16", "2026-03-22") if d != "2026-03-18"]):
-        r = mv.savings(f, days, _use(days, low | BREAK))
-        assert ASKS not in r["verdict"] and _row(r)["ok"] is True and _row(r)["value"].startswith("2 ("), r["checks"]
+    r = mv.savings(f, sorted(low), _use(sorted(low), low))
+    assert r["verdict"].startswith("Saved ") and _row(r)["ok"] is True and _row(r)["value"].startswith("2 ("), r["checks"]
+    shut = _days("2026-03-09", "2026-03-20")
+    for start, gone, n in (("2026-03-16", ["2026-03-18"], 4),                  # a closed week, its Wednesday missing
+                           ("2026-03-12", ["2026-03-16", "2026-03-18"], 5),    # two missing, a day between them
+                           ("2026-03-11", ["2026-03-16", "2026-03-17"], 3),    # two in a row: three days either side
+                           ("2026-03-11", ["2026-03-13", "2026-03-16"], 4)):   # two in a row, over a weekend
+        days = [d for d in shut if d >= start and d not in gone]
+        r = mv.savings(f, days, _use(days, set(shut)))
+        assert (ASKS in r["verdict"]) is (n >= 4) and _row(r)["value"].startswith(f"{n} ("), (gone, r["checks"])
+    # Friday and Monday missing leave 11 and 12 March before them: with 17 to 19 after, neither side reaches four
+    days = [d for d in _days("2026-03-11", "2026-03-19") if d not in ("2026-03-13", "2026-03-16")]
+    r = mv.savings(f, days, _use(days, set(shut)))
+    assert ASKS not in r["verdict"] and _row(r)["value"].startswith("3 ("), r["checks"]
     for kind in ("closed", "holiday"):
         r = _until_today(_days("2026-03-16", "2026-03-22"), calendar=_closed(["2026-03-18"], kind))
         assert ASKS in r["verdict"] and ": 4 working days between 16 Mar 2026 and 20 Mar 2026" in r["verdict"], kind
