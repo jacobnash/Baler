@@ -230,6 +230,10 @@ def test_a_site_whose_chosen_day_has_not_ended_there_says_it_is_still_in_progres
 
     from baler.single import kpi_rollup
 
+    # the last place on earth to end a day (UTC-12): the UTC date has never ended there, at any time this test runs
     today = datetime.now(timezone.utc).date().isoformat()
-    assert kpi_rollup.why_no_day({"tz": "Pacific/Kiritimati"}, today) == "the day is still in progress there, so it has no figure yet"
+    assert kpi_rollup.why_no_day({"tz": "Etc/GMT+12"}, today) == "the day is still in progress there, so it has no figure yet"
+    # the first place to end it (UTC+14): yesterday's UTC date is always over there
+    done = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
+    assert kpi_rollup.why_no_day({"tz": "Pacific/Kiritimati"}, done) == "no figure was stored for it"
     assert kpi_rollup.why_no_day({"tz": "America/New_York"}, "2026-06-03") == "no figure was stored for it"
