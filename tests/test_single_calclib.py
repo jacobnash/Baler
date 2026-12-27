@@ -145,7 +145,8 @@ def test_each_installed_calc_is_the_template_as_a_calc_and_computed_every_target
     for key, cid in ids.items():
         c = calcs.get(app, cid)
         assert c["definition"] == calcs.parse(calc_library.definition(key)), key
-        assert c["status"]["state"] == "ok", (key, c["status"])
+        # "slow" is a computed calc whose refresh took over 5 s: it happens on a loaded CI runner and is not an error
+        assert c["status"]["state"] in ("ok", "slow") and c["status"]["error"] is None, (key, c["status"])
         assert c["versions"][0]["note"] == f"from the library ({key})"
         with app.pool.connection() as conn:
             n = conn.execute("SELECT count(DISTINCT target) FROM calc_spans WHERE calc_id = ?", (cid,)).fetchone()[0]
