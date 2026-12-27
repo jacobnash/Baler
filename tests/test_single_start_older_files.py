@@ -141,16 +141,8 @@ def fresh(tmp_path_factory):
     return shape(path)
 
 
-class Awaiting426(Exception):
-    """The one failure the #426 branch fixes: _autoincrement's check refuses the rebuild of an EMPTY table."""
-
-
-CASES = [pytest.param(name, data, id=f"{name}, {'with points, alarms and findings' if data else 'empty'}",
-                      marks=[pytest.mark.xfail(strict=True, raises=Awaiting426, reason=(
-                          "#426: an empty points table stops the rebuild on _autoincrement's check (SQLite writes a "
-                          "sequence row for an empty AUTOINCREMENT copy too). Strict: once #426 is merged it passes, and this mark must go"))]
-                      if not data and name in ("before #418", "before #425") else [])
-         for name in OLDER for data in (False, True)]
+CASES = [pytest.param(name, data, id=f"{name}, {'with points, alarms and findings' if data else 'empty'}")
+         for name in OLDER for data in (False, True)]  # an empty file too: its empty tables are rebuilt as well (#426)
 
 
 @pytest.mark.parametrize("name, data", CASES)
@@ -168,12 +160,7 @@ def test_baler_starts_on_an_older_file_and_ends_with_a_new_installs_schema(older
             schema_is_whole(conn)
             return real(conn)
         monkeypatch.setattr(db, fn, first_whole)
-    try:
-        db.Pool(str(path)).close()  # before #460, on a file from before #425: "error in trigger findings_rule"
-    except RuntimeError as exc:
-        if not data and "points" in str(exc) and "not what was asked for" in str(exc):
-            raise Awaiting426(str(exc)) from exc
-        raise
+    db.Pool(str(path)).close()  # before #460, on a file from before #425: "error in trigger findings_rule"
     monkeypatch.undo()
     assert checked(path)[0] == "ok"
     assert shape(path) == fresh  # every table, column, index and trigger as a new install has it
