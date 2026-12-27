@@ -571,7 +571,11 @@
   $("#tile-add-btn").addEventListener("click", () => {
     const f = $("#dash-form"), type = f.t_type.value;
     const t = { type, title: f.t_title.value.trim() };
-    if (type === "kpi") t.name = f.t_kpi.value;  // the KPI's own figure, rolled up as its calc says: no setting here
+    if (type === "kpi") {  // a fold or roll-up only when chosen: without one the tile shows the KPI's own figure (#412)
+      t.name = f.t_kpi.value;
+      if (f.t_fold.value) t.fold = f.t_fold.value;
+      if (f.t_rollup.value) t.rollup = f.t_rollup.value;
+    }
     if (type === "chart") Object.assign(t, { filter: f.t_filter.value.trim(), interval: f.t_interval.value, by: f.t_by.value });
     if (type === "table") Object.assign(t, { filter: f.t_filter.value.trim(), columns: f.t_columns.value.split(",").map((c) => c.trim()).filter(Boolean) });
     if (type === "function") t.fn = f.t_fn.value;

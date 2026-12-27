@@ -1,6 +1,6 @@
 """#412, the review of 3193964: for one KPI and one range every surface shows the SAME figure made the SAME way, or
 no figure with its reason in words. One rule (kpi_rollup.rule) answers "may this be summed" and "is this bounded"
-from the KPI's one effective unit; a KPI tile shows the KPI's own figures whatever the tile was set to; chart, table
+from the KPI's one effective unit; a KPI tile folds the page's daily figures its own way where that is true; chart, table
 and function tiles read KPI points under the same bound; a percentage saved before the bound keeps its figures,
 marked to confirm; weights of zero count for nothing and never drop a day.
 
@@ -88,29 +88,43 @@ def test_members_whose_units_disagree_under_a_calc_with_no_unit_give_no_figure_a
     assert said["def"]["unit"] == "%"  # what the calc declares is the KPI's unit; a member in another is converted or refused
 
 
-# ------------------------------------------------------------------ M1: the tile shows the KPI's own figure
+# ------------------------------------------------------------------ M1: a tile's own fold and roll-up, where true
 
 TILES = ({}, {"fold": "sum", "rollup": "sum"}, {"fold": "last", "rollup": "mean"}, {"fold": "max", "rollup": "max"})
-DECLARED = [({"rollup": "mean"}, {"s1": 85, "s2": 80}, 82.5), ({"rollup": "worst", "better": "higher"}, {"s1": 80, "s2": 60}, 60),
-            ({"rollup": "max"}, {"s1": 90, "s2": 100}, 100), ({"rollup": "min"}, {"s1": 80, "s2": 60}, 60),
-            ({"rollup": "latest"}, {"s1": 85, "s2": 80}, 82.5), ({"rollup": "none"}, {"s1": None, "s2": None}, None)]
+# each zone reads the same every day, so every fold of a site's daily figures but sum is its page figure; what
+# changes is the roll-up across sites. Per TILES: the total, and the tile's line (None: the KPI's own line)
+LAST_MEAN = "Each site's latest day, averaged across 2 sites."
+MAX_MAX = "Each site's highest day over the 4 days shown, then the highest of 2 sites."
+DECLARED = [({"rollup": "mean"}, {"s1": 85, "s2": 80}, 82.5, [(82.5, None), (82.5, None), (82.5, LAST_MEAN), (85, MAX_MAX)]),
+            ({"rollup": "worst", "better": "higher"}, {"s1": 80, "s2": 60}, 60,
+             [(60, None), (60, None), (70, LAST_MEAN), (80, MAX_MAX)]),
+            ({"rollup": "max"}, {"s1": 90, "s2": 100}, 100, [(100, None), (100, None), (95, LAST_MEAN), (100, None)]),
+            ({"rollup": "min"}, {"s1": 80, "s2": 60}, 60, [(60, None), (60, None), (70, LAST_MEAN), (80, MAX_MAX)]),
+            ({"rollup": "latest"}, {"s1": 85, "s2": 80}, 82.5, [(82.5, None), (82.5, None), (82.5, None), (85, MAX_MAX)]),
+            ({"rollup": "none"}, {"s1": None, "s2": None}, None, [(None, None)] * 4)]
 
 
-@pytest.mark.parametrize(("kpi", "sites", "port"), DECLARED, ids=[d[0]["rollup"] for d in DECLARED])
-def test_a_kpi_tile_shows_the_kpis_own_figure_whatever_the_tile_was_set_to(app, kpi, sites, port):
-    """Before: the tile folded the points itself by its own setting. "Comfort worst" read 60 % on the Energy page
-    and 82.5 % on the dashboard; a KPI declared none had a total on the tile."""
+@pytest.mark.parametrize(("kpi", "sites", "port", "want"), DECLARED, ids=[d[0]["rollup"] for d in DECLARED])
+def test_a_kpi_tile_honours_its_fold_and_roll_up_where_the_figure_is_true(app, kpi, sites, port, want):
+    """The first review's ruling (the tile shows only the KPI's own figure) is reversed for what is a true statistic:
+    a tile's fold over the page's daily figures and its roll-up across sites are honoured (a % tile's sum is not,
+    and says why). Before: every tile showed the KPI's own figure and said its setting was no longer used."""
     comfort(app, kpi=kpi)
-    for tile in TILES:
-        k, _e, t, v = figures(app, "Zone comfort", **tile)
-        assert ({s: r["value"] for s, r in by_site(k).items()}, k["portfolio"]["value"]) == (sites, port)
+    k = get(app, "Zone comfort")
+    assert ({s: r["value"] for s, r in by_site(k).items()}, k["portfolio"]["value"]) == (sites, port)
+    for tile, (total, line) in zip(TILES, want):
+        t, v = tile_of(app, "Zone comfort", **tile)
+        assert ({K.short(r["site"]): r["value"] for r in t["rows"]}, t["total"]) == (sites, total), (tile, t)
         assert t["rollup"] == kpi["rollup"]
-        old = kpi_rollup.old_setting(tile, {"kpi": kpi}, "%")
+        if kpi["rollup"] != "none":
+            assert t["rollup_text"] == (line or kpi_rollup.tile_text({"kpi": kpi}, 2, 4, 2)), (tile, t["rollup_text"])
+        said = kpi_rollup.tile_setting(tile, {"kpi": kpi}, "%")["note"]
         text = dashboards.render_text(v)
-        assert text.count("That setting is no longer used") == (1 if old else 0), (tile, text)
-        if old:
-            assert old in t["rollup_note"] and old in dashboards.render_html(v).replace("&#x27;", "'")
-    assert kpi_rollup.old_setting({}, {"kpi": kpi}, "%") is None  # a tile with no setting of its own says nothing
+        assert bool(said) == (tile.get("fold") == "sum" or (kpi["rollup"] == "none" and bool(tile))), (tile, said)
+        assert text.count("That setting is ") == (1 if said else 0), (tile, text)
+        if said:
+            assert said in t["rollup_note"] and said in dashboards.render_html(v).replace("&#x27;", "'")
+    assert kpi_rollup.tile_setting({}, {"kpi": kpi}, "%")["note"] is None  # a tile with no setting of its own says nothing
     if kpi["rollup"] == "none":  # per-site rows, no total, and why: never marked good (#412 review, M3)
         assert t["total"] is None and t["rollup_text"] == kpi_rollup.NOT_ROLLED.format(what="zone")
         assert all(r["not_shown"] == kpi_rollup.NOT_ROLLED.format(what="zone") for r in t["rows"])
@@ -121,15 +135,92 @@ def test_a_new_kpi_tile_has_no_fold_or_roll_up_of_its_own(app):
     d = dashboards.save(app, {"name": "New", "range": RNG, "tiles": [{"type": "kpi", "name": "Zone comfort"}]}, WHO)
     assert d["tiles"] == [{"type": "kpi", "title": "", "name": "Zone comfort"}]  # before: fold last, rollup sum
     kept = dashboards.save(app, {"name": "Old", "range": RNG, "tiles": [{"type": "kpi", "name": "Z", "fold": "sum", "rollup": "max"}]}, WHO)
-    assert (kept["tiles"][0]["fold"], kept["tiles"][0]["rollup"]) == ("sum", "max")  # an older tile's, kept to be said
+    assert (kept["tiles"][0]["fold"], kept["tiles"][0]["rollup"]) == ("sum", "max")  # chosen: honoured where it is true
 
 
-def test_a_kwh_tile_set_to_the_latest_day_shows_the_kpis_total_and_says_the_setting_is_not_used(app):
+# the kWh fixture's page figures: s1's third day (partial) left out, so its days are 48, 72, 96; s2 24, 24, 24, 48;
+# s3 72, 72, 72, 24. The KPI's own: 216, 120, 240, 576 in all
+
+
+def test_a_kwh_tile_of_each_sites_average_day_added_up_is_the_demo_dashboards_tile(app):
+    """The demo's "Energy, kWh a day" tile (fold mean, roll-up sum) read the KPI's 366-day total, 5,372,748 kWh,
+    after the first review's ruling; it is each site's average day on the KPI page, added up: 72 + 30 + 60. The
+    page's days: s1's partial day is left out here as on the page (its raw points would make s1's average 60)."""
     calcs.save(app, kpi_calc("A kWh"), WHO)
     run(app)
-    _k, _e, t, _v = figures(app, "A kWh", fold="last", rollup="mean")  # before: the mean of each site's last day
-    assert t["total"] == 576 and "each site's last daily figure, averaged across sites" in t["rollup_note"]
-    assert t["rollup_text"] == "Total for the 4 days shown, added up across 3 sites."
+    _k, _e, t, v = figures(app, "A kWh")  # no setting of its own: the KPI's figure
+    assert t["total"] == 576 and t["rollup_text"] == "Total for the 4 days shown, added up across 3 sites."
+    t, v = tile_of(app, "A kWh", fold="mean", rollup="sum")
+    assert ({K.short(r["site"]): r["value"] for r in t["rows"]}, t["total"]) == ({"s1": 72, "s2": 30, "s3": 60}, 162), t
+    assert t["rollup_text"] == "Each site's average day over the 4 days shown, added up across 3 sites."
+    assert t["rollup_words"] == "added up across 3 sites" and not t["rollup_note"]
+    text = dashboards.render_text(v)
+    assert "\n162.00 kWh" in text and "Each site's average day over the 4 days shown, added up across 3 sites." in text
+
+
+def test_a_kwh_tile_set_to_the_latest_day_shows_the_latest_days_figure_and_says_so(app):
+    """Replaces "a kWh tile set to the latest day shows the KPI's total and says the setting is not used"."""
+    calcs.save(app, kpi_calc("A kWh"), WHO)
+    run(app)
+    t, _v = tile_of(app, "A kWh", fold="last", rollup="sum")
+    assert ({K.short(r["site"]): r["value"] for r in t["rows"]}, t["total"]) == ({"s1": 96, "s2": 48, "s3": 24}, 168), t
+    assert t["rollup_text"] == "Each site's latest day, added up across 3 sites." and not t["rollup_note"]
+    t, _v = tile_of(app, "A kWh", fold="last", rollup="mean")
+    assert t["total"] == 56 and t["rollup_text"] == "Each site's latest day, averaged across 3 sites."
+
+
+def test_a_kwh_tile_folded_by_sum_is_each_sites_total_rolled_up_the_tiles_way(app):
+    calcs.save(app, kpi_calc("A kWh"), WHO)
+    run(app)
+    t, _v = tile_of(app, "A kWh", fold="sum", rollup="sum")  # the KPI's own: no other line
+    assert t["total"] == 576 and t["rollup_text"] == "Total for the 4 days shown, added up across 3 sites."
+    t, _v = tile_of(app, "A kWh", fold="sum", rollup="max")
+    assert t["total"] == 240 and t["rollup_text"] == "Total for the 4 days shown, then the highest of 3 sites."
+    t, _v = tile_of(app, "A kWh", fold="sum", rollup="mean")
+    assert t["total"] == 192 and t["rollup_text"] == "Total for the 4 days shown, averaged across 3 sites."
+
+
+def test_a_percentage_tile_of_the_daily_mean_averaged_is_the_kpi_pages_figure(app):
+    """The demo's "Occupied zone-hours within 2°F" tile (fold mean, roll-up mean) read 95.18 % for Demo Office
+    before #412, the mean of every value stored, partial days too, where the KPI page reads 95.64 % over the days
+    it counts. Here z1's 2 June has 6 hours, all 0 %: the calc's day is partial and the page leaves it out (a mean
+    of every stored day would read s1 lower)."""
+    zones(app)
+    with app.pool.connection() as conn:
+        a, b = (int((D0 + timedelta(days=1, hours=h)).timestamp() * 1000) for h in (0, 24))
+        hist.delete_point_range(conn, U + "z1.c", a, b)
+        hist.write_point_values(conn, [(U + "z1.c", 0.0, (D0 + timedelta(days=1, hours=h)).astimezone(timezone.utc), "%")
+                                       for h in range(6)])
+    calcs.save(app, {**COMFORT, "kpi": {"rollup": "mean"}}, WHO)
+    run(app)
+    k = get(app, "Zone comfort")
+    page = ({s: r["value"] for s, r in by_site(k).items()}, k["portfolio"]["value"])
+    t, _v = tile_of(app, "Zone comfort", fold="mean", rollup="mean")
+    assert page == ({"s1": 85, "s2": 80}, 82.5) and by_site(k)["s1"]["days_counted"] == 3
+    assert ({K.short(r["site"]): r["value"] for r in t["rows"]}, t["total"]) == page, (page, t)
+    assert t["rollup_text"] == "Average of the daily figures over the 4 days shown, averaged across 2 sites."
+
+
+def test_a_percentage_tile_set_to_sum_shows_the_kpis_figure_and_says_why(app):
+    comfort(app, kpi={"rollup": "mean"})
+    for tile in ({"fold": "sum", "rollup": "mean"}, {"fold": "mean", "rollup": "sum"}, {"fold": "sum", "rollup": "sum"}):
+        _k, _e, t, v = figures(app, "Zone comfort", **tile)  # the page's figure on every surface
+        assert t["total"] == 82.5
+        assert "That setting is not used: % figures can't be added up, so the tile shows the KPI's own figure." in t["rollup_note"]
+        assert t["rollup_text"] == "Average of the daily figures over the 4 days shown, averaged across 2 sites."
+        assert "That setting is not used" in dashboards.render_html(v)
+
+
+def test_a_weighted_kpi_tile_is_combined_across_sites_only_its_own_way_or_as_the_highest_or_lowest_site():
+    kpi = {"kpi": {"rollup": "weighted", "weight": "kpi:Occupied hours"}}
+    assert kpi_rollup.tile_setting({}, kpi, "%")["use"] is False
+    s = kpi_rollup.tile_setting({"rollup": "max"}, kpi, "%")
+    assert (s["use"], s["fold"], s["rollup"]) == (True, None, "max")
+    assert kpi_rollup.tile_line(s, 2, 4) == "Each site's figure for the 4 days shown, then the highest of 2 sites."
+    for t in ({"rollup": "mean"}, {"fold": "mean"}, {"fold": "last", "rollup": "mean"}):
+        s = kpi_rollup.tile_setting(t, kpi, "%")
+        assert s["use"] is False and "only ever averaged, weighted by Occupied hours" in s["note"], (t, s)
+    assert kpi_rollup.tile_setting({"fold": "last", "rollup": "min"}, kpi, "%")["use"] is True
 
 
 # ------------------------------------------------------------------ M6: chart, table and function tiles of KPI points

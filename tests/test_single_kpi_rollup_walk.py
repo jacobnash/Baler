@@ -30,7 +30,7 @@ import test_single_kpis as K
 import test_single_output_marks_walk as W
 
 from baler import haystack_api as ha
-from baler.single import dashboards, kpis
+from baler.single import dashboards, kpi_rollup, kpis
 
 Z1 = 4140.2
 S1 = (Z1 + 80) / 2
@@ -113,10 +113,11 @@ def test_no_surface_shows_a_bounded_percentage_outside_0_to_100(probe, monkeypat
     assert reached <= said, sorted(reached - said)
 
 
-def test_every_kpi_tile_shows_the_kpi_pages_figure_for_calc_script_and_legacy_kpis(tmp_path, monkeypatch):
+def test_every_kpi_tile_is_made_from_the_kpi_pages_figures_for_calc_script_and_legacy_kpis(tmp_path, monkeypatch):
     """Every KPI there is (found from kpis.every, not listed), whoever makes it (a calc, a script with no calc, a
-    calc saved before the never-sum check), on a KPI tile under each stored tile setting: the tile's rows and total
-    are the KPI page's, and a site with no figure carries the page's reason."""
+    calc saved before the never-sum check), on a KPI tile under each stored tile setting: a site has a figure on the
+    tile only where it has one on the page, a site with no figure carries the page's reason, and where the tile's
+    setting isn't honoured (kpi_rollup.tile_setting) its rows and total are the page's."""
     from baler.haystack_import import import_records
     from baler.single import calcs
     from baler.single.app import App
@@ -143,8 +144,14 @@ def test_every_kpi_tile_shows_the_kpi_pages_figure_for_calc_script_and_legacy_kp
     for t in tiles:
         k, td = kpis.kpi(app, t["name"], K.RNG), t["data"]
         page = {x["site"]: x for x in k["sites"]}
-        assert ({r["site"]: r["value"] for r in td["rows"]}, td["total"]) == \
-            ({s: x["value"] for s, x in page.items()}, k["portfolio"]["value"]), (t, td)
+        assert {r["site"] for r in td["rows"] if r["value"] is None} == {s for s, x in page.items() if x["value"] is None}
+        st = kpi_rollup.tile_setting(t, {"kpi": {x: k[x] for x in ("rollup", "better", "weight")}}, k["unit"])
+        if not st["use"]:
+            assert ({r["site"]: r["value"] for r in td["rows"]}, td["total"]) == \
+                ({s: x["value"] for s, x in page.items()}, k["portfolio"]["value"]), (t, td)
+        else:
+            assert td["total"] == kpis._r(kpi_rollup.fold_sites([r["value"] for r in td["rows"] if r["value"] is not None],
+                                                                st["rollup"])), (t, td)
         for r in td["rows"]:
             if r["value"] is None:
                 blank += 1

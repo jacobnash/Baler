@@ -9,9 +9,10 @@ assemble and save them from the UI with no code.
     scope:  {"sites": [site ids], "equips": [equip ids]}   (empty = the whole portfolio)
     range:  a span word the console's his_read takes: "today", "yesterday", "pastWeek" (the last 7 days, the default),
             "lastWeek" (the previous calendar week), "pastMonth", "lastMonth", "2026-12", "2026-12-01..2026-12-07"
-    tiles:  {"type": "kpi",   "title", "name": <a kpi() name>}     the KPI's own figures, rolled up as its calc
-                              says (baler.single.kpis); a "fold" or "rollup" stored on a tile from before #412 is
-                              kept, never used, and said on the tile when it isn't the KPI's own
+    tiles:  {"type": "kpi",   "title", "name": <a kpi() name>, "fold": last|sum|mean|min|max, "rollup":
+                              sum|mean|min|max}   the KPI page's own daily figures (baler.single.kpis), folded over
+                              days and rolled up across sites the tile's way where that is a truthful statistic
+                              (kpi_rollup.tile_setting), else as the KPI's calc says; without either, the KPI's own
             {"type": "chart", "title", "filter": <Haystack filter>, "interval": "1h",
                               "fold": mean|sum|min|max, "by": site|point}
             {"type": "table", "title", "filter", "columns": [tags]}
@@ -308,7 +309,7 @@ for _i, t in enumerate(TILES):
     try:
         # what this tile reads, and its marks, are this tile's (Console.run: tile_marks). A chart, table or
         # function tile reads KPI points under their KPI's bound; a KPI tile reads them as stored: its figures are
-        # the KPI views' own (_kpi_marks), and what it folds here is only what the tile showed before #412
+        # made from the KPI views' own (_kpi_marks): what it folds here is never shown as the tile's figure
         __tile__(_i, t["type"] == "kpi", t["type"] == "chart")
         result.append(_DO[t["type"]](t) if t["type"] in _DO else {"kind": t["type"]})
     except Exception as exc:
@@ -328,8 +329,8 @@ def _clean_tile(t: dict) -> dict:
         if not str(t.get("name") or "").strip():
             raise ValueError("a KPI tile needs the KPI's name")
         out["name"] = str(t["name"]).strip()
-        # a KPI tile shows the KPI's own figure (#412): nothing is defaulted. A setting an older tile carries is
-        # kept so the tile can say it is no longer used (kpi_rollup.old_setting)
+        # nothing is defaulted: without a setting the tile shows the KPI's own figure; one it carries is honoured
+        # where kpi_rollup.tile_setting allows it, and said where it doesn't (#412)
         if t.get("fold") in FOLDS:
             out["fold"] = t["fold"]
         if t.get("rollup") in ("sum", "mean", "min", "max"):
@@ -690,16 +691,18 @@ EQUIPS_NOT_USED = ("The equip filter isn't applied to a KPI tile: it shows each 
 
 
 def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
-    """A KPI tile's data: the KPI's OWN figures (kpis.kpi, the function the KPI page and GET /kpis read; #412), each
-    site's value, data status and goal result, and the portfolio's figure as the total, rolled up as the KPI's calc
-    says. Nothing is folded here, and the tile's own fold and roll-up (settings from before #412) change no figure:
-    where a tile still carries one that isn't the KPI's, one line says it is no longer used. `r`, what the tile
-    program read, gives only what the KPI views don't hold: the marks of the points it read, the sites in scope
-    with no such KPI, and what the tile showed before, for a figure the bound now blanks."""
+    """A KPI tile's data, made from the KPI's OWN figures (kpis.kpi, the function the KPI page and GET /kpis read;
+    #412): each site's value, data status and goal result, and the portfolio's figure as the total. The tile's own
+    fold (over days) and roll-up (across sites) are honoured where kpi_rollup.tile_setting says the result is a
+    truthful statistic: each site's value is then its daily figures on the KPI page (same members, bound and
+    exclusions) folded the tile's way, and the total those values rolled up the tile's way; a site with no figure on
+    the page has none here. Where a setting can't be used, the tile shows the KPI's own figures and one line says
+    why. `r`, what the tile program read, gives only what the KPI views don't hold: the marks of the points it
+    read, and the sites in scope with no such KPI."""
     from baler.single import kpi_rollup, kpis
 
     try:
-        k = kpis.kpi(app, t["name"], rng, sites)
+        k = kpis.kpi(app, t["name"], rng, sites, daily=True)
     except kpis.KpiError as exc:
         # no KPI figure can be made (its calcs disagree, no one unit): the tile shows none either, and why
         out = _tile_bounds({**r, "marks_error": str(exc)})
@@ -729,18 +732,31 @@ def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
     plain = [x for x in r.get("no_figure") or [] if x not in {str(e["dis"]) for e in gone} | {str(x["dis"]) for x in rows}]
     kd = {"kpi": {"rollup": k["rollup"], "better": k["better"], "weight": k.get("weight")}}
     own = None if k.get("rollup_routine") else k["rollup_note"]
-    old = kpi_rollup.old_setting(t, kd, k["unit"], said="can't be added up" in (own or ""))
-    note = " ".join(x for x in (own, old) if x) or None
+    why_not = ("this KPI's figures are divided by floor area, degree days or a parameter, which a tile can't take "
+               "day by day" if k["normalise"] else
+               "its sites are in more than one currency, which are never combined" if p.get("by_currency") else None)
+    st = kpi_rollup.tile_setting(t, kd, k["unit"], why_not, said="can't be added up" in (own or ""))
+    note = " ".join(x for x in (own, st["note"]) if x) or None
+    total, n = p["value"], p["sites"]
+    days = max((x["days_in_range"] for x in k["sites"]), default=None)
+    if st["use"]:  # the tile's own fold and roll-up, over the page's daily figures
+        daily = {x["site"]: x.get("daily") for x in k["sites"]}
+        for row in rows:
+            if row["value"] is not None and st["fold"] is not None:
+                row["value"] = kpis._r(kpi_rollup.fold_days(daily.get(row["site"]) or [], st["fold"]))
+        vals = [row["value"] for row in rows if kpis.counted(row)]
+        total, n = kpis._r(kpi_rollup.fold_sites(vals, st["rollup"])), len(vals)
     nt = list(dict.fromkeys([row["not_trusted"] for row in rows if row.get("not_trusted")]
                             + ([p["not_trusted"]] if p.get("not_trusted") else []) + list(r.get("not_trusted") or [])))
-    out = {**r, "rows": rows, "total": p["value"], "unit": k["value_unit"] or r.get("unit"), "rollup": k["rollup"],
-           "counted": p["sites"], "no_figure": sorted(plain + [f"{e['dis']} ({e['reason']})" for e in gone]),
+    out = {**r, "rows": rows, "total": total, "unit": k["value_unit"] or r.get("unit"), "rollup": k["rollup"],
+           "counted": n, "no_figure": sorted(plain + [f"{e['dis']} ({e['reason']})" for e in gone]),
            "rollup_note": note, "rollup_routine": bool(k.get("rollup_routine")),
-           "rollup_words": _across(k["rollup"], p["sites"], k["better"], k.get("weight"), len(k["sites"])),
+           "rollup_words": kpi_rollup.tile_words(st, n, len(k["sites"])) if st["use"] else
+           _across(k["rollup"], n, k["better"], k.get("weight"), len(k["sites"])),
            # the KPI's own line where it isn't rolled up (it names the members: "see each zone")
            "rollup_text": p["rollup_text"] if k["rollup"] == "none" else
-           kpi_rollup.tile_text(kd, p["sites"], max((x["days_in_range"] for x in k["sites"]), default=None),
-                                len(k["sites"])),
+           kpi_rollup.tile_line(st, n, days, len(k["sites"])) if st["use"] else
+           kpi_rollup.tile_text(kd, n, days, len(k["sites"])),
            "excluded_days": p["excluded_days"],
            "partial_rule": k["partial_rule"], "status": p.get("status"), "marks": p["marks"],
            "goal_unit": k["goal_unit"], "rollup_says": p["says"], "by_data_status": p["by_data_status"],
@@ -751,7 +767,7 @@ def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
     if p.get("by_currency"):  # never added into one figure: each currency's total, said
         out["total_says"] = p["note"] + ": " + "; ".join(f"{_fmt(float(v['value']))} {c}" for c, v in p["by_currency"].items()
                                                          if v["value"] is not None)
-    elif p["value"] is None and p.get("not_shown") and p["not_shown"] not in nt:
+    elif total is None and p.get("not_shown") and p["not_shown"] not in nt:
         out["total_says"] = p["not_shown"]
     return out
 

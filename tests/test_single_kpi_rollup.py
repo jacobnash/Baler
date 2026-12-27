@@ -95,10 +95,11 @@ def test_a_dashboard_tile_that_sums_a_percentage_averages_it_and_says_so(app):
     tile, v = tile_of(app, "Zone comfort", fold="sum", rollup="sum")  # said outright: a tile no longer defaults to sum (#412 review, M1)
     assert tile["total"] == 82.5 and tile["rollup"] == "mean"
     assert sorted(r["value"] for r in tile["rows"]) == [80, 85]
-    assert "That setting is no longer used" in tile["rollup_note"] and tile["rollup_note"].count("can't be added up") == 1
+    assert "That setting is not used: a sum of its figures would be wrong" in tile["rollup_note"]
+    assert tile["rollup_note"].count("can't be added up") == 1
     assert tile["rollup_text"] == "Average of the daily figures over the 4 days shown, averaged across 2 sites."
     for rep in (dashboards.render_text(v), dashboards.render_html(v)):
-        assert "That setting is no longer used" in rep
+        assert "That setting is not used" in rep
         assert "averaged across 2 sites" in rep  # the reason is on the export
 
 
@@ -335,15 +336,20 @@ def test_a_percentage_outside_0_to_100_is_blanked_with_why_and_never_read_as_zer
     e = next(x for x in kpis.every(app, RNG)["kpis"] if x["kpi"] == "Zone comfort")
     m = next(x for x in e["site_marks"] if x["dis"] == "S1")
     assert (m["value"], m["data_status"], m["goal_result"]) == (None, "failed", None) and e["portfolio"]["value"] == 80
-    # the tile: its own figure for the site (mean of 150 and 50: 100) is blanked too, and left out of the total
-    for t in ({"fold": "last", "rollup": "mean"}, {"fold": "sum", "rollup": "sum"}):
+    # the tile: the site's figure (mean of 150 and 50: 100) is blanked too, under every fold the tile can be set
+    # to (each is made from the page's daily figures, and the page has none for S1), and left out of the total
+    own = "Average of the daily figures over the 4 days shown"
+    for t, lead in (({"fold": "last", "rollup": "mean"}, "Each site's latest day"), ({"fold": "sum", "rollup": "sum"}, own),
+                    ({"fold": "mean", "rollup": "mean"}, own), ({"fold": "max", "rollup": "mean"},
+                                                               "Each site's highest day over the 4 days shown"),
+                    ({"fold": "min", "rollup": "mean"}, "Each site's lowest day over the 4 days shown"), ({}, own)):
         tile, v = tile_of(app, "Zone comfort", **t)
         row = next(r for r in tile["rows"] if r["dis"] == "S1")
         assert (row["value"], row["not_trusted"], row["status"], row.get("goal_result")) == (None, s1["not_trusted"], None, None)
-        assert (tile["total"], tile["counted"]) == (80, 1) and tile["not_trusted"] == [s1["not_trusted"]]
+        assert (tile["total"], tile["counted"]) == (80, 1) and tile["not_trusted"] == [s1["not_trusted"]], (t, tile)
         # the tile counts its sites as the portfolio line does (#412 review of 4e0eeb9): never "across 1 site"
         assert tile["rollup_words"] == "averaged across 1 of 2 sites", tile["rollup_words"]
-        assert tile["rollup_text"] == "Average of the daily figures over the 4 days shown, averaged across 1 of 2 sites."
+        assert tile["rollup_text"] == f"{lead}, averaged across 1 of 2 sites.", (t, tile["rollup_text"])
         assert "data failed at some sites" in " ".join(dashboards.provisional(v))
         text, page = dashboards.render_text(v), dashboards.render_html(v)
         assert "S1: – NOT TRUSTED" in text and f"NOT TRUSTED: {s1['not_trusted']}" in text and "\n80.00 %" in text

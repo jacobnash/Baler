@@ -9,8 +9,8 @@ unit_name ("pct", "Percent", "% " are %; "%rh" is %RH), and that one unit answer
 conversion (kpis) and is what every surface prints.
 
 **May it be summed?** `rule(kpi settings, unit)` is asked by every surface that folds figures: the KPI views (site
-table, portfolio, GET /kpis), the dashboard KPI tile (which shows the KPI's own figures, dashboards._kpi_marks) and
-chart tile (their program gets the answer as data), and through them the report and export renderers. Its rule is
+table, portfolio, GET /kpis), the dashboard KPI tile (the KPI's own daily figures, folded and rolled up its own way only
+where tile_setting allows, dashboards._kpi_marks) and chart tile (their program gets the answer as data), and through them the report and export renderers. Its rule is
 calcs.may_sum, by unit: only a quantity known to add up (energy, volume, mass, a count, time, money, a temperature
 difference) is ever summed; a %, a temperature, kW, an unknown unit or none is averaged, and the figure says so
 (`rollup_note`). Nothing else calls may_sum outside calcs' own save-time check (calcs.no_sum).
@@ -414,6 +414,90 @@ _FOLD = {"last": "each site's last daily figure", "sum": "each site's daily figu
          "max": "each site's highest daily figure"}
 _HOW = {"sum": "added up across sites", "mean": "averaged across sites", "min": "the lowest site",
         "max": "the highest site"}
+
+
+# a KPI tile's own settings (dashboards FOLDS, and its roll-up across sites), as the KPI's roll-up says them
+_OWN_FOLD = {"sum": "sum", "mean": "mean", "latest": "last", "min": "min", "max": "max"}
+_OWN_HOW = {"sum": "sum", "mean": "mean", "latest": "mean", "min": "min", "max": "max"}
+_TILE_FOLD = {"sum": "Total for {span}", "mean": "Each site's average day over {span}", "last": "Each site's latest day",
+              "max": "Each site's highest day over {span}", "min": "Each site's lowest day over {span}",
+              None: "Each site's figure for {span}"}
+_TILE_HOW = {"sum": "added up across {sites}", "mean": "averaged across {sites}", "min": "then the lowest of {sites}",
+             "max": "then the highest of {sites}"}
+
+
+def _own(k: dict) -> tuple[str | None, str | None]:
+    """The KPI's own roll-up as a tile's (fold over days, roll-up across sites); None where no tile setting is it
+    (a weighted day, sites weighted by area or another KPI)."""
+    r, hi = k.get("rollup", "sum"), "max" if k.get("better", "lower") == "lower" else "min"
+    return {**_OWN_FOLD, "worst": hi}.get(OVER_TIME.get(r, r)), {**_OWN_HOW, "worst": hi}.get(r)
+
+
+def tile_setting(t: dict, d: dict, unit: str | None, why_not: str | None = None, said: bool = False) -> dict:
+    """THE decision for a KPI tile's own fold (over days) and roll-up (across sites) (#412): honoured wherever the
+    result is a truthful statistic of the KPI page's own daily figures. {"use": fold and roll-up to make the tile's
+    figure with, or False for the KPI's own figure; "fold", "rollup": what to use; "note": the line that says a
+    setting can't be used, and why, or None}. A setting the tile doesn't carry is the KPI's own.
+
+    Over days: an addable KPI (rolled up by sum, in a unit that adds up) takes any (sum: the range's total, mean:
+    the average day, last: the latest day, max/min); any other KPI any but sum. Across sites: sum only for an
+    addable KPI, mean, min and max for any, except that a KPI weighted across sites (by area, by another KPI, a
+    ratio) is only combined its own way, or as the lowest or highest site. `why_not`: why the KPI's figures can't be
+    taken day by day at all (divided by something summed over the range, in several currencies). `said`: the KPI's
+    own note already says its unit can't be added up (not said twice)."""
+    k = d.get("kpi") or {}
+    own = k.get("rollup", "sum")
+    if own == "none":
+        return {"use": False, "fold": None, "rollup": None, "note": old_setting(t, d, unit)}
+    of, oh = _own(k)
+    fold, how = t.get("fold"), t.get("rollup")
+    f, h = fold or of, how or oh
+    if f == of and h == oh:
+        return {"use": False, "fold": f, "rollup": h, "note": None}
+    adds = own == "sum" and rule({"rollup": "sum"}, unit)["why"] is None
+    why = None
+    if why_not:
+        why = why_not
+    elif "sum" in (f, h) and not adds:
+        why = ("a sum of its figures would be wrong" if said and rule({"rollup": "sum"}, unit)["why"] else
+               f"{unit + ' figures' if unit else 'figures with no unit'} can't be added up"
+               if rule({"rollup": "sum"}, unit)["why"] else "this KPI isn't rolled up by adding its figures")
+    elif oh is None and h not in ("min", "max"):
+        why = (f"this KPI's sites are only ever {words(own, k.get('better', 'lower'), k.get('weight'))} (its own "
+               "figure) or taken as the lowest or highest site")
+    if why is None:
+        return {"use": True, "fold": f, "rollup": h, "note": None}
+    was = ", ".join(x for x in (_FOLD.get(fold, fold) if fold else "", _HOW.get(how, how) if how else "") if x)
+    return {"use": False, "fold": of, "rollup": oh,
+            "note": f"This tile was set to show {was}. That setting is not used: {why}, so the tile shows the KPI's "
+                    "own figure."}
+
+
+def tile_line(s: dict, n: int, days: int | None = None, of: int | None = None) -> str:
+    """A KPI tile's one line where it shows its own fold and roll-up (tile_setting's "use"): "Each site's average day
+    over the 366 days shown, added up across 3 sites."."""
+    if not n:
+        return NO_SITE
+    return f"{_TILE_FOLD[s['fold']].format(span=_span(days))}, {tile_words(s, n, of)}."
+
+
+def tile_words(s: dict, n: int, of: int | None = None) -> str:
+    """The short line of tile_line's roll-up across sites: "added up across 3 sites"."""
+    return _TILE_HOW[s["rollup"]].format(sites=sites_of(n, of)) if n else NO_SITE
+
+
+def fold_days(xs: list[float], fold: str | None) -> float | None:
+    """One site's daily figures (in order) as a tile's fold takes them."""
+    if not xs:
+        return None
+    return {"sum": sum, "last": lambda v: v[-1], "max": max, "min": min}.get(fold, lambda v: sum(v) / len(v))(xs)
+
+
+def fold_sites(xs: list[float], how: str) -> float | None:
+    """Sites' figures as a tile's roll-up takes them."""
+    if not xs:
+        return None
+    return {"sum": sum, "max": max, "min": min}.get(how, lambda v: sum(v) / len(v))(xs)
 
 
 def old_setting(t: dict, d: dict, unit: str | None, said: bool = False) -> str | None:

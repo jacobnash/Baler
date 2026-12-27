@@ -1,6 +1,6 @@
 // #412 (tests/test_single_kpi_rollup_review.py sets up the data): why a KPI's figure is blank or marked is TEXT under
 // its row on the Energy page (in print too), the routine roll-up note is one collapsed line with a count, a KPI
-// tile shows the KPI's own figure and says once why a site has none, chart and table tiles don't show a refused
+// tile says once why a site has none and why a setting can't be used, chart and table tiles don't show a refused
 // percentage, and the Calculations form has Bounded and Weight.
 const { chromium } = require("playwright");
 const BASE = process.env.BASE, PASS = process.env.PASS, SHOTS = process.env.SHOTS || "", DASH = process.env.DASH;
@@ -57,7 +57,7 @@ const ERRS = [];
   const comfort = tiles[0];
   check(comfort.big.replace(/\s+/g, " ").trim() === "80 %", `the KPI tile's total is the KPI's own (S2 alone): "${comfort.big}"`);
   check((comfort.text.match(/not trusted: Z1 on/g) || []).length === 1, `the reason is on the tile once: ${(comfort.text.match(/not trusted: Z1 on/g) || []).length}`);
-  check((comfort.text.match(/That setting is no longer used/g) || []).length === 1, "a tile set to sum says once that its setting is no longer used");
+  check((comfort.text.match(/That setting is not used: /g) || []).length === 1, "a percentage tile set to sum says once that its setting is not used, and why");
   check(tiles[1].text.includes("is above 100 %") && !tiles[1].text.includes("140"), "the older percentage KPI's tile shows no figure over 100, and says why");
   const chart = tiles.find((t) => t.kind.includes("tile-chart")), table = tiles.find((t) => t.kind.includes("tile-table"));
   check((chart.text.match(/not trusted: a figure of Zone comfort is above 100 %/g) || []).length === 1, "the chart tile says once why a figure isn't plotted");
@@ -68,7 +68,9 @@ const ERRS = [];
   await shot("dashboard-kpi-chart-table");
   await p.click("#dash-edit");
   await p.waitForSelector("#dash-form:not([hidden])", { timeout: T });
-  check(!(await p.$("[name=t_fold]")) && !(await p.$("[name=t_rollup]")), "a new KPI tile has no fold or roll-up of its own to set");
+  await p.selectOption("#dash-form [name=t_type]", "kpi");
+  check((await p.inputValue("[name=t_fold]")) === "" && (await p.inputValue("[name=t_rollup]")) === "",
+    "a new KPI tile's fold and roll-up start as the KPI's own");
 
   // ---------------------------------------------------------------- the Calculations form: Bounded and Weight
   await p.goto(BASE + "/ui/#calcs/kpi");

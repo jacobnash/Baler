@@ -127,10 +127,13 @@ def test_a_portfolio_dashboard_rolls_up_and_a_site_picker_narrows_it(live):
 
     v = requests.get(base + f"/dashboards/{did}/data", headers=hdr("viewer@example.com")).json()
     kpi, chart, table, alarms = (t["data"] for t in v["tiles"])
-    assert kpi["kind"] == "kpi" and kpi["total"] == 146.0 and kpi["unit"] == "kWh", kpi  # the days added up: the KPI's own
-    assert {r["dis"]: r["value"] for r in kpi["rows"]} == {"Riverside Hospital": 103.0, "Northgate Clinic": 43.0}
-    assert _tile(kpi) == _page(base, h, "Energy use")
-    assert "That setting is no longer used" in kpi["rollup_note"]  # the tile was saved to show each site's last day
+    # the tile was saved to show each site's latest day, added up across sites: a kWh adds, so it is honoured, made
+    # from the KPI page's daily figures (whose total over the days is 103 and 43, 146 in all)
+    assert kpi["kind"] == "kpi" and kpi["total"] == 140.0 and kpi["unit"] == "kWh", kpi
+    assert {r["dis"]: r["value"] for r in kpi["rows"]} == {"Riverside Hospital": 100.0, "Northgate Clinic": 40.0}
+    assert _page(base, h, "Energy use") == ({"Riverside Hospital": 103.0, "Northgate Clinic": 43.0}, 146.0)
+    assert kpi["rollup_text"] == "Each site's latest day, added up across 2 sites."
+    assert kpi["rollup_words"] == "added up across 2 sites" and "not used" not in (kpi["rollup_note"] or "")
     assert chart["kind"] == "chart" and {s["name"] for s in chart["series"]} == {"Riverside Hospital",
                                                                                 "Northgate Clinic"}, chart
     assert table["kind"] == "table" and table["columns"] == ["dis", "siteRef"] and len(table["rows"]) >= 2
@@ -141,7 +144,7 @@ def test_a_portfolio_dashboard_rolls_up_and_a_site_picker_narrows_it(live):
     one = requests.get(base + f"/dashboards/{did}/data", headers=h,
                        params={"sites": sites["Riverside Hospital"]}).json()
     kpi, chart, table, alarms = (t["data"] for t in one["tiles"])
-    assert kpi["total"] == 103.0 and [s["name"] for s in chart["series"]] == ["Riverside Hospital"]
+    assert kpi["total"] == 100.0 and [s["name"] for s in chart["series"]] == ["Riverside Hospital"]
     assert {r[1] for r in table["rows"]} == {"Riverside Hospital"} and alarms["rows"] == []
     assert requests.get(base + f"/dashboards/{did}", headers=h).json()["scope"] == {"sites": [], "equips": []}
 
@@ -195,7 +198,7 @@ def test_the_report_prints_and_emails_on_schedule(live, monkeypatch):
     msg = email.message_from_string(_Smtp.got[0], policy=email.policy.default)  # unfolds a long subject
     assert msg["To"] == "fm@example.com, cfo@example.com" and msg["Subject"].strip().startswith("PROVISIONAL: Weekly <energy> (pastWeek (20")  # QA B5: the word and the date it meant; pastWeek runs to now, so provisional (file 17 #15)
     parts = {p.get_content_type(): p.get_payload(decode=True).decode() for p in msg.walk() if not p.is_multipart()}
-    assert "146" in parts["text/plain"] and "<svg" in parts["text/html"]
+    assert "140" in parts["text/plain"] and "<svg" in parts["text/html"]  # each site's latest day, added up
     again = dashboards.get(app, d["id"])
     assert again["last_report_error"] is None and again["next_report"] > d["next_report"]
 
@@ -315,11 +318,11 @@ def test_a_percent_kpi_is_averaged_never_added_on_the_tile_the_report_and_the_kp
         assert k["rollup"] == "mean" and k["total"] == 70.0, k
         assert _tile(k) == _page(base, h, "Comfort pct")
         assert "averaged over days and sites" in k["rollup_note"]  # the KPI's own note, as GET /kpis below
-    assert "That setting is no longer used" in tiles[0]["data"]["rollup_note"]  # a saved tile's roll-up is sum
-    assert "That setting is no longer used" not in tiles[1]["data"]["rollup_note"]
+    assert "That setting is not used: a sum of its figures would be wrong" in tiles[0]["data"]["rollup_note"]
+    assert "not used" not in tiles[1]["data"]["rollup_note"]  # a mean over days, the KPI's own
     assert tiles[0]["data"]["rollup_note"].count("can't be added up") == 1  # said once, not again for the tile
     rep = requests.get(base + f"/dashboards/{d}/report", headers=h).text
-    assert "That setting is no longer used" in rep and "70" in rep
+    assert "That setting is not used" in rep and "70" in rep
     k = requests.get(base + "/kpis", headers=h, params={"kpi": "Comfort pct", "range": "pastWeek"}).json()
     assert k["rollup"] == "mean" and "averaged over days and sites" in k["rollup_note"], k
     assert "%/day" not in (k["rate_unit"] or ""), k["rate_unit"]
@@ -345,17 +348,18 @@ def test_a_tile_that_folds_by_sum_never_adds_up_days_of_a_level_or_a_rate(live):
         {"type": "kpi", "title": "kW", "name": "Fold kW", "fold": "sum", "rollup": "mean"},
         {"type": "kpi", "title": "kWh", "name": "Fold kWh", "fold": "sum", "rollup": "mean"}]}).json()["id"]
     pct, kw, kwh = (t["data"] for t in requests.get(base + f"/dashboards/{d}/data", headers=h).json()["tiles"])
-    for k in (pct, kw):
+    for k, name in ((pct, "Fold pct"), (kw, "Fold kW")):  # not added up over days: the KPI's own figure, and why
         assert sorted(x["value"] for x in k["rows"]) == [60.0, 80.0] and k["total"] == 70.0, k
-        assert "over days" in (k["rollup_note"] or ""), k
-    # kWh adds, over days and over sites: the KPI's own total, whatever the tile was saved to show (a mean, 210)
-    assert sorted(x["value"] for x in kwh["rows"]) == [180.0, 240.0] and kwh["total"] == 420.0, kwh
-    assert "can't be added up" not in kwh["rollup_note"] and "That setting is no longer used" in kwh["rollup_note"], kwh
-    for k, name in ((pct, "Fold pct"), (kw, "Fold kW"), (kwh, "Fold kWh")):
+        assert "That setting is not used: a sum of its figures would be wrong" in (k["rollup_note"] or ""), k
         assert _tile(k) == _page(base, h, name)
+    # kWh adds: each site's total over the days, averaged across the sites, as the tile was saved to show
+    assert sorted(x["value"] for x in kwh["rows"]) == [180.0, 240.0] and kwh["total"] == 210.0, kwh
+    assert _page(base, h, "Fold kWh")[1] == 420.0  # the KPI's own: the sites added up
+    assert "can't be added up" not in kwh["rollup_note"] and "not used" not in kwh["rollup_note"], kwh
+    assert kwh["rollup_text"].startswith("Total for the ") and kwh["rollup_text"].endswith(", averaged across 2 sites.")
     rep = requests.get(base + f"/dashboards/{d}/report", headers=h).text
-    assert rep.count("That setting is no longer used") == 3 and rep.count("figures can") == 2, rep
-    assert "210.00 <small>%" not in rep and "210.00 <small>kW<" not in rep and "420.00 <small>kWh<" in rep
+    assert rep.count("That setting is not used") == 2 and rep.count("figures can") == 2, rep
+    assert "210.00 <small>%" not in rep and "210.00 <small>kW<" not in rep and "210.00 <small>kWh<" in rep
 
 
 def test_a_temperature_difference_kpi_sums_on_a_tile(live):
