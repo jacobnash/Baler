@@ -1558,16 +1558,20 @@ def _backfill_calc(app, rule: dict, start: float, end: float, site: str | None) 
 REPLAY_END = "replay end: still on where its replay stopped (not a clear)"  # cleared_why (backfill)
 
 
-def _replays_done(conn, rule_ids, end: float, done: float) -> None:
-    """When the replay of each rule that stopped at `end` finished (#396: findings._reach). A switch-on that runs
-    several (a rule pack's, a site's catch-up) says so again once all are done: the live loop looks after that."""
-    conn.executemany("INSERT INTO replays (rule_id, end, done) VALUES (?, ?, ?) ON CONFLICT (rule_id, end) DO UPDATE "
-                     "SET done = max(done, excluded.done)", [(r, end, done) for r in rule_ids])
+def _replays_done(conn, rule_ids, end: float, done: float, site: str | None = None) -> None:
+    """When the replay of each rule that stopped at `end` finished (#396: findings._reach), over one site (a
+    site's catch-up: its own finish) or every one. A switch-on that runs several (a rule pack's, a site's
+    catch-up) says so again once all are done: the live loop looks after that."""
+    from baler import haystack_api as ha
+
+    s = ha.ref_to_uri(site) if site else ""
+    conn.executemany("INSERT INTO replay_runs (rule_id, site, end, done) VALUES (?, ?, ?, ?) ON CONFLICT (rule_id, "
+                     "site, end) DO UPDATE SET done = max(done, excluded.done)", [(r, s, end, done) for r in rule_ids])
 
 
-def replays_done(app, rule_ids, end: float) -> None:
+def replays_done(app, rule_ids, end: float, site: str | None = None) -> None:
     with app.pool.connection() as conn, conn.transaction():
-        _replays_done(conn, list(rule_ids), end, time.time())
+        _replays_done(conn, list(rule_ids), end, time.time(), site)
 
 
 def backfill(app, rule: dict, start: float, end: float, step_s: int = 3600, site: str | None = None) -> dict:
@@ -1615,7 +1619,7 @@ def backfill(app, rule: dict, start: float, end: float, step_s: int = 3600, site
             conn.execute(f"UPDATE alarms SET cleared_why = ? WHERE cleared_at >= ? AND cleared_why IS NULL AND (id IN "
                          f"({','.join('?' * len(part))}) OR continues IN ({','.join('?' * len(part))}))",
                          (REPLAY_END, end - 1, *part, *part))
-        _replays_done(conn, [rule["id"]], end, time.time())
+        _replays_done(conn, [rule["id"]], end, time.time(), site)
     if site is None and end >= time.time() - 3600:  # it reaches now: what it could not judge is said so
         record_judgement(app, rule, res)
     return {"ok": True, "stored": n, "replaced": removed, **{k: res[k] for k in (

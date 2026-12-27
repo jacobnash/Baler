@@ -400,6 +400,7 @@ NAMES_FINDINGS = {
     ("findings", "_not_reporting"): "a state writer (above)", ("findings", "_occurred"): "a state writer (above)",
     ("findings", "_rule_as_judged"): "reads", ("findings", "_snoozes"): "snooze_until only",
     ("findings", "_adopt"): "rule_id only (#396: its pack rule switched on again); never state or check_state",
+    ("findings", "_recount"): "occurrences, silent and recurrences from its rows (#396); never state or check_state",
     ("findings", "act"): "a state writer (above)", ("findings", "edit"): "a state writer (above)",
     ("findings", "evidence"): "reads", ("findings", "judgeable"): "a log line", ("findings", "listing"): "reads",
     ("findings", "load"): "reads", ("findings", "raise_finding"): "reads; creates through _create",

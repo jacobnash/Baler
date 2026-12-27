@@ -285,9 +285,11 @@ CREATE TABLE IF NOT EXISTS findings (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS findings_one ON findings (rule_id, subject) WHERE kind != 'manual';
 -- #396: when a replay (alarms.backfill) that stopped at `end` finished, with the switch-on that ran it (a rule
--- pack's, a site's catch-up): a period still on at its end is the live fault the rule opens by then
-CREATE TABLE IF NOT EXISTS replays (
-    rule_id TEXT NOT NULL, end REAL NOT NULL, done REAL NOT NULL, PRIMARY KEY (rule_id, end)
+-- pack's, or a site's catch-up: site, its uri; '' for every site): a period still on at its end is the live fault
+-- the rule opens by then. (replays: its first form, one finish for every site, never released)
+DROP TABLE IF EXISTS replays;
+CREATE TABLE IF NOT EXISTS replay_runs (
+    rule_id TEXT NOT NULL, site TEXT NOT NULL, end REAL NOT NULL, done REAL NOT NULL, PRIMARY KEY (rule_id, site, end)
 );
 CREATE TABLE IF NOT EXISTS finding_occurrences (
     finding_id INTEGER NOT NULL, alarm_id INTEGER NOT NULL, point_uri TEXT NOT NULL, opened_at REAL NOT NULL,
@@ -351,6 +353,22 @@ CREATE TRIGGER IF NOT EXISTS findings_first_seen BEFORE UPDATE OF first_seen ON 
     WHEN NEW.first_seen IS NULL OR NEW.first_seen <= 0 OR NEW.first_seen > OLD.first_seen
     BEGIN SELECT RAISE(ABORT, 'what a finding is never changes'); END;
 """ + frozen.ddl("finding_snapshots", "finding_id")  # frozen evidence: append-only, checksummed
+
+
+# #396: the rows a rule finding held before its rows said how each was counted. They add up to its counts (every
+# row was counted once, in occurrences or, once it was won't-fix, in silent), so the newest `silent` rows were the
+# silent ones, the newest of the rest its `recurrences` (a recurrence comes after a fix), the next `occurrences -
+# recurrences` counted, any older beyond those none: findings._recount then gives every finding its counts as
+# they were. A row folded into another is none. Not-reporting items keep their counts (findings._recount)
+COUNTED_FILL = """
+UPDATE finding_occurrences SET counted = CASE WHEN x.folded THEN 'none' WHEN x.rn <= x.silent THEN 'silent'
+    WHEN x.rn <= x.silent + x.rec THEN 'recurrence' WHEN x.rn <= x.silent + x.occ THEN 'counted' ELSE 'none' END
+FROM (SELECT o.rowid AS rid, o.folded_into IS NOT NULL AS folded, f.silent, f.recurrences AS rec,
+             f.occurrences AS occ, row_number() OVER (PARTITION BY o.finding_id, o.folded_into IS NULL
+                                                       ORDER BY o.seen_at DESC, o.opened_at DESC, o.alarm_id DESC) AS rn
+      FROM finding_occurrences o JOIN findings f ON f.id = o.finding_id) x
+WHERE finding_occurrences.rowid = x.rid AND finding_occurrences.counted IS NULL
+"""
 
 
 def cache_kb() -> int:
@@ -503,6 +521,9 @@ COLUMNS_ADDED = [
     # #396: the occurrence row this one is part of (one fault: a live fault going on from a period found in
     # history, or periods a wider one bridged); NULL: an occurrence of its own, counted
     ("finding_occurrences", "folded_into", "INTEGER"),
+    # #396: how the occurrence is counted: counted, silent (won't-fix), recurrence, or none (part of another);
+    # findings._recount sets a rule finding's counts from these. Filled for the rows already there: COUNTED_FILL
+    ("finding_occurrences", "counted", "TEXT"),
     ("rules", "form", "TEXT"),  # window (code on the last hour) or frame (one expression over any period)
     ("rules", "lookback_min", "INTEGER"),  # a frame rule's history before each moment (held, rolling windows)
     ("rules", "pack_rule", "TEXT"),  # the rule pack entry it was switched on from (baler.single.rule_packs)
@@ -877,6 +898,8 @@ class Pool:
                         if column in {r[1] for r in conn.sql.execute(f"PRAGMA table_info({table})")}:
                             continue  # another process opening the same file added it first
                         conn.sql.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                        if (table, column) == ("finding_occurrences", "counted"):
+                            conn.sql.execute(COUNTED_FILL)
                         if (table, column) == ("users", "code"):
                             _grant_code_to_existing_admins(conn.sql)
                         if (table, column) == ("finding_snapshots", "event_id"):

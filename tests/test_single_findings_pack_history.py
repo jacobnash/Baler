@@ -609,7 +609,7 @@ def test_a_period_on_at_its_replays_end_never_reaches_past_when_that_switch_on_f
         with app.pool.connection() as conn:
             conn.execute("UPDATE alarms SET cleared_why = ? WHERE id = ?", (alarms.REPLAY_END, i))
             if done:
-                conn.execute("INSERT INTO replays (rule_id, end, done) VALUES (?, ?, ?)", (rule, b, done))
+                conn.execute("INSERT INTO replay_runs (rule_id, site, end, done) VALUES (?, '', ?, ?)", (rule, b, done))
     # a fresh install: the period and, 2.5 hours on, a live fault, read in one sync
     on_to_end(t - 5 * H, t - 3 * H)
     _period(app, rule, t - 0.5 * H, None, backfilled=0)
@@ -643,7 +643,8 @@ def test_a_live_fault_long_after_a_replay_finished_is_a_new_occurrence_of_the_fi
     h2 = _period(app, rule, t - 50 * H, t - 48 * H)
     with app.pool.connection() as conn:
         conn.execute("UPDATE alarms SET cleared_why = ? WHERE id = ?", (alarms.REPLAY_END, h2))
-        conn.execute("INSERT INTO replays (rule_id, end, done) VALUES (?, ?, ?)", (rule, t - 48 * H, t - 47.8 * H))
+        conn.execute("INSERT INTO replay_runs (rule_id, site, end, done) VALUES (?, '', ?, ?)",
+                     (rule, t - 48 * H, t - 47.8 * H))
     _period(app, rule, t - 47.7 * H, t - 47 * H, backfilled=0)
     fx.sync(app, t + 60)
     assert fx.load(app, f["id"])["occurrences"] == 4
@@ -671,3 +672,151 @@ def test_history_showing_the_fault_on_after_the_fix_says_so_and_holds_the_clock_
     check = fx.clear_check(app, g, fx.reporting(app, t + 60), t + 60)
     assert check["history_after_fix"]["until"] == t - 25 * H and check["status"] != "ready"
     _quiet(app, sent)
+
+
+# ------------------------------------------------------------------ review of b667f0b
+
+def _counted(app, fid):
+    """(occurrences, silent, recurrences) as the finding says them, and as its unfolded rows give them."""
+    f = fx.load(app, fid)
+    said = (f["occurrences"], f["silent"], f["recurrences"])
+    with app.pool.connection() as conn:
+        try:
+            rows = dict(conn.execute("SELECT counted, count(*) FROM finding_occurrences WHERE finding_id = ? AND "
+                                     "folded_into IS NULL GROUP BY counted", (fid,)).fetchall())
+        except sqlite3.OperationalError:  # rows that never said how they were counted
+            return said, None
+    return said, (max(1, rows.get("counted", 0) + rows.get("recurrence", 0)), rows.get("silent", 0),
+                  rows.get("recurrence", 0))
+
+
+def test_a_fold_on_a_wont_fix_finding_takes_the_silent_one_off_silent(fresh):
+    """Counted at -10 h and -6 h, then won't fix; -4.5 h found later is counted silently; a replay bridges -6 h and
+    -4.5 h: one fault, counted (2 times), nothing silent."""
+    app, sent = fresh
+    rule = _pack_rule(app)["id"]
+    t = R0
+    _period(app, rule, t - 10 * H, t - 9 * H)
+    _period(app, rule, t - 6 * H, t - 5 * H)
+    fx.sync(app, t)
+    f = _one(_rule_findings(app, t))
+    fx.act(app, f["id"], "wontfix", {"reason": "accepted by owner", "note": "x"}, fx.actor_of(app, OPERATOR),
+           now=t + 10)
+    _period(app, rule, t - 4.5 * H, t - 4 * H)
+    fx.sync(app, t + 60)
+    g = fx.load(app, f["id"])
+    assert (g["occurrences"], g["silent"]) == (2, 1)
+    _period(app, rule, t - 6.1 * H, t - 3.9 * H)
+    fx.sync(app, t + 120)
+    g = fx.load(app, f["id"])
+    assert (g["occurrences"], g["silent"], g["state"]) == (2, 0, "wontfix")
+    page = fx.public(app, g, ADMIN, t + 180)
+    assert "2 times" in page["sentence"], page["sentence"]
+    _quiet(app, sent)
+
+
+def test_a_findings_counts_are_what_its_rows_give_after_every_step(fresh):
+    """History, live, won't fix, silent, fold, fix, recurrence, replayed again under new ids: after each step the
+    three counts are what the unfolded rows give, and what a person would count."""
+    app, _sent = fresh
+    rule = _pack_rule(app)["id"]
+    t = R0
+    stored: dict = {}
+    A, B, C, D = (t - 10 * H, t - 9 * H), (t - 6 * H, t - 5 * H), (t - 4.5 * H, t - 4 * H), (t - 6.1 * H, t - 3.9 * H)
+    actor = fx.actor_of(app, OPERATOR)
+    fid = None
+
+    def step(at, want):
+        nonlocal fid
+        fx.sync(app, at)
+        fid = fid or _one(_rule_findings(app, at))["id"]
+        said, rows = _counted(app, fid)
+        assert said == want, (said, want)
+        assert rows == said or rows is None and fx.__dict__.get("_recount") is None, (rows, said)
+    _replay(app, rule, [A, B], stored)
+    step(t, (2, 0, 0))  # found in history
+    _period(app, rule, t - 1 * H, t - 0.5 * H, backfilled=0)
+    step(t + 60, (3, 0, 0))  # a live fault
+    fx.act(app, fid, "wontfix", {"reason": "accepted by owner", "note": "x"}, actor, now=t + 70)
+    _replay(app, rule, [C], stored)
+    step(t + 120, (3, 1, 0))  # found later, while won't-fix: silent
+    _replay(app, rule, [D], stored)
+    step(t + 180, (3, 0, 0))  # D bridges B and C: one fault, the silent one folded into a counted one
+    fx.act(app, fid, "reopen", {"note": "back on the list"}, actor, now=t + 190)
+    fx.act(app, fid, "fixed", {"done": "valve replaced"}, actor, now=t + 200)
+    _period(app, rule, t + 300, None, backfilled=0)
+    step(t + 360, (4, 0, 1))  # on again after the fix: a recurrence
+    assert fx.load(app, fid)["state"] == "recurred"
+    _replay(app, rule, "again", stored)
+    step(t + 420, (4, 0, 1))  # the same history under new ids: nothing changes
+    _replay(app, rule, [(t - 3.9 * H, t - 3 * H)], stored)
+    step(t + 480, (4, 0, 1))  # D found longer: widened, nothing more
+
+
+def test_each_site_of_a_catch_up_records_its_own_finish(fresh):
+    """A site's catch-up replays site after site: the first site's period still on at the replay's end reaches only
+    15 minutes past that site's own finish, not the last site's."""
+    from baler.single import alarms, rule_packs
+
+    app, _sent = fresh
+    rule = _pack_rule(app)
+    clock = [time.time()]
+    start = clock[0]
+
+    def backfill(app, r, a, end, step_s=900, site=None):  # an hour a site; s1's fault on where it stopped
+        if site == "s1":
+            i = _period(app, r["id"], end - 2 * H, end)
+            with app.pool.connection() as conn:
+                conn.execute("UPDATE alarms SET cleared_why = ? WHERE id = ?", (alarms.REPLAY_END, i))
+        clock[0] += H
+        return {"ok": True, "stored": 1}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(time, "time", lambda: clock[0])
+        mp.setattr(rule_packs, "_his_points", lambda app: {"s1": 5, "s2": 5})
+        mp.setattr(rule_packs, "_mark", lambda app, counts: None)
+        mp.setattr(alarms, "backfill", backfill)
+        rule_packs.catch_up(app)
+    # s1 finished an hour in, s2 two: a fault on s1 opened 90 minutes in is a new one
+    _period(app, rule["id"], start + 1.5 * H, None, backfilled=0)
+    fx.sync(app, start + 3 * H)
+    f = _one(_rule_findings(app, start + 3 * H))
+    assert f["occurrences"] == 2 and not f["from_history"]
+
+
+def test_rows_from_before_their_count_was_kept_get_it_on_upgrade_and_keep_every_findings_counts(tmp_path,
+                                                                                                 monkeypatch):
+    """A database whose rows never said how each was counted (every release before this): on opening, each gets
+    its flag from its finding's counts (the newest silent ones silent, the newest of the rest its recurrences, the
+    rest counted), so recounting changes no finding's counts. Opened again: the same."""
+    sent: list = []
+    app = _app(tmp_path, monkeypatch, sent)
+    rule = _pack_rule(app)["id"]
+    t = R0
+    actor = fx.actor_of(app, OPERATOR)
+    for a in (10, 8, 6):
+        _period(app, rule, t - a * H, t - a * H + 1800, backfilled=0)
+    fx.sync(app, t)
+    fid = _one(_rule_findings(app, t))["id"]
+    fx.act(app, fid, "fixed", {"done": "valve replaced"}, actor, now=t + 10)
+    _period(app, rule, t + 100, t + 200, backfilled=0)
+    fx.sync(app, t + 300)  # a recurrence
+    fx.act(app, fid, "wontfix", {"reason": "accepted by owner", "note": "x"}, actor, now=t + 310)
+    _period(app, rule, t + 400, t + 500, backfilled=0)
+    fx.sync(app, t + 600)  # silent
+    before = {r[0]: r[1:] for r in _all_counts(app)}
+    assert before[fid] == (4, 1, 1)
+    with app.pool.connection() as conn:  # as a release before this left it
+        conn.execute("ALTER TABLE finding_occurrences DROP COLUMN counted")
+    app.close()
+    for _ in range(2):
+        app = _app(tmp_path, monkeypatch, sent)
+        with app.pool.connection() as conn, conn.transaction():
+            for (f,) in conn.execute("SELECT id FROM findings").fetchall():
+                fx._recount(conn, f)
+        assert {r[0]: r[1:] for r in _all_counts(app)} == before
+        app.close()
+
+
+def _all_counts(app):
+    with app.pool.connection() as conn:
+        return conn.execute("SELECT id, occurrences, silent, recurrences FROM findings ORDER BY id").fetchall()

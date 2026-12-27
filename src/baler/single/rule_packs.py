@@ -743,7 +743,7 @@ def catch_up(app, backfill_days: float = CATCH_UP_DAYS) -> dict:
     out = {}
     for site, n in due.items():
         res = [alarms.backfill(app, r, now - backfill_days * 86400, now, step_s=900, site=site) for r in rules]
-        alarms.replays_done(app, [r["id"] for r in rules], now)  # the catch-up of this site is done (#396)
+        alarms.replays_done(app, [r["id"] for r in rules], now, site)  # this site's catch-up is done: its own (#396)
         out[site] = {"rules": len(rules), "stored": sum(x.get("stored") or 0 for x in res),
                      "errors": [x.get("error") for x in res if not x.get("ok")]}
         _mark(app, {site: n})  # a rule that failed is the rule's to fix; the next new point tries again
