@@ -11,8 +11,10 @@ disk comes back to near the stats figure."""
 
 from __future__ import annotations
 
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import psycopg
 import psycopg.types.json
@@ -247,6 +249,13 @@ def _seed(conn):
     return name, start, end
 
 
+def _no_autovacuum(conn, name):
+    """Only the keeper vacuums this compressed chunk: autovacuum passing by between two size readings added a page
+    (its visibility map), and disk_before was now and then 8 kB off the reading of the test (#453)."""
+    for rel in (name, _state(conn, name).compressed_rel):
+        conn.execute(f"ALTER TABLE {rel} SET (autovacuum_enabled = false)")
+
+
 def _keeper_conn(lock_timeout="1s"):
     c = timeseries.connect()
     c.execute(f"SET lock_timeout = '{lock_timeout}'")
@@ -358,6 +367,7 @@ def test_failed_policy_runs_are_copied_from_job_errors(conn):
 def test_late_rows_are_recompressed_once_settled_and_the_disk_comes_back(conn):
     name, start, end = _seed(conn)
     conn.execute("SELECT compress_chunk(%s::regclass)", (name,))
+    _no_autovacuum(conn, name)
     compressed = _state(conn, name)
     assert compressed.compressed and not compressed.partial and compressed.stats_bytes
 
@@ -401,6 +411,79 @@ def test_late_rows_are_recompressed_once_settled_and_the_disk_comes_back(conn):
     status = hk.compression_status(conn)
     assert status["compressed_on_disk_bytes"] >= after.disk_bytes and status["compressed_stats_bytes"]
     kc.close()
+
+
+def _late_round(conn):
+    """A compressed chunk with a late row per point: (name, keeper's connection, a pass that recompresses it)."""
+    name, start, _ = _seed(conn)
+    conn.execute("SELECT compress_chunk(%s::regclass)", (name,))
+    _no_autovacuum(conn, name)
+    t = start + timedelta(minutes=30)
+    timeseries.write_point_values(conn, [(f"{PREFIX}p{p}", 999.25, t) for p in range(POINTS)])
+    assert _state(conn, name).partial
+    kc = _keeper_conn("5s")
+    keeper = hk.Keeper(kc, settle_s=600, max_defer_s=3600)
+    now = datetime.now(timezone.utc)
+    keeper.run_pass(now=now, only={name}, respect_pause=False)  # settling
+
+    def pass_(after_s):
+        [done] = keeper.run_pass(now=now + timedelta(seconds=after_s), only={name}, respect_pause=False)["done"]
+        return done
+
+    return name, keeper, pass_
+
+
+def _open_snapshot():
+    """A query still running when the recompression commits: it can see the rows as they were."""
+    c = psycopg.connect(timeseries.DEFAULT_DSN)
+    c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+    c.execute("SELECT 1 FROM pg_class LIMIT 1")
+    return c
+
+
+@pytest.mark.integration
+def test_the_disk_comes_back_though_a_query_was_running_when_the_chunk_was_recompressed(conn, monkeypatch):
+    """#453: VACUUM frees no row an open snapshot can see, so one short query at the wrong moment left the
+    chunk's heap at full size, and the keeper took that for what a reclaim can't free. Here the query ends once
+    the keeper waits for it."""
+    name, keeper, pass_ = _late_round(conn)
+    reader = _open_snapshot()
+    waits = []
+
+    def sleep(s):
+        waits.append(s)
+        reader.rollback()
+
+    monkeypatch.setattr(hk, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
+    try:
+        done = pass_(601)
+    finally:
+        reader.close()
+        keeper.conn.close()
+    assert waits
+    assert (done["action"], done["ok"], done["reindex"]) == ("recompress", True, "concurrently")
+    after = _state(conn, name)
+    assert after.disk_bytes <= 2 * after.stats_bytes, (after.disk_bytes, after.stats_bytes)
+
+
+@pytest.mark.integration
+def test_space_a_long_transaction_holds_is_reclaimed_by_a_later_pass(conn, monkeypatch):
+    name, keeper, pass_ = _late_round(conn)
+    reader = _open_snapshot()
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(hk, "SNAPSHOT_WAIT_S", 0.0)
+            done = pass_(601)
+        assert (done["action"], done["ok"], done["held"]) == ("recompress", True, True)
+        assert name not in keeper.reclaimed  # not taken for what a reclaim can't free
+        reader.rollback()
+        done = pass_(901)
+    finally:
+        reader.close()
+        keeper.conn.close()
+    assert (done["action"], done["ok"]) == ("reclaim", True)
+    after = _state(conn, name)
+    assert after.disk_bytes <= 2 * after.stats_bytes, (after.disk_bytes, after.stats_bytes)
 
 
 def test_a_chunk_is_not_reclaimed_again_until_it_grows():
