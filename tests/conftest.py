@@ -158,8 +158,8 @@ def _no_leaked_site_prefixes(request):
 
 # --- CI sharding (#27) ---------------------------------------------------------
 # BALER_SHARD=i/n keeps only shard i of n (whole files, so module-scoped
-# fixtures stay together), so n CI jobs - each with its own stack - split
-# the integration suite. Shards are balanced by estimated duration.
+# fixtures stay together), so n CI jobs split the integration suite (each with
+# its own stack) and the unit suite. Shards are balanced by estimated duration.
 
 
 # Seconds per file, measured from CI's log timestamps (run 42376887272, the
@@ -186,6 +186,55 @@ SLOW_FILES = {
     "tests/test_haystack_brick_e2e.py": 3.5,
     "tests/test_auth.py": 3.0,
     "tests/test_webhooks.py": 2.5,
+    # Unit files (-m "not integration") whose time is far from SECONDS_PER_TEST
+    # per test: serial seconds from a full local run of main at #438 (-n 2, each
+    # worker's gap between consecutive test finishes, summed per file). Without
+    # these the four unit shards got equal test counts and took 6 to 35 minutes.
+    # Re-measure when a shard gets slow; tests/test_ci_shards.py checks the split
+    # is even by these weights.
+    "tests/test_single_calc_late_equivalence.py": 515.0,
+    "tests/test_hs_selection.py": 420.0,
+    "tests/test_single_command_markers.py": 401.0,
+    "tests/test_rule_engine_review.py": 381.0,
+    "tests/test_single_demo.py": 327.0,
+    "tests/test_single_calcs_due.py": 292.0,
+    "tests/test_single_findings_judgeable.py": 207.0,
+    "tests/test_single_demo_fast.py": 191.0,
+    "tests/test_single_calcs_periods.py": 154.0,
+    "tests/test_hs_decisions.py": 131.0,
+    "tests/test_single_niagara.py": 129.0,
+    "tests/test_single_calcs_runaway.py": 120.0,
+    "tests/test_rule_engine_audit.py": 111.0,
+    "tests/test_single_calcs_chunks.py": 103.0,
+    "tests/test_single_writes_audit.py": 99.0,
+    "tests/test_single_records.py": 81.0,
+    "tests/test_single_ui_browser.py": 73.0,
+    "tests/test_single_calclib.py": 71.0,
+    "tests/test_single_history_writers.py": 71.0,
+    "tests/test_single_kpis.py": 71.0,
+    "tests/test_single_output_marks_walk.py": 70.0,
+    "tests/test_single_writes.py": 64.0,
+    "tests/test_single_access.py": 61.0,
+    "tests/test_single_calcui.py": 58.0,
+    "tests/test_single_mqtt_broker_regressions.py": 56.0,
+    "tests/test_audit_followups.py": 50.0,
+    "tests/test_single_calcs_each.py": 45.0,
+    "tests/test_single_field_connectors.py": 45.0,
+    "tests/test_single_users.py": 35.0,
+    "tests/test_single_mqtt.py": 33.0,
+    "tests/test_single_routes.py": 31.0,
+    "tests/test_single_sources.py": 31.0,
+    "tests/test_single_signed_commands.py": 29.0,
+    "tests/test_single_roles.py": 10.0,
+    "tests/test_haystack_type_matrix.py": 7.0,
+    "tests/test_single_bad_input.py": 6.0,
+    "tests/test_single_never_sum.py": 2.0,
+    "tests/test_axon_convert.py": 1.0,
+    "tests/test_axon_parser.py": 1.0,
+    "tests/test_axon_runtime.py": 1.0,
+    "tests/test_haxall_filter_vectors.py": 1.0,
+    "tests/test_hisquery.py": 1.0,
+    "tests/test_mapping.py": 1.0,
 }
 SECONDS_PER_TEST = 0.4
 
