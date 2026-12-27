@@ -154,8 +154,10 @@ def _kpi(t):
     # no calc computes now (retired) isn't one
     ids = KPI_MEMBERS.get(t["name"], [])
     pts = _scope(read_all(" or ".join(f"id==@{i}" for i in ids)) if ids else read_all("kpi and point and not point"))
-    if not len(pts):
-        return {"kind": "kpi", "rows": [], "total": None, "unit": None}
+    if not len(pts):  # every site in scope has no figure (a KPI whose only points are left out has none): each said
+        return {"kind": "kpi", "rows": [], "total": None, "unit": None,
+                "no_figure": sorted(str(SITE_DIS.get(sid, sid)) for sid in (SITES if SITES is not None else list(SITE_DIS)))
+                if EQUIPS is None else []}
     his = _his(pts)
     unit = pts["unit"].dropna().iloc[0] if "unit" in pts and pts["unit"].notna().any() else None
     # a % (a temperature, a pressure) is never added up across a site's points or across sites: averaged, and said
@@ -616,9 +618,6 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
                 if access.limited(sc):  # marks are a tile's only for the points its viewer may read
                     tm = {i: {pid: m for pid, m in ms.items() if sc.allows(access.to_uri(pid))} for i, ms in tm.items()}
                 results = [_carry_marks(r, tm.get(str(i))) for i, r in enumerate(results)]
-                for t, r in zip(tiles, results):  # a function's figure over a mixed point is not a plain figure
-                    if t["type"] == "function" and isinstance(r, dict) and r.get("shared_by"):
-                        r["total_not_trusted"] = r["shared_by"]
     else:
         results = [{} for _ in tiles]
     out = []
@@ -747,9 +746,14 @@ def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
     # the tile program's sites with no figure, less those the KPI names itself (a row, or left out with why): one
     # entry each, never every entry of that name, so a same-named site with no such KPI is still said (#414)
     plain = list(r.get("no_figure") or [])
+    named = {}  # site id -> its name: each site at most once, however many entries the KPI has for it
     for sid, dis in [(e["site"], e["dis"]) for e in gone] + [(x["site"], x["dis"]) for x in rows]:
-        if sid not in was and str(dis) in plain:
-            plain.remove(str(dis))
+        named.setdefault(sid, str(dis))
+    for sid, dis in named.items():
+        if sid not in was and dis in plain:
+            plain.remove(dis)
+    # what the KPI leaves out, once per (site, reason): a site with two shared points is said once for that reason
+    said = list(dict.fromkeys((e["site"], f"{e['dis']} ({e['reason']})") for e in gone))
     kd = {"kpi": {"rollup": k["rollup"], "better": k["better"], "weight": k.get("weight")}}
     own = None if k.get("rollup_routine") else k["rollup_note"]
     why_not = ("this KPI's figures are divided by floor area, degree days or a parameter, which a tile can't take "
@@ -794,7 +798,7 @@ def _kpi_marks(app, t: dict, r: dict, rng: str, sites: list | None) -> dict:
     nt = list(dict.fromkeys([row["not_trusted"] for row in rows if row.get("not_trusted")]
                             + ([p["not_trusted"]] if p.get("not_trusted") else []) + list(r.get("not_trusted") or [])))
     out = {**r, "rows": rows, "total": total, "unit": k["value_unit"] or r.get("unit"), "rollup": k["rollup"],
-           "counted": n, "no_figure": sorted(plain + [f"{e['dis']} ({e['reason']})" for e in gone]),
+           "counted": n, "no_figure": sorted(plain + [x for _sid, x in said]),
            "rollup_note": note, "rollup_routine": bool(k.get("rollup_routine")),
            "rollup_words": kpi_rollup.tile_words(st, n, len(k["sites"])) if st["use"] else
            _across(k["rollup"], n, k["better"], k.get("weight"), len(k["sites"])),
@@ -945,7 +949,7 @@ def _tile_marks(d: dict) -> list[tuple[str, str]]:
     if (d.get("units_not_judged") or {}).get("words"):  # the alarms and faults tiles: units in scope not judged (#403)
         out.append(("NOT JUDGED", d["units_not_judged"]["words"]))
     for key, label in (("retired", "RETIRED"), ("switched_off", "SWITCHED OFF"),
-                       ("shared_by", "NOT TRUSTED (mixed history)" if d.get("total_not_trusted") else "MIXED HISTORY")):
+                       ("shared_by", "LEFT OUT")):
         v = d.get(key)
         out += [(label, w) for w in (v if isinstance(v, list) else [v] if v else [])]
     return out
@@ -1069,8 +1073,7 @@ def render_html(v: dict) -> str:
             out.append(f'<p class=error>{html.escape(d["error"])}</p>')
         elif kind == "kpi":
             unit = html.escape(str(d.get("unit") or ""))
-            out.append(f'<p class=big>{html.escape(_fmt(d.get("total")))} <small>{unit}</small>'
-                       + (" ⚠ not trusted" if d.get("total_not_trusted") else "") + '</p>')
+            out.append(f'<p class=big>{html.escape(_fmt(d.get("total")))} <small>{unit}</small></p>')
             if d.get("rows"):
                 n = d.get("counted", sum(1 for r in d["rows"] if r.get("value") is not None))
                 gone = d.get("no_figure") or []
@@ -1176,8 +1179,7 @@ def render_text(v: dict) -> str:
         lines.append(f"== {t.get('title') or t.get('name') or t.get('filter') or t['type']}")
         kind = d.get("kind")
         if kind == "kpi":
-            lines.append(f"{_fmt(d.get('total'))} {d.get('unit') or ''}".rstrip()
-                         + (" NOT TRUSTED" if d.get("total_not_trusted") else ""))
+            lines.append(f"{_fmt(d.get('total'))} {d.get('unit') or ''}".rstrip())
             if _no_figure(d):
                 lines.append(f"  {_no_figure(d)}")
             if d.get("rollup_note"):

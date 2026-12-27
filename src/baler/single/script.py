@@ -453,6 +453,10 @@ class Console:
             keys = ha.OUTPUT_MARKS
             _note_marks({str(r["id"].id): {k: r[k] for k in keys if isinstance(r.get(k), str)}
                          for r in rows if any(isinstance(r.get(k), str) for k in keys)})
+            if getattr(_RUN_MARKS, "tile", None) is not None:
+                # a dashboard tile: a point with a mixed history (calcs.shared, Baler#414) is in none of its rows,
+                # series, sums or figures; its mark, noted above, says which point was left out and why (his_read too)
+                rows = [r for r in rows if not isinstance(r.get("sharedBy"), str)]
             return [{k: _plain(v) for k, v in r.items()} for r in rows]
         if op == "his_read":
             ids = [str(i) for i in req["ids"]][:5000]
@@ -485,6 +489,13 @@ class Console:
                     if mark:
                         out[pid] = (out[pid][0], vals)
                         marks.setdefault(u, {}).update({k: v for k, v in mark.items() if k not in marks.get(u, {})})
+            if getattr(_RUN_MARKS, "tile", None) is not None:
+                # a dashboard tile (a chart, a table, a function, and the reports and emails made from them): a mixed
+                # history (calcs.shared, Baler#414) is in no series, sum or figure. Its values are left out here, the
+                # one place a tile reads history, and its mark says which point and why
+                for pid in ids:
+                    if "sharedBy" in marks.get(ha.ref_to_uri(pid), {}):
+                        out[pid] = (np.empty(0, np.int64), np.empty(0))
             _note_marks({ha.uri_to_ref(u): m for u, m in marks.items()})
             return {"series": out, "tz": tz}
         if op == "units":  # points' unit tags, for a script's convert() and the console's column headings
@@ -502,6 +513,8 @@ class Console:
                     got = hist.value_before(conn, ha.ref_to_uri(pid), ms)
                     out[pid] = (list(got) if req.get("values") else got[0]) if got else None
                 marks = hist.output_marks(conn, [ha.ref_to_uri(pid) for pid in out])
+            if getattr(_RUN_MARKS, "tile", None) is not None:  # a mixed history in no tile's figure (his_read)
+                out = {pid: None if "sharedBy" in marks.get(ha.ref_to_uri(pid), {}) else v for pid, v in out.items()}
             _note_marks({ha.uri_to_ref(u): m for u, m in marks.items()})
             return out
         if op == "samples_before":  # each point's last n readings before a time: validity's history (round 7)

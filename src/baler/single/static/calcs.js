@@ -194,7 +194,20 @@
       h("p", { class: "muted small" }, "Written once by a script (derive_once, or derive before calcs): they don't follow their inputs. Make a calc for one with New calc."),
       h("table", { class: "grid small" }, h("tbody", {}, u.map((p) => h("tr", {}, h("td", {}, p.dis || p.id),
         h("td", {}, p.snapshot ? "snapshot" : "derived"), h("td", {}, p.last_ts ? `last written ${new Date(p.last_ts).toLocaleString()}` : ""),
-        h("td", { class: p.shared_by ? "warn shared-by" : "" }, p.shared_by ? `${p.shared_says}. Each owner now writes its own point` : ""))))));
+        h("td", { class: p.shared_by && !p.shared_acknowledged ? "warn shared-by" : "shared-by" }, p.shared_by ? sharedCell(p, box) : ""))))));
+  }
+  // a mixed point: in no total, ever. An admin can only say it has been looked at (it stays out of every total)
+  function sharedCell(p, box) {
+    const said = `${p.shared_says}. Each owner now writes its own point`;
+    if (p.shared_acknowledged) return [said, h("div", { class: "muted small" }, `Acknowledged${p.shared_acknowledged.by ? ` by ${p.shared_acknowledged.by}` : ""}: ${p.shared_acknowledged.reason}`)];
+    if (!admin()) return said;
+    return [said, " ", h("button", { type: "button", class: "shared-ack", onclick: () => acknowledge(p, box) }, "Acknowledge")];
+  }
+  async function acknowledge(p, box) {
+    const got = await uiDialog({ title: `Acknowledge ${p.dis || p.id}`, fields: [{ name: "reason", label: "Why (it stays out of every total)" }], ok: "Acknowledge" });
+    if (!got) return;
+    try { await api("POST", "/calcs/mixed/acknowledge", { point: p.id, reason: got.reason }); } catch (e) { notify(e.message); return; }
+    await untracked(box);
   }
   async function legacyRules(box) {
     let rs;

@@ -35,7 +35,7 @@ its parameters):
     GET    /calcs/audit               operators and admins: every calc's change trail (?calc=<n>: one)
     POST   /calcs                     admin with the code grant: a new calc, or a new version of one ({id, ...})
     POST   /calcs/bind                what a definition would apply to (targets, inputs); nothing stored
-    POST   /calcs/mixed/clear         admin: a mixed point ({point, how: accept|discard, owner, reason}) is cleared
+    POST   /calcs/mixed/acknowledge   admin: a mixed point ({point, reason}) looked at; it stays in no total
     POST   /calcs/test                the expression over a few days of one target; stored nowhere
     POST   /calcs/<n>/check           admin: check reach, one target in full {target}
     POST   /calcs/<n>/params          admin: an override {param, scope, ref, value, reason}, or {..., clear: true}
@@ -853,6 +853,7 @@ def bind(app, d: dict, calc_id: int | None = None) -> dict:
             if not got:
                 raise CalcError(f"input {name!r}: no record @{spec['ref']}")
             refs[name] = got[0]
+    held = mixed(app)  # points with a mixed history: no calc reads one
     out = []
     for t in sorted(targets, key=lambda r: str(r["id"].id)):
         tid = str(t["id"].id)
@@ -925,6 +926,11 @@ def bind(app, d: dict, calc_id: int | None = None) -> dict:
                 if (s, o) != (1.0, 0.0):
                     b["convert"] = {"from": b["unit"], "to": want, "scale": s, "offset": o}
             row["inputs"][name] = b
+        for name, b in row["inputs"].items():  # nothing is computed from a mixed history (Baler#414)
+            bad = [u for u in [b.get("point"), *(b.get("points") or [])] if u and u in held]
+            if bad:
+                row["problems"].append(f"input {name} reads a point with a mixed history ({SHARED}: "
+                                       f"{', '.join(bad)}): nothing is computed from it")
         out.append(row)
     if d.get("shape") != "periods":  # periods are kept by point, not on an output
         _one_output_each(app, calc_id, out)  # a preview (no calc yet) too: what fits before a save fits after it
@@ -960,12 +966,10 @@ def _one_output_each(app, calc_id: int | None, rows: list[dict]) -> None:
 
 def output_of(app, calc_id: int, target: str) -> str:
     """The point calc `calc_id` writes for `target` on this install: output_uri, unless that point holds a mixed
-    history (mixed: noted, or since cleared). Then nothing more goes into it: each target writes a point of its own,
-    named by its kind too (calc/7/works/.site, calc/7/works/.equip). The one target an admin accepted the old
-    history as (clear_mixed) keeps the old point."""
+    history (mixed). Then nothing more goes into it, ever: each target writes a point of its own, named by its kind
+    too (calc/7/works/.site, calc/7/works/.equip), computed again from the inputs."""
     plain = output_uri(calc_id, target)
-    row = mixed(app).get(plain)
-    if row is None or (row["cleared_at"] is not None and row["accepted"] == target):
+    if plain not in mixed(app):
         return plain
     return f"{plain}/.{target.split(':', 2)[1]}"
 
@@ -981,16 +985,20 @@ def point_owners(app, uri: str) -> list[str]:
 
 SHARED = "shared point left out"  # how every total that leaves one out says so (kpis: left_out's reason)
 _IS_POINT_OF = "https://brickschema.org/schema/Brick#isPointOf"
-_HAS_POINT = "https://brickschema.org/schema/Brick#hasPoint"
 _DIS = "urn:baler:haystack#dis"
+NOTE_WAIT_MS = 250  # how long a read waits for the write lock to note a mixed point before it reads on without
 
 
-def _mixed_evidence(app, known: dict) -> tuple[dict[str, dict], dict[str, dict]]:
-    """Every record of who wrote into a computed point, where it shows more than one writer: ({point: {writer URI:
-    name}} from the graph, the same from calc_spans). The graph: the records the point hangs off now (isPointOf:
-    a snapshot two owners wrote is linked to both). calc_spans: the targets a calc computed whose output_uri is
-    one point (the engine linked only the first, so the graph shows one owner); only for a point not noted yet,
-    since once it is, each target writes its own point and its span is no longer evidence about the old one."""
+def _mixed_evidence(app, known: dict) -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
+    """Every stored record of who wrote into a computed point, where it shows more than one writer: ({point: {writer
+    URI: name}} from the graph, the same from calc_spans, {point: {"names": [...], "writers": {...}}} from the names).
+    The graph: the records the point hangs off now (isPointOf: a snapshot two owners wrote is linked to both).
+    calc_spans: the targets a calc computed whose output_uri is one point (the engine linked only the first, so the
+    graph shows one owner); only for a point not noted yet, since once it is, each target writes its own point and
+    its span is no longer evidence about the old one. Names: a script's snapshot point (derived/...) written under two
+    names that spell one point (Gas A/B, Gas A-B): the server before Baler#414 added each name's dis to the one
+    record, never replacing one, so a record with two names that both spell its id is two writers' values in one
+    history."""
     from baler import haystack_api as ha
     from baler import sparql_terms as sq
 
@@ -1005,71 +1013,128 @@ def _mixed_evidence(app, known: dict) -> tuple[dict[str, dict], dict[str, dict]]
         for cid, target in conn.execute("SELECT DISTINCT calc_id, target FROM calc_spans WHERE target != '*'"):
             by.setdefault(output_uri(cid, target), set()).add(target)
     spans = {p: dict.fromkeys(sorted(ts)) for p, ts in by.items() if len(ts) > 1 and p not in known}
-    want = sorted({t for ws in spans.values() for t in ws})
+    named: dict[str, set] = {}
+    for r in app.store.select(f"SELECT ?p ?d WHERE {{ ?p {sq.iri(_DIS)} ?d . ?p {sq.iri(_DIS)} ?e . "
+                              'FILTER(?d != ?e && STRSTARTS(STR(?p), "urn:point:derived/")) }'):
+        named.setdefault(r["p"]["value"], set()).add(r["d"]["value"])
+    # only names that spell the point's own name as that code made it (its last path segment): a record renamed by
+    # a write that added its new name beside the old (the demo's "Daily energy (Daily KPIs job, retired)") holds two
+    # names one of which never wrote it
+    named = {p: {n for n in ns if _old_slug(n) == p.rsplit("/", 1)[-1]} for p, ns in named.items()}
+    names = {p: {"names": sorted(ns), "writers": dict.fromkeys(point_owners(app, p))}
+             for p, ns in named.items() if len(ns) > 1}
+    want = sorted({t for ws in [*spans.values(), *(x["writers"] for x in names.values())] for t in ws})
     if want:
-        names = {r["o"]["value"]: r["d"]["value"] for r in app.store.select(
+        dis = {r["o"]["value"]: r["d"]["value"] for r in app.store.select(
             f"SELECT ?o ?d WHERE {{ VALUES ?o {{ {sq.iris(want)} }} ?o {sq.iri(_DIS)} ?d }}")}
-        spans = {p: {t: names.get(t) for t in ws} for p, ws in spans.items()}
-    return graph, spans
+        spans = {p: {t: dis.get(t) for t in ws} for p, ws in spans.items()}
+        for x in names.values():
+            x["writers"] = {t: dis.get(t) for t in x["writers"]}
+    return graph, spans, names
+
+
+def _old_slug(name: str) -> str:
+    """A snapshot's name as the server before Baler#414 put it in the point's id (script.derive_point then)."""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-").lower()[:80]
+
+
+def _read_mixed(conn) -> dict[str, dict]:
+    return {r[0]: {"writers": json.loads(r[1]), "names": json.loads(r[2] or "[]"), "noted_at": r[3],
+                   "acknowledged_at": r[4], "acknowledged_by": r[5], "reason": r[6]}
+            for r in conn.execute("SELECT point, writers, names, noted_at, acknowledged_at, acknowledged_by, reason "
+                                  "FROM mixed_points")}
 
 
 def mixed(app) -> dict[str, dict]:
-    """The computed points known to hold more than one writer's values in one history, cleared ones too: {point:
-    {writers: {uri: name}, noted_at, cleared_at, cleared_by, cleared_how, accepted}} (the table mixed_points).
-    "Mixed" is a fact about the point's history, not about today's graph (Baler#414): it is noted from every
-    record of who wrote into the point (_mixed_evidence) the first time it is seen, and kept, so deleting an owner,
-    moving the point or removing a link later never puts the mixed history back into a total. A new writer seen in
-    the graph is added (and notes a cleared point again). Looked for once per graph generation; the points,
-    their history and their owners are never rewritten here. Only clear_mixed clears one."""
+    """The computed points known to hold more than one writer's values in one history: {point: {writers: {uri:
+    name}, names: [the names it was written under, where more than one], noted_at, acknowledged_at, acknowledged_by,
+    reason}} (the table mixed_points). "Mixed" is a fact about the point's history, not about today's graph
+    (Baler#414): it is noted from every stored record of who wrote into the point (_mixed_evidence) the first time it
+    is seen, and kept, so deleting an owner, moving the point or removing a link later never puts the mixed history
+    back into a total, and nothing ever does (acknowledge_mixed only stops it being listed as needing attention). A
+    new writer or name seen later is added (and asks for attention again). Looked for once per graph generation; the
+    points, their history and their owners are never rewritten here."""
     gen = app.store.generation
     memo = getattr(app, "_mixed", None)
     if memo is not None and memo[0] == gen:
         return memo[1]
-    cols = ("writers", "noted_at", "cleared_at", "cleared_by", "cleared_how", "accepted")
-
-    def read(conn):
-        return {r[0]: {**dict(zip(cols, r[1:])), "writers": json.loads(r[1])}
-                for r in conn.execute("SELECT point, writers, noted_at, cleared_at, cleared_by, cleared_how, accepted "
-                                      "FROM mixed_points")}
-
     with app.pool.connection() as conn:
-        rows = read(conn)
-    graph, spans = _mixed_evidence(app, rows)
+        rows = _read_mixed(conn)
+    graph, spans, names = _mixed_evidence(app, rows)
 
-    def fresh(rows):  # what the evidence shows that the table doesn't hold yet
-        return {p: ws for p, ws in {**spans, **{p: {**spans.get(p, {}), **ws} for p, ws in graph.items()}}.items()
-                if p not in rows or (p in graph and not set(graph[p]) <= set(rows[p]["writers"]))}
+    def fresh(rows):  # what the evidence shows that the table doesn't hold yet: {point: (writers, names)}
+        out = {}
+        for p in {*graph, *spans, *names}:
+            ws = {**spans.get(p, {}), **(names.get(p) or {}).get("writers", {}), **graph.get(p, {})}
+            ns = (names.get(p) or {}).get("names", [])
+            had = rows.get(p)
+            if had is None or not set(graph.get(p, {})) <= set(had["writers"]) or not set(ns) <= set(had["names"]):
+                out[p] = ({**(had or {}).get("writers", {}), **ws}, sorted({*(had or {}).get("names", []), *ns}))
+        return out
 
-    if fresh(rows):
+    if not fresh(rows):
+        app._mixed = (gen, rows)
+        return rows
+    import sqlite3
+
+    try:
         # The upgrade of an install the server before Baler#414 left behind, and every later noting: one
         # transaction (BEGIN IMMEDIATE takes the write lock before the read), so it is all done or none of it, and a
         # second thread or process noting at the same moment waits, reads what the first wrote, and finds nothing
-        # left to do. Run again, it does nothing: a point is noted once, its calc's spans cleared once.
-        with app.pool.connection() as conn, conn.transaction():
-            rows = read(conn)
-            for p, ws in fresh(rows).items():
-                ws = {**(rows.get(p) or {}).get("writers", {}), **ws}
-                conn.execute("INSERT INTO mixed_points (point, writers, noted_at) VALUES (?, ?, ?) ON CONFLICT (point) DO "
-                             "UPDATE SET writers = excluded.writers, cleared_at = NULL, cleared_by = NULL, "
-                             "cleared_how = NULL, accepted = NULL, reason = NULL",
-                             (p, json.dumps(ws, sort_keys=True), time.time()))
-                if p not in rows and calc_of(p) is not None:
-                    # its targets start over, each into its own point (output_of): what they computed is in the
-                    # mixed point, which is kept as it is, so their own days are worked out again from the inputs
-                    conn.execute(f"DELETE FROM calc_spans WHERE calc_id = ? AND target IN ({','.join('?' * len(ws))})",
-                                 (calc_of(p), *ws))
-            rows = read(conn)
+        # left to do. Run again, it does nothing: a point is noted once, its calc's spans and staging cleared once.
+        with app.pool.connection() as conn:
+            conn.execute(f"PRAGMA busy_timeout={NOTE_WAIT_MS}")
+            try:
+                with conn.transaction():
+                    rows = _read_mixed(conn)
+                    for p, (ws, ns) in fresh(rows).items():
+                        conn.execute("INSERT INTO mixed_points (point, writers, names, noted_at) VALUES (?, ?, ?, ?) "
+                                     "ON CONFLICT (point) DO UPDATE SET writers = excluded.writers, names = excluded.names, "
+                                     "acknowledged_at = NULL, acknowledged_by = NULL, reason = NULL",
+                                     (p, json.dumps(ws, sort_keys=True), json.dumps(ns), time.time()))
+                        if p not in rows and calc_of(p) is not None:
+                            _start_over(conn, calc_of(p), sorted(ws), p)
+                    rows = _read_mixed(conn)
+            finally:
+                conn.execute("PRAGMA busy_timeout=30000")
+    except sqlite3.OperationalError as exc:
+        if "locked" not in str(exc) and "busy" not in str(exc):
+            raise
+        # another writer holds the lock: this read still leaves every mixed point out of its totals, and the noting
+        # is tried again on the next read (nothing is memoised)
+        return {**rows, **{p: {"writers": ws, "names": ns, "noted_at": None, "acknowledged_at": None,
+                               "acknowledged_by": None, "reason": None} for p, (ws, ns) in fresh(rows).items()}}
     app._mixed = (gen, rows)
     return rows
 
 
+def _start_over(conn, cid: int, targets: list[str], point: str) -> None:
+    """A calc output just noted mixed: its targets start over, each into its own point (output_of). What they
+    computed is in the mixed point, which is kept as it is, so their own days are worked out again from the inputs:
+    their spans go, and what was found failing for them (it was found writing into the old point). Every version
+    staged beside it was staged into the old point too: a pending one is staged again from the start (never
+    accepted from a partial stage), and the values kept for a rollback go (a rollback then recomputes)."""
+    from baler.single import calc_versions
+
+    conn.execute(f"DELETE FROM calc_spans WHERE calc_id = ? AND target IN ({','.join('?' * len(targets))})",
+                 (cid, *targets))
+    conn.execute(f"DELETE FROM calc_failed WHERE calc_id = ? AND target IN ({','.join('?' * len(targets))})",
+                 (cid, *targets))
+    calc_versions.stage_again(conn, cid, f"staged into {point}, found to hold a mixed history (Baler#414): staged "
+                                         "again into each target's own point")
+
+
 def shared(app) -> dict[str, dict]:
-    """The mixed points that are in no total now (mixed, not cleared): {uri: {"owners": the writers' URIs, "says":
-    why, every writer named}}. Such a point is no KPI's member (kpis.membership), nothing more is written into it
-    (output_of, script.snapshot_topic), every total that would have had it says so beside it, and the point carries
-    the reason as sharedBy wherever it is shown (history.output_marks). What a caller is told is shared_says."""
-    return {p: {"owners": sorted(r["writers"]), "says": _says(app, p, r, None)}
-            for p, r in mixed(app).items() if r["cleared_at"] is None}
+    """The mixed points, every one of which is in no total: {uri: {"owners": the writers' URIs, "says": why, every
+    writer named, "acknowledged": who acknowledged it, when and why, or None}}. Such a point is no KPI's member
+    (kpis.membership), no input of a calc (bind), in no tile's series, sum or figure (script his_read), nothing more
+    is written into it (output_of, script.snapshot_topic), every total that would have had it says so beside it,
+    and the point carries the reason as sharedBy wherever it is shown (history.output_marks). What a caller is told
+    is shared_says."""
+    return {p: {"owners": sorted(r["writers"]), "says": _says(app, p, r, None),
+                "acknowledged": {"by": r["acknowledged_by"], "at": r["acknowledged_at"], "reason": r["reason"]}
+                if r["acknowledged_at"] is not None else None}
+            for p, r in mixed(app).items()}
 
 
 def _says(app, point: str, row: dict, sc) -> str:
@@ -1077,8 +1142,9 @@ def _says(app, point: str, row: dict, sc) -> str:
     from baler import sparql_terms as sq
     from baler.single import access
 
-    got = app.store.select(f"SELECT ?d WHERE {{ {sq.iri(point)} {sq.iri(_DIS)} ?d }} LIMIT 1")
-    name = got[0]["d"]["value"] if got else "this point"
+    got = app.store.select(f"SELECT ?d WHERE {{ {sq.iri(point)} {sq.iri(_DIS)} ?d }}")
+    ns = row.get("names") or []
+    name = " / ".join(ns) if len(ns) > 1 else (min(x["d"]["value"] for x in got) if got else "this point")
     ws = row["writers"]
     seen = [u for u in sorted(ws) if not access.limited(sc) or sc.allows(u)]
     said = [ws[u] or "@" + ha.uri_to_ref(u) for u in seen]
@@ -1087,6 +1153,10 @@ def _says(app, point: str, row: dict, sc) -> str:
     hidden = len(ws) - len(seen)
     if hidden:  # a record outside the caller's sites is counted, never named
         said.append("another site" if hidden == 1 else f"{hidden} others")
+    if len(ns) > 1:  # one owner's (or none's) two names that spell one point
+        by = f" by {' and '.join(said)}" if said else ""
+        return (f"{SHARED}: {name} were written{by} under {len(ns)} names into one history that can't be told "
+                "apart, so it is in no total")
     return (f"{SHARED}: {name} was written by {' and '.join(said)} into one history that can't be told apart, so it "
             "is in no total")
 
@@ -1096,7 +1166,7 @@ def shared_says(app, uri: str, sc=None) -> str | None:
     rest only counted ("another site", "3 others"), with no name, id or URI. `sc`: the caller's scope; None: the
     caller of the request this thread is answering (script.STARTED_BY; none there: the engine's, every name)."""
     row = mixed(app).get(uri)
-    if row is None or row["cleared_at"] is not None:
+    if row is None:
         return None
     if sc is None:
         from baler.single import access, script
@@ -1109,51 +1179,21 @@ def shared_says(app, uri: str, sc=None) -> str | None:
     return _says(app, uri, row, sc)
 
 
-def clear_mixed(app, point: str, how: str, who: str, reason: str, owner: str | None = None) -> dict:
-    """An admin's word on a mixed point, the only thing that clears one (audited: write_audit, and the row keeps
-    who and why). how="accept": its history is accepted as `owner`'s (one of its writers): the point hangs off
-    that record alone from here, counts in totals again, and that owner's snapshots or calc go on writing it.
-    how="discard": its stored history is deleted; the point stays, empty, and nothing writes it."""
-    from rdflib import URIRef
-
-    from baler import record_edit
-    from baler import sparql_terms as sq
-    from baler.single import history
-
-    row = mixed(app).get(point)
-    if row is None or row["cleared_at"] is not None:
+def acknowledge_mixed(app, point: str, who: str, reason: str) -> dict:
+    """An admin's acknowledgement of a mixed point: it has been looked at, so it is no longer listed as needing
+    attention. Nothing else changes: its history is in no total (no action returns a mixed history to one), it keeps
+    its mark, and its owners go on writing their own points. Audited (write_audit), and the row keeps who and why."""
+    if point not in mixed(app):
         raise NotFound("no mixed point of that id (GET /calcs/untracked lists them)")
-    if how not in ("accept", "discard"):
-        raise CalcError("how is accept (the history is one owner's: say which, owner) or discard (delete it)")
     if not str(reason or "").strip():
         raise CalcError("say why (reason): it goes in the audit")
-    if how == "accept":
-        if owner not in row["writers"]:
-            raise CalcError(f"owner is one of the records that wrote it: {', '.join(sorted(row['writers']))}")
-        if not record_edit.exists(app.store, owner):
-            raise CalcError(f"{owner} no longer exists: its history can't be accepted as its own")
-        from baler.ingest import link_point_to_equip
-        from baler.single import edit
-
-        with edit.lock(app):
-            had = [r["o"]["value"] for r in app.store.select(
-                f"SELECT ?o WHERE {{ {sq.iri(point)} {sq.iri(_IS_POINT_OF)} ?o }}")]
-            gone = [URIRef(o) for o in had if o != owner]
-            if gone:
-                p = URIRef(point)
-                ts = [t for o in gone for t in ((p, URIRef(_IS_POINT_OF), o), (o, URIRef(_HAS_POINT), p))]
-                app.store.update(f"DELETE DATA {{ {sq.triples(ts)} }}")
-            link_point_to_equip(app.store, URIRef(point), URIRef(owner))
+    why = reason.strip()[:500]
     with app.pool.connection() as conn, conn.transaction():
-        if how == "discard":
-            with history.writer("machine", f"mixed point discarded by {who}"):
-                history.delete_point_history(conn, point)
-        conn.execute("UPDATE mixed_points SET cleared_at = ?, cleared_by = ?, cleared_how = ?, accepted = ?, reason = ? "
-                     "WHERE point = ?", (time.time(), who, how, owner if how == "accept" else None, reason.strip()[:500], point))
-    app.writes.audit(who, "mixed-" + how, point, None, value=owner if how == "accept" else None, reason=reason.strip()[:500])
-    for k in ("_mixed", "_outputs_state", "_kpi_membership"):
-        app.__dict__.pop(k, None)
-    return {"point": point, "cleared": how, "accepted": owner if how == "accept" else None, "by": who}
+        conn.execute("UPDATE mixed_points SET acknowledged_at = ?, acknowledged_by = ?, reason = ? WHERE point = ?",
+                     (time.time(), who, why, point))
+    app.writes.audit(who, "mixed-acknowledge", point, None, reason=why)
+    app.__dict__.pop("_mixed", None)
+    return {"point": point, "acknowledged": True, "by": who, "reason": why, "in_totals": False}
 
 
 def _meter_points(app, site: str) -> list[str]:
@@ -1434,7 +1474,7 @@ def untracked(app, sc=None) -> list[dict]:
     """Derived points a script wrote as a Series (derive_once, or derive/kpi before calcs): they don't follow
     their inputs. Each with its owner, whether it is a KPI, and when it was last written. A mixed one (mixed: more
     than one record wrote its one history, so it is in no total) has `shared_by`, its writers; `shared_count`, how
-    many; `shared_says`, why. For a site-limited caller (`sc`) shared_by holds only the writers in their sites and
+    many; `shared_says`, why; `shared_acknowledged`, whether an admin has looked at it. For a site-limited caller (`sc`) shared_by holds only the writers in their sites and
     the words name no other (shared_says)."""
     from baler import haystack_api as ha
     from baler.single import access
@@ -1450,8 +1490,12 @@ def untracked(app, sc=None) -> list[dict]:
                     "snapshotAt": p.get("snapshotAt"), "last_ts": last[0] if last else None})
         sh = now.get(_uri(p))
         if sh:
+            ack = sh["acknowledged"]
             out[-1].update(shared_by=[ha.uri_to_ref(o) for o in sh["owners"] if not access.limited(sc) or sc.allows(o)],
-                           shared_count=len(sh["owners"]), shared_says=shared_says(app, _uri(p), sc))
+                           shared_count=len(sh["owners"]), shared_says=shared_says(app, _uri(p), sc),
+                           # looked at by an admin: no longer needing attention, still in no total
+                           shared_acknowledged={"at": ack["at"], "reason": ack["reason"],
+                                                **({} if access.limited(sc) else {"by": ack["by"]})} if ack else None)
     return sorted(out, key=lambda r: (str(r["dis"]), str(r["owner"])))
 
 
@@ -2056,26 +2100,23 @@ def register(app) -> None:
                 raise
             send_json(h, 409, {"error": str(exc)})
 
-    @app.route("POST", "/calcs/", "/calcs/mixed/clear")
-    def post_mixed_clear(h, app, path, query, body):
-        """{point, how: "accept"|"discard", owner (for accept), reason}: an admin's word on a mixed point, the one
-        way it is cleared (clear_mixed)."""
+    @app.route("POST", "/calcs/", "/calcs/mixed/acknowledge")
+    def post_mixed_acknowledge(h, app, path, query, body):
+        """{point, reason}: an admin has looked at a mixed point (acknowledge_mixed). It stays in no total and keeps
+        its mark; it is no longer listed as needing attention."""
         claims = require(h, app, "admin")
         if not claims:
             return
         req = json_body(h)
         if not isinstance(req, dict) or not isinstance(req.get("point"), str):
-            send_json(h, 400, {"error": "send {point, how: accept or discard, owner (for accept), reason}"})
+            send_json(h, 400, {"error": "send {point, reason}"})
             return
         from baler import haystack_api as ha
         from baler.single.edit import _who as who_is  # a key by its name, never its id
 
-        def uri(v):
-            return ha.ref_to_uri(str(v).strip().lstrip("@")) if v else None
-
         try:
-            send_json(h, 200, clear_mixed(app, uri(req["point"]), str(req.get("how") or ""),
-                                          who_is(app, claims) or claims["sub"], req.get("reason"), uri(req.get("owner"))))
+            send_json(h, 200, acknowledge_mixed(app, ha.ref_to_uri(req["point"].strip().lstrip("@")),
+                                                who_is(app, claims) or claims["sub"], req.get("reason")))
         except NotFound as exc:
             send_json(h, 404, {"error": str(exc)})
         except CalcError as exc:

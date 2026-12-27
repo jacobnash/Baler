@@ -415,8 +415,7 @@
     const d = t.data, body = [];
     if (d.kind === "error") body.push(h("p", { class: "error small" }, d.error));
     else if (d.kind === "kpi") {
-      body.push(h("div", { class: "kpi-big" }, num(d.total), " ", h("small", { class: "muted" }, d.unit || ""),
-        d.total_not_trusted ? h("span", { class: "warn not-trusted small" }, " ⚠ not trusted") : ""));
+      body.push(h("div", { class: "kpi-big" }, num(d.total), " ", h("small", { class: "muted" }, d.unit || "")));
       if (d.rows && d.rows.length) {
         const counted = d.counted != null ? d.counted : d.rows.filter((r) => r.value != null).length;
         const missing = d.no_figure || [];
@@ -446,8 +445,8 @@
       body.push(h("div", { class: "chart", id: `tile-chart-${i}` }));
       // a series from a calc saved before the never-sum check: drawn dashed, named, and said why
       (d.not_trusted || []).forEach((w) => body.push(h("p", { class: "small warn not-trusted-says" }, "Not trusted (dashed): ", w)));
-      // a series built from a point with a mixed history: named, with the reason, beside the chart
-      (d.series || []).filter((s) => s.shared_by).forEach((s) => body.push(h("p", { class: "small warn shared-says", "data-series": s.name }, `${s.name}: ${s.shared_by}`)));
+      // a series that would have read a point with a mixed history: that point is left out of it, said with why
+      (d.series || []).filter((s) => s.shared_by).forEach((s) => body.push(h("p", { class: "small warn shared-says", "data-series": s.name }, `${s.name}: left out: ${s.shared_by}`)));
     }
     else if (d.kind === "table") body.push(h("div", { class: "scroll" }, h("table", { class: "grid small" },
       h("thead", {}, h("tr", {}, d.columns.map((c) => h("th", {}, c)))),
@@ -491,17 +490,16 @@
     if (d.kind === "table") (d.not_trusted || []).filter((w) => !d.rows.some((r) => r.some((x) => typeof x === "string" && x.includes(w)))).forEach((w) => body.push(h("p", { class: "small warn not-trusted-says" }, "Not trusted (not shown): ", w)));
     // open alarms and fault hours count only what rules found: the units in scope no rule judged now, said (#403)
     if (d.units_not_judged && d.units_not_judged.words) body.push(h("p", { class: "small warn not-judged" }, h("b", {}, "NOT JUDGED"), ": ", d.units_not_judged.words));
-    // what the tile read that has a mixed history (a function's figure over one is not trusted), with the reason
+    // a point with a mixed history the tile would have read: left out of every series, sum and figure, with why
     const named = new Set((d.series || []).filter((s) => s.shared_by).map((s) => s.shared_by));
-    (d.shared_by || []).filter((w) => !named.has(w)).forEach((w) => body.push(h("p", { class: "small warn shared-says" },
-      d.total_not_trusted ? "Not trusted (mixed history): " : "Mixed history: ", w)));
+    (d.shared_by || []).filter((w) => !named.has(w)).forEach((w) => body.push(h("p", { class: "small warn shared-says" }, "Left out: ", w)));
     return h("section", { class: `card tile tile-${t.type}`, "data-tile": i }, h("h3", {}, tileTitle(t)), body);
   }
   function drawTileChart(d, i) {
     const el = $(`#tile-chart-${i}`);
     if (!d.ts.length) { el.replaceWith(h("p", { class: "muted small" }, "No data in this period.")); return; }
     const t = Float64Array.from(d.ts, (s) => Date.parse(s));
-    BalerChart.draw(el, d.series.map((s) => ({ name: s.not_trusted ? `${s.name} (not trusted)` : s.shared_by ? `${s.name} (mixed history)` : s.name, unit: "", t,
+    BalerChart.draw(el, d.series.map((s) => ({ name: s.not_trusted ? `${s.name} (not trusted)` : s.shared_by ? `${s.name} (a point left out)` : s.name, unit: "", t,
       faint: !!s.not_trusted, v: Float64Array.from(s.values, (x) => (x == null ? NaN : x)) })), {});
   }
   $("#dash-pick").addEventListener("change", (ev) => { location.hash = ev.target.value ? `dash/${ev.target.value}` : "dash"; });

@@ -120,6 +120,27 @@ def _end(conn, cid: int, version: int, state: str, why: str | None = None, who: 
                      (state, cid, version))
 
 
+def stage_again(conn, cid: int, why: str) -> None:
+    """What every version staged beside the live one was staged into no longer stands (an output found to hold a
+    mixed history, calcs.mixed: each target now writes a point of its own). A pending version is staged again from
+    the start, so it is never accepted from a stage that holds part of its days; the values kept for a rollback go
+    (a rollback then recomputes, as for any version whose values were not kept). Audited. In the caller's
+    transaction."""
+    from baler.single.calcs import audit_calc
+
+    for v, kind, state in conn.execute("SELECT version, kind, state FROM calc_stage WHERE calc_id = ? "
+                                       "AND state IN ('staging', 'ready', 'kept')", (cid,)).fetchall():
+        _drop(conn, cid, v)
+        if kind == "kept":
+            _end(conn, cid, v, "dropped", why)
+        else:
+            conn.execute("UPDATE calc_stage SET state = 'staging', ready_at = NULL, error = NULL, seconds = 0 "
+                         "WHERE calc_id = ? AND version = ?", (cid, v))
+        audit_calc(conn, cid, "staged again" if kind != "kept" else "kept values dropped", "the engine", None,
+                   version=v, before={"state": state}, after={"state": "staging" if kind != "kept" else "dropped"},
+                   reason=why[:500])
+
+
 def drop_all(conn, cid: int) -> None:
     """Everything staged for a calc (it is being deleted)."""
     for (v,) in conn.execute("SELECT version FROM calc_stage WHERE calc_id = ?", (cid,)).fetchall():

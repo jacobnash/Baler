@@ -46,13 +46,23 @@ def legacy_dir(tmp_path_factory):
     src = os.environ.get("BALER_LEGACY_SRC")
     if not src:
         tree = tmp_path_factory.mktemp("baler-" + BASE)
-        ar = subprocess.run(["git", "-C", str(ROOT), "archive", BASE], capture_output=True, check=False)
-        if ar.returncode:  # a shallow clone (CI's): fetch that one commit
-            subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", "--depth=1", "origin", BASE], capture_output=True,
-                           timeout=300, check=False)
+        # one fetch at a time across xdist workers (CI runs -n auto in a depth-1 clone): they would collide on git's
+        # shallow.lock and the loser would skip. The lock file is in the root every worker's temp dir is under
+        import fcntl
+
+        with open(tmp_path_factory.getbasetemp().parent / "baler-414-legacy-fetch.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
             ar = subprocess.run(["git", "-C", str(ROOT), "archive", BASE], capture_output=True, check=False)
+            if ar.returncode:  # a shallow clone (CI's): fetch that one commit
+                got = subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", "--depth=1", "origin", BASE],
+                                     capture_output=True, text=True, timeout=300, check=False)
+                ar = subprocess.run(["git", "-C", str(ROOT), "archive", BASE], capture_output=True, check=False)
         if ar.returncode:
-            pytest.skip(f"no {BASE} in this checkout to build the legacy install from (or set BALER_LEGACY_SRC)")
+            why = (f"no {BASE} in this checkout to build the legacy install from, and fetching it failed: "
+                   f"{(got.stderr or '')[-500:]} (or set BALER_LEGACY_SRC)")
+            if os.environ.get("CI"):  # in CI the upgrade test is never skipped silently
+                pytest.fail(why)
+            pytest.skip(why)
         subprocess.run(["tar", "-x", "-C", str(tree)], input=ar.stdout, check=True)
         src = str(tree / "src")
     data = tmp_path_factory.mktemp("legacy") / "data"
@@ -111,12 +121,12 @@ def test_the_upgrade_finds_every_mixed_point_one_graph_owner_or_two_and_writes_i
     assert len(owners(app, outs["works"])) == 1 and len(owners(app, outs["plant"])) == 1
     before = {u: stored(app, u) for u in (*pts.values(), *outs.values())}
     now = calcs.shared(app)
-    assert set(now) == {pts["use"], pts["snap"], outs["works"], outs["plant"]}, sorted(now)
+    assert set(now) == {pts["use"], pts["snap"], pts["gas"], outs["works"], outs["plant"]}, sorted(now)
     assert now[outs["works"]]["owners"] == ["urn:equip:works", "urn:site:works"]
     assert now[outs["plant"]]["owners"] == ["urn:equip:plant", "urn:site:plant"]
     assert now[pts["use"]]["owners"] == [EAST, WEST]
     with app.pool.connection() as conn:  # durable: a row a point, with who wrote it, as known now
-        rows = dict(conn.execute("SELECT point, writers FROM mixed_points WHERE cleared_at IS NULL").fetchall())
+        rows = dict(conn.execute("SELECT point, writers FROM mixed_points").fetchall())
     assert set(rows) == set(now) and json.loads(rows[pts["use"]]) == {EAST: "Eastfield", WEST: "Westbrook"}
     assert {u: stored(app, u) for u in before} == before  # noted, nothing rewritten
     assert owners(app, pts["use"]) == [EAST, WEST] and len(owners(app, outs["works"])) == 1
@@ -178,50 +188,46 @@ def test_deleting_an_owner_or_moving_the_point_never_puts_the_mixed_history_back
 
 # ------------------------------------------------------------------ the one way it is cleared
 
-def test_only_an_admins_word_clears_it_accepted_as_one_owners_or_discarded(legacy):
+def test_an_admin_can_only_acknowledge_a_mixed_point_and_it_stays_out_of_every_total(legacy):
+    """No action returns a mixed history to a total (review of #414, H2: accepting the mixed output as the site's
+    put 480 + 48 back as its figure and dropped the site's own recomputed point). An admin acknowledges it: it is
+    no longer listed as needing attention, audited, and nothing else changes."""
     app, made = legacy
-    use, snap = made["points"]["use"], made["points"]["snap"]
+    use, out, cid = made["points"]["use"], made["outputs"]["plant"], made["calcs"]["plant"]
     calcs.shared(app)
+    tick(app)  # the site computes into its own point
+    _k, before = figure(app, "Plant kWh")
+    assert not hasattr(calcs, "clear_mixed")
     with pytest.raises(calcs.CalcError, match="reason"):
-        calcs.clear_mixed(app, use, "accept", WHO, "", EAST)
-    with pytest.raises(calcs.CalcError, match="owner is one of"):
-        calcs.clear_mixed(app, use, "accept", WHO, "checked with the site", "urn:equip:haystack:east:ahu-3")
-    with pytest.raises(calcs.CalcError, match="accept .* or discard"):
-        calcs.clear_mixed(app, use, "forget", WHO, "x")
-    got = calcs.clear_mixed(app, use, "accept", WHO, "Westbrook never ran the job: all of it is Eastfield's", EAST)
-    assert got["cleared"] == "accept" and got["accepted"] == EAST
-    assert use not in calcs.shared(app) and owners(app, use) == [EAST] and stored(app, use) == [10.0, 40.0]
-    k, p = figure(app, "Use")
-    assert {r["dis"]: r["value"] for r in k["sites"]} == {"Eastfield": 50.0} and p["value"] == 50.0 and p["left_out"] == []
-    assert derive_point(app, "Use", site=ref(EAST), unit="kWh", tags={"kpi": True}) == use  # Eastfield's again
-    assert derive_point(app, "Use", site=ref(WEST), unit="kWh", tags={"kpi": True}) != use
-    assert use not in calcs.shared(app), "noted again by the writer it was cleared for"
-    got = calcs.clear_mixed(app, snap, "discard", WHO, "nobody can say whose it was")
-    assert stored(app, snap) == [] and snap not in calcs.shared(app)
-    assert app.backend.read_filter(f"id==@{ref(snap)}", 1), "the point stays"
+        calcs.acknowledge_mixed(app, out, WHO, " ")
     with pytest.raises(calcs.NotFound):
-        calcs.clear_mixed(app, snap, "discard", WHO, "again")
+        calcs.acknowledge_mixed(app, made["points"]["own"], WHO, "not mixed")
+    got = calcs.acknowledge_mixed(app, out, WHO, "the boiler was added by mistake")
+    assert got["in_totals"] is False and got["by"] == WHO
+    calcs.acknowledge_mixed(app, use, WHO, "Westbrook's job ran twice")
+    sh = calcs.shared(app)
+    assert {out, use} <= set(sh) and sh[out]["acknowledged"]["reason"] == "the boiler was added by mistake"
+    # still in no total, still marked; the site keeps its own point and figure
+    bound = {r["target"]: r["output"] for r in calcs.bind(app, calcs.get(app, cid)["definition"], cid)["bound"]}
+    assert bound == {"urn:site:plant": out + "/.site", "urn:equip:plant": out + "/.equip"}
+    _k, after = figure(app, "Plant kWh")
+    assert after["value"] == before["value"] == 96.0 and LEFT in after["says"]
+    _k, p = figure(app, "Use")
+    assert p["value"] is None and len(p["left_out"]) == 2
+    assert LEFT in app.backend.read_filter(f"id==@{ref(use)}", 1)[0]["sharedBy"]
+    [u] = [u for u in calcs.untracked(app) if u["id"] == ref(use)]
+    assert u["shared_acknowledged"]["by"] == WHO and u["shared_says"]
     with app.pool.connection() as conn:
         audit = conn.execute("SELECT who, action, target, reason FROM write_audit WHERE action LIKE 'mixed-%' ORDER BY ts").fetchall()
-        rows = conn.execute("SELECT point, cleared_by, cleared_how, accepted FROM mixed_points WHERE cleared_at IS NOT NULL "
-                            "ORDER BY point").fetchall()
-    assert [(a[1], a[2]) for a in audit] == [("mixed-accept", use), ("mixed-discard", snap)] and all(a[0] == WHO and a[3] for a in audit)
-    assert sorted(tuple(r) for r in rows) == sorted([(use, WHO, "accept", EAST), (snap, WHO, "discard", None)])
+    assert [(a[0], a[1], a[2]) for a in audit] == [(WHO, "mixed-acknowledge", out), (WHO, "mixed-acknowledge", use)]
+    # a new writer seen later asks for attention again
+    from rdflib import URIRef
 
+    from baler.ingest import link_point_to_equip
 
-def test_an_accepted_calc_output_is_its_one_targets_again(legacy):
-    app, made = legacy
-    cid, out = made["calcs"]["plant"], made["outputs"]["plant"]
-    calcs.shared(app)
-    calcs.clear_mixed(app, out, "accept", WHO, "the boiler was added by mistake", "urn:site:plant")
-    bound = {r["target"]: r["output"] for r in calcs.bind(app, calcs.get(app, cid)["definition"], cid)["bound"]}
-    assert bound == {"urn:site:plant": out, "urn:equip:plant": out + "/.equip"}
-    assert owners(app, out) == ["urn:site:plant"]
-    _k, p = figure(app, "Plant kWh")
-    assert p["value"] == 96.0 and p["left_out"] == []
+    link_point_to_equip(app.store, URIRef(use), URIRef("urn:equip:haystack:east:m"))
+    assert calcs.shared(app)[use]["acknowledged"] is None
 
-
-# ------------------------------------------------------------------ H3: what a site-limited caller is told
 
 @pytest.fixture
 def served(legacy):
@@ -300,15 +306,15 @@ def test_a_site_limited_caller_is_never_told_who_else_wrote_a_mixed_point(served
         assert "another site" in data and "westbrook" not in data.lower()
     admin = call("admin", "GET", f"/kpis?kpi=Use&range={RNG}").json()["portfolio"]["left_out"]
     assert any("written by Eastfield and Westbrook" in e["reason"] for e in admin), admin  # whoever sees both: both
-    # the clear route: admins only
-    body = {"point": "@" + ref(snap), "how": "discard", "reason": "nobody can say whose"}
-    assert call("operator", "POST", "/calcs/mixed/clear", body).status_code == 403
-    assert call("viewer", "POST", "/calcs/mixed/clear", body).status_code == 403
-    assert stored(app, snap) == [1.0, 2.0]
-    assert call("admin", "POST", "/calcs/mixed/clear", {**body, "reason": ""}).status_code == 400
-    done = call("admin", "POST", "/calcs/mixed/clear", body)
-    assert done.status_code == 200 and done.json()["cleared"] == "discard" and stored(app, snap) == []
-    assert call("admin", "POST", "/calcs/mixed/clear", body).status_code == 404
+    # the acknowledge route: admins only; there is no route that clears a mixed point
+    body = {"point": "@" + ref(snap), "reason": "nobody can say whose"}
+    assert call("operator", "POST", "/calcs/mixed/acknowledge", body).status_code == 403
+    assert call("viewer", "POST", "/calcs/mixed/acknowledge", body).status_code == 403
+    assert call("admin", "POST", "/calcs/mixed/acknowledge", {**body, "reason": ""}).status_code == 400
+    done = call("admin", "POST", "/calcs/mixed/acknowledge", body)
+    assert done.status_code == 200 and done.json()["in_totals"] is False and stored(app, snap) == [1.0, 2.0]
+    assert call("admin", "POST", "/calcs/mixed/clear", {**body, "how": "accept"}).status_code in (404, 405)
+    assert call("admin", "POST", "/calcs/mixed/acknowledge", {**body, "point": "@" + ref(made["points"]["own"])}).status_code == 404
 
 
 def test_a_tiles_marks_are_only_those_of_points_its_viewer_may_read(legacy):
@@ -354,27 +360,42 @@ def test_a_snapshot_and_a_kpi_of_one_name_for_one_equip_are_two_points_old_or_ne
 
 # ------------------------------------------------------------------ H5: function and chart tiles
 
-def test_a_function_or_chart_tile_over_a_mixed_point_says_so_beside_the_figure(legacy):
+def test_a_mixed_point_is_in_no_series_sum_or_figure_of_any_tile_and_the_tile_says_so(legacy):
+    """Review of #414, H3: a chart by site added the mixed point's values into the site's series (Westbrook 225 beside
+    its own 400) while the note said it was in no total, and a function tile showed its sum as "not trusted". Every
+    tile now reads it as no values, and says which point was left out and why."""
     app, made = legacy
     calcs.shared(app)
     snap = ref(made["points"]["snap"])
+    own = {}
+    for s_, v in ((EAST, 100.0), (WEST, 400.0)):  # each site's own point of Use from here on
+        own[s_] = derive_point(app, "Use", site=ref(s_), unit="kWh", tags={"kpi": True})
+        with app.pool.connection() as conn:
+            hist.write_point_values(conn, [(own[s_], v, datetime(2026, 6, 1, tzinfo=timezone.utc), "kWh")])
     with app.pool.connection() as conn:
         conn.execute("INSERT INTO functions (name, code, updated_at) VALUES ('snap_total', ?, 0)",
                      ("def snap_total(sites=None, equips=None, range=None):\n"
                       + f"    return float(his_read(['{snap}'], '2026-06-01').sum().sum())\n",))
-    d = dashboards.save(app, {"name": "F", "tiles": [{"type": "function", "fn": "snap_total"},
-                                                     {"type": "chart", "filter": "derived and dis==\"Snap\"", "by": "point"}]}, "admin")
-    v = dashboards.view(app, dashboards.get(app, d["id"]), rng="2026-06-01")
-    fn, chart = (t["data"] for t in v["tiles"])
-    assert fn["total"] == 3.0 and fn["total_not_trusted"] == fn["shared_by"] and LEFT in fn["shared_by"][0], fn
-    [s] = chart["series"]
-    assert LEFT in s["shared_by"] and chart["shared_by"] == [s["shared_by"]], chart
+    d = dashboards.save(app, {"name": "F", "tiles": [
+        {"type": "function", "fn": "snap_total"},
+        {"type": "chart", "filter": "derived and dis==\"Snap\"", "by": "point"},
+        {"type": "chart", "filter": "derived and kpi and dis==\"Use\"", "by": "site", "fold": "sum"},
+        {"type": "table", "filter": "derived and dis==\"Use\"", "columns": "dis, curVal"}]}, "admin")
+    v = dashboards.view(app, dashboards.get(app, d["id"]), rng=RNG)
+    fn, chart, by_site, table = (t["data"] for t in v["tiles"])
+    assert fn["total"] == 0.0 and LEFT in fn["shared_by"][0] and "total_not_trusted" not in fn, fn
+    assert all(x is None for sr in chart["series"] for x in sr["values"]), chart
+    sums = {sr["name"]: sum(x for x in sr["values"] if x is not None) for sr in by_site["series"]}
+    assert sums == {"Eastfield": 100.0, "Westbrook": 400.0}, sums  # their own points, nothing of the mixed one
+    assert LEFT in by_site["shared_by"][0]
+    assert LEFT in " ".join(table["shared_by"])
     text, page = dashboards.render_text(v), dashboards.render_html(v)
-    assert "3.00 NOT TRUSTED" in text and "NOT TRUSTED (mixed history): " + LEFT in text and "MIXED HISTORY: " + LEFT in text, text
-    assert "not trusted" in page and "NOT TRUSTED (mixed history)" in page and "MIXED HISTORY" in page
-    js = (ROOT / "src/baler/single/static/app.js").read_text()  # the screen: the same marks, beside the figure and the series
-    for needle in ("d.total_not_trusted", "s.shared_by", "Not trusted (mixed history): ", "(mixed history)"):
+    assert "LEFT OUT: " + LEFT in text and "NOT TRUSTED" not in text, text
+    assert "LEFT OUT" in page
+    js = (ROOT / "src/baler/single/static/app.js").read_text()
+    for needle in ("s.shared_by", "Left out: ", "(a point left out)"):
         assert needle in js, needle
+    assert "total_not_trusted" not in js
 
 
 # ------------------------------------------------------------------ the upgrade itself: one transaction, run once
@@ -398,7 +419,7 @@ def test_the_upgrade_is_one_transaction_all_noted_or_nothing(legacy):
     assert _noted(app) == before  # not one point noted, not one span gone
     with app.pool.connection() as conn:
         conn.execute("DROP TRIGGER boom")
-    assert len(calcs.shared(app)) == 4
+    assert len(calcs.shared(app)) == 5
 
 
 def _rows(db_path):
@@ -434,7 +455,7 @@ def test_the_upgrade_run_twice_changes_nothing_the_second_time(legacy_dir, tmp_p
         c.close()
     noted = _open(tmp_path / "data", db_path)  # read twice in that process too (TWO): the second finds nothing to do
     once = _rows(db_path)
-    assert [p for p, _w, _t in once[0]] == noted and len(noted) == 4 and once[1] != spans
+    assert [p for p, _w, _t in once[0]] == noted and len(noted) == 5 and once[1] != spans
     assert _open(tmp_path / "data", db_path) == noted  # a restart
     assert _rows(db_path) == once
 
@@ -500,11 +521,85 @@ def test_a_kpi_tile_under_any_fold_says_a_shared_point_as_no_figure_like_the_kpi
         k = kpis.kpi(app, name, RNG)
         if want is None:
             assert data["total"] is None and not [r for r in data["rows"] if r["value"] is not None], data
-            assert sorted(x.split(" (")[0] for x in data["no_figure"]) == ["Eastfield", "Westbrook"], data["no_figure"]
-            assert all(LEFT in x for x in data["no_figure"]), data["no_figure"]
+            left = [x for x in data["no_figure"] if LEFT in x]  # the others in scope have no such KPI at all
+            assert sorted(x.split(" (")[0] for x in left) == ["Eastfield", "Westbrook"], data["no_figure"]
             assert "no figure: " in dashboards.render_text(v) and LEFT in dashboards.render_html(v)
         else:
             [row] = data["rows"]
             page = {x["site"]: x for x in k["sites"]}[row["site"]]
             assert row["value"] is not None and data["counted"] == 1 and page["value"] is not None, data
             assert LEFT in data["rollup_says"], data["rollup_says"]
+
+
+# ------------------------------------------------------------------ review of #414: staging, names, a held lock
+
+def test_a_version_staged_before_the_upgrade_is_staged_again_never_accepted_from_part_of_its_days(legacy):
+    """H1: Plant kWh had a new version (twice the figure) staged into the old shared output. Noting the output mixed
+    sends each target to its own point; the version's stage went on pointing at the old one, so its accept swapped in
+    one day and said both were covered (96 "good, full data" where 192 is right)."""
+    from baler.single import calc_versions
+
+    app, made = legacy
+    cid, v = made["calcs"]["plant"], made["pending"]["version"]
+    assert made["pending"]["state"] == "ready"
+    calcs.shared(app)
+    st = calc_versions.stage_row(app, cid, v)
+    assert st["state"] == "staging", st  # staged again from the start, under the new outputs
+    with app.pool.connection() as conn:
+        assert not conn.execute("SELECT 1 FROM calc_stage_spans WHERE calc_id = ? AND version = ?", (cid, v)).fetchall()
+        kept = conn.execute("SELECT state FROM calc_stage WHERE calc_id = ? AND kind = 'kept'", (cid,)).fetchall()
+    assert all(k[0] == "dropped" for k in kept), kept
+    with pytest.raises(calc_versions.VersionError):  # not ready: never accepted from a stage that is part done
+        calc_versions.accept(app, cid, v, WHO)
+    tick(app)
+    for _ in range(6):
+        calc_versions.stage_tick(app, NOW.timestamp() * 1000)
+    assert calc_versions.stage_row(app, cid, v)["state"] == "ready"
+    calc_versions.accept(app, cid, v, WHO)
+    site = made["outputs"]["plant"] + "/.site"
+    assert stored(app, site) == [96.0, 96.0], stored(app, site)
+    _k, p = figure(app, "Plant kWh")
+    assert p["value"] == 192.0, p
+
+
+def test_two_names_one_script_wrote_into_one_point_are_found_and_left_out(legacy):
+    """H4a: 'Gas A/B' and 'Gas A-B' were one point to the server before the fix (one slug). The record holds both
+    names (each write added its dis), the evidence the upgrade reads: the point is in no total, and each name writes
+    its own point from here on."""
+    app, made = legacy
+    gas = made["points"]["gas"]
+    sh = calcs.shared(app)
+    assert gas in sh and "Gas A-B / Gas A/B" in sh[gas]["says"] and "under 2 names" in sh[gas]["says"], sh.get(gas)
+    _k, p = figure(app, "Gas A/B")  # it was 101 a day of two different things
+    assert p["value"] is None and LEFT in p["left_out"][0]["reason"], p
+    a = derive_point(app, "Gas A/B", site=ref(EAST), unit="kWh", tags={"kpi": True})
+    b = derive_point(app, "Gas A-B", site=ref(EAST), unit="kWh", tags={"kpi": True})
+    assert len({a, b, gas}) == 3 and stored(app, gas) == [1.0, 100.0]
+
+
+def test_a_read_while_another_writer_holds_the_lock_still_leaves_every_mixed_point_out(legacy, monkeypatch):
+    """L1: the noting waits briefly for the write lock; held by another writer, the read goes on with the mixed points
+    left out of its totals (nothing noted, nothing memoised) and notes them on a later read."""
+    import sqlite3
+
+    app, made = legacy
+    monkeypatch.setattr(calcs, "NOTE_WAIT_MS", 50)
+    holder = sqlite3.connect(str(app.pool.path), timeout=0)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        got = calcs.shared(app)
+        assert made["points"]["use"] in got
+        _k, p = figure(app, "Use")
+        assert p["value"] is None and len(p["left_out"]) == 2
+        calcs.bind(app, calcs.get(app, made["calcs"]["plant"])["definition"], made["calcs"]["plant"])
+        with app.pool.connection() as conn:
+            assert "sharedBy" in hist.output_marks(conn, [made["points"]["use"]])[made["points"]["use"]]
+    finally:
+        holder.rollback()
+        holder.close()
+    with app.pool.connection() as conn:
+        assert conn.execute("SELECT count(*) FROM mixed_points").fetchone()[0] == 0  # not noted while held
+    app.__dict__.pop("_outputs_state", None)
+    assert len(calcs.shared(app)) == 5
+    with app.pool.connection() as conn:
+        assert conn.execute("SELECT count(*) FROM mixed_points").fetchone()[0] == 5

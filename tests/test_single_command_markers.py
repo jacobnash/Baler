@@ -671,8 +671,6 @@ EXEMPT = {
         "/connectors/sources/test", "/connectors/sources/{id}/(poll|browse|pin)")},
     ("POST", "/ingest"): "readings: a point's existence (RawPoint, sourceTopic), no tags",
     ("POST", "/ingest/ingest"): "readings, as POST /ingest",
-    ("POST", "/calcs/mixed/clear"): "links only: a mixed computed point keeps one of the owners it was linked to "
-                                    "(calcs.clear_mixed); no tag from the request is written",
     ("POST", "/tagging/move"): "links only (a point onto an equip); a commandable point onto another command route "
                                "is write_guard's to refuse (test_single_write_guard)",
     ("POST", "/tagging/equips-from-pattern"): "equip markers of the vocabulary's types only (tagvocab.EQUIP_MARKERS)",

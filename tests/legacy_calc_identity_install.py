@@ -18,7 +18,7 @@ import openhay as oh
 from baler import haystack_api as ha
 from baler import record_edit
 from baler.haystack_import import import_records
-from baler.single import calc_engine, calcs, kpis, script
+from baler.single import calc_engine, calc_versions, calcs, kpis, script
 from baler.single import history as hist
 from baler.single.app import App
 
@@ -120,6 +120,19 @@ def main(data):
     own = derive_point(app, "Own", site=ref("west", "hq"), unit="kWh", tags={"kpi": True})
     write(app, own, 7.0, day=0)
     out["points"] = {"use": use[0], "snap": snap[0], "load": load, "load_kpi": load_kpi, "own": own}
+    # Gas: one site's script wrote KPI snapshots 'Gas A/B' (1 a day) and 'Gas A-B' (100 a day), which that code named
+    # one point (the same slug)
+    gas = [derive_point(app, n, site=ref("east", "hq"), unit="kWh", tags={"kpi": True}) for n in ("Gas A/B", "Gas A-B")]
+    assert gas[0] == gas[1], gas
+    for day, v in ((0, 1.0), (1, 100.0)):
+        write(app, gas[0], v, day=day)
+    out["points"]["gas"] = gas[0]
+    # a new version of Plant kWh (twice the figure), staged beside the live one and waiting to be accepted
+    plant_def = calcs.get(app, plant)["definition"]
+    staged = calcs.save(app, {**plant_def, "id": plant, "expr": "e * 2"}, WHO)
+    for _ in range(5):
+        calc_versions.stage_tick(app, NOW.timestamp() * 1000)
+    out["pending"] = {"version": staged["version"], "state": calc_versions.stage_row(app, plant, staged["version"])["state"]}
     out["before"] = {n: figure(app, n) for n in ("Works kWh", "Plant kWh", "Daily kWh", "Use", "Load", "Own")}
     with app.pool.connection() as conn:
         out["spans"] = sorted({(r[0], r[1]) for r in conn.execute("SELECT calc_id, target FROM calc_spans")})

@@ -471,3 +471,32 @@ def test_a_site_left_out_never_takes_a_same_named_sites_place_in_the_tile(app):
     assert t["total"] == 48.0 and len(t["rows"]) == 1, t
     assert len(t["no_figure"]) == 2 and t["no_figure"].count("HQ") == 1, t["no_figure"]
     assert sum("calc deleted" in x for x in t["no_figure"]) == 1, t["no_figure"]
+
+
+def test_a_kpi_tile_names_each_site_left_out_once_and_never_hides_a_same_named_site(app):
+    """Review of #414, L3: a site with two shared points of one KPI was taken off the tile program's "no figure"
+    twice, which with three sites called HQ hid the one that has no such KPI at all; and was said twice."""
+    from baler.haystack_import import import_records
+
+    import_records(app.store, [oh.from_hayson(r) for r in RECS], "north")  # a third HQ, with no Use
+    for v in (1.0, 2.0):  # two points of Use, each written by both sites before the fix
+        _old(app, f"derived/hq/use-{int(v)}", "Use", [equip("east", "hq"), equip("west", "hq")], v, kpi=True)
+    assert len(calcs.shared(app)) == 2
+    t, _text, _page = _tile(app, "Use")
+    left = [x for x in t["no_figure"] if x.startswith("HQ (")]
+    assert t["no_figure"].count("HQ") == 1, t["no_figure"]  # the north site, with no such KPI, still said
+    assert len(left) == 2 and all(calcs.SHARED in x for x in left), t["no_figure"]  # east and west, once each
+
+
+def test_a_snapshot_renamed_by_adding_a_name_is_not_called_mixed(app):
+    """Two names on a snapshot's record are two writers only where both spell its id as the server before #414 made
+    it: a record renamed by a write that added the new name beside the old (as the demo's retired KPI job's points
+    are: "Daily energy" and "Daily energy (Daily KPIs job, retired)") is one writer's."""
+    from baler.ingest import ingest_tags
+
+    old = _old(app, "derived/hq/daily-energy", "Daily energy", [equip("east", "hq")], 5.0, kpi=True)
+    ingest_tags(app.store, "derived/hq/daily-energy", {"dis": "Daily energy (Daily KPIs job, retired)"})
+    two = _old(app, "derived/hq/gas-a-b", "Gas A/B", [equip("east", "hq")], 1.0, kpi=True)
+    ingest_tags(app.store, "derived/hq/gas-a-b", {"dis": "Gas A-B"})
+    assert set(calcs.shared(app)) == {two}, calcs.shared(app)
+    assert old not in calcs.shared(app)

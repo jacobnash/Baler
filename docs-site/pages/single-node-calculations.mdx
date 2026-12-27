@@ -351,26 +351,37 @@ history, and a total read it as one figure.
   this server's calc of the same number.
 
 **What happens on upgrade.** Nothing is renamed and no history is moved. The first time the server
-reads its calcs after the upgrade, it lists every point that more than one owner already wrote into,
+reads its calcs after the upgrade, it lists every point that more than one writer already wrote into,
 in one transaction (`mixed_points`; safe to run again, and safe when two processes start at once).
-Such a point's values can't be split by owner, so:
+A writer is found from what the database holds: a point linked to two records, two calc targets
+whose output was one point, or a script's snapshot point that holds two names (each write added its
+name to the one record: `Gas A/B` and `Gas A-B`). Such a point's values can't be split by writer, so:
 
 - it is in no total. The KPI, its tile and the reports leave it out and say so beside the total:
   "shared point left out: Use was written by Eastfield and Westbrook into one history that can't be
   told apart, so it is in no total". A site whose only figure came from it is not computed. A KPI
   whose only points are shared stays listed, with no total and the reason;
-- it is marked `sharedBy` wherever it is shown (the point, hisRead, charts and tables), and listed in
-  Calculations, Untracked computed points;
-- nothing more is written into it. Each owner writes its own point from then on. For a calc output,
-  each target's point (`.../.site`, `.../.equip`) is computed again from the inputs on the next pass.
+- it is in no chart series, table, sum or function figure on a dashboard (or a report or email made
+  from one): the tile leaves its values out and says "LEFT OUT: shared point left out: ...". No calc
+  takes it as an input: the target is left out, with the reason;
+- it is marked `sharedBy` where the point itself is shown (its page, hisRead, the Haystack API), with
+  its values as stored, and listed in Calculations, Untracked computed points;
+- nothing more is written into it. Each writer writes its own point from then on. For a calc output,
+  each target's point (`.../.site`, `.../.equip`) is computed again from the inputs on the next pass,
+  and a new version staged beside it is staged again from the start (values kept for a rollback of
+  that calc are dropped: a rollback recomputes).
 
 **Figures that can move on upgrade:** a KPI total that counted a shared point drops it (Use above:
 50 kWh before, no total after). A calc output two targets computed into drops out of its KPI until
 the next pass, then comes back as each target's own figure. Totals with no shared point don't move.
 
-**To clear a shared point**, an admin decides whose it is: `POST /calcs/mixed/clear` with
-`{"point", "how": "accept", "owner", "reason"}` makes its history that owner's again (and counted),
-and `{"point", "how": "discard", "reason"}` deletes its stored values. Both are audited.
+**What can't be found.** A snapshot point that two names wrote is found by its two names. If its name
+was edited since (one name left on the record), nothing stored says two names wrote it, and it can't
+be found.
+
+**A shared point is never counted again.** An admin can acknowledge one once it has been looked at
+(`POST /calcs/mixed/acknowledge` with `{"point", "reason"}`, audited): it is no longer listed as
+needing attention, and stays out of every total with its mark. A new writer seen later lists it again.
 
 ### Sensor rules judged one point at a time (#404)
 

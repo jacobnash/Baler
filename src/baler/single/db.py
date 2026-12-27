@@ -163,11 +163,13 @@ CREATE TABLE IF NOT EXISTS calc_spans (
     version INTEGER NOT NULL, params_hash TEXT NOT NULL, PRIMARY KEY (calc_id, target, start_ts)
 );
 -- a computed point that holds more than one writer's values in one history (calcs.mixed, Baler#414): noted once,
--- from every record of who wrote into it, and kept whatever the graph says later. `writers`: {uri: name} as known
--- when noted. Cleared only by an admin (calcs.clear_mixed): the history accepted as `accepted`'s, or discarded.
+-- from every record of who wrote into it, and kept whatever the graph says later. `writers`: {uri: name} of the
+-- records that wrote it, as known when noted; `names`: the names it was written under, where more than one (a
+-- script's two names that spell one point). Its history is in no total, ever: an admin can only acknowledge it
+-- (calcs.acknowledge_mixed: who, when, why), which stops it being listed as needing attention.
 CREATE TABLE IF NOT EXISTS mixed_points (
-    point TEXT PRIMARY KEY, writers TEXT NOT NULL, noted_at REAL NOT NULL,
-    cleared_at REAL, cleared_by TEXT, cleared_how TEXT, accepted TEXT, reason TEXT
+    point TEXT PRIMARY KEY, writers TEXT NOT NULL, names TEXT NOT NULL DEFAULT '[]', noted_at REAL NOT NULL,
+    acknowledged_at REAL, acknowledged_by TEXT, reason TEXT
 );
 -- a version's values outside the live outputs (calc_versions.py): `pending`, a saved version computed before it
 -- is accepted; `kept`, the version an accept replaced, for a rollback without recomputing
