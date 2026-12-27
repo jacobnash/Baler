@@ -2190,7 +2190,7 @@
     }
     // the span the server resolved the range to (in the point's tz)
     const start = meta.hisStart ? BalerChart.parse(meta.hisStart.val) : NaN, end = meta.hisEnd ? BalerChart.parse(meta.hisEnd.val) : NaN;
-    return { t, v, start, end, zone: meta.zone };
+    return { t, v, start, end, zone: meta.tzName };
   }
   async function hisFor(r, spec) {
     const id = refVal(r.id), key = `${id}|${spec.param}|${spec.start}`;  // a word means other days tomorrow

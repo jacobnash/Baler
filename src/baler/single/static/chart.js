@@ -44,8 +44,8 @@
   // (app.js sets it at sign-in, from /auth/me), never the browser's. wall/unwall are the same clock for a
   // datetime-local input ("2026-12-24T07:42").
   // One zone a sign-in (the sites' shared one, else the install's), but where `z` is given: one site's own (#473)
-  const newFmt = (z) => new Intl.DateTimeFormat("en-US", { timeZone: z, hourCycle: "h23", year: "numeric", month: "2-digit",
-    day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+  const newFmt = (z) => Object.assign(new Intl.DateTimeFormat("en-US", { timeZone: z, hourCycle: "h23", year: "numeric", month: "2-digit",
+    day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short" }), { zone: z });
   let fmt = newFmt("UTC");
   const made = new Map();
   const fmtIn = (z) => {
@@ -61,7 +61,12 @@
   const parts = (ms, z) => Object.fromEntries(fmtIn(z).formatToParts(ms).map((p) => [p.type, p.value]));
   const wall = (ms, z) => { const p = parts(ms, z); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; };
   const zoneOff = (ms, z) => ms - (ms % MIN) - Date.parse(wall(ms, z) + "Z");  // UTC minus the zone's clock, in ms
-  const atWall = (u, z) => u + zoneOff(u + zoneOff(u, z), z);  // `u`: the clock's reading, as if it were UTC
+  // when the zone's clock reads `u` (the reading, as if it were UTC); a reading the clocks skip is that much after the
+  // change, so a day whose midnight is skipped (Santiago) starts as the change does, not an hour before it
+  const atWall = (u, z) => {
+    const a = u + zoneOff(u, z), b = u + zoneOff(a, z);
+    return b - zoneOff(b, z) === u ? b : Math.max(a, b);
+  };
   const unwall = (s, z) => { const u = Date.parse(s + "Z"); return Number.isNaN(u) ? NaN : atWall(u, z); };
   // a time the server or a script gave: by its own offset, else (a daily figure's day, a script's times without a
   // zone) on the zone's clock. Date.parse alone would read those on the browser's
@@ -72,10 +77,10 @@
     return full ? `${p.year}-${p.month}-${p.day} ${hm} ${p.timeZoneName}` : hm === "00:00" ? `${MON[p.month - 1]} ${+p.day}` : hm;
   }
   // "times in EST", as the times in the text beside it say it; both names where the clocks change on the chart
-  // ("EDT/EST"); a zone English has no letters for is named: "times in Asia/Tokyo (GMT+9)"
-  function zoneSays(times, z) {
+  // ("EDT/EST"); a zone English has no letters for is named: "times in Asia/Tokyo (GMT+9)", or `short`, "times in GMT+9"
+  function zoneSays(times, z, short) {
     const names = [...new Set(times.map((t) => parts(t, z).timeZoneName))].join("/");
-    return `times in ${/GMT[+-]/.test(names) ? `${fmtIn(z).resolvedOptions().timeZone} (${names})` : names}`;
+    return `times in ${!short && /GMT[+-]/.test(names) ? `${fmtIn(z).zone} (${names})` : names}`;
   }
 
   // Index of the sample nearest t (binary search).
@@ -212,7 +217,7 @@
     ctx.fillStyle = fg;
 
     // time ticks (aligned in the zone's time: each is found on its clock, so they stay on the hour and the day
-    // across a clock change; an hour the clocks skip has no tick)
+    // across a clock change; an hour the clocks skip has no tick of its own)
     const want = Math.max(2, Math.floor(pw / 90));
     const step = T_STEPS.find((s) => (t1 - t0) / s <= want) || T_STEPS[T_STEPS.length - 1];
     const shown = [t0];
@@ -228,7 +233,11 @@
       ctx.fillText(says, Math.min(x, W - 2 - ctx.measureText(says).width / 2), PAD_T + ph + 15);  // the last one kept whole
     }
     zone.style.right = `${padR}px`;  // clear of a right-hand axis's unit
-    zone.textContent = opts.says || zoneSays([...shown, t1], opts.zone);
+    zone.style.maxWidth = `${pw}px`;
+    // the ticks alone can all fall in one season of a chart over years: times spread over it are asked too
+    const asked = [...shown, ...Array.from({ length: 24 }, (_, i) => t0 + ((t1 - t0) * (i + 1)) / 24)].sort((a, b) => a - b);
+    zone.textContent = opts.says || zoneSays(asked, opts.zone);
+    if (!opts.says && zone.scrollWidth > zone.clientWidth) zone.textContent = zoneSays(asked, opts.zone, true);
 
     // series
     ctx.save();

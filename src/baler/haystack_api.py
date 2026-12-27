@@ -1087,7 +1087,7 @@ class Backend:
         if fast is not None:
             ts_ms, vals, truncated = fast
             meta = {"id": rec["id"], "hisStart": span.start.astimezone(zone), "hisEnd": span.end.astimezone(zone),
-                    "zone": iana}
+                    "tzName": iana}
             if truncated:
                 meta["hisLimit"] = oh.Number(HIS_LIMIT)
             meta.update(marks)
@@ -1101,7 +1101,7 @@ class Backend:
             if isinstance(val, (int, float)) and not isinstance(val, bool):
                 val = oh.Number(float(val), unit)
             out.append({"ts": ts.astimezone(zone), "val": val})
-        meta = {"id": rec["id"], "hisStart": span.start.astimezone(zone), "hisEnd": span.end.astimezone(zone), "zone": iana}
+        meta = {"id": rec["id"], "hisStart": span.start.astimezone(zone), "hisEnd": span.end.astimezone(zone), "tzName": iana}
         if truncated:
             meta["hisLimit"] = oh.Number(HIS_LIMIT)
         meta.update(marks)

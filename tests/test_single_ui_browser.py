@@ -254,7 +254,7 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
                       equipRef=f"@{s}.mtr", siteRef="@" + s, dis=f"{s.title()} kW")]
     import_records(app.store, [oh.from_hayson(r) for r in recs], "site")
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-    noon = now.replace(hour=12) - timedelta(days=1)
+    noon = now.replace(hour=12) - timedelta(days=2)  # a day over at both sites, whatever the hour now
     local = {s: ZoneInfo(f"America/{tz}") for s, tz in zones.items()}
     with app.pool.connection() as conn:
         history.write_point_values(conn, [(uri(f"{s}.{p}"), float(t.astimezone(z).hour), t, u) for s, z in local.items()
@@ -268,7 +268,7 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
     fx.sync(app, now.timestamp())
     with app.pool.connection() as conn:
         (finding,) = conn.execute("SELECT id FROM findings").fetchone()
-    dash = dashboards.save(app, {"name": "Hours", "range": "yesterday", "tiles": [
+    dash = dashboards.save(app, {"name": "Hours", "range": noon.date().isoformat(), "tiles": [
         {"type": "chart", "title": "Boston", "filter": 'temp and siteRef->dis=="Boston"', "interval": "1h"},
         {"type": "chart", "title": "Both", "filter": "temp", "interval": "1h"}]}, "admin@example.com")
     calc = calcs.save(app, {"name": "Hour copy", "targets": "ahu", "inputs": {"t": "temp"}, "interval": "1h", "fold": "mean",
@@ -279,11 +279,12 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         env = {**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}", "PASS": pw, "FINDING": str(finding),
-               "DASH": str(dash["id"]), "CALC": str(calc["id"]), "AT": str(int(noon.timestamp() * 1000)), "HOURS_AT_UTC_NOON": ",".join(str(noon.astimezone(z).hour) for z in local.values())}
+               "DASH": str(dash["id"]), "CALC": str(calc["id"]), "AT": str(int(noon.timestamp() * 1000)),
+               "DAY": noon.date().isoformat(), "HOURS_AT_UTC_NOON": ",".join(str(noon.astimezone(z).hour) for z in local.values())}
         r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_chart_zone.js"))], env=env, capture_output=True,
                            text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 22, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 29, r.stdout
     finally:
         srv.shutdown()
         app.close()
