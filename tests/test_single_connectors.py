@@ -274,3 +274,182 @@ def test_the_connectors_page_in_a_browser(node, tmp_path):
     finally:
         dev.terminate()
         dev.wait(10)
+
+
+# --- a connector that rejects the arguments it is started with says so (issue 392) -------------------------------
+# A stand-in for the connector's Python: it answers the "is it installed" probe, then parses the arguments Baler
+# starts Windrow with as a build that knows the options listed in knows.json beside it, and serves Windrow's API.
+_FAKE = """#!{python}
+import argparse, json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+if sys.argv[1] == "-c":
+    sys.exit(0)
+p = argparse.ArgumentParser(prog="windrow.api")
+for a in json.load(open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "knows.json"))):
+    p.add_argument(a)
+args = p.parse_args(sys.argv[3:])
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"[]" if "connections" in self.path else b"{{}}"
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+HTTPServer(("127.0.0.1", int(args.port)), H).serve_forever()
+"""
+_ALL = ["--host", "--port", "--mqtt-host", "--mqtt-port", "--site-id", "--instance-id", "--address", "--state-file",
+        "--modbus-state-file", "--devices-state-file", "--announce-state-file", "--command-state-file"]
+_OLDER = [a for a in _ALL if a != "--command-state-file"]  # a build from before the command counter
+
+
+@pytest.fixture()
+def older_connector(tmp_path, monkeypatch):
+    """A node whose connector is an older build than the server expects, turned on. Gives (app, get, update):
+    get(path, who) reads as that account; update() installs the build that goes with the server."""
+    import sys
+
+    from baler.single import mqtt as sm
+    from baler.single.app import App, make_server
+
+    fake = tmp_path / "fake-python"
+    fake.write_text(_FAKE.format(python=sys.executable))
+    fake.chmod(0o755)
+    (tmp_path / "knows.json").write_text(json.dumps(_OLDER))
+    monkeypatch.setenv("BALER_WINDROW_PYTHON", str(fake))
+    connectors._INSTALLED.clear()
+    app = App(tmp_path / "baler", graph_in_memory=True)
+    app.accounts.create_user("op@example.com", "correct-horse-9", "operator")
+    app.accounts.create_user("view@example.com", "correct-horse-9", "viewer")
+    app.mqtt_anonymous = False
+    app.mqtt = sm.Bridge(app, "127.0.0.1", _port(), "fbf/#")
+    app.mqtt.start()
+    app.windrow.start()
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    tokens = {}
+
+    def get(path="/connectors", who="op"):
+        if who not in tokens:
+            tokens[who] = requests.post(base + "/auth/login", json={"email": f"{who}@example.com",
+                                                                     "password": "correct-horse-9"}).json()["token"]
+        return requests.get(base + path, headers={"Authorization": f"Bearer {tokens[who]}"})
+    app.windrow.save({"enabled": True, "address": "127.0.0.1/8", "site": "plant-7"}, "test")
+    yield app, get, lambda: (tmp_path / "knows.json").write_text(json.dumps(_ALL))
+    app.windrow.stop()
+    srv.shutdown()
+    app.mqtt.stop()
+    app.close()
+
+
+def _connector_alarms(app):
+    with app.pool.connection() as conn:
+        return [r[0] for r in conn.execute("SELECT message FROM alarms WHERE cleared_at IS NULL "
+                                           "AND point_uri = 'urn:baler:connector/windrow/process'")]
+
+
+def test_a_connector_that_rejects_a_start_argument_says_so_in_its_state_and_its_alarm_until_it_is_updated(older_connector):
+    from baler.single import connector_alarms, notify
+
+    app, get, update = older_connector
+    problem = _until(lambda: get().json()["problem"], "the state to say why the connector isn't running", 20)
+    # the state the Connectors page shows: what happened, the option's name, the version mismatch, what to do
+    assert "Windrow rejected its start arguments" in problem and "does not know --command-state-file" in problem
+    assert "Update Windrow to the version this server expects" in problem and "older or different" in problem
+    assert get().json()["running"] is False
+    # the alarm: open at once (a refused start is no blip), in the same words, for a viewer too
+    connector_alarms.evaluate(app)
+    (msg,) = _connector_alarms(app)
+    assert msg.startswith("BACnet/Modbus connector can't start: ") and problem in msg, msg
+    # a notification's subject is cut at 200 characters: what happened, what to do and the option are before that
+    subject = notify._subject_body("open", {"severity": "critical", "message": msg, "point_dis": "x"})[0]
+    assert "Update Windrow to the version this server expects" in subject and "--command-state-file" in subject, subject
+    assert "not answering" not in msg
+    seen = get("/alarms?state=open", "view")
+    assert seen.status_code == 200 and "does not know --command-state-file" in seen.text, seen.text
+    # the option's name only, never the value it was started with (a path in the server's data directory)
+    assert "command-counter.json" not in problem + seen.text and str(app.windrow.dir) not in problem + seen.text
+    # the connector is updated: it is started again by itself, the state says nothing more and the alarm clears
+    update()
+    _until(lambda: get().json()["running"], "the updated connector to answer", 60)
+    assert get().json()["problem"] is None
+    connector_alarms.evaluate(app)
+    assert _connector_alarms(app) == []
+
+
+def test_a_connector_that_then_exits_for_another_reason_is_no_longer_called_a_version_mismatch(older_connector, tmp_path):
+    app, get, _ = older_connector
+    _until(lambda: get().json()["problem"], "the state to say why the connector isn't running", 20)
+    (tmp_path / "knows.json").write_text("not json")  # the stand-in now crashes (exit 1) before it reads its arguments
+    _until(lambda: app.windrow.last_exit["code"] == 1 and get().json()["problem"] is None, "the old cause to go", 20)
+
+
+def test_a_restart_forgets_why_the_last_start_failed_and_the_child_is_told_not_to_colour_its_output(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from baler.single.app import App
+
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("PYTHON_COLORS", "1")
+    app = App(tmp_path / "baler", graph_in_memory=True)
+    try:
+        w = app.windrow
+        w.fault = {"arguments": [], "ran_s": 0.4, "since": time.time()}
+        w.restart()  # what saving the settings does
+        assert w.fault is None
+        monkeypatch.setattr(app, "mqtt", SimpleNamespace(port=1883))
+        _, env = w.command({**connectors.DEFAULTS, "address": "127.0.0.1/8"})
+        assert env["NO_COLOR"] == "1" and not {"FORCE_COLOR", "PYTHON_COLORS"} & set(env)
+    finally:
+        app.mqtt = None
+        app.close()
+
+
+def test_the_connectors_page_shows_why_a_connector_that_rejects_its_arguments_is_not_running(older_connector):
+    """tests/e2e/single_ui_connector_fault.js."""
+    if subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False).returncode:
+        pytest.skip("Playwright isn't available to node")
+    app, get, _ = older_connector
+    problem = _until(lambda: get().json()["problem"], "the state to say why the connector isn't running", 20)
+    app.windrow.stop()  # the page reads the state again: keep it as it is
+    script = Path(__file__).resolve().parent / "e2e" / "single_ui_connector_fault.js"
+    r = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=300, check=False,
+                       env={**os.environ, "BASE": get().url.rsplit("/connectors", 1)[0], "PASS": "correct-horse-9",
+                            "SHOTS": os.environ.get("BALER_UI_SHOTS", "")})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"Off: {problem}" in r.stdout and "starting" not in r.stdout, r.stdout
+
+
+def test_only_an_option_the_connector_does_not_know_is_called_a_version_mismatch():
+    argv = ["python", "-m", "windrow.api", "--port", "5555", "--site-id", "plant-7", "--state-file", "/data/w/c.json"]
+    # what a real Windrow prints: 29 lines of usage, then the error (more than the log tail the page keeps)
+    real = (Path(__file__).resolve().parent / "fixtures" / "windrow_argparse_refusal.txt").read_text().splitlines()
+    assert len(real) == 30
+    # an option this server didn't pass is not repeated (the connector's words never reach the alarm)
+    found = connectors.start_fault(2, argv, real)
+    assert found == {"arguments": []}
+    assert "zz-unknown" not in connectors.fault_text(found) and "older or different" in connectors.fault_text(found)
+    refusal = "api.py: error: unrecognized arguments: --state-file /data/w/c.json --site-id plant-7"
+    found = connectors.start_fault(2, argv, [real[0], refusal])
+    assert found["arguments"] == ["--state-file", "--site-id"]
+    assert "/data" not in connectors.fault_text(found) and "plant-7" not in connectors.fault_text(found)
+    # any other exit, or another refusal of the parser's (a value it won't take), is not a version mismatch
+    assert connectors.start_fault(1, argv, [real[0], refusal]) is None
+    assert connectors.start_fault(2, argv, [refusal]) is None
+    assert connectors.start_fault(2, argv, [real[0], "api.py: error: argument --port: invalid int value: 'x'"]) is None
+
+
+def test_a_start_fault_is_over_once_a_later_start_stays_up_though_it_never_answers(tmp_path, monkeypatch):
+    from baler.single.app import App
+
+    app = App(tmp_path / "baler", graph_in_memory=True)
+    try:
+        w = app.windrow
+        w.fault = {"arguments": [], "ran_s": 0.4, "since": time.time() - 600}
+        monkeypatch.setattr(w, "running", lambda: True)
+        w.started_at = time.time() - connectors.QUICK_S + 2
+        assert w.current() is not None  # just started: it may yet refuse again
+        w.started_at = time.time() - connectors.QUICK_S - 1
+        assert w.current() is None and w.fault is None
+    finally:
+        app.close()
