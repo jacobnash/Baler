@@ -11,6 +11,7 @@ name: Test selection
 #           cannot merge them; scripts/ci/test_selection.py asks each).
 #           Recording makes the suite about 2.4 times slower, which is why
 #           it is not done in ci.yml's own shards.
+#   prune   after it: deletes every map entry but the newest of each shard.
 #   report  on a pull request: restores the newest maps, never saves any,
 #           and writes to the job summary how many tests a selective run
 #           would have run and why (scripts/ci/test_selection.py holds the
@@ -36,7 +37,8 @@ concurrency:
 
 jobs:
   map:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # main only, and not in a fork (the schedule would run there too)
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'jacobnash/Baler'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
@@ -89,6 +91,33 @@ jobs:
         with:
           path: testmon-map
           key: testmon-map-v1-shard${{ matrix.shard }}of4-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # One set of maps in the cache, not one per night: the cache is shared with
+  # the pip and image-layer caches CI needs, and an entry is never replaced.
+  # Its own job, so the only token that may delete cache entries is in a job
+  # that checks nothing out and runs no repository code.
+  prune:
+    name: Keep the newest map of each shard
+    needs: map
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write  # gh cache delete
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          set -euo pipefail
+          seen=""
+          gh cache list --key testmon-map-v1- --sort created_at --order desc --limit 100 --json id,key,sizeInBytes \
+            --jq '.[] | [.id, (.key | sub("-[0-9]+-[0-9]+$"; "")), .sizeInBytes] | @tsv' |
+          while IFS=$'\t' read -r id shard size; do
+            case " $seen " in
+              *" $shard "*) gh cache delete "$id" ;;
+              *) seen="$seen $shard"; echo "- kept \`$shard\`: $((size / 1024)) KiB" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            esac
+          done
 
   report:
     name: Report (changes nothing)
