@@ -29,7 +29,8 @@
     return new Promise((resolve) => {
       const d = document.getElementById("ui-dialog");
       const inputs = fields.map((f) => h("input", { name: f.name, value: f.value ?? "", placeholder: f.placeholder || "",
-        readonly: !!f.readonly, class: f.mono ? "mono" : null, "data-field": f.name }));
+        readonly: !!f.readonly, class: f.mono ? "mono" : null, "data-field": f.name,
+        type: f.type || null, min: f.min || null, required: !!f.required }));
       const form = h("form", { method: "dialog", class: "ui-dialog" },
         title ? h("h3", {}, title) : null, text ? h("p", {}, text) : null, body,
         fields.map((f, i) => h("label", {}, f.label, h("br"), inputs[i])),
