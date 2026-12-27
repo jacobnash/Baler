@@ -1151,11 +1151,13 @@ def _marks(app, rows: list[dict], by_site: dict, spans: dict, now_ms: int) -> No
     calcs that feed it, and where its Explain opens: the site's last whole day in the range. A site whose data
     failed or is waiting has no goal result: its `status` is cleared too, and `status_reason` says why."""
     from baler.single import calc_status, calcs, history
+    from baler.single.findings import site_tz
 
+    tz = site_tz(app, None)
     with app.pool.connection() as conn:
         for x in rows:
             sm = [m for m in by_site.get(x["site"], []) if m["calc"] is not None]
-            states = [(m["def"].get("name") or f"calc {m['calc']}", calc_status.state(conn, m["calc"], [m["target"]]))
+            states = [(m["def"].get("name") or f"calc {m['calc']}", calc_status.state(conn, m["calc"], [m["target"]], tz))
                       for m in sm]
             # a switched-off calc's figures count for the days it computed; once its newest is past the freshness
             # budget at the range's end (calcs.stale, the one budget), the site is "switched off (stale)": its
@@ -1358,7 +1360,9 @@ def _not_run(app, rng: str, sites: list[str] | None, listed: set[str]) -> list[d
     waiting (or failed, if the calc is), each one click from Explain over its last whole day in the range."""
     from baler import haystack_api as ha
     from baler.single import calc_status, calcs
+    from baler.single.findings import site_tz
 
+    tz = site_tz(app, None)
     with app.pool.connection() as conn:
         ids = [r[0] for r in conn.execute("SELECT id FROM calcs WHERE shape = 'kpi' ORDER BY id")]
     out = []
@@ -1385,7 +1389,7 @@ def _not_run(app, rng: str, sites: list[str] | None, listed: set[str]) -> list[d
         for site, targets in by.items():
             b = {"target": targets[0]}
             with app.pool.connection() as conn:
-                st = calc_status.state(conn, cid, targets)
+                st = calc_status.state(conn, cid, targets, tz)
             x = {"site": site, "dis": str(recs[site].get("dis") or site), "value": None, "days_counted": 0}
             x.update(calc_status.kpi_status(x, [(d["name"], st)]))
             sp = _spans(app, rng, [site], now, recs)[site]

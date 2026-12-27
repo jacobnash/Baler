@@ -170,7 +170,7 @@ def test_the_energy_page_bills_by_month(tmp_path):
     try:
         script = Path(__file__).resolve().parent / "e2e" / "single_ui_energy_billing.js"
         r = subprocess.run(["node", str(script)], env={**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}",
-                                                       "PASS": "correct-horse-9", "PEAK": (peak + timedelta(minutes=30)).strftime("%m-%d %H:%M"),
+                                                       "PASS": "correct-horse-9", "PEAK": (peak + timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M %Z"),
                                                        "LM": f"{last_month.date()} to {(this_month - timedelta(days=1)).date()}",
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=180, check=False)

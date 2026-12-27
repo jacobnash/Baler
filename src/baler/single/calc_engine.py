@@ -1741,9 +1741,11 @@ def tick(app, now_ms: int | None = None, only: int | None = None, lane: str | No
     return out
 
 
-def lag(app, cid: int, d: dict) -> dict:
+def lag(app, cid: int, d: dict, tz: str = "UTC") -> dict:
     """How far the calc's outputs trail its inputs, worst target: {"ms", "says"} ("12 minutes behind", or
-    "up to date", with when it next refreshes)."""
+    "up to date", with when it next refreshes, in `tz`)."""
+    from baler.single.calc_status import when
+
     with app.pool.connection() as conn:
         spans = dict(conn.execute("SELECT target, end_ts FROM calc_spans WHERE calc_id = ?", (cid,)).fetchall())
         last, behind = conn.execute("SELECT last_run_at, behind FROM calcs WHERE id = ?", (cid,)).fetchone()
@@ -1751,7 +1753,7 @@ def lag(app, cid: int, d: dict) -> dict:
         if "*" not in spans:
             return {"ms": None, "missing": 1, "says": "not judged yet"}
         ms = max(0, int((time.time() - spans["*"]) * 1000) - (0 if behind else 60_000))  # a pass a minute
-        return {"ms": ms, "missing": 0, "says": f"judged to {datetime.fromtimestamp(spans['*'], timezone.utc):%H:%M} UTC"
+        return {"ms": ms, "missing": 0, "says": f"judged to {when(spans['*'], tz)}"
                 + (", behind" if behind else "")}
     worst, missing = 0, 0
     try:
@@ -1787,7 +1789,7 @@ def lag(app, cid: int, d: dict) -> dict:
         says = "up to date"
     says += f"; refreshes every {_dur(every * 1000)}"
     if last:
-        says += f", last at {datetime.fromtimestamp(last, timezone.utc).strftime('%H:%M')} UTC"
+        says += f", last at {when(last, tz)}"
     return {"ms": worst, "missing": missing, "says": says}
 
 
@@ -1923,6 +1925,7 @@ def test_run(app, d: dict, cid: int | None = None, target: str | None = None, da
     gives what its sample run found (dry_run). The target: `target` (a ref or URI), else the one with the newest
     reading in all its inputs."""
     from baler import haystack_api as ha
+    from baler.single.findings import local
 
     days = max(1 / 24, min(7.0, float(days)))
     bound = calcs.bind(app, d, cid)
@@ -1965,8 +1968,8 @@ def test_run(app, d: dict, cid: int | None = None, target: str | None = None, da
         got = compute_many(app, d, [_job(app, d, r, tz, a, b)])[0]
     finally:
         _CALL.limit = None
-    out = {"target": ha.uri_to_ref(r["target"]), "dis": r.get("dis"), "unit": unit, "start": _utc(a / 1000),
-           "end": _utc(b / 1000), "targets": bound["targets"], "left_out": left_out[:50],
+    out = {"target": ha.uri_to_ref(r["target"]), "dis": r.get("dis"), "unit": unit, "start": local(a / 1000, tz),
+           "end": local(b / 1000, tz), "targets": bound["targets"], "left_out": left_out[:50],
            "bound": {n: (x.get("point") or x.get("points")) for n, x in r["inputs"].items()},
            "seconds": round(time.time() - t0, 3)}
     if "error" in got:

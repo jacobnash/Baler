@@ -23,6 +23,7 @@
     return el;
   }
   const fmtEpoch = (s) => (s ? BalerChart.fmtTime(s * 1000, true) : "");
+  const fmtIso = (s) => (s ? BalerChart.fmtTime(BalerChart.parse(s), true) : "");  // an ISO time with its offset
 
   // in-page dialogs (no native prompt/confirm/alert: they block the page and trip automation)
   function uiDialog({ title, text, body = null, fields = [], ok = "OK", danger = false, cancel = "Cancel" }) {
@@ -160,7 +161,7 @@
       const { data } = await api("POST", setupMode ? "/auth/setup" : "/auth/login", { email: f.email.value.trim(), password: f.password.value });
       localStorage.setItem(TOKEN, data.token);
       f.password.value = f.confirm.value = "";
-      loggedIn(data.user);
+      await start();
     } catch (e) {
       err.textContent = e.status === 401 ? "Wrong email or password."
         : e.status === 429 ? `${heldWhy(e.message)}. Try again in ${(e.data && e.data.retry_after) || "a few"} seconds.`
@@ -187,6 +188,7 @@
   });
   function loggedIn(u) {
     user = u || {};
+    BalerChart.setZone(user.tz);  // every time on every page, from here on (#407)
     $("#who").textContent = `${user.email || ""}${user.role ? ` (${user.role})` : ""}`;
     // a refusal says why: a viewer sees the same pages with the action buttons left out, so say so once, here
     const note = $("#role-note");
@@ -198,7 +200,7 @@
     if (user.must_change) {  // a one-time password: nothing else until it is replaced
       $("#tabs").hidden = true; $("#logout").hidden = false;
       showView("password");
-      window.BalerUsers.mustChange((data) => { localStorage.setItem(TOKEN, data.token); loggedIn(data.user); });
+      window.BalerUsers.mustChange((data) => { localStorage.setItem(TOKEN, data.token); start(); });
       return;
     }
     $("#tabs").hidden = false; $("#logout").hidden = false;
@@ -239,7 +241,7 @@
   window.addEventListener("hashchange", route);
 
   // ------------------------------------------------------------ API keys
-  const fmtWhen = (s) => (s ? new Date(s * 1000).toLocaleString() : "");
+  const fmtWhen = fmtEpoch;
   async function loadTls() {  // QA C6 F2: what an admin checks the certificate by
     const card = $("#tls-card");
     let t;
@@ -503,7 +505,7 @@
   function drawTileChart(d, i) {
     const el = $(`#tile-chart-${i}`);
     if (!d.ts.length) { el.replaceWith(h("p", { class: "muted small" }, "No data in this period.")); return; }
-    const t = Float64Array.from(d.ts, (s) => Date.parse(s));
+    const t = Float64Array.from(d.ts, BalerChart.parse);
     BalerChart.draw(el, d.series.map((s) => ({ name: s.not_trusted ? `${s.name} (not trusted)` : s.shared_by ? `${s.name} (a point left out)` : s.name, unit: "", t,
       faint: !!s.not_trusted, v: Float64Array.from(s.values, (x) => (x == null ? NaN : x)) })), {});
   }
@@ -723,9 +725,9 @@
       h("thead", {}, h("tr", {}, cols.map((c) => h("th", {}, c)))),
       h("tbody", {}, e.sites.map((r) => h("tr", { "data-site": r.dis }, row(r).map((x, i) => i === 2 && r.doubtful
           ? h("td", { class: "num doubtful", title: r.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
-          : i === 3 && r.peak_at  // the peak's interval and when it ended (interval-ending, as readings are), in the site's time
+          : i === 3 && r.peak_at  // the peak's interval and when it ended (interval-ending, as readings are)
             ? h("td", { class: "num peak", title: `highest ${r.demand_interval_min}-minute average (${r.demand_window} intervals), labelled by the end of its interval` },
-              x, h("div", { class: "small muted" }, `${r.demand_interval_min} min ending ${r.peak_at.slice(5, 16).replace("T", " ")}`))
+              x, h("div", { class: "small muted" }, `${r.demand_interval_min} min ending ${fmtIso(r.peak_at)}`))
             : (i === 9 || i === 10) && r.dd_not_judged  // no jurisdiction, no base: said, never a guessed base
               ? h("td", { class: "num dd-not-judged", title: r.dd_not_judged }, h("span", { class: "muted" }, `not judged: ${r.dd_not_judged.replace(/:.*/, "")}`))
               : h("td", { class: i ? "num" : "" }, x)))),
@@ -734,7 +736,7 @@
           : h("td", { class: i ? "num" : "" }, x))))),
       ...(e.totals.coincident_peak_kw != null ? [h("p", { class: "small coincident-peak" },
         `Portfolio peak (the sites' demand added at each instant): ${fmt1(e.totals.coincident_peak_kw)} kW in the 15 minutes ending `,
-        e.totals.coincident_peak_at.slice(0, 16).replace("T", " "), " UTC",
+        fmtIso(e.totals.coincident_peak_at),
         e.totals.coincident.sites > 1 ? `; each site's own peak added would be ${fmt1(e.totals.coincident.site_peaks_sum_kw)} kW` : "", ".")] : []),
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
       ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
@@ -752,7 +754,7 @@
     const series = e.sites.filter((r) => Object.keys(r.daily).length).flatMap((r) => {
       const days = Object.keys(r.daily).sort();
       const part = r.partial_days || {};
-      const t = Float64Array.from(days, (d) => Date.parse(d + "T12:00:00"));
+      const t = Float64Array.from(days, (d) => BalerChart.parse(d + "T12:00"));
       const v = (keep) => Float64Array.from(days, (d) => (r.daily[d] == null || keep(d in part) ? NaN : r.daily[d]));
       const out = [{ name: r.dis, unit: "kWh/day", t, v: v((p) => p) }];
       if (Object.keys(part).length) out.push({ name: `${r.dis}, partial days`, unit: "kWh/day", t, v: v((p) => !p), faint: true, color: "#999" });
@@ -817,7 +819,7 @@
       h("p", { class: "muted small" }, "Limits from ASHRAE Guideline 14 as LBNL's M&V 2.0 guidance applies them to daily models. " +
         "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
       ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []));
-    const t = Float64Array.from(r.daily, (d) => Date.parse(d.day + "T12:00:00"));
+    const t = Float64Array.from(r.daily, (d) => BalerChart.parse(d.day + "T12:00"));
     $("#bl-chart").hidden = false;
     BalerChart.draw($("#bl-chart"), [{ name: "actual", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.actual) },
       { name: "expected", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.expected) },
@@ -1566,7 +1568,7 @@
   function pointStatus(r) {
     const el = $("#point-status");
     const st = r.curStatus, err = r.curErr == null ? "" : String(r.curErr.val != null ? r.curErr.val : r.curErr);
-    const end = r.hisEnd && r.hisEnd.val ? Date.parse(r.hisEnd.val) : NaN;
+    const end = r.hisEnd && r.hisEnd.val ? BalerChart.parse(r.hisEnd.val) : NaN;
     const age = (() => { const x = (Date.now() - end) / 1000; return isNaN(x) ? "" : x < 90 ? `${Math.round(x)} s ago` : x < 5400 ? `${Math.round(x / 60)} min ago` : x < 172800 ? `${(x / 3600).toFixed(1)} h ago` : `${Math.round(x / 86400)} days ago`; })();
     el.hidden = !st;
     el.className = "small" + (st === "stale" ? " warn point-stale" : st === "unknown" ? " muted" : "");
@@ -2144,18 +2146,19 @@
   }
 
   // range -> {param for hisRead, start, end (ms), label}
-  const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  // the server reads the word (today, last7Days) as each point's own days, whatever zone the pages show; start and
+  // end here only bound a chart the server gave no span for
   function rangeSpec() {
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+    const addDays = (ymd, n) => new Date(Date.parse(ymd) + n * 86400e3).toISOString().slice(0, 10);
+    const at = (ymd) => BalerChart.unwall(ymd + "T00:00");
+    const today = BalerChart.wall(Date.now()).slice(0, 10);
     switch (P.range) {
-      case "today": return { param: "today", start: +today, end: +addDays(today, 1), label: "today" };
-      case "yesterday": return { param: "yesterday", start: +addDays(today, -1), end: +today, label: "yesterday" };
-      case "7d": { const s = addDays(today, -6); return { param: `${ymd(s)},${ymd(today)}`, start: +s, end: +addDays(today, 1), label: "last 7 days" }; }
+      case "today": return { param: "today", start: at(today), end: at(addDays(today, 1)), label: "today" };
+      case "yesterday": return { param: "yesterday", start: at(addDays(today, -1)), end: at(today), label: "yesterday" };
+      case "7d": return { param: "last7Days", start: at(addDays(today, -6)), end: at(addDays(today, 1)), label: "last 7 days" };
       default: {
         const [a, b] = P.range.split(",");
-        const s = new Date(a + "T00:00"), e = addDays(new Date(b + "T00:00"), 1);
-        return { param: `${a},${b}`, start: +s, end: +e, label: `${a} to ${b}` };
+        return { param: `${a},${b}`, start: at(a), end: at(addDays(b, 1)), label: `${a} to ${b}` };
       }
     }
   }
@@ -2173,18 +2176,18 @@
     const t = new Float64Array(rows.length), v = new Float64Array(rows.length);
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
-      t[i] = Date.parse(r.ts && r.ts.val);
+      t[i] = BalerChart.parse(r.ts && r.ts.val);
       const x = r.val;
       v[i] = x == null ? NaN : typeof x === "boolean" ? (x ? 1 : 0) : typeof x === "number" ? x
         : x._kind === "number" ? (x.val === "NaN" ? NaN : +x.val) : NaN;
       if (bool && typeof x === "object" && x && x._kind === "number") v[i] = x.val ? 1 : 0;
     }
     // the span the server resolved the range to (in the point's tz)
-    const start = meta.hisStart ? Date.parse(meta.hisStart.val) : NaN, end = meta.hisEnd ? Date.parse(meta.hisEnd.val) : NaN;
+    const start = meta.hisStart ? BalerChart.parse(meta.hisStart.val) : NaN, end = meta.hisEnd ? BalerChart.parse(meta.hisEnd.val) : NaN;
     return { t, v, start, end };
   }
   async function hisFor(r, spec) {
-    const id = refVal(r.id), key = `${id}|${spec.param}`;
+    const id = refVal(r.id), key = `${id}|${spec.param}|${spec.start}`;  // a word means other days tomorrow
     if (!P.his.has(key)) {
       const p = hay("hisRead", { id: "@" + id, range: spec.param }).then(({ grid }) => hisArrays(grid, r.kind === "Bool"));
       P.his.set(key, p);
@@ -2339,7 +2342,7 @@
       const unacked = list.filter((a) => !a.acked_at).length;
       const muted = list.filter((a) => a.muted);
       info.textContent = (state === "open" ? `${open} open` : `${list.length} shown · ${open} open · ${unacked} not acknowledged`)
-        + (muted.length ? ` · ${muted.length} muted` : "") + ` · updated ${new Date().toLocaleTimeString()}`;
+        + (muted.length ? ` · ${muted.length} muted` : "") + ` · updated ${fmtEpoch(Date.now() / 1000)}`;
       if (!(user.role === "admin" || user.role === "operator") && list.some((a) => !a.acked_at && !a.cleared_at))
         info.textContent += " · viewer: you can't acknowledge or mute (an operator or admin can)";
       // muted faults: how many, who muted each and until when (calculations design A)
@@ -2366,17 +2369,17 @@
     $("#mute-audit-list table").id = "mute-audit-table";
   }
   async function muteAlarm(a) {
-    const end = new Date(Date.now() + 4 * 3600_000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const end = BalerChart.wall(Date.now() + 4 * 3600_000), zone = fmtEpoch(Date.now() / 1000).slice(17);
     const why = h("input", { name: "reason", id: "mute-reason", placeholder: "e.g. contractor on site, valve replaced Friday", required: true });
     const until = h("input", { type: "datetime-local", name: "until", id: "mute-until", value: end, step: "1" });
     const got = await uiDialog({ title: a.muted ? "Renew the mute" : "Mute this fault",
       text: "It isn't notified until the end time, then the mute ends on its own; if the fault is still open it notifies again. At most 30 days.",
-      body: h("div", {}, h("label", {}, "Reason", why), h("label", {}, "Ends at (your local time)", until)), ok: a.muted ? "Renew" : "Mute" });
+      body: h("div", {}, h("label", {}, "Reason", why), h("label", {}, `Ends at (${zone})`, until)), ok: a.muted ? "Renew" : "Mute" });
     if (got === null) return;
     changing("alarms");
     try {
-      await api("POST", `/periods/${a.id}/mute`, { reason: why.value, until: new Date(until.value).toISOString() });
-      notify(`Muted until ${new Date(until.value).toLocaleString()}`, "done");
+      await api("POST", `/periods/${a.id}/mute`, { reason: why.value, until: new Date(BalerChart.unwall(until.value)).toISOString() });
+      notify(`Muted until ${fmtEpoch(BalerChart.unwall(until.value) / 1000)}`, "done");
     } catch (e) { notify(e.message); }
     loadAlarms();
     loadFaults();
@@ -2744,7 +2747,7 @@
     // the code a re-install of its pack rule replaced (a person's edit): offered back; saving it is an edit
     const gone = r && r.replaced && r.replaced[0];
     if (gone) $("#rule-form-msg").append(" ", h("span", { class: "rule-replaced" },
-      `Installing the pack again on ${new Date(gone.ts * 1000).toLocaleString()} replaced this rule's code. `,
+      `Installing the pack again on ${fmtEpoch(gone.ts)} replaced this rule's code. `,
       h("button", { type: "button", class: "rule-restore", onclick: () => { f.code.value = gone.code; f.code.focus(); } },
         "Put the replaced code back in the editor")));
     $("#rule-test-out").replaceChildren();
@@ -3029,7 +3032,7 @@
   }
   function resultChart() { return h("div", { class: "chart", id: "result-chart" }); }
   function drawResultChart(r) {
-    const t = Float64Array.from(r.index, (s) => Date.parse(s));
+    const t = Float64Array.from(r.index, BalerChart.parse);
     const series = [];
     r.columns.forEach((c, j) => {
       const vals = r.rows.map((row) => row[j]).filter((x) => x != null);
@@ -3078,19 +3081,20 @@
   }
 
   // ------------------------------------------------------------ start
+  // every sign-in comes through here: /auth/me says what a sign-in's own reply does not, the zone times show in
   async function start() {
     if (!localStorage.getItem(TOKEN)) { showLogin(); return; }
     try {
       const { data } = await api("GET", "/auth/me");
       loggedIn(data);
     } catch (e) {
-      if (e.status !== 401) { localStorage.removeItem(TOKEN); showLogin(); }
+      if (e.status !== 401) { await showLogin(); $("#login-error").textContent = `Could not open your account: ${e.message}. Reload the page to try again.`; }
     }
   }
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
-  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, plural,
+  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, fmtIso, plural,
     role: () => (user || {}).role, me: () => user, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
   start();
 })();

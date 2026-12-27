@@ -20,7 +20,6 @@
   const T_STEPS = [MIN, 5 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR,
     DAY, 2 * DAY, 7 * DAY, 14 * DAY, 30 * DAY, 91 * DAY, 182 * DAY, 365 * DAY];
   const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const p2 = (n) => String(n).padStart(2, "0");
 
   function niceStep(span, n) {
     const raw = span / Math.max(1, n);
@@ -39,11 +38,33 @@
     return String(+v.toFixed(a >= 100 ? 1 : a >= 1 ? 2 : 3));
   }
 
+  // Every time on every page is formatted here, in one zone, and a full time names it (#407): the sites' zone
+  // (app.js sets it at sign-in, from /auth/me), never the browser's. wall/unwall are the same clock for a
+  // datetime-local input ("2026-12-24T07:42").
+  // ponytail: one zone a sign-in (the sites' shared one, else the install's); a zone per row if sites in
+  // different zones must each read in their own on one page
+  let fmt;
+  const fmtIn = (z) => new Intl.DateTimeFormat("en-US", { timeZone: z, hourCycle: "h23", year: "numeric", month: "2-digit",
+    day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+  function setZone(z) {
+    try {
+      fmt = fmtIn(z || "UTC");
+    } catch (e) { setZone("UTC"); }  // a zone this browser has no rules for
+  }
+  setZone("UTC");
+  const parts = (ms, f = fmt) => Object.fromEntries(f.formatToParts(ms).map((p) => [p.type, p.value]));
+  // in `z` when given: one site's own clock, for a day the server reads there (a snooze)
+  const wall = (ms, z) => { const p = parts(ms, z ? fmtIn(z) : fmt); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; };
+  const zoneOff = (ms) => ms - (ms % MIN) - Date.parse(wall(ms) + "Z");  // UTC minus the zone's clock, in ms
+  const unwall = (s) => { const u = Date.parse(s + "Z"); return Number.isNaN(u) ? NaN : u + zoneOff(u + zoneOff(u)); };
+  // a time the server or a script gave: by its own offset, else (a daily figure's day, a script's times without a
+  // zone) on the zone's clock. Date.parse alone would read those on the browser's
+  const parse = (s) => (/T.*(Z|[+-]\d\d:?\d\d)$/.test(s) ? Date.parse(s) : unwall(s));
+  const fmtDay = (ms) => { const p = parts(ms); return `${MON[p.month - 1]} ${+p.day}`; };
+
   function fmtTime(ms, full) {
-    const d = new Date(ms);
-    const day = `${MON[d.getMonth()]} ${d.getDate()}`;
-    const hm = `${p2(d.getHours())}:${p2(d.getMinutes())}`;
-    return full ? `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${hm}` : hm === "00:00" ? day : hm;
+    const p = parts(ms), hm = `${p.hour}:${p.minute}`;
+    return full ? `${p.year}-${p.month}-${p.day} ${hm} ${p.timeZoneName}` : hm === "00:00" ? fmtDay(ms) : hm;
   }
 
   // Index of the sample nearest t (binary search).
@@ -177,16 +198,15 @@
     }
     ctx.fillStyle = fg;
 
-    // time ticks (aligned in local time)
+    // time ticks (aligned in the zone's time)
     const want = Math.max(2, Math.floor(pw / 90));
     const step = T_STEPS.find((s) => (t1 - t0) / s <= want) || T_STEPS[T_STEPS.length - 1];
-    const off = new Date(t0).getTimezoneOffset() * MIN;
+    const off = zoneOff(t0);
     ctx.textAlign = "center";
     for (let t = Math.ceil((t0 - off) / step) * step + off; t <= t1; t += step) {
       const x = Math.round(X(t)) + 0.5;
       ctx.globalAlpha = 0.1; ctx.beginPath(); ctx.moveTo(x, PAD_T); ctx.lineTo(x, PAD_T + ph); ctx.stroke(); ctx.globalAlpha = 1;
-      const dt = new Date(t);
-      ctx.fillText(step >= DAY ? `${MON[dt.getMonth()]} ${dt.getDate()}` : fmtTime(t), x, PAD_T + ph + 15);
+      ctx.fillText(step >= DAY ? fmtDay(t) : fmtTime(t), x, PAD_T + ph + 15);
     }
 
     // series
@@ -284,5 +304,5 @@
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   }
 
-  window.BalerChart = { draw, downsample, nearest, fmtTime, fmtNum, COLORS };
+  window.BalerChart = { draw, downsample, nearest, fmtTime, fmtNum, COLORS, setZone, wall, unwall, parse };
 })();

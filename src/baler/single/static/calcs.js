@@ -7,7 +7,7 @@
 (function () {
   "use strict";
   const UI = window.BalerUI;
-  const { h, api, notify, uiDialog, fmtEpoch, plural } = UI;
+  const { h, api, notify, uiDialog, fmtEpoch, fmtIso, plural } = UI;
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => [...document.querySelectorAll(sel)];
   const C = { view: "series", calcs: [], gen: {}, inited: false };
@@ -195,7 +195,7 @@
     put(box, h("h2", { class: "sub" }, "Untracked computed points"),
       h("p", { class: "muted small" }, "Written once by a script (derive_once, or derive before calcs): they don't follow their inputs. Make a calc for one with New calc."),
       h("table", { class: "grid small" }, h("tbody", {}, u.map((p) => h("tr", {}, h("td", {}, p.dis || p.id),
-        h("td", {}, p.snapshot ? "snapshot" : "derived"), h("td", {}, p.last_ts ? `last written ${new Date(p.last_ts).toLocaleString()}` : ""),
+        h("td", {}, p.snapshot ? "snapshot" : "derived"), h("td", {}, p.last_ts ? `last written ${BalerChart.fmtTime(p.last_ts, true)}` : ""),
         h("td", { class: p.shared_by && !p.shared_acknowledged ? "warn shared-by" : "shared-by" }, p.shared_by ? sharedCell(p, box) : p.names ? namesCell(p, box) : ""))))));
   }
   // written under two names before #414: its figure stands with the caution until an admin says one series or two
@@ -552,10 +552,10 @@
       return;
     }
     const target = h("input", { name: "target", placeholder: "target id (blank: the first)", class: "mono" });
-    const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    const at = h("input", { name: "at", type: "datetime-local", value: now });
+    const now = BalerChart.wall(Date.now());
+    const at = h("input", { name: "at", type: "datetime-local", value: now, required: true });
     put(el, h("h3", {}, "Explain"), h("form", { class: "row wrap", id: "calc-explain-ask", onsubmit: (ev) => {
-      ev.preventDefault(); explain(c.id, { target: target.value.replace(/^@/, ""), at: String(new Date(at.value).getTime()) });
+      ev.preventDefault(); explain(c.id, { target: target.value.replace(/^@/, ""), at: String(BalerChart.unwall(at.value)) });
     } }, target, h("label", {}, c.shape === "kpi" ? "the day of " : "at ", at), h("button", { type: "submit" }, "Explain")));
   }
   const at = (pairs, ms) => { let v = null; for (const [t, x] of pairs || []) { if (t <= ms) v = x; else break; } return v; };
@@ -573,7 +573,7 @@
       `Explain: ${c.name} (calc ${c.id}, version ${c.version})${e.dis ? ` on ${e.dis}` : ""}${q.day ? `, day ${q.day}` : ""}`), close);
     if (e.period) {
       put(box, headline, c.expr != null ? h("pre", { class: "mono small" }, c.expr) : null,
-        h("p", {}, `Period ${e.period.id}: ${e.period.start} to ${e.period.end || "open"} (${e.period.hours} h): ${e.period.message || ""}`),
+        h("p", {}, `Period ${e.period.id}: ${fmtIso(e.period.start)} to ${fmtIso(e.period.end) || "open"} (${e.period.hours} h): ${e.period.message || ""}`),
         h("p", { class: "small muted" }, `${e.readings.count} readings of ${e.period.point}; ${e.note}`));
       box.scrollIntoView({ block: "start" });
       return;
@@ -585,9 +585,9 @@
     const chart = h("div", { class: "chart", id: "explain-chart", style: "height:220px" });
     put(box, headline,
       c.expr != null ? h("pre", { class: "mono small", id: "explain-expr" }, c.expr) : h("p", { class: "muted small" }, "(the expression is hidden from viewers)"),
-      h("p", { class: "small" }, `Span ${e.span.start} to ${e.span.end} (${e.tz}); inputs read from ${e.read_from}.`),
+      h("p", { class: "small" }, `Span ${fmtIso(e.span.start)} to ${fmtIso(e.span.end)}; inputs read from ${fmtIso(e.read_from)}.`),
       e.error ? h("p", { class: "error", id: "explain-failed" }, `It fails here: ${e.error}`) : null,
-      e.result ? h("p", { id: "explain-result" }, h("b", {}, `Result at ${e.result.at}: ${e.result.value}`)) : null,
+      e.result ? h("p", { id: "explain-result" }, h("b", {}, `Result at ${fmtIso(e.result.at)}: ${e.result.value}`)) : null,
       h("table", { class: "grid small", id: "explain-bound" }, h("thead", {}, h("tr", {}, ["Input", "Bound to"].map((x) => h("th", {}, x)))),
         h("tbody", {}, Object.entries(e.bound || {}).map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "mono" }, Array.isArray(v) ? v.join(", ") : String(v ?? "")))))),
       e.params && Object.keys(e.params).length ? h("table", { class: "grid small", id: "explain-params" },
@@ -596,7 +596,7 @@
       series.length ? h("table", { class: "grid small", id: "explain-moment" }, h("thead", {}, h("tr", {}, ["Name", "What", "At the moment asked"].map((x) => h("th", {}, x)))),
         h("tbody", {}, series.map(([k, what, v]) => h("tr", {}, h("td", {}, k), h("td", {}, what), h("td", { class: "num" }, String(at(v, ms) ?? "–")))))) : null,
       e.quality ? h("p", { class: "small", id: "explain-coverage" }, `Coverage ${e.quality.coverage ?? "–"}`) : null,
-      (e.masked || []).length ? h("p", { class: "small" }, `Masked: ${e.masked.map((m) => `${m.point} ${m.start}–${m.end || "open"} (${m.fault})`).join("; ")}`) : null,
+      (e.masked || []).length ? h("p", { class: "small" }, `Masked: ${e.masked.map((m) => `${m.point} ${fmtIso(m.start)}–${fmtIso(m.end) || "open"} (${m.fault})`).join("; ")}`) : null,
       series.length ? chart : null);
     if (series.length) window.BalerChart.draw(chart, series.map(([k, , v]) => ({ name: k, unit: "", t: Float64Array.from(v, (p) => p[0]), v: Float64Array.from(v, (p) => (p[1] == null ? NaN : p[1])) })), {});
     box.scrollIntoView({ block: "start" });

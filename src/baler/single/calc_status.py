@@ -14,23 +14,24 @@ the node is over its capacity.
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 FULL_PASSES = 3   # this many budgeted passes in a row ran out: the node is full
 KEEP_PASSES = 200
 
 
-def when(t: float | None) -> str:
-    """14:02 UTC today; Dec 22 14:02 UTC before."""
+def when(t: float | None, tz: str = "UTC") -> str:
+    """14:02 EST today; Dec 22 14:02 EST before: in `tz`, named."""
     if not t:
         return "never"
-    d = datetime.fromtimestamp(t, timezone.utc)
-    return d.strftime("%H:%M UTC") if time.time() - t < 20 * 3600 else d.strftime("%b %d %H:%M UTC")
+    d = datetime.fromtimestamp(t, ZoneInfo(tz))
+    return d.strftime("%H:%M " if time.time() - t < 20 * 3600 else "%b %d %H:%M ") + (d.tzname() or tz)
 
 
-def state(conn, cid: int, targets: list[str] | None = None) -> dict:
+def state(conn, cid: int, targets: list[str] | None = None, tz: str = "UTC") -> dict:
     """{"state", "says", "last_ok", "error"} for calc `cid` (module docstring). `targets`: the ones that matter
-    (a KPI's site): waiting when one of them has nothing computed yet."""
+    (a KPI's site): waiting when one of them has nothing computed yet. `tz`: the zone its times are said in."""
     from baler.single import calc_engine, calc_failed
 
     row = conn.execute("SELECT enabled, failures, last_error, behind, cost, shape FROM calcs WHERE id = ?",
@@ -40,7 +41,7 @@ def state(conn, cid: int, targets: list[str] | None = None) -> dict:
     enabled, failures, last_error, behind, cost, shape = row
     last_ok = conn.execute("SELECT max(started_at) FROM calc_runs WHERE calc_id = ? AND ok = 1", (cid,)).fetchone()[0]
     spans = dict(conn.execute("SELECT target, end_ts FROM calc_spans WHERE calc_id = ?", (cid,)).fetchall())
-    since = f"not computed since {when(last_ok)}" if last_ok else "never computed"
+    since = f"not computed since {when(last_ok, tz)}" if last_ok else "never computed"
     out = {"last_ok": last_ok, "error": last_error}
     if not enabled:
         return {**out, "state": "off", "says": "switched off" + (f" after failing; {since}: {last_error}" if last_error
@@ -76,7 +77,7 @@ def state(conn, cid: int, targets: list[str] | None = None) -> dict:
         return {**out, "state": "waiting", "says": "not computed yet" + (": it runs on the next pass" if not last_ok else "")}
     if behind:
         upto = min(spans.values())
-        return {**out, "state": "behind", "says": f"catching up: computed to {when(upto)}, more on the next pass"}
+        return {**out, "state": "behind", "says": f"catching up: computed to {when(upto, tz)}, more on the next pass"}
     if targets is None:
         s = calc_failed.summary(conn, cid, version, False)
         n_err, msg = s["errors"], s["message"]
@@ -87,8 +88,8 @@ def state(conn, cid: int, targets: list[str] | None = None) -> dict:
         return {**out, "state": "degraded", "says": f"{n_err} step(s) not computed: {msg}"}
     if lane == "slow":
         return {**out, "state": "slow", "says": f"slow: a refresh takes over {calc_engine.SHARE_S:g} s, so it runs "
-                                                f"apart from the others; last computed {when(last_ok)}"}
-    return {**out, "state": "ok", "says": f"ok; last computed {when(last_ok)}" if last_ok else "ok"}
+                                                f"apart from the others; last computed {when(last_ok, tz)}"}
+    return {**out, "state": "ok", "says": f"ok; last computed {when(last_ok, tz)}" if last_ok else "ok"}
 
 
 def states(app, cids) -> dict[int, dict]:
