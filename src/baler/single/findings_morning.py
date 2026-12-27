@@ -317,7 +317,9 @@ def _item(f: dict, chip: str | None, now: float, cutoff: float) -> dict:
             "class": f["class"], "state": f["state"], "state_word": f["state_word"], "occurring": f["occurring"],
             "chip": chip, "age": _ago(now - f["first_seen"]), "since_local": f["first_seen_local"],
             "events": f["occurrences"], "owner": f["owner_name"], "due_local": f["due_local"], "overdue": f["overdue"],
-            "new": f["first_seen"] > cutoff or f["created_at"] > cutoff, "check": f.get("check_state"),
+            # found in history (#396): recorded in the period, but never a new fault
+            "new": (f["first_seen"] > cutoff or f["created_at"] > cutoff) and not f.get("from_history"),
+            "check": f.get("check_state"),
             "judgeable": f["judgeable"], "can_verify": f["can_verify"],
             "cost": f.get("cost"), "action": f["action"], "from_history": f.get("from_history")}
 
@@ -421,6 +423,8 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
         "site": uri, "site_dis": site_dis, "sites": sites, "tz": tz, "now": now, "now_local": fx.local(now, tz),
         "since": {**cut, "at_local": fx.local(cutoff, tz)},
         "health": health(units),
+        # how far back a fault found in stored history can be (#396: findings.new_since_days)
+        "history_days": fx.settings(app)["new_since_days"],
         "notes": notes, "action_now": action_now, "zones": zones,
         "overrides": _overrides(app, uri, rep, cutoff, now, tz), "top": top,
         "top_of": {"shown": len(top), "of": pool_n, "safety": len(safety), "cap": CAP, "left_out": left_out,
@@ -479,22 +483,28 @@ def _since(app, every: list[dict], units: list[dict], cutoff: float, me: str, tz
     # One statement a finding for the period (#386). "New" went by when the record was made and "cleared" by when
     # the fault ended: two clocks, so one first recorded in the period and not on now was in both. First recorded
     # in the period is New (its state word says whether it is on now); Cleared is for one the last shift had.
-    new, cleared = [], []
+    # Found in history (#396: fx.HISTORY, fx.REPLAYED): recorded in the period, but read from history already
+    # stored: their own line, never "New"
+    new, cleared, found = [], [], []
     for f in every:
         if f["kind"] == "data":
             continue
         gone = (not f["occurring"] and f["judgeable"]["ok"] and f["last_seen"] > cutoff and f["kind"] == "rule"
                 and f["state"] not in fx.CLOSED)  # data that stopped is not a fault that cleared
-        if f["created_at"] > cutoff:
-            # a clear seen after it was recorded is said on its row; one found in history (fx.HISTORY) had cleared
-            # before the record was made: nobody saw that clear in the period
-            seen = gone and f["last_seen"] >= f["created_at"]
+        # a clear seen after it was recorded is said on its row; one found in history that had cleared before the
+        # record was made: nobody saw that clear in the period
+        seen = gone and f["last_seen"] >= f["created_at"]
+        if f["created_at"] > cutoff and f.get("from_history"):
+            found.append({**row(f["id"], f["created_at"], None, "found in history", f["from_history"]),
+                          "cleared_local": fx.local(f["last_seen"], tz) if seen else None})
+        elif f["created_at"] > cutoff:
             new.append({**row(f["id"], f["created_at"], None, "new", None),
                         "cleared_local": fx.local(f["last_seen"], tz) if seen else None})
         elif gone:
             cleared.append(row(f["id"], f["last_seen"], None, "cleared", None))
     return {
         "new": new,
+        "found_in_history": found,
         "cleared": cleared,
         "came_back": [row(i, at, w, a, n) for i, at, w, k, a, n in events if a == "recurred"],
         "reported_fixed": [row(i, at, w, a, n) for i, at, w, k, a, n in events if a == "reported fixed"],
