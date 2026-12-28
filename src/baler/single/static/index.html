@@ -67,7 +67,7 @@
     <div class="split">
       <aside class="pane tree-pane">
         <form id="search-form">
-          <label for="search" class="small">Search <span class="muted">by name, e.g. VAV-1-01, by words in one, e.g. hot water, or by tags joined with and, or, not</span></label>
+          <label for="search" class="small">Search <span class="muted">by name or room, e.g. VAV-1-01, room 203, by words in one, e.g. hot water, or by tags joined with and, or, not</span></label>
           <div class="row">
             <input id="search" placeholder="e.g. point and temp and equipRef->ahu" class="mono"
                    title="A Haystack filter: tag names joined by and, or, not; e.g. ahu and not airHandlingEquip, point and unit==&quot;°F&quot;">
@@ -83,6 +83,7 @@
         <div id="tree" class="tree"></div>
       </aside>
       <div class="pane detail-pane">
+        <div id="unit-summary"></div>
         <div class="row wrap" id="range-bar">
           <button type="button" data-range="today">Today</button>
           <button type="button" data-range="yesterday">Yesterday</button>
@@ -104,7 +105,7 @@
         <div id="rec-tools" class="row wrap editor-only" hidden></div>
         <div id="rec-panel" class="editor-only"></div>
         <div id="ctl-panel"></div>
-        <table id="tags" class="grid tags"></table>
+        <details id="tags-more" open><summary>Details: every tag</summary><table id="tags" class="grid tags"></table></details>
       </div>
     </div>
   </section>
@@ -859,6 +860,7 @@
 <script src="tagging-suggest.js"></script>
 <script src="users.js"></script>
 <script src="admin.js"></script>
+<script src="units.js"></script>
 <script src="findings.js"></script>
 </body>
 </html>

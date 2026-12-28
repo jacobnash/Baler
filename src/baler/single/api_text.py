@@ -39,6 +39,7 @@ AREAS = {
     "system_page": "Backups, updates, disk space, and whether each part of the server is working.",
     "tagsuggest": "Tagging suggestions (experimental): what Baler proposes for a site, with its reasons.",
     "tagwork": "Tagging points and equipment. Every change can be previewed first and undone after.",
+    "unit_page": "What a unit's own page shows: its readings, what feeds it, its faults and repairs.",
     "ui": "The web pages.",
     "weather": "Hourly outdoor temperature and humidity for each site that has coordinates, from Open-Meteo.",
     "writes": "Commands to points and controllers' schedules. Each is checked first and recorded.",
@@ -236,6 +237,8 @@ ROUTES = {
     **{f"{m} /connectors/bacnet/api/write": "Always refused. Send commands with POST /writes, which checks and records them."
        for m in ("POST", "PATCH", "DELETE")},
     # records, tagging, pages, commands
+    "GET /records/summary": "?id=: a unit's readings beside their setpoints, whether it runs, what feeds it, and where and what it is; "
+                            "or a site's type, number and address, and how many of its points have readings.",
     "GET /records/search": "?q=: the records you may see whose name holds every word, in any order and case; when there are none, "
                            "points and equipment tagged as that kind. The first 8 different words are read. "
                            "{rows, more, by: name or kind, none: what was searched, when nothing was found}.",

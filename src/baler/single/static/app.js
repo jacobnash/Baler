@@ -1755,15 +1755,27 @@
     P.seq++;
     Object.assign(P, { loaded: false, current: null, shown: null });
     for (const m of [P.checked, P.his, P.recs]) m.clear();
+    window.BalerUnits.clear();
     for (const id of ["tree", "chart", "chart-legend", "chart-msg", "chart-limits", "point-title", "point-calc", "ctl-panel", "tags", "overrides-list"]) $(`#${id}`).replaceChildren();
     $("#chart")._chart = null;  // its canvases went: the chart's resize observer draws nothing until the next draw
     $("#overrides").hidden = true;
   }
 
-  async function enterPoints() {
+  // a record's own page, from a link: what feeds a unit, a unit named elsewhere
+  async function openRecord(id) {
+    const ok = latest("record");
+    try {
+      const { grid } = await hay("read", { id: "@" + id });
+      if (!ok()) return;
+      const r = (grid.rows || [])[0];
+      if (r) showTags(r); else notify("There is no such record, or it is on a site you can't open.");
+    } catch (e) { if (ok() && e.status !== 401) notify(e.message); }
+  }
+  async function enterPoints(arg) {
     $("#rec-bar").hidden = !isEditor();
     if (isEditor()) loadUnits();
     loadOverrides();
+    if (arg) openRecord(arg);
     if (P.loaded) { if (P.recount) P.recount(); return; }
     P.loaded = true;
     await loadTree();
@@ -1982,6 +1994,7 @@
     P.shown = r;
     $("#point-title").textContent = dis(r);
     pointStatus(r);
+    window.BalerUnits.show(r);
     const rows = Object.keys(r).sort().map((k) => h("tr", {}, h("td", {}, k), h("td", { class: "mono" }, show(r[k])),
       h("td", { class: "small muted" }, Object.hasOwn(TAG_WORDS, k) ? TAG_WORDS[k] : "")));
     $("#tags").replaceChildren(...rows);
@@ -3808,7 +3821,7 @@
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
-  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural,
+  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, openRecord, isEditor, fmtEpoch, fmtIso, plural,
     role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
   start();
 })();

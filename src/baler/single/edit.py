@@ -235,7 +235,7 @@ def search(app, text: str, sc) -> dict:
     by: "name" or "kind", none}: `none` says what was looked through when there is nothing, naming only sites in the caller's scope `sc`."""
     import openhay as oh
 
-    from baler.single import access
+    from baler.single import access, unit_page
     from baler.single import tagvocab as tv
 
     words = list(dict.fromkeys(_fold(text).split()))[:tv.ASKED_WORDS]  # each is looked for in every record
@@ -246,7 +246,7 @@ def search(app, text: str, sc) -> dict:
     forms = [(w, w[:-1]) if len(w) > 3 and w.endswith("s") else (w,) for w in words]
 
     def named(r) -> bool:
-        name = _fold(f"{r.get('dis') or ''} {r.get('navName') or ''}")
+        name = _fold(f"{r.get('dis') or ''} {r.get('navName') or ''} {unit_page.place_words(r)}")
         return all(any(x in name for x in f) for f in forms)
 
     by, hits = "name", [r for r in recs if named(r)]

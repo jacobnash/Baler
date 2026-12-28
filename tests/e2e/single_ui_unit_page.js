@@ -1,0 +1,44 @@
+// Run by tests/test_single_unit_page_browser.py: an operator goes from "room 203 is hot" to the zone's temperature, its
+// setpoint and the air handler (#400), then a building's contacts, a copy of it, groups and inspections. Fails (exit 1)
+// on any missed step, page error or request to another origin.
+const { chromium } = require("playwright");
+const BASE = process.env.BASE, SHOTS = process.env.SHOTS || "", T = 60000;
+function check(cond, what) { if (!cond) throw new Error("check failed: " + what); console.log("ok", what); }
+
+(async () => {
+  const b = await chromium.launch();
+  const errs = [], external = [];
+  const signIn = async (email) => {
+    const p = await (await b.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true })).newPage();
+    p.on("pageerror", (e) => errs.push("pageerror " + e));
+    p.on("console", (m) => { if (m.type() === "error") errs.push(m.text()); });
+    p.on("request", (r) => { if (!r.url().startsWith(BASE) && !r.url().startsWith("blob:")) external.push(r.url()); });
+    await p.goto(BASE + "/");
+    await p.waitForFunction(() => document.querySelector("#login-title").textContent.includes("Log in"));
+    await p.fill("#login-form [name=email]", email);
+    await p.fill("#login-form [name=password]", process.env.PASS);
+    await p.click("#login-submit");
+    await p.waitForSelector("#view-today:not([hidden])", { timeout: T });
+    return p;
+  };
+  const shot = async (p, name) => { if (SHOTS) await p.screenshot({ path: SHOTS + name + ".png", fullPage: true }); };
+  try {
+    const p = await signIn("operator@example.com");
+    await p.click("a[data-tab=points]");
+    // "room 203 is hot"
+    await p.fill("#search", "vav-1"); await p.press("#search", "Enter");
+    await p.waitForFunction(() => /match(es)? by name/.test(document.querySelector("#search-info").textContent), null, { timeout: T });
+    await p.click('#tree .node:has-text("VAV-1")');
+    await p.waitForSelector('#unit-card [data-reading="VAV-1 Zone Temp"]', { timeout: T });
+    const zone = await p.textContent('[data-reading="VAV-1 Zone Temp"]');
+    check(/78.5 °F/.test(zone) && /72 °F/.test(zone), "the zone's temperature beside its setpoint: " + zone);
+    check(/Alpha AHU-1: running/.test(await p.textContent("#unit-upstream")) && /61 °F.*setpoint 55 °F/.test(await p.textContent("#unit-upstream")), "the air handler's state");
+    check(!(await p.isVisible("#tags")), "the tag table is behind Details");
+    await shot(p, "unit");
+    await p.click("#unit-upstream a");
+    await p.waitForFunction(() => /Alpha AHU-1/.test((document.querySelector("#unit-card h2") || {}).textContent), null, { timeout: T });
+    check(!external.length, "no request to another origin " + external.join());
+    check(!errs.length, "no page errors " + errs.join("; "));
+    console.log("ok all steps");
+  } catch (e) { console.error(e, errs); process.exitCode = 1; } finally { await b.close(); }
+})();

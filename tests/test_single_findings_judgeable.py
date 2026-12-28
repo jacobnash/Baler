@@ -585,8 +585,8 @@ def _paths(template: str, ids: list[str]) -> list[str]:
 # can't see what they would show, so each is listed with why. A new one fails until it answers or is listed.
 NO_ANSWER = {
     **{k: "needs parameters of its own (points, a range, a site's data): 400" for k in (
-        "/analysis/cycling", "/analysis/oscillation", "/energy/baseline", "/ingest/history", "/kpis", "/kpis/peak",
-        "/evidence", "/evidence/report", "/export/readings.csv", "/records/edits", "/records/search", "/schedules", "/writes")},
+        "/energy/baseline", "/ingest/history", "/kpis", "/kpis/peak",
+        "/evidence", "/evidence/report", "/export/readings.csv", "/records/search", "/schedules", "/writes")},
     **{k: "a calc's: the fixture has none (404)" for k in (
         "/calcs/{n}", "/calcs/{n}/versions", "/calcs/{n}/diff", "/calcs/{n}/params", "/calcs/{n}/params/audit",
         "/calcs/{n}/explain", "/calcs/{n}/quality", "/calcs/{n}/audit", "/calcs/{n}/runs", "/calcs/{n}/versions/{n}")},
@@ -652,7 +652,7 @@ def test_every_route_that_serves_a_finding_honors_judgeable(app, served, monkeyp
         for alt in {x for t in (templates or (prefix,)) for x in _alternatives(t)}:
             answered = False
             for path in _fill(alt, ids):
-                r = requests.get(f"{base}{path}", params={"state": "all", "site": SITE["alpha"]}, headers=a,
+                r = requests.get(f"{base}{path}", params={"state": "all", "site": SITE["alpha"], "id": "@" + EQ["alpha.ahu1"]}, headers=a,
                                  timeout=60)
                 asked += 1
                 answered |= r.status_code < 400
