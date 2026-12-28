@@ -497,7 +497,7 @@ def register(app) -> None:
             # messages the broker's ingest refused, by device account (baler.single.mqtt): every site's account
             # names, so admins only
             st["brokerRefused"] = dict(app.mqtt.refused)
-        st["commands"] = app.writes.site(st["settings"]["site"])  # the switch this Windrow's devices follow
+        st["commands"] = app.writes.described(st["settings"]["site"])  # the switch this Windrow's devices follow
         try:
             st["interfaces"] = interfaces()
         except Exception as exc:  # noqa: BLE001 - psutil missing or refused

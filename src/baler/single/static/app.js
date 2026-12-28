@@ -1809,14 +1809,21 @@
         h("td", {}, a.ok ? (a.result && "present_value" in a.result ? `controller reads ${shortVal(a.result.present_value)}` : "ok")
           : `failed: ${a.error || ""}`))));
   }
+  // the customer's sites a command switch affects, all of them by name; the connector's own id only when there is none
+  function switchSites(st) {
+    const names = (st.serves || []).map((x) => x.dis), n = st.unplaced || 0;
+    if (n || !names.length) names.push((n ? plural(n, "piece", "pieces") + " of equipment" : "equipment") + ` on no site yet (connector "${st.site}")`);
+    return names.length < 2 ? names[0] : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+  }
   // whether commands are on for a Windrow site, and an admin's switch for it
   function commandsNote(st, reload) {
     if (!st) return null;
+    const where = switchSites(st);
     if (st.hard_off) return h("p", { class: "small warn", id: "ctl-off" }, "Commands are switched off on this server (BALER_WRITES=off).");
     const flip = (on) => async () => {
-      const got = await uiDialog({ title: `${on ? "Turn on" : "Turn off"} commands for site ${st.site}`,
-        text: on ? "Operators and admins will be able to command this site's points and schedules. Why? It goes in the audit."
-          : "Nothing new can be commanded at this site; what is held can still be relinquished or put back. Why?",
+      const got = await uiDialog({ title: `${on ? "Turn on" : "Turn off"} commands for ${where}`,
+        text: on ? `Operators and admins will be able to command the points and schedules this connector reaches: ${where}. Why? It goes in the audit.`
+          : `Nothing new can be commanded at ${where}; what is held can still be relinquished or put back. Why?`,
         ok: on ? "Turn on" : "Turn off", danger: !on, fields: [{ name: "reason", label: "Reason", value: "" }] });
       if (!got) return;
       changing("ctl");
@@ -1824,14 +1831,14 @@
       catch (e) { notify(e.message); }
     };
     if (!st.enabled) {
-      return h("p", { class: "small warn", id: "ctl-off" }, `Commands are off for site ${st.site}. `,
-        user.role === "admin" ? h("button", { type: "button", id: "ctl-enable", onclick: flip(true) }, `Turn on commands for ${st.site}`)
+      return h("p", { class: "small warn", id: "ctl-off" }, `Commands are off for ${where}. `,
+        user.role === "admin" ? h("button", { type: "button", id: "ctl-enable", onclick: flip(true) }, `Turn on commands for ${where}`)
           : "An admin can turn them on.");
     }
     // QA writes 6: a site can ask its people for a real reason (a few words), not "x"
     const reasonRule = async () => {
       const on = !st.require_reason;
-      const got = await uiDialog({ title: on ? `Ask for a real reason at site ${st.site}` : `Stop asking for a real reason at site ${st.site}`,
+      const got = await uiDialog({ title: on ? `Ask for a real reason at ${where}` : `Stop asking for a real reason at ${where}`,
         text: on ? "Commands from the UI will need a few words on what and why (at least 10 characters). Haystack pointWrite is recorded with its key and address instead. Why? It goes in the audit."
           : "Any reason will do again. Why? It goes in the audit.",
         ok: on ? "Ask for it" : "Stop asking", fields: [{ name: "reason", label: "Reason", value: "" }] });
@@ -1841,7 +1848,7 @@
       catch (e) { notify(e.message); }
     };
     const rule = st.require_reason ? " A real reason is asked for here." : "";
-    return user.role === "admin" ? h("p", { class: "small muted", id: "ctl-on" }, `Commands are on for site ${st.site}` +
+    return user.role === "admin" ? h("p", { class: "small muted", id: "ctl-on" }, `Commands are on for ${where}` +
       (st.changed_by ? ` (${st.changed_by}, ${fmtEpoch(st.changed_at)}: ${st.reason || ""})` : "") + "." + rule + " ",
     h("button", { type: "button", id: "ctl-disable", onclick: flip(false) }, "Turn off"), " ",
     h("button", { type: "button", id: "ctl-reason-rule", onclick: reasonRule },
@@ -1944,7 +1951,7 @@
       .filter(Boolean).join(" · ");
     card.replaceChildren(...[h("h3", {}, "Command"),
       h("p", { class: "small muted" }, routed
-        ? `Through Windrow ${st.route.site} / ${st.route.instance}. A timed write is relinquished when it runs out; level 8 is the manual operator's.`
+        ? `Through Windrow (connector "${st.route.site}", instance ${st.route.instance}). A timed write is relinquished when it runs out; level 8 is the manual operator's.`
         : `Not reachable for commands: ${(st.route && st.route.error) || "no route"}.`),
       routed ? commandsNote(st.site, () => pointControl(r)) : null,
       h("p", { id: "ctl-now" }, now.join("")),
@@ -1990,7 +1997,12 @@
         h("label", {}, "Why ", h("input", { name: "reason", required: true, size: 24 })), h("button", { type: "submit" }, "Change default"));
       f.onsubmit = (e) => { e.preventDefault(); set(plainVal(f.value.value), f.reason.value.trim()); };
       out.append(f);
-    } else out.append(h("p", { class: "small muted" }, "Only an admin can change it."));
+    } else {  // the reason it can't be changed is the one that holds: the role, else the switch
+      const s = st.site || {};
+      out.append(h("p", { class: "small muted", id: "ctl-default-why" }, user.role !== "admin" ? "Only an admin can change it."
+        : s.hard_off ? "It can't be changed: commands are switched off on this server."
+        : `It can't be changed while commands are off for ${switchSites(s)}: turn them on above.`));
+    }
     out.append(say);
     return out;
   }

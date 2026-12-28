@@ -47,11 +47,15 @@ let p;
   // a new install: commands are off until an admin turns them on for the site
   await open("zone-sp", "writable");
   await p.waitForSelector("#ctl-levels", { timeout: T });
-  check((await p.textContent("#ctl-off")).includes("Commands are off for site site-a") && !(await p.locator("#ctl-write").count()),
-    "commands are off for the site, and the operator has no write form");
+  check((await p.textContent("#ctl-off")).includes("Commands are off for Harbor Point Tower and Pier 9. ") && !(await p.locator("#ctl-write").count()),
+    "commands are off, for every site the switch affects by name, and the operator has no write form");
   await login("admin@example.com");
   await open("zone-sp", "writable");
+  check((await p.textContent("#ctl-default-why")).startsWith("It can't be changed while commands are off for Harbor Point Tower"),
+    "with commands off, an admin is told that, not that only an admin can change the default");
+  await shot("off");
   await p.click("#ctl-enable");
+  check((await p.textContent("#ui-dialog")).includes("Turn on commands for Harbor Point Tower and Pier 9"), "the switch lists every site it turns on");
   await p.fill("#ui-dialog [data-field=reason]", "commissioning signed off");
   await p.click("#ui-dialog-ok");
   await p.waitForSelector("#ctl-write", { timeout: T });
@@ -68,7 +72,7 @@ let p;
     "an operator's write lasts 60 minutes by default and can't be made permanent");
   check((await p.textContent("#ctl-default")).includes("Only an admin can change it"), "the relinquish default is an admin's to change");
   check((await p.textContent("#ctl-write [name=level] option[value='8']")).includes("manual operator"), "level 8 reads 'manual operator'");
-  check((await p.textContent("#ctl-panel")).includes("Through Windrow site-a / w1"), "the command card names the Windrow that carries it");
+  check((await p.textContent("#ctl-panel")).includes('Through Windrow (connector "site-a", instance w1)'), "the command card names the Windrow that carries it");
   await p.fill("#ctl-write [name=value]", "65");
   await p.fill("#ctl-write [name=reason]", "browser check");
   await p.click("#ctl-write button[type=submit]");

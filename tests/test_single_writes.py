@@ -350,6 +350,24 @@ def test_commands_are_off_until_an_admin_turns_them_on_for_the_site(bare, monkey
     assert r.status_code == 200 and win.arrays["fbf/site-a/ahu-1/zone-sp"] == {}
 
 
+def test_the_switch_names_every_site_of_the_customers_it_affects(bare):
+    """#493: "local" is the connector's name for itself; one connector can reach two buildings."""
+    from baler import record_edit
+
+    app, base, hdr, _ = bare
+    got = requests.get(base + "/writes", headers=hdr(), params={"point": _ref(SP)}).json()["site"]
+    assert (got["serves"], got["unplaced"]) == ([], 1)  # nothing mapped yet
+    for key, dis in (("harbor", "Harbor Point Tower"), ("pier", "Pier 9"), ("elm", "Elm Street")):
+        record_edit.create_record(app.store, "site", f"urn:site:test/{key}", {"dis": dis, "tags": {}})
+    for key, where, conn in (("a2", "harbor", "site-a"), ("a3", "pier", "site-a"), ("b1", "elm", "site-b")):
+        record_edit.create_record(app.store, "equip", f"urn:equip:fbf/{conn}/{key}", {"dis": key, "tags": {
+            "windrowSite": conn, "windrowInstance": "w1"}}, f"urn:site:test/{where}")
+    got = requests.get(base + "/writes", headers=hdr(), params={"point": _ref(SP)}).json()["site"]
+    assert [s["dis"] for s in got["serves"]] == ["Harbor Point Tower", "Pier 9"] and got["unplaced"] == 1, got
+    every = {s["site"]: [x["dis"] for x in s["serves"]] for s in requests.get(base + "/writes/sites", headers=hdr()).json()}
+    assert every == {"site-a": ["Harbor Point Tower", "Pier 9"], "site-b": ["Elm Street"]}
+
+
 def test_operators_write_in_their_band_and_life_safety_levels_are_refused(site):
     _app, base, hdr, _win = site
     post = lambda level, email="op@example.com", value=70: requests.post(
