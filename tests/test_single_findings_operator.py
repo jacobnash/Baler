@@ -217,7 +217,7 @@ def test_today_is_the_building_and_the_software_is_one_system_line(app):  # noqa
     m = fm.morning(app, ADMIN, SITE["alpha"], NOW, record=False)
     s = m.get("system") or {}
     assert s.get("count") == 1 and s.get("link") == "#findings/system?site=urn%3Aequip%3Ahaystack%3Asite%3Aalpha", s
-    assert s.get("words", "").startswith("1 data or connection item needs a look"), s
+    assert s.get("words", "").startswith("1 data or connection problem (not counted in the building's faults"), s
     assert [x["id"] for x in s.get("items", [])] == [data["id"]], s
     assert data["id"] not in [x["id"] for k in ("top", "action_now", "came_back") for x in m[k]]
     assert m["totals"]["fault"] == 0 and m["totals"]["units"] == 2, m["totals"]

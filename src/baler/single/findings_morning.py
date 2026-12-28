@@ -14,7 +14,8 @@ with no chart. In order:
                     likely, cost per day (costed before not costed), oldest first. Each row says why it ranks
                     where it does; top_of.left_out counts what the cap left out, by group, and the page says it
     6 came back     recurred, fixed and waiting for data, ready to confirm, overdue
-    7 can't vouch   units not reporting or not judged, with the reason in words; the data items
+    7 not checked   units not reporting or not judged, with the reason in words (#389: "Not checked", never
+                    healthy, never a fault); the data items are the System line's
     8 totals        fault, fault earlier (not now), open finding (raised by hand), healthy, partly checked (no
                     fault on the checks that could run, #466), not judged, not reporting, out of service: they add
                     up to the unit count
@@ -47,10 +48,10 @@ log = logging.getLogger(__name__)
 CAP = 5
 # the order rank() sorts by, in the words the page prints under the list (top_of.rule): change them together
 RANKED = (
-    "safety first, never capped (a safety row here is not judged or not happening now, in that order, then "
-    "oldest first: the others are in Action now); then at most five of the rest: a fault happening now, then a "
-    "finding raised by hand that is still open, then not judged (its rule cannot judge it now), then not "
-    "happening now; within each: comfort likely, then cost per day (costed before not costed), then oldest first")
+    "safety findings first, all of them (those here cannot be judged now or are not on now, in that order, oldest "
+    "first; the others are under Action now); then up to five more: faults on now, then findings raised by hand "
+    "and still open, then findings that cannot be judged now, then faults not on now; within each: comfort "
+    "first, then the highest cost a day (one with a cost before one without), then the oldest")
 # attention()'s answers, in the order they rank: a fault happening now is above every finding raised by hand
 GROUP = {"now": 0, "by_hand": 1, "not_judged": 2, "not_now": 3}
 STOPPED_RULES = ("ahu_fan_mismatch", "chiller_mismatch")
@@ -338,6 +339,31 @@ def _item(f: dict, chip: str | None, now: float, cutoff: float) -> dict:
             "cost": f.get("cost"), "action": f["action"], "from_history": f.get("from_history")}
 
 
+NOTICE_WORDS = {"stopped_by_hand": "stopped by hand", "driver_missing": "cannot run: its driver is not installed",
+                "driver_not_running": "cannot run: its driver is not running"}
+
+
+def _connection_notices(app, site: str, tz: str) -> list[dict]:
+    """#489: what connectors.notices says about the connections that feed this site, each in words with its time on
+    the site's clock. A failure to read them is said, never taken as "nothing to look at"."""
+    from baler.single import connectors
+
+    try:
+        got = connectors.notices(app, [site])
+    except Exception as exc:  # said on the line
+        log.exception("morning: connector notices")
+        return [{"state": "unknown", "name": "Connectors", "since": None, "since_local": None,
+                 "words": f"Connectors: their state could not be read ({type(exc).__name__})"}]
+    out = []
+    for n in got:
+        since = fx.local(n.get("since"), tz)
+        # one connection is named by its equipment: "AHU-1 connection", never "AHU-1 stopped by hand"
+        what = n["name"] if n.get("connector") == "bacnet" else f"{n['name']} connection"
+        out.append({**n, "since_local": since, "words": f"{what} {NOTICE_WORDS.get(n['state'], n['state'])}"
+                                                        + (f" since {since}" if since else "")})
+    return out
+
+
 def morning(app, claims: dict, site: str | None = None, now: float | None = None, record: bool = True) -> dict:
     from baler.single import access, unit_health
 
@@ -435,15 +461,19 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
             not_checked_by[code] = not_checked_by.get(code, 0) + 1
     marks = _since(app, every, units, cutoff, me["who"], tz)
     with app.pool.connection() as conn:
-        notes = [{"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tz), "done": json.loads(d) if d else []}
-                 for i, t, w, at, d in conn.execute("SELECT id, text, who, at, done FROM shift_notes WHERE site = ? AND "
-                                                    "dismissed_at IS NULL ORDER BY at DESC", (uri,))]
+        rows = conn.execute("SELECT id, text, who, at, done FROM shift_notes WHERE site = ? AND dismissed_at IS NULL "
+                            "ORDER BY at DESC", (uri,)).fetchall()
+        after = _after(conn, uri, [(r[0], r[2], r[3]) for r in rows], tz, now)  # #592: and what was done after it
+        notes = [{"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tz), "done": json.loads(d) if d else [],
+                  "after": after[i]} for i, t, w, at, d in rows]
         # a shift is a person's: an API key or another machine reading the view never moves the boundary
         if record and claims.get("role") in ("operator", "admin") and claims.get("kind") in (None, "user"):
             conn.execute("INSERT INTO morning_visits (site, who, role, at) VALUES (?,?,?,?) ON CONFLICT (site, who) "
                          "DO UPDATE SET at = excluded.at, role = excluded.role", (uri, me["email"] or me["who"], claims["role"], now))
     can_act = claims.get("role") in ("operator", "admin")
     pool_n = len(top_pool)
+    told = _connection_notices(app, uri, tz)
+    said = ([fx.system_words(len(data_items))] if data_items else []) + [n["words"] for n in told]
     return {
         "site": uri, "site_dis": site_dis, "sites": sites, "tz": tz, "now": now, "now_local": fx.local(now, tz),
         "since": {**cut, "at_local": fx.local(cutoff, tz)},
@@ -459,11 +489,13 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
         "not_checked_by": not_checked_by, "data_items": data_items, "totals": totals, "units": units,
         # Today is the BUILDING: the data and connection items are one System line at the top, never building
         # faults or units (they are the findings of kind data: the list's "system" filter)
+        # #489: and the connections stopped by hand and connectors that cannot run, for this site only
+        # (connectors.notices); the Connectors page is for an operator or admin with every site
         "system": {"count": len(data_items), "link": f"#findings/system?site={quote(uri, safe='')}",
-                   "words": (f"{len(data_items)} data or connection item{'s' if len(data_items) != 1 else ''} need"
-                             f"{'' if len(data_items) != 1 else 's'} a look (not counted as building faults or units)"
-                             if data_items else "Data and connections: nothing to look at"),
-                   "items": [{"id": x["id"], "ref": x["ref"], "title": x["title"]} for x in data_items]},
+                   "words": "; ".join(said) if said else fx.system_words(0),
+                   "items": [{"id": x["id"], "ref": x["ref"], "title": x["title"]} for x in data_items],
+                   "notices": told,
+                   "connectors_link": "#connectors" if told and can_act and not access.limited(sc) else None},
         "marks": marks, "can_act": can_act,
         "who_can_act": None if can_act else "read-only: an operator or admin can acknowledge, send, snooze or close these",
     }
@@ -548,28 +580,54 @@ def _since(app, every: list[dict], units: list[dict], cutoff: float, me: str, tz
 
 # ------------------------------------------------------------------ the shift note (§4.2)
 
+NOTE_HOURS = 16  # how far back a note lists its writer's actions, and how long after it it goes on listing them
+
+
+def _done(conn, site: str, who: str, kind: str, a: float, b: float) -> list[tuple]:
+    """(number, title, action, at) of what `who` did on this site's findings in (a, b]."""
+    return conn.execute(
+        "SELECT f.number, f.title, e.action, e.at FROM finding_events e JOIN findings f ON f.id = e.finding_id WHERE "
+        "e.at > ? AND e.at <= ? AND e.who = ? AND e.who_kind = ? AND f.site = ? AND e.action IN ('acknowledged', "
+        "'assigned', 'sent', 'snoozed', 'reported fixed', 'verified', \"won't fix\") ORDER BY e.at",
+        (a, b, who, kind, site)).fetchall()
+
+
 def add_note(app, claims: dict, site: str, text: str, now: float | None = None) -> dict:
     """A note to the next shift, with the list of what this person did on the findings since their last note."""
     now = now or time.time()
     me = fx.actor_of(app, claims)
     with app.pool.connection() as conn:
         prev = conn.execute("SELECT max(at) FROM shift_notes WHERE site = ? AND who = ?", (site, me["who"])).fetchone()[0]
-        since = max(prev or 0, now - 16 * 3600)
-        done = [{"ref": f"F-{n}", "title": t, "action": a} for n, t, a in conn.execute(
-            "SELECT f.number, f.title, e.action FROM finding_events e JOIN findings f ON f.id = e.finding_id WHERE "
-            "e.at > ? AND e.who = ? AND e.who_kind = ? AND f.site = ? AND e.action IN ('acknowledged', 'assigned', "
-            "'sent', 'snoozed', 'reported fixed', 'verified', \"won't fix\") ORDER BY e.at", (since, me["who"], me["kind"], site))]
+        since = max(prev or 0, now - NOTE_HOURS * 3600)
+        done = [{"ref": f"F-{n}", "title": t, "action": a} for n, t, a, _at in _done(conn, site, me["who"], me["kind"],
+                                                                                    since, now)]
         nid = conn.execute("INSERT INTO shift_notes (site, text, who, at, done) VALUES (?,?,?,?,?) RETURNING id",
                            (site, text, me["who"], now, json.dumps(done))).fetchone()[0]
-    return {"id": nid, "site": site, "text": text, "who": me["who"], "at": now, "done": done}
+    return {"id": nid, "site": site, "text": text, "who": me["who"], "at": now, "done": done, "after": []}
 
 
-def notes(app, site: str, tz: str) -> list[dict]:
+def _after(conn, site: str, rows: list[tuple], tz: str, now: float) -> dict[int, list[dict]]:
+    """#592: {note id: what its writer did on this site's findings after it}, read when the notes are read, up to
+    the next note left on this site (whoever left it) and at most NOTE_HOURS after it: an action taken after the
+    note is still the next shift's to see. rows: (id, who, at). A note records its writer by name, not the kind of
+    account: a note is a person's (an operator's or admin's, by the page), so their actions as a user."""
+    ats = sorted(at for (at,) in conn.execute("SELECT at FROM shift_notes WHERE site = ?", (site,)))
+    out = {}
+    for nid, who, at in rows:
+        until = min([x for x in ats if x > at][:1] + [at + NOTE_HOURS * 3600, now])
+        out[nid] = [{"ref": f"F-{n}", "title": t, "action": a, "at_local": fx.local(t_at, tz)}
+                    for n, t, a, t_at in _done(conn, site, who, "user", at, until)]
+    return out
+
+
+def notes(app, site: str, tz: str, now: float | None = None) -> list[dict]:
+    now = now or time.time()
     with app.pool.connection() as conn:
         rows = conn.execute("SELECT id, text, who, at, done, dismissed_at, dismissed_by FROM shift_notes WHERE site = ? "
                             "ORDER BY at DESC LIMIT 500", (site,)).fetchall()
+        after = _after(conn, site, [(r[0], r[2], r[3]) for r in rows], tz, now)
     return [{"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tz), "done": json.loads(d) if d else [],
-             "dismissed_at": da, "dismissed_by": db} for i, t, w, at, d, da, db in rows]
+             "after": after[i], "dismissed_at": da, "dismissed_by": db} for i, t, w, at, d, da, db in rows]
 
 
 def register(app) -> None:
@@ -603,7 +661,7 @@ def register(app) -> None:
         if uri is None:
             send_json(h, 404, {"error": "no such site"})
             return
-        send_json(h, 200, notes(app, uri, fx.site_tz(app, uri)))
+        send_json(h, 200, notes(app, uri, fx.site_tz(app, uri), time.time()))
 
     @app.route("POST", "/morning/notes")
     def post_note(h, app, path, query, body):

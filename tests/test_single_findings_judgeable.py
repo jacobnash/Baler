@@ -423,7 +423,11 @@ NAMES_FINDINGS = {
         "a route: a state writer (above)", ("findings_handoff", "register.post_send"): "a route",
     ("findings_handoff", "register.holder_ok"): "a link (#findings/<id>)",
     ("findings_handoff", "send"): "reads", ("findings_handoff", "tell_sender"): "reads",
-    ("findings_morning", "_zones_now"): "reads", ("findings_morning", "morning"): "a link (#findings/system)", ("findings_morning", "add_note"): "words",
+    ("findings_morning", "_zones_now"): "reads", ("findings_morning", "morning"): "a link (#findings/system)",
+    ("findings_morning", "_done"): "reads (#592: what a note's writer did, for add_note and the notes as read)",
+    ("findings", "_rename_connections"): "title and equip_dis only (#398: a data item named after its thing); "
+    "never state or check_state", ("findings", "connection_title"): "a log line (#398)",
+    ("findings_morning", "<module>"): "RANKED: the words under Today's top findings (no statement)",
     ("findings_pdf", "register.delete_logo"): "a route", ("findings_pdf", "register.export_pdf"): "a route",
     ("findings_pdf", "register.get_logo"): "a route", ("findings_pdf", "register.put_logo"): "a route",
     ("findings_pdf", "render"): "words",

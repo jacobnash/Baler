@@ -1,6 +1,6 @@
 """Findings arriving on a database that already has alarms (OP-1): the recent cleared faults judged on valid
-inputs become findings once, with their real dates, "found in history when findings started", and silently. Each
-test names what it holds."""
+inputs become findings once, with their real dates, "found in past readings when findings were first set up"
+(fx.HISTORY), and silently. Each test names what it holds."""
 
 from __future__ import annotations
 
@@ -117,7 +117,7 @@ def test_findings_arriving_take_the_recent_cleared_valid_faults_with_their_real_
     for f, first, last, n in ((a1, NOW - 30 * H, NOW - 19 * H, 2), (a2, NOW - 10 * H, NOW - 9 * H, 1)):
         # its true end state: the fault cleared then, so a recently cleared finding, never one open now
         assert (f["first_seen"], f["last_seen"], f["occurring"], f["occurrences"]) == (first, last, False, n)
-        assert f["from_history"] == fx.HISTORY == "found in history when findings started"
+        assert f["from_history"] == fx.HISTORY == "found in past readings when findings were first set up"  # #389
         # #472: it stopped, and says when (its end, in the site's clock)
         assert f["state_word"] == f"Stopped {f['last_seen_local']} ({fx.HISTORY})" and "Fault now" not in f["state_word"]
         created = fx.history(app, f["id"])[0]

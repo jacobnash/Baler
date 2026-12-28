@@ -927,7 +927,7 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str, 
                 said = {f.get("from_history") for f in mine_open}
                 st, why = "fault_earlier", "Fault earlier, not now" + (
                     f" ({next(iter(said))})" if len(said) == 1 and None not in said else
-                    " (found in stored history)" if None not in said else "")
+                    " (found in past readings)" if None not in said else "")  # #389: as fx.HISTORY says it
                 why += f" · checked {own}" if own.startswith("on ") else f" · {own}" if own else ""
             elif hand:
                 st = "open_finding"

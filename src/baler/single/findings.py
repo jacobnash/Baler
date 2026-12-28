@@ -31,6 +31,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import sqlite3
 import time
 from contextvars import ContextVar
@@ -276,6 +277,55 @@ def connector_name(key: str) -> str:
     return f"{word.get(kind, kind + ' connection')} {name}".strip() if name else word.get(kind, kind)
 
 
+def system_words(n: int) -> str:
+    """The System line's words for n data and connection items: Today's (findings_morning), and the Findings list's
+    (systemWords in static/findings.js says the same: change them together)."""
+    if not n:
+        return "Data and connections: nothing to look at"
+    return f"{n} data or connection problem{'s' if n != 1 else ''} (not counted in the building's faults or units)"
+
+
+def connection_title(app, site: str, key: str, points: list[str]) -> str:
+    """#398: a data and connection item named after the thing it is, never an internal id or counter: "Weather for
+    <site>", "<what is computed> output for <site>" (a calc's or a script's points, by their names), "<the
+    connection's name> connection" (BACnet, a Haystack source, a field connection, by the name a person gave it).
+    One it cannot name otherwise keeps connector_name's words."""
+    kind, _, name = key.partition("/")
+    where = _dis(_records(app, [site]).get(site)) if site else ""
+    at = f" for {where}" if where else ""
+    if kind == "weather":
+        return f"Weather{at}"
+    if kind in ("calc", "computed", "derived"):
+        recs = _records(app, sorted(set(points)))
+        # never the site twice ("Demo Hospital QA4 del A output for Demo Hospital"), nor one "(…, retired)" each
+        names = {_dis(recs.get(u)) for u in points} - {""}
+        names = sorted({n[len(where) + 1:] if where and n.startswith(where + " ") else n for n in names})
+        if not names:
+            return f"Computed points{at}"
+        tails = {m.group(0) if (m := re.search(r" \([^()]*\)$", n)) else "" for n in names}
+        tail = tails.pop() if len(tails) == 1 and len(names) > 1 else ""
+        names = [n.removesuffix(tail) for n in names] if tail else names
+        what = " and ".join(names) if len(names) <= 2 else f"{names[0]}, {names[1]} and {len(names) - 2} more"
+        return f"{what}{tail} output{at}"
+    own = None
+    try:
+        if kind == "fbf" and name == app.windrow.settings().get("site"):
+            own = "BACnet"
+        elif kind == "haystack":
+            from baler.single import sources
+
+            with app.pool.connection() as conn:
+                own = next((n for (n,) in conn.execute("SELECT name FROM haystack_sources") if sources._key(n) == name),
+                           None)
+        elif kind != "fbf":
+            with app.pool.connection() as conn:
+                row = conn.execute("SELECT name FROM field_connections WHERE kind = ? AND key = ?", (kind, name)).fetchone()
+            own = row[0] if row else None
+    except Exception:  # named as before, never not at all
+        log.exception("findings: naming %s", key)
+    return f"{own} connection" if own else connector_name(key)
+
+
 def actor_of(app, claims: dict) -> dict:
     """Who a signed-in caller is, by name where their account has one (a confirmation is by name). An API key is
     kind "key", named as every audit names it (edit._who), with no email: its subject is a key id, not a person."""
@@ -293,11 +343,14 @@ def actor_of(app, claims: dict) -> dict:
 
 SYSTEM = {"who": "Baler", "email": None, "kind": "system", "role": None, "sub": None}
 # a finding sync made, once, from a fault that had already cleared when findings arrived on the database (sync)
-HISTORY = "found in history when findings started"
+HISTORY = "found in past readings when findings were first set up"
 # #396: a finding sync made from the periods a rule pack's replay found in the stored history (alarms.backfill: a
 # pack switched on, a site's catch-up, a replay by hand), on a fresh install and an upgraded one alike. Never
 # notified, never new, never a recurrence
-REPLAYED = "found in stored history when its rule pack was switched on"
+REPLAYED = "found in past readings when its checks were switched on"
+# #389: the words main said them in, as "created" events stored before then hold them: read as the words above
+SAID_BEFORE = {"found in history when findings started": HISTORY,
+               "found in stored history when its rule pack was switched on": REPLAYED}
 TOUCH_S = 900  # a replayed period this close to another of the same point (a replay's step) is the same fault
 
 
@@ -1075,14 +1128,14 @@ def _occurred(app, fid: int, actor: dict, now: float, alarm_ids: list[tuple], co
         tz = site_tz(app, f["site"] or None)
         said = []
         if past:
-            said.append(f"{len(past)} period{'' if len(past) == 1 else 's'} found in stored history")
+            said.append(f"{len(past)} period{'' if len(past) == 1 else 's'} found in past readings")  # #389
         if wide:
-            said.append(f"{wide} period{'' if wide == 1 else 's'} it holds found longer in stored history")
+            said.append(f"{wide} period{'' if wide == 1 else 's'} it holds found longer in past readings")
         if merged:
-            said.append(f"{merged} occurrence{'' if merged == 1 else 's'} it held found in stored history to be "
+            said.append(f"{merged} occurrence{'' if merged == 1 else 's'} it held found in past readings to be "
                         f"part of {'another' if merged == 1 else 'others'} (a longer period bridging them): one "
                         f"fault, counted once")
-        note = "; ".join(said) or "found in stored history to have begun earlier"
+        note = "; ".join(said) or "found in past readings to have begun earlier"
         to = f["first_seen"]
         if early is not None and early < f["first_seen"]:
             to = early
@@ -1517,7 +1570,7 @@ def _not_reporting(app, rep: dict, now: float, out: dict) -> None:
     for (site, conn_key), pts in groups.items():
         subject = f"conn:{site}:{conn_key}"
         live.add(subject)
-        name = connector_name(conn_key)
+        name = connection_title(app, site, conn_key, pts)
         f = existing.get(subject)
         try:
             if f is None:
@@ -1570,6 +1623,49 @@ def _not_reporting(app, rep: dict, now: float, out: dict) -> None:
         for subject, f in existing.items():
             if subject not in live and f["occurring"]:
                 conn.execute("UPDATE findings SET occurring = 0, updated_at = ? WHERE id = ?", (now, f["id"]))
+    _rename_connections(app, existing, groups)
+
+
+def _rename_connections(app, existing: dict, groups: dict) -> None:
+    """#398: a data item stored under a name made of an internal id ("computed points 53") takes connection_title's
+    name, once, at the next sync; open or closed. Its points: the ones not reporting now, else those it holds."""
+    held: dict[int, list[str]] = {}
+    with app.pool.connection() as conn:
+        for fid, u in conn.execute("SELECT o.finding_id, o.point_uri FROM finding_occurrences o JOIN findings f ON "
+                                   "f.id = o.finding_id WHERE f.rule_id = ?", (NOT_REPORTING,)):
+            held.setdefault(fid, []).append(u)
+    named = {}
+    for subject, f in existing.items():
+        key = subject.removeprefix(f"conn:{f['site']}:")
+        if key != subject:
+            named[subject] = (key, connection_title(app, f["site"], key, groups.get((f["site"], key)) or
+                                                    held.get(f["id"], [])))
+    # two open items of one site that would read the same: each says what sets it apart, in words
+    seen: dict[tuple, int] = {}
+    for subject, (_k, name) in named.items():
+        if existing[subject]["state"] not in CLOSED:
+            seen[(existing[subject]["site"], name)] = seen.get((existing[subject]["site"], name), 0) + 1
+    for subject, (key, name) in named.items():
+        f = existing[subject]
+        if f["state"] not in CLOSED and seen[(f["site"], name)] > 1:
+            name = f"{name} ({_made_by(app, key)})"
+        if f["title"] != f"Not reporting: {name}":
+            with app.pool.connection() as conn:
+                conn.execute("UPDATE findings SET title = ?, equip_dis = ? WHERE id = ?",
+                             (f"Not reporting: {name}"[:300], name, f["id"]))
+
+
+def _made_by(app, key: str) -> str:
+    """#398: what makes a data item's points, in words, to tell two of the same name apart: a calculation by its own
+    name (or that it was deleted, or is gone), a script's or a derivation's output; never an id."""
+    kind, _, name = key.partition("/")
+    if kind == "calc" and name.isdigit():
+        with app.pool.connection() as conn:
+            row = conn.execute("SELECT name FROM calcs WHERE id = ?", (int(name),)).fetchone()
+            gone = None if row else conn.execute("SELECT name FROM calc_trash WHERE id = ?", (int(name),)).fetchone()
+        return (f"calculation {row[0]}" if row else f"calculation {gone[0]}, deleted" if gone
+                else "its calculation is gone")
+    return {"derived": "a script's output", "computed": "a derivation's output"}.get(kind) or connector_name(key)
 
 
 def _quiet_id(uri: str) -> int:
@@ -1651,7 +1747,7 @@ def _on_after_fix(app, f: dict) -> tuple | None:
     if late is None:
         return None
     secs = late - f["fixed_at"]
-    return secs, late, f"still on for {_span_words(secs)} after it was marked fixed, found in stored history"
+    return secs, late, f"still on for {_span_words(secs)} after it was marked fixed, found in past readings"
 
 
 def _span_words(secs: float) -> str:
@@ -3020,7 +3116,7 @@ def _from_history(app, fids: list[int]) -> dict[int, str]:
             for fid, note in conn.execute(
                     f"SELECT finding_id, note FROM finding_events WHERE finding_id IN ({','.join('?' * len(part))}) "
                     "AND action = 'created' AND json_valid(detail) AND json_extract(detail, '$.from_history')", part):
-                out[fid] = note or HISTORY
+                out[fid] = SAID_BEFORE.get(note, note) or HISTORY
     return out
 
 

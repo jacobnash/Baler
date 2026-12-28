@@ -61,7 +61,7 @@ const W = 15000;  // waits for what may not be there
   await part("the System line", async () => {
     await p.waitForSelector("#mv-system", { timeout: W });
     const sys = await p.textContent("#mv-system");
-    check(sys.startsWith("System: 1 data or connection item needs a look") && sys.includes("details"), `one System line: "${sys}"`);
+    check(sys.startsWith("System: 1 data or connection problem (") && sys.includes("details"), `one System line: "${sys}"`);
     const first = await p.evaluate(() => {
       const v = document.querySelector("#view-today"), s = document.querySelector("#mv-system");
       const cards = [...v.querySelectorAll(".card, section, .mv-card")];
