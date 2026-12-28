@@ -81,6 +81,12 @@ const inZone = (ms, zone) => {
     check(bad.length === 0, `${tab}: every time is named, in the same zone: ` + bad.join(" | "));
   }
 
+  // a daily job's time is kept in UTC: said as it is typed, with the site's clock beside it (#607)
+  await p.click("a[data-tab=jobs]");
+  await p.fill("#job-form [name=schedule]", "daily 06:00");
+  const daySays = await p.textContent("#job-zone");
+  check(/^daily 06:00 \(UTC\), 0[12]:00 E[SD]T$/.test(daySays), "Jobs: a daily time says its zone before it is saved: " + daySays);
+
   // a daily figure is drawn on its own day: the chart's tooltips against the server's figures by date
   const daily = await p.evaluate(async () => (await (await fetch("/energy?range=pastWeek",
     { headers: { Authorization: "Bearer " + localStorage.getItem("baler.token") } })).json()).sites.find((s) => Object.keys(s.daily).length).daily);

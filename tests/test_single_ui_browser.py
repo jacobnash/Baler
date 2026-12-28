@@ -226,7 +226,7 @@ def test_every_time_is_in_the_sites_zone_and_says_so_whatever_the_browsers(tmp_p
         r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_time_zone.js"))], env=env, capture_output=True,
                            text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 19, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 20, r.stdout
     finally:
         srv.shutdown()
         app.close()
@@ -270,6 +270,8 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
         conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, cleared_at, backfilled) "
                      "VALUES ('r-hc', ?, 'm', 'warning', ?, ?, 0)",
                      (uri("boston.hour"), now.timestamp() - 30 * 3600, now.timestamp() - 28 * 3600))
+        conn.execute("INSERT INTO record_edits (ts, entity_uri, action, detail) VALUES (?, ?, 'edit', '{}')",
+                     (noon.timestamp(), "urn:equip:haystack:site:boston.ahu"))
     fx.sync(app, now.timestamp())
     with app.pool.connection() as conn:
         (finding,) = conn.execute("SELECT id FROM findings").fetchone()
@@ -289,7 +291,7 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
         r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_chart_zone.js"))], env=env, capture_output=True,
                            text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 29, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 33, r.stdout
     finally:
         srv.shutdown()
         app.close()

@@ -22,8 +22,17 @@
     for (const k of kids.flat()) if (k != null) el.append(k.nodeType ? k : document.createTextNode(String(k)));
     return el;
   }
-  const fmtEpoch = (s) => (s ? BalerChart.fmtTime(s * 1000, true) : "");
-  const fmtIso = (s) => (s ? BalerChart.fmtTime(BalerChart.parse(s), true) : "");  // an ISO time with its offset
+  // in the pages' zone, or `z`: the site's, for a time about one site (#607)
+  const fmtEpoch = (s, z) => (s ? BalerChart.fmtTime(s * 1000, true, z) : "");
+  const fmtIso = (s, z) => (s ? BalerChart.fmtTime(BalerChart.parse(s), true, z) : "");  // an ISO time with its offset
+  // "daily 06:00" is kept in UTC: said, with the same moment on the pages' clock (`next`: when it runs next, epoch s)
+  function scheduleSays(text, next) {
+    const m = /^\s*daily\s+(\d\d:\d\d)\s*$/i.exec(text || "");
+    if (!m) return text || "";
+    const t = next ? next * 1000 : BalerChart.unwall(`${BalerChart.wall(Date.now(), "UTC").slice(0, 10)}T${m[1]}`, "UTC");
+    const here = Number.isNaN(t) ? "" : BalerChart.fmtTime(t, true).slice(11);
+    return `daily ${m[1]} (UTC)${here && here !== `${m[1]} UTC` ? `, ${here}` : ""}`;
+  }
 
   // in-page dialogs (no native prompt/confirm/alert: they block the page and trip automation)
   function uiDialog({ title, text, body = null, fields = [], ok = "OK", danger = false, cancel = "Cancel" }) {
@@ -631,6 +640,7 @@
     f.name.value = d ? d.name : "";
     f.range.value = d ? d.range : "pastWeek";
     f.report_schedule.value = d && d.report_schedule ? d.report_schedule : "";
+    f.report_schedule.dispatchEvent(new Event("input"));
     f.report_to.value = d && d.report_to ? d.report_to : "";
     D.tiles = d ? d.tiles.map((t) => ({ ...t })) : [];
     if (!D.choices.sites.length) {
@@ -804,7 +814,7 @@
           ? h("td", { class: "num doubtful", title: r.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
           : i === 3 && r.peak_at  // the peak's interval and when it ended (interval-ending, as readings are)
             ? h("td", { class: "num peak", title: `highest ${r.demand_interval_min}-minute average (${r.demand_window} intervals), labelled by the end of its interval` },
-              x, h("div", { class: "small muted" }, `${r.demand_interval_min} min ending ${fmtIso(r.peak_at)}`))
+              x, h("div", { class: "small muted" }, `${r.demand_interval_min} min ending ${fmtIso(r.peak_at, r.tz)}`))
             : (i === 9 || i === 10) && r.dd_not_judged  // no jurisdiction, no base: said, never a guessed base
               ? h("td", { class: "num dd-not-judged", title: r.dd_not_judged }, h("span", { class: "muted" }, `not judged: ${r.dd_not_judged.replace(/:.*/, "")}`))
               : h("td", { class: i ? "num" : "" }, x)))),
@@ -813,7 +823,7 @@
           : h("td", { class: i ? "num" : "" }, x))))),
       ...(e.totals.coincident_peak_kw != null ? [h("p", { class: "small coincident-peak" },
         `Portfolio peak (the sites' demand added at each instant): ${fmt1(e.totals.coincident_peak_kw)} kW in the 15 minutes ending `,
-        fmtIso(e.totals.coincident_peak_at),
+        fmtIso(e.totals.coincident_peak_at, BalerChart.sharedZone(e.sites.map((r) => r.tz).filter(Boolean))),
         e.totals.coincident.sites > 1 ? `; each site's own peak added would be ${fmt1(e.totals.coincident.site_peaks_sum_kw)} kW` : "", ".")] : []),
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
       ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
@@ -828,8 +838,8 @@
         h("p", { class: "small muted partial-note" }, `${r.dis}: `,
           `${plural(Object.keys(r.partial_days).length, "partial day")} (dashed, left out of the daily mean${r.daily_mean == null ? "" : ` of ${fmt1(r.daily_mean)} kWh over ${plural(r.whole_days, "whole day")}`} and of baselines): `,
           Object.entries(r.partial_days).sort().map(([d, c]) => `${d} (${fmt1(c.hours)} of ${c.of} h)`).join(", "), ".")));
-    const drawn = e.sites.filter((r) => Object.keys(r.daily).length), zones = new Set(drawn.map((r) => r.tz));
-    const zone = zones.size === 1 ? drawn[0].tz : null;  // sites in several zones: a day is each site's own, and the axis says so
+    const drawn = e.sites.filter((r) => Object.keys(r.daily).length);
+    const zone = BalerChart.sharedZone(drawn.map((r) => r.tz));  // sites in several zones: a day is each site's own, and the axis says so
     const series = drawn.flatMap((r) => {
       const days = Object.keys(r.daily).sort();
       const part = r.partial_days || {};
@@ -844,7 +854,7 @@
       return out;
     });
     $("#en-chart").hidden = !series.length;
-    if (series.length) BalerChart.draw($("#en-chart"), series, { zone, says: zones.size > 1 ? "each site's local days" : "" });
+    if (series.length) BalerChart.draw($("#en-chart"), series, { zone, says: drawn.length > 1 && !zone ? "each site's local days" : "" });
     $("#en-legend").replaceChildren(...series.map((x) => h("span", {}, h("span", { class: "sw", style: `background:${x.color}` }), `${x.name} (kWh/day)`)));
   }
   $("#en-show").addEventListener("click", showEnergy);
@@ -1398,7 +1408,7 @@
     const admin = user.role === "admin";
     const state = (j) => (j.running ? "running" : j.last_ok === null ? "not run yet" : j.last_ok ? "ok" : "failed");
     const rows = jobs.map((j) => h("tr", { "data-job": j.name },
-      h("td", {}, j.name), h("td", { class: "mono" }, j.schedule + (j.enabled ? "" : " (off)")),
+      h("td", {}, j.name), h("td", { class: "mono" }, scheduleSays(j.schedule, j.enabled && j.next_run) + (j.enabled ? "" : " (off)")),
       h("td", {}, fmtWhen(j.last_start)),
       h("td", { class: j.last_ok === false ? "error" : "" }, state(j), j.last_error ? `: ${j.last_error}` : "",
         j.last_ok && j.last_summary ? `: ${j.last_summary}` : ""),
@@ -1431,8 +1441,15 @@
     const f = $("#job-form");
     f.id.value = j.id; f.name.value = j.name; f.schedule.value = j.schedule; f.code.value = j.code;
     f.enabled.checked = j.enabled;
+    f.schedule.dispatchEvent(new Event("input"));
     f.scrollIntoView();
   }
+  // a daily time says which zone it is read in as it is typed, before it is saved (#607)
+  [["#job-form", "schedule", "#job-zone"], ["#dash-form", "report_schedule", "#dash-zone"]].forEach(([form, name, out]) => {
+    const f = $(form), say = () => { const s = scheduleSays(f[name].value); $(out).textContent = s === f[name].value ? "" : s; };
+    f[name].addEventListener("input", say);
+    f.addEventListener("reset", () => setTimeout(say));
+  });
   $("#job-clear").addEventListener("click", () => { const f = $("#job-form"); f.reset(); f.id.value = ""; });
   $("#job-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -1732,7 +1749,7 @@
   // (or the schedule put back) when it runs out.
   const plainVal = (t) => { const x = String(t).trim(); return x !== "" && !Number.isNaN(Number(x)) ? Number(x) : x; };
   const shortVal = (v) => (v == null ? "–" : typeof v === "number" ? fmt1(v) : String(v));
-  const untilText = (s) => (s ? fmtEpoch(s) : "permanent: until relinquished");
+  const untilText = (s, z) => (s ? fmtEpoch(s, z) : "permanent: until relinquished");
   async function loadOverrides() {
     const ok = latest("overrides");
     let rows = [];
@@ -1754,7 +1771,7 @@
         } }, o.dis || o.point)),
         h("td", {}, String(o.level)), h("td", { class: "mono" }, shortVal(o.value)), h("td", {}, o.who || ""),
         h("td", {}, o.reason || ""), h("td", { class: o.overdue ? "warn" : "" },
-          untilText(o.expires_at) + (o.overdue ? " (overdue: not relinquished yet)" : "")))));
+          untilText(o.expires_at, o.tz) + (o.overdue ? " (overdue: not relinquished yet)" : "")))));
   }
   function ctlCard(title, ...kids) {
     const card = h("div", { class: "card ctl-card" }, h("h3", {}, title), ...kids);
@@ -1766,22 +1783,22 @@
     if (r.point && r.writable) pointControl(r);
     else if (r.equip && r.windrowSite) scheduleControl(r);
   }
-  const muteText = (a) => `period ${(a.value || {}).period} (${(a.value || {}).rule || ""}) until ${fmtEpoch(a.expires_at)}`;
-  function auditTable(rows) {
+  const muteText = (a, z) => `period ${(a.value || {}).period} (${(a.value || {}).rule || ""}) until ${fmtEpoch(a.expires_at, z)}`;
+  function auditTable(rows, z) {
     return h("table", { class: "grid small", id: "ctl-audit" },
       h("tr", {}, ...["when", "who", "from", "what", "level", "value", "why", "result"].map((x) => h("th", {}, x))),
       ...rows.map((a) => h("tr", { class: a.ok ? "" : "fails" },
-        h("td", {}, fmtEpoch(a.ts)), h("td", {}, a.who || ""),
+        h("td", {}, fmtEpoch(a.ts, z)), h("td", {}, a.who || ""),
         h("td", { class: "small" }, [a.ip, a.via === "haystack" ? "Haystack" : a.via === "mute" ? "" : a.via ? "UI" : ""].filter(Boolean).join(" · ")),
         h("td", {}, a.action),
-        h("td", {}, a.level == null ? "" : String(a.level)), h("td", { class: "mono" }, a.via === "mute" ? muteText(a)
+        h("td", {}, a.level == null ? "" : String(a.level)), h("td", { class: "mono" }, a.via === "mute" ? muteText(a, z)
           : a.value == null ? "relinquish" : shortVal(a.value)),
         h("td", {}, a.reason || ""),
         h("td", {}, a.ok ? (a.result && "present_value" in a.result ? `controller reads ${shortVal(a.result.present_value)}` : "ok")
           : `failed: ${a.error || ""}`))));
   }
   // whether commands are on for a Windrow site, and an admin's switch for it
-  function commandsNote(st, reload) {
+  function commandsNote(st, reload, z) {
     if (!st) return null;
     if (st.hard_off) return h("p", { class: "small warn", id: "ctl-off" }, "Commands are switched off on this server (BALER_WRITES=off).");
     const flip = (on) => async () => {
@@ -1813,7 +1830,7 @@
     };
     const rule = st.require_reason ? " A real reason is asked for here." : "";
     return user.role === "admin" ? h("p", { class: "small muted", id: "ctl-on" }, `Commands are on for site ${st.site}` +
-      (st.changed_by ? ` (${st.changed_by}, ${fmtEpoch(st.changed_at)}: ${st.reason || ""})` : "") + "." + rule + " ",
+      (st.changed_by ? ` (${st.changed_by}, ${fmtEpoch(st.changed_at, z)}: ${st.reason || ""})` : "") + "." + rule + " ",
     h("button", { type: "button", id: "ctl-disable", onclick: flip(false) }, "Turn off"), " ",
     h("button", { type: "button", id: "ctl-reason-rule", onclick: reasonRule },
       st.require_reason ? "Stop asking for a real reason" : "Ask for a real reason"))
@@ -1850,14 +1867,14 @@
     const theirs = c ? Object.keys(c.levels).map(Number).filter((lv) => !ours.has(lv)) : [];
     const warnings = [
       ...theirs.map((lv) => `Level ${lv} (${meaning(lv)}) is held on the controller by something other than Baler: Baler can't end it, and it wins over any higher-numbered level.`),
-      ...st.levels.filter((l) => l.overdue).map((l) => `Level ${l.level} ran out at ${fmtEpoch(l.expires_at)} but isn't relinquished yet: Baler retries every 15 s.`),
+      ...st.levels.filter((l) => l.overdue).map((l) => `Level ${l.level} ran out at ${fmtEpoch(l.expires_at, st.tz)} but isn't relinquished yet: Baler retries every 15 s.`),
       ...st.levels.filter((l) => l.expires_at == null).map((l) => `Level ${l.level} is permanent: it stays until someone relinquishes it.`),
     ];
     const lv = h("table", { class: "grid", id: "ctl-levels" },
       h("tr", {}, ...["level", "value", "who", "why", "until", ""].map((x) => h("th", {}, x))),
       ...st.levels.map((l) => h("tr", { class: "lvl-" + l.level + (l.overdue ? " fails" : "") },
         h("td", { title: meaning(l.level) }, `${l.level} · ${meaning(l.level)}`), h("td", { class: "mono" }, valText(l.value) + unit),
-        h("td", {}, l.who || ""), h("td", {}, l.reason || ""), h("td", {}, untilText(l.expires_at) + (l.overdue ? " (overdue)" : "")),
+        h("td", {}, l.who || ""), h("td", {}, l.reason || ""), h("td", {}, untilText(l.expires_at, st.tz) + (l.overdue ? " (overdue)" : "")),
         h("td", {}, isEditor() && routed && l.level !== 17 && (st.allowed_levels.includes(l.level) || !(st.site || {}).enabled)
           ? h("button", { type: "button", class: "relinquish",
             onclick: () => send({ action: "relinquish", level: l.level }, "Relinquish level " + l.level) }, "Relinquish") : ""))));
@@ -1925,14 +1942,14 @@
       isEditor() && routed && levels.length && hint ? h("p", { class: "small muted" }, hint) : null,
       msg,
       routed ? defaultControl(r, st, valText, unit) : null,
-      h("details", {}, h("summary", {}, `Audit (${audit.length})`), auditTable(audit))].filter((x) => x != null && x !== false));
+      h("details", {}, h("summary", {}, `Audit (${audit.length})`), auditTable(audit, st.tz))].filter((x) => x != null && x !== false));
   }
   // The relinquish default: the value when no level is held. Not a priority level: an admin changes it
   // on its own, untimed, and the audit keeps what it replaced so it can be put back.
   function defaultControl(r, st, valText, unit) {
     const d = st.default;
     const out = h("details", { id: "ctl-default" }, h("summary", {}, "Relinquish default" +
-      (d ? `: ${valText(d.value)}${unit} (set by ${d.who}, ${fmtEpoch(d.ts)})` : "")),
+      (d ? `: ${valText(d.value)}${unit} (set by ${d.who}, ${fmtEpoch(d.ts, st.tz)})` : "")),
     h("p", { class: "small muted" }, "The value the controller uses when no level is held. Changing it is permanent until changed again; " +
       "it isn't an override and nothing ends it."));
     const say = h("span", { class: "small", id: "ctl-default-msg" });
@@ -1990,7 +2007,7 @@
       if (P.shown !== r || !ok()) return;
       const kids = [h("h3", {}, "Schedules")];
       if (note) kids.push(h("p", { class: "small", id: "sched-msg", "data-done": "1" }, note));
-      const cn = commandsNote(got.commands, () => load());
+      const cn = commandsNote(got.commands, () => load(), got.tz);
       if (cn) kids.push(cn);
       const editable = isEditor() && got.commands && got.commands.enabled;
       for (const s of got.schedules || []) kids.push(scheduleForm(s, load, editable));
@@ -1998,8 +2015,8 @@
       const writes = got.writes || [];
       kids.push(h("h4", {}, "Changes from Baler"), writes.length ? h("table", { class: "grid small", id: "sched-writes" },
         h("tr", {}, ...["when", "object", "who", "why", "put back", "state", ""].map((x) => h("th", {}, x))),
-        ...writes.map((w) => h("tr", {}, h("td", {}, fmtEpoch(w.written_at)), h("td", {}, w.object), h("td", {}, w.who || ""),
-          h("td", {}, w.reason || ""), h("td", {}, w.revert_at ? fmtEpoch(w.revert_at) : "kept"),
+        ...writes.map((w) => h("tr", {}, h("td", {}, fmtEpoch(w.written_at, got.tz)), h("td", {}, w.object), h("td", {}, w.who || ""),
+          h("td", {}, w.reason || ""), h("td", {}, w.revert_at ? fmtEpoch(w.revert_at, got.tz) : "kept"),
           h("td", { title: w.note || "" }, w.state + (w.note ? ` (${w.note})` : "")),
           h("td", {}, isEditor() && w.state === "active" ? h("button", { type: "button", class: "sched-revert", onclick: async () => {
             changing("ctl");
@@ -2165,7 +2182,7 @@
     const { data } = await api("GET", `/records/edits?id=${encodeURIComponent("@" + refVal(r.id))}`);
     if (!shown()) return;
     panel(`History of ${dis(r)}`, data.length ? h("table", { class: "grid small", id: "rec-history-table" }, h("tbody", {}, data.map((e) =>
-      h("tr", {}, h("td", {}, fmtEpoch(e.ts)), h("td", {}, e.action), h("td", {}, e.by || ""),
+      h("tr", {}, h("td", {}, fmtEpoch(e.ts, e.tz)), h("td", {}, e.action), h("td", {}, e.by || ""),
         h("td", { class: "mono" }, JSON.stringify(e.detail)))))) : h("p", { class: "muted small" }, "No edits yet."));
   }
   async function deleteRecord(r) {
@@ -2307,8 +2324,8 @@
       const series = list.map((r, i) => ({ name: dis(r), unit: r.unit || "", bool: r.kind === "Bool", t: data[i].t, v: data[i].v }));
       // chart the span the server used for the range (the points' tz), not the browser's
       const starts = data.map((d) => d.start).filter(Number.isFinite), ends = data.map((d) => d.end).filter(Number.isFinite);
-      const zones = new Set(data.map((d) => d.zone));  // points in several zones: the pages' zone, and the chart says which
-      BalerChart.draw($("#chart"), series, { zone: zones.size === 1 ? data[0].zone : null,
+      // points in several zones: the pages' zone, and the chart says which
+      BalerChart.draw($("#chart"), series, { zone: BalerChart.sharedZone(data.map((d) => d.zone)),
         start: starts.length ? Math.min(...starts) : spec.start, end: ends.length ? Math.max(...ends) : spec.end });
       const n = data.reduce((a, d) => a + d.t.length, 0);
       msg.textContent = `${n.toLocaleString()} samples, ${Math.round(performance.now() - t)} ms`;
@@ -3136,7 +3153,7 @@
       const v = Float64Array.from(r.rows, (row) => (row[j] == null ? NaN : +row[j]));
       series.push({ name: c, unit: (r.units && r.units[j]) || "", bool, t, v });
     });
-    BalerChart.draw($("#result-chart"), series, {});
+    BalerChart.draw($("#result-chart"), series, { zone: r.tz });
   }
 
   // saved functions

@@ -137,7 +137,8 @@ def _fold(s, how):
     return _num(s.iloc[-1] if how == "last" else getattr(s.astype(float), how)())
 
 def _zone(sites):
-    # the zone a chart of these sites' points is drawn in: theirs when they share one (#473)
+    # the zone a chart of these sites' points is drawn in: theirs when they share one (#473). The site's, not a
+    # tz tag of a point's own: its days are cut at the site's midnight (_his), so they are drawn on that clock (#607)
     zones = {ZONES.get(s) for s in sites}
     return zones.pop() if len(zones) == 1 else None
 
@@ -658,13 +659,14 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
     if any(t["type"] not in SERVER_TILES for t in tiles):
         from baler.single import history
 
+        same = ranges.clocks({x["tz"] for x in resolved["sites"].values()})
         with history.own(f"report {d.get('id') or d.get('name')}"):  # a scheduled report's writes are the report's
             res = app.console.run("import json\n" + TEMPLATE, None, variables={
                 "TILES": tiles, "SITES": s_arg, "EQUIPS": e_arg, "RANGE": rng, "NOT_ADDED_UNITS": _not_added_units(app),
                 "KPI_MEMBERS": _kpi_members(app, tiles),
                 "RANGE_START": datetime.fromtimestamp(resolved["start"], timezone.utc).isoformat(),
                 "RANGE_END": datetime.fromtimestamp(resolved["end"], timezone.utc).isoformat(), "SPANS": spans,
-                "ZONES": {sid: x["tz"] for sid, x in resolved["sites"].items()}})
+                "ZONES": {sid: same[x["tz"]] for sid, x in resolved["sites"].items()}})
         if not res.get("ok"):
             results = [{"kind": "error", "error": res.get("error") or "failed"} for _ in tiles]
         else:
@@ -980,7 +982,27 @@ def _fmt(v) -> str:
     return str(v)
 
 
-def _svg(data: dict, w: int = 640, h: int = 200) -> str:
+def _report_tz(v: dict) -> str:
+    """The zone a report's times are in: its sites' when they share one, else the install's."""
+    from baler import haystack_api as ha
+
+    return (v.get("resolved") or {}).get("tz") or ha._iana(ha.DEFAULT_TZ)
+
+
+def _at(t, tz: str) -> str:
+    """An ISO time, or epoch seconds, on a zone's clock, which it names (#607). A time with no offset (a saved
+    function's own) is read on that clock, as the page reads it."""
+    from zoneinfo import ZoneInfo
+
+    from baler.single import findings as fx
+
+    if isinstance(t, str):
+        d = datetime.fromisoformat(t)
+        t = (d if d.tzinfo else d.replace(tzinfo=ZoneInfo(tz))).timestamp()
+    return fx.local(t, tz)
+
+
+def _svg(data: dict, tz: str, w: int = 640, h: int = 200) -> str:
     vals = [v for s in data.get("series", []) for v in s["values"] if v is not None]
     n = len(data.get("ts", []))
     if not vals or n < 2:
@@ -1008,7 +1030,7 @@ def _svg(data: dict, w: int = 640, h: int = 200) -> str:
         for seg in path:
             parts.append(f'<polyline fill="none" stroke="{_PALETTE[i % 8]}" stroke-width="1.5"{dash} '
                          f'points="{" ".join(seg)}"/>')
-    first, last = data["ts"][0][:16].replace("T", " "), data["ts"][-1][:16].replace("T", " ")
+    first, last = _at(data["ts"][0], tz), _at(data["ts"][-1], tz)
     parts.append(f'<text x="{pad}" y="{h + 16}" font-size="10" fill="#555">{html.escape(first)}</text>')
     parts.append(f'<text x="{w}" y="{h + 16}" font-size="10" fill="#555" text-anchor="end">{html.escape(last)}</text>')
     parts.append("</svg>")
@@ -1151,7 +1173,7 @@ def _scope_words(v: dict) -> str:
 
 
 def render_html(v: dict) -> str:
-    out = []
+    out, tz = [], _report_tz(v)
     why = provisional(v)
     if why:
         out.append(f'<p class=warn><b>PROVISIONAL</b>: {html.escape("; ".join(why))}</p>')
@@ -1194,7 +1216,7 @@ def render_html(v: dict) -> str:
             if _marks_error(d):
                 out.append(f'<p class=note>{html.escape(_marks_error(d))}</p>')
         elif kind == "chart":
-            out.append(_svg(d))
+            out.append(_svg(d, d.get("tz") or tz))
         if kind in ("kpi", "chart"):
             for w in _not_trusted(d):
                 out.append(f'<p class=warn><b>NOT TRUSTED</b>: {html.escape(w)} (left out of the total)</p>'
@@ -1205,7 +1227,7 @@ def render_html(v: dict) -> str:
             out.append(f'<p class=note>{_alarm_count(d)}</p>')
             out.append(_html_table(["Point", "Rule", "Severity", "Opened", "Acked"],
                                    [[a["point"], a["rule"], a["severity"],
-                                     datetime.fromtimestamp(a["opened_at"], timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                                     _at(a["opened_at"], tz),
                                      "yes" if a["acked"] else "no"] for a in d["rows"]]) if d["rows"]
                        else "<p class=empty>No open alarms.</p>")
         elif kind == "energy":
@@ -1256,12 +1278,12 @@ def render_html(v: dict) -> str:
             ".error{color:#b00}.warn{color:#9a5b00;font-size:13px}@media print{body{margin:0}}"
             f"</style></head><body><h1>{html.escape(v['name'])}</h1>"
             f"<p class=meta>{html.escape(_scope_words(v))} · {html.escape(_period(v))} · generated "
-            f"{html.escape(v['generated_at'][:16].replace('T', ' '))} UTC</p>"
+            f"{html.escape(_at(v['generated_at'], tz))}</p>"
             + "".join(out) + "</body></html>")
 
 
 def render_text(v: dict) -> str:
-    lines = [v["name"], f"{_scope_words(v)}, {_period(v)}, generated {v['generated_at'][:16].replace('T', ' ')} UTC", ""]
+    lines = [v["name"], f"{_scope_words(v)}, {_period(v)}, generated {_at(v['generated_at'], _report_tz(v))}", ""]
     why = provisional(v)
     if why:
         lines[1:1] = [f"PROVISIONAL: {'; '.join(why)}"]

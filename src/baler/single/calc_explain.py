@@ -65,6 +65,17 @@ def _names(app, refs) -> dict[str, str]:
     return out
 
 
+def zone(app, cid: int, target: str | None) -> dict:
+    """The target explain() would explain, and its zone: {"target", "dis", "tz"}."""
+    from baler.single import calc_engine
+
+    c = calcs.get(app, cid)
+    if c is None:
+        raise CalcError(f"no calc {cid}")
+    row = _row(app, cid, c["definition"], target)
+    return {"target": row["target"], "dis": row["dis"], "tz": calc_engine._site_tz(app, row["target"], row)}
+
+
 def explain(app, cid: int, target: str | None, at_ms: int, now_ms: int | None = None) -> dict:
     from baler.single import calc_engine, history
 

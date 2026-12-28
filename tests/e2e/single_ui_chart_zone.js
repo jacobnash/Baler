@@ -118,11 +118,14 @@ const T = { timeout: 60000 };
   await p.waitForSelector("#calc-explain-ask", T);
   check((await p.textContent("#calc-explain-ask")).includes("at (UTC)"), "Explain: the box names the zone it is read in: " + (await p.textContent("#calc-explain-ask")));
   await p.fill("#calc-explain-ask [name=target]", "urn:equip:haystack:site:boston.ahu");
+  await p.locator("#calc-explain-ask [name=target]").blur();
+  await p.waitForFunction(() => /at \(E[SD]T, B-AHU's clock\)/.test(document.querySelector("#calc-explain-ask").textContent), null, T);
+  check(true, "Explain: with a target chosen, the box is read in its zone, and says so");
   await p.fill("#calc-explain-ask [name=at]", `${process.env.DAY}T14:00`);
   await p.click("#calc-explain-ask button");
   await p.waitForSelector("#explain-chart canvas", T);
   const said = await p.evaluate(() => document.querySelector("#explain-asked")?.textContent || "");
-  check(new RegExp(`${process.env.DAY} 14:00 UTC, which is ${process.env.DAY} 0?${+bos + 2}:00 E[SD]T`).test(said), "Explain: the time asked for, on both clocks: " + said);
+  check(new RegExp(`Asked for .* UTC, which is ${process.env.DAY} 14:00 E[SD]T`).test(said), "Explain: the time asked for, on both clocks: " + said);
 
   // Energy: a day is each site's own; one site's chart names its zone
   await p.click("a[data-tab=energy]");
@@ -137,6 +140,33 @@ const T = { timeout: 60000 };
   const both = await energy([]), one = await energy(["Boston"]);
   check(both === "each site's local days", "Energy, two zones: " + both);
   check(/^times in E[SD]T(\/E[SD]T)?$/.test(one), "Energy, one site: " + one);
+  // #607: each site's peak, and one site's portfolio peak, on that site's clock
+  const peak = (sel) => p.$$eval(sel, (l) => l.map((x) => x.textContent));
+  const mine = [...await peak("#en-table td.peak"), ...await peak("#en-table .coincident-peak")];
+  await energy([]);
+  const each = await peak("#en-table td.peak");
+  check(mine.length === 2 && mine.every((x) => /\d\d:\d\d E[SD]T/.test(x)) && each.length === 2 && each.some((x) => / E[SD]T/.test(x)) && each.some((x) => / C[SD]T/.test(x)),
+    "Energy: each peak is on its own site's clock: " + JSON.stringify([mine, each]));
+  if (SHOTS) await p.screenshot({ path: `${SHOTS}/energy-peaks.png` });
+
+  // #607: an equipment's edits on its site's clock
+  await p.click("a[data-tab=points]");
+  if (!(await p.locator('#tree .node:has-text("B-AHU")').count())) await p.click('#tree .node:has-text("Boston")');
+  await p.click('#tree .node:has-text("B-AHU")');
+  await p.click("#rec-history");
+  await p.waitForSelector("#rec-history-table", T);
+  const edits = await p.textContent("#rec-history-table");
+  check(new RegExp(`${process.env.DAY} 0?${bos}:00 E[SD]T`).test(edits), "Edit history: on the site's clock: " + edits);
+  if (SHOTS) await p.screenshot({ path: `${SHOTS}/edit-history.png` });
+
+  // #607: a Console result's chart on the clock its times are in
+  await p.click("a[data-tab=console]");
+  await p.fill("#code", "pd.DataFrame({'x': [1.0, 2.0]}, index=pd.date_range('2026-01-05', periods=2, freq='1D', tz='America/New_York'))");
+  await p.click("#run");
+  await p.waitForSelector("#chart-toggle-wrap:not([hidden])", T);
+  if (!(await p.isChecked("#chart-toggle"))) await p.check("#chart-toggle");
+  await p.waitForSelector("#result-chart canvas", T);
+  check((await zone("#result-chart")) === "times in EST", "Console: a result's chart names its times' zone: " + (await zone("#result-chart")));
 
   await p.goto(`${BASE}/ui/#dash/${DASH}`);
   await p.waitForSelector("#tile-chart-1 canvas", T);
