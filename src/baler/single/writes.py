@@ -12,7 +12,8 @@ result says the controller accepted it (baler.point_write.Commander).
          null value is refused, never read as a relinquish)
     GET  /writes?point=@id      Baler's priority array for it, the route, the audit
     GET  /writes/active         every level Baler holds, soonest expiry first
-    GET  /writes/audit?point=&limit=   who wrote what, when, why, and what came back
+    GET  /writes/audit?point=&limit=   who wrote what, when, why, and what came back; via=write leaves the mutes
+                                       out, site= is one connector's command switch and settings
     GET  /schedules?equip=@id   the schedules and calendars on its controller, read now
     POST /schedules {equip, object, weekly?, exceptions?, default?, minutes?, reason}   operator
     POST /schedules/revert {id}   put a schedule back as it was before Baler's write
@@ -197,7 +198,8 @@ def audited(action: str):
                     # what was typed and sent, not the error's words (QA regression 6): a NaN is recorded as NaN
                     sent = inspect.signature(fn).bind_partial(self, target, *a, **k).arguments
                     why = sent.get("reason", sent.get("why"))
-                    self.audit(by["who"] if by else k.get("who") or "baler", "refused", _target(target),
+                    self.audit(by["who"] if by else k.get("who") or "baler", "refused",
+                               f"site:{target}" if action == "site settings" else _target(target),
                                sent.get("level") if isinstance(sent.get("level"), int) else None,
                                value=sent.get("value"), reason=why if isinstance(why, str) else None,
                                ok=False, error=f"{action}: {exc}", by=by)
@@ -208,8 +210,11 @@ def audited(action: str):
 
 
 def _target(ref) -> str:
+    """The audit's target for an id as a caller sent it. Anything that isn't a record's id is marked so: it can't
+    read as `site:...`, a connector's command switch."""
     text = str(ref or "")
-    return ha.ref_to_uri(text) if text.startswith(("@", "urn:")) else text or "(none given)"
+    uri = ha.ref_to_uri(text) if text.startswith(("@", "urn:")) else text
+    return uri if uri.startswith("urn:") else f"not an id: {text}" if text else "(none given)"
 
 
 def actor(app, claims: dict | None, handler=None) -> dict | None:
@@ -469,6 +474,16 @@ class Writes:
             names |= {r[0] for r in conn.execute("SELECT site FROM write_sites").fetchall()}
         return [self.site(n) for n in sorted(n for n in names if isinstance(n, str))]
 
+    def described(self, site: str, scope) -> dict:
+        """site(), with what its switch reaches in the customer's words: `serves` is the sites whose equipment it
+        carries commands for, `unplaced` how many of its equipment are on no site, both only as far as `scope`
+        (the caller's, access.scope) reaches: it has no default, so none is forgotten."""
+        eq = [r for r in self.app.backend.read_filter("equip and windrowSite", None, scope) if r.get("windrowSite") == site]
+        ids = sorted({r["siteRef"].id for r in eq if isinstance(r.get("siteRef"), oh.Ref)})
+        recs = self.app.backend.read_ids([oh.Ref(i) for i in ids]) if ids else []
+        return {**self.site(site), "serves": [{"id": i, "dis": _dis(r) or i, "tz": ranges.record_zone(self.app, r)} for i, r in zip(ids, recs)],
+                "unplaced": sum(1 for r in eq if not isinstance(r.get("siteRef"), oh.Ref))}
+
     @audited("site settings")
     def set_site(self, site: str, by: dict, reason: str, enabled: bool | None = None, life_safety: bool | None = None,
                  operator_min: int | None = None, operator_max: int | None = None,
@@ -513,7 +528,12 @@ class Writes:
             else "site settings"
         self.audit(by["who"], action, f"site:{site}", value=new, before={k: cur[k] for k in new}, reason=reason,
                    by=by)
-        return self.site(site)
+        if enabled is None:
+            return self.site(site)
+        from baler.single import connectors
+
+        # alarms_pending, alarms: what became of receiving controllers' alarms (connectors.commands_switched)
+        return {**connectors.commands_switched(self.app, site, new["enabled"], by["who"], reason, by), **self.site(site)}
 
     def _guard(self, who: dict, site: str, target: str, level: int | None, value=None, confirm: bool = False,
                restoring: bool = False, relinquish: bool = False, reason: str | None = None) -> None:
@@ -739,7 +759,7 @@ class Writes:
                 return site, inst, c["id"]
         raise WriteError(f"Windrow {site}/{inst} has no BACnet connection for {prefix}")
 
-    def schedules(self, ref: str) -> dict:
+    def schedules(self, ref: str, scope) -> dict:
         uri, rec = self._equip(ref)
         site, inst, cid = self._connection(uri, rec)
         try:
@@ -747,7 +767,7 @@ class Writes:
         except pw.CommandError as exc:
             raise WriteError(str(exc), 400 if exc.invalid else 502) from None  # 502: the site, not the request
         return {"equip": uri, "dis": rec.get("dis"), "tz": ranges.record_zone(self.app, rec), "site": site, "instance": inst, "connection": cid,
-                **(got if isinstance(got, dict) else {}), "writes": self.schedule_writes(uri), "commands": self.site(site)}
+                **(got if isinstance(got, dict) else {}), "writes": self.schedule_writes(uri), "commands": self.described(site, scope)}
 
     def _read_object(self, site, inst, cid, obj) -> dict:
         got = self.commander.command(site, inst, "connection_schedules", {"id": cid}, timeout=30) or {}
@@ -891,6 +911,9 @@ class Writes:
                     done["reverted"] += 1
                 except WriteError:
                     done["failed"] += 1
+        from baler.single import connectors
+
+        connectors.alarms_off_again(self.app)
         return done
 
 
@@ -1340,7 +1363,7 @@ def register(app) -> None:
             if lim:  # the Windrow sites of the caller's equipment
                 names = {r.get("windrowSite") for r in app.backend.read_filter("equip and windrowSite", None, sc)}
                 got = [x for x in got if x["site"] in names]
-            send_json(h, 200, got)
+            send_json(h, 200, [app.writes.described(x["site"], sc) for x in got])
             return
         if sub == "active":
             with app.pool.connection() as conn:
@@ -1375,8 +1398,13 @@ def register(app) -> None:
             if point:
                 q, args = q + " WHERE (target = ? OR target LIKE ?)", (ha.ref_to_uri(point), ha.ref_to_uri(point) + " %")
             via = arg(query, "via")
-            if via:  # via=mute: the mutes of fault periods, kept beside the writes (mutes.py)
-                q, args = q + (" AND" if point else " WHERE") + " via = ?", (*args, via)
+            if via:  # via=mute: the mutes of fault periods, kept beside the writes (mutes.py); via=write: all but those
+                q, args = q + (" AND" if args else " WHERE") + (" via IS NOT ?" if via == "write" else " via = ?"), \
+                    (*args, "mute" if via == "write" else via)
+            conn_site = arg(query, "site")
+            if conn_site:  # when a connector's command switch and settings changed, by whom and why
+                q, args = q + (" AND" if args else " WHERE") + (" target = ? AND action IN ('enable', 'disable', 'site settings')"), \
+                    (*args, f"site:{conn_site}")  # what changed it: refusals, anyone's to cause, don't push those out
             with app.pool.connection() as conn:
                 rows = conn.execute(q + " ORDER BY id DESC" + ("" if lim else " LIMIT ?"),
                                     args if lim else (*args, limit)).fetchall()
@@ -1397,6 +1425,21 @@ def register(app) -> None:
                     d[k] = None if d[k] is None else json.loads(d[k])
                 d["ok"] = bool(d["ok"])
                 out.append(d)
+            # what each row is about, by name: a point or equipment, or the sites a switch reaches
+            uris = sorted({t.split(" ", 1)[0] for d in out if (t := str(d["target"] or "")).startswith("urn:")})
+            recs = app.backend.read_ids([oh.Ref(ha.uri_to_ref(u)) for u in uris]) if uris else []
+            of = {u: _dis(r) for u, r in zip(uris, recs)}
+            # and in whose zone: its site's (#607), read once a site
+            site_of = {u: getattr((r or {}).get("siteRef"), "id", None) for u, r in zip(uris, recs)}
+            zones = {s: ranges.record_zone(app, r) for s, r in {site_of[u]: r for u, r in zip(uris, recs)}.items()}
+            tz = {u: zones[s] for u, s in site_of.items()}
+            for t in {str(d["target"]) for d in out if str(d["target"] or "").startswith("site:")}:
+                serves = app.writes.described(t[5:], sc)["serves"]
+                of[t] = ", ".join(x["dis"] for x in serves) or None
+                tz[t] = serves[0]["tz"] if len({x["tz"] for x in serves}) == 1 else None  # None: the reader's own
+            for d in out:
+                about = str(d["target"] or "").split(" ", 1)[0]
+                d["dis"], d["tz"] = of.get(d["target"]) or of.get(about), tz.get(d["target"]) or tz.get(about)
             send_json(h, 200, out)
             return
         point = arg(query, "point")
@@ -1413,7 +1456,7 @@ def register(app) -> None:
         try:
             er = rec.get("equipRef")
             route = dict(zip(("site", "instance"), app.writes._route(ha.ref_to_uri(er.id) if isinstance(er, oh.Ref) else None, uri)))
-            site = app.writes.site(route["site"])
+            site = app.writes.described(route["site"], sc)
         except WriteError as exc:
             route = {"error": str(exc)}
         now = time.time()
@@ -1445,7 +1488,7 @@ def register(app) -> None:
             return
         try:
             mine(claims, arg(query, "equip") or "", "equipment")
-            send_json(h, 200, app.writes.schedules(arg(query, "equip") or ""))
+            send_json(h, 200, app.writes.schedules(arg(query, "equip") or "", sc))
         except WriteError as exc:
             fail(h, exc)
 

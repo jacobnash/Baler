@@ -65,10 +65,11 @@ def shared(zones) -> str | None:
 def record_zone(app, rec) -> str:
     """The zone a record's times are shown in (#607): its site's, whatever tz tag of its own it carries (a derived
     point can hold the install's); the sites' shared one, else the install's, for a record of no site."""
+    from baler import haystack_api as ha
     from baler.single import findings as fx
 
     site = (rec.get("id") if "site" in rec else rec.get("siteRef")) if rec else None
-    return fx.site_tz(app, getattr(site, "id", None))
+    return fx.site_tz(app, ha.ref_to_uri(site.id) if getattr(site, "id", None) else None)
 
 
 def zone_of(app, sites: list[str] | None = None, point: str | None = None) -> str:

@@ -62,6 +62,10 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const objs = await p.$$eval("#objects tr.obj", (rows) => rows.map((r) => [...r.children].map((td) => td.textContent)));
   const zat = objs.findIndex((r) => r[1] === "Zone Air Temp");
   check(zat >= 0 && /fahrenheit/i.test(objs[zat][4]), `objects come with names and units [${objs.map((r) => r[1] + " " + r[4]).join("; ")}]`);
+  // #492: what receiving alarms does is on the page beside the box, and it can't be ticked while commands are off
+  await p.waitForSelector("#learn-alarms-note", { timeout: T });
+  check((await p.textContent("#learn-alarms-note")).includes("This changes the controller") && await p.locator("#learn-form [name=alarms]").isDisabled()
+    && await p.locator("#learn-alarms #ctl-enable").count() === 1, "receiving alarms says it changes the controller, and waits for commands to be turned on");
   await shot("objects");
   // trend the two analog values: Zone Air Temp by COV, the setpoint polled
   const rows = p.locator("#objects tr.obj");
@@ -71,20 +75,32 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   }
   await p.selectOption(`#learn-form [name=how${zat}]`, "cov");
   await p.fill("#learn-form [name=equip]", "AHU 9");
-  await p.fill("#learn-form [name=poll]", "2");
+  await p.fill("#learn-form [name=poll]", "60");
   await p.click("#learn-form button[type=submit]");
   await p.waitForSelector("#connections tr.conn", { timeout: T });
-  let row = "", cells = [];
-  for (const more = until(120000); more();) {
-    row = await p.textContent("#connections tr.conn");
-    cells = await p.$$eval("#connections tr.conn td", (tds) => tds.map((td) => td.textContent));
-    if (cells[3] === "ok" && /s ago/.test(cells[4])) break;
-    await p.waitForTimeout(1000); await connectors(); await p.waitForSelector("#connections tr.conn", { timeout: T });
-  }
+  // #488: the row says when the first reading is due, and changes by itself when it arrives (the page is not reopened)
+  let cells = await p.$$eval("#connections tr.conn td", (tds) => tds.map((td) => td.textContent));
+  check(cells[3] === "waiting: first reading due within 60 s", `a new connection says when its first reading is due [${cells[3]}]`);
+  await shot("waiting");
+  await p.waitForFunction(() => { const c = document.querySelectorAll("#connections tr.conn td"); return c[3].textContent === "ok" && /s ago/.test(c[4].textContent); },
+    null, { timeout: 120000 });
+  cells = await p.$$eval("#connections tr.conn td", (tds) => tds.map((td) => td.textContent));
+  const row = await p.textContent("#connections tr.conn");
   check(cells[3] === "ok" && /s ago/.test(cells[4]) && cells[2] === "2",
     `the connection shows its 2 points, health and when it last had a value [${cells.join(" | ")}]`);
   check(row.includes("not on a site"), "until it's mapped, the equipment is on no site");
   await shot("connection");
+
+  // #490: the device's objects again: each with the setting in use, and the form says it makes a new connection
+  await p.click("#devices tr.device .learn");
+  await p.waitForSelector("#learn-card:not([hidden]) #learn-in-use", { timeout: T });
+  const used = await p.$$eval("#objects tr.obj", (rows) => Object.fromEntries(rows.map((r) => [r.children[1].textContent,
+    [r.querySelector(".in-use").textContent, r.querySelector("[name=pick]").checked]])));
+  check(used["Zone Air Temp"][0] === "COV, in ahu-9" && used["Zone Temp Setpoint"][0] === "polled every 60 s, in ahu-9"
+    && used["Fan Status"][0] === "not read" && !used["Zone Air Temp"][1], `the object list shows the setting in use for each point [${JSON.stringify(used)}]`);
+  check((await p.textContent("#learn-form")).includes("Make a new connection") && (await p.textContent("#learn-in-use")).includes("already read as ahu-9"),
+    "the form says it makes a new connection and leaves the current one alone");
+  await shot("objects-in-use");
 
   await p.click("#connections tr.conn .map");
   await p.selectOption(".map-form [name=site]", { label: "HQ" });
@@ -97,6 +113,34 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.waitForFunction(() => { const r = document.querySelector("#connections tr.conn"); return r && r.textContent.includes("AHU-9") && r.textContent.includes("HQ"); }, null, { timeout: T });
   check(true, "mapped: AHU-9 on site HQ, with the AHU template's tags");
   await shot("mapped");
+
+  // receiving the controller's alarms is on the row; with commands off (as on an install from before it followed the
+  // switch: the page is told so here) it is a warning, with a way out that asks why
+  await p.evaluate(async () => {
+    const call = (m, path, body) => fetch(path, { method: m, body: JSON.stringify(body), headers: { "Content-Type": "application/json", Authorization: "Bearer " + localStorage.getItem("baler.token") } });
+    await call("POST", "/writes/sites", { site: "site-a", enabled: true, reason: "signed off" });
+    const id = document.querySelector("#connections tr.conn").dataset.conn;
+    const r = await call("PATCH", "/connectors/bacnet/api/connections/" + id, { forward_alarms: true, reason: "alarms wanted" });
+    if (!r.ok) throw new Error(await r.text());
+  });
+  const again = async () => { await p.click("#tabs a[data-tab=points]"); await p.click("#tabs a[data-tab=connectors]"); await p.waitForSelector("#connections tr.conn .alarms-on", { timeout: T }); };
+  await again();
+  check((await p.textContent("#connections .alarms-on")) === "receives alarms" && !(await p.locator(".alarms-stop").count()), "a connection that receives its controller's alarms says so");
+  await p.route("**/connectors", async (route) => {
+    const res = await route.fetch(), st = await res.json();
+    await route.fulfill({ response: res, json: { ...st, commands: { ...st.commands, enabled: false } } });
+  });
+  await p.click("#tabs a[data-tab=points]");
+  await p.click("#tabs a[data-tab=connectors]");
+  await p.waitForSelector(".alarms-stop", { timeout: T });
+  check((await p.textContent("#connections .alarms-on")).includes("though commands are off"), "with commands off that is a warning on the row");
+  await shot("alarms-warning");
+  await p.click(".alarms-stop");
+  await p.fill("#ui-dialog [data-field=reason]", "commands are off here");
+  await p.click("#ui-dialog-ok");
+  await p.waitForFunction(() => document.querySelector("#connections tr.conn") && !document.querySelector("#connections .alarms-on"), null, { timeout: T });
+  check(true, "an admin stops it there, saying why");
+  await p.unroute("**/connectors");
 
   // the points arrive in the tree under the site, named and with units
   await p.click("#tabs a[data-tab=points]");

@@ -7,6 +7,7 @@
                                      go too with cascade=1 (without it, 409 and the count)
     POST   /records/bulk             the same edit on every match of a filter (or a list of ids); dry_run counts
     GET    /records/edits?id=        a record's edit history, newest first
+    GET    /records/units            the unit names a number may be followed by, in tags typed as text
     GET    /records/templates        equipment templates: built in, and saved from an existing equip
     POST   /records/templates        save one from an equip {from: id, name}
     DELETE /records/templates/<id>
@@ -238,12 +239,27 @@ def _builtin_templates() -> list[dict]:
 def templates(app) -> list[dict]:
     with app.pool.connection() as conn:
         rows = conn.execute("SELECT id, name, body FROM record_templates ORDER BY name").fetchall()
-    saved = [{**json.loads(b), "id": i, "name": n, "builtin": False} for i, n, b in rows]
+    # cleaned here as well as when saved: one saved before its own unit's values were left out is as safe to use
+    saved = [{**_general(json.loads(b)), "id": i, "name": n, "builtin": False} for i, n, b in rows]
     return _builtin_templates() + saved
 
 
 _KEEP = {"dis", "id", "equipRef", "siteRef", "navId", "curVal", "curStatus", "hisStart", "hisEnd", "mod",
-         "writeVal", "brickClass", "brickHasPart", "brickFeeds", "airRef", "bid"}
+         "writeVal", "brickClass", "brickHasPart", "brickFeeds", "airRef", "bid", "tz", "curErr"}
+# what belongs to the one unit a template was saved from: where it is, and which controller it is on
+_ONE_UNIT = re.compile(r"(?:geo|bacnet|modbus|windrow|obix|opcua|snmp|sql|haystack|knx|sedona|niagara|ax|n4|mqtt)[A-Z]\w*"
+                       r"|(?i:serial(?:num(?:ber)?)?|(?:ip|mac)(?:addr(?:ess)?)?|slotpath|(?:station|host)name|host|uri|url"
+                       r"|busaddress|mstpmac|networknumber|timezone|password"
+                       r"|(?:device|controller)_?(?:id|ip|name|instance|addr(?:ess)?|uri))")
+
+
+def _general(tpl: dict) -> dict:
+    """A template without the values that belong to one unit: its site, time zone, controller address or identity."""
+    def keep(tags):
+        return {k: v for k, v in (tags or {}).items() if k not in _KEEP and not _ONE_UNIT.fullmatch(k)}
+
+    return {**tpl, "equip": keep(tpl.get("equip")),
+            "points": [{**p, "tags": keep(p.get("tags"))} for p in tpl.get("points") or []]}
 
 
 def _plain(v):
@@ -280,7 +296,7 @@ def template_from_equip(app, equip_uri: str, name: str) -> dict:
         points.append({"key": _slug(ha.ref_to_uri(p["id"].id).rsplit("/", 1)[-1].rsplit(".", 1)[-1]),
                        "dis": str(p.get("dis", "")).removeprefix(str(rec.get("dis", ""))).strip() or str(p.get("dis", "")),
                        "kind": p.get("kind") or "Number", "unit": p.get("unit"), "his": "his" in p, "tags": ptags})
-    return {"name": name, "equip": tags, "points": points}
+    return _general({"name": name, "equip": tags, "points": points})
 
 
 def stamp(app, tpl: dict, site_uri: str | None, key: str, dis: str, claims: dict) -> dict:
@@ -518,6 +534,16 @@ def register(app) -> None:
             out.append({"ts": ts, "action": action, "detail": d, "tz": tz,
                         **({} if claims.get("role") == "viewer" else {"by": by})})
         send_json(h, 200, out)
+
+    @app.route("GET", "/records/units")
+    def unit_names(h, app, path, query, body):
+        """`area:20000 ft²` typed with a space is one value: the names that make it so. A name that is a Haystack
+        tag as well (meter) stays a tag."""
+        from baler.single import tagvocab, units
+
+        if require(h, app, "viewer"):
+            names = {*units._db()[0], *units.ALIASES}
+            send_json(h, 200, sorted(n for n in names if not re.search(r"\s", n) and not tagvocab.is_haystack_tag(n)))
 
     @app.route("GET", "/records/templates")
     def list_templates(h, app, path, query, body):

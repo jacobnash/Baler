@@ -98,8 +98,11 @@ def test_bacnet_proof_through_windrow_run_by_single_node(node, tmp_path, monkeyp
                                                               "device_instance": 3456}).json()}
         assert {"Zone Air Temp", "Zone Temp Setpoint", "Return Air Temp"} <= set(learned), learned.keys()
         pick = lambda name, **extra: {**{k: learned[name][k] for k in ("object_identifier", "label", "dis", "units")}, **extra}
+        # receiving the controller's alarms changes the controller: it follows the command switch (#492)
+        assert requests.post(base + "/writes/sites", headers=hdr(), json={
+            "site": "site-a", "enabled": True, "reason": "proof"}).status_code == 200
         r = api("POST", "connections", {
-            "device_address": found[0]["address"], "device_instance": 3456, "topic_prefix": PREFIX,
+            "reason": "proof: alarms", "device_address": found[0]["address"], "device_instance": 3456, "topic_prefix": PREFIX,
             "poll_interval": 30, "forward_alarms": True, "points": [
                 pick("Zone Air Temp", subscribe_cov=True), pick("Zone Temp Setpoint", poll_interval=POLL),
                 pick("Return Air Temp", poll_interval=POLL)]})
@@ -133,8 +136,6 @@ def test_bacnet_proof_through_windrow_run_by_single_node(node, tmp_path, monkeyp
 
         # 6. (with 4) a write at level 8 for 15 s: the controller's array holds it at 8; 90 °F is past the
         # setpoint's high limit (82), so the controller raises an alarm, which clears when the write expires
-        assert requests.post(base + "/writes/sites", headers=hdr(), json={
-            "site": "site-a", "enabled": True, "reason": "proof"}).status_code == 200
         _until(lambda: (rec(SP) or {}).get("writable"), "the setpoint marked writable")
         write_at = time.time()
         r = requests.post(base + "/writes", headers=hdr(), json={"point": _ref(SP), "value": 90, "level": 8,
@@ -231,6 +232,15 @@ def test_bacnet_proof_through_windrow_run_by_single_node(node, tmp_path, monkeyp
                                                                  "reason": "proof: done"})
         assert r.status_code == 200, r.text
         _until(lambda: alarm()[1][2] is not None, "that alarm cleared by the relinquish", 30)
+
+        # 9. commands off: the driver also takes itself off the controller's alarm lists, and it is in the audit
+        r = requests.post(base + "/writes/sites", headers=hdr(), json={"site": "site-a", "enabled": False, "reason": "proof: over"})
+        assert r.status_code == 200 and r.json()["alarms_pending"] is False, r.text + why()
+        assert next(c for c in api("GET", "connections").json() if c["id"] == conn_id)["forward_alarms"] is False
+        off = get("/writes/audit", point=_ref(EQUIP)).json()[0]
+        assert (off["action"], off["value"], off["ok"]) == ("receive alarms", "off", True), off
+        r = api("PATCH", f"connections/{conn_id}", {"forward_alarms": True, "reason": "proof"})
+        assert r.status_code == 403, r.text
         print("measured:", json.dumps(m))
     finally:
         dev.send_signal(signal.SIGCONT)

@@ -354,17 +354,62 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.click("a[data-tab=points]");
     await p.click("#rec-new-site");
     await p.fill("#rec-site-name", "Smoke Annex");
+    // #485: the floor area has a field, and tags typed as text take a unit with or without a space; the form says what it reads
+    await p.fill("#rec-site-area", "20000");
+    const reads = [];
+    for (const typed of ["area:20000 ft² geoCity:Boston", "area:20000ft² geoCity:Boston", "area:20,000 ft2, geoCity:Boston", "floors:3 meter elec load:5 kW", "critical 7up",
+      "ids:101,102,103 codes:100,200,3", "a:20,000 ft² b:1,234.5 kW c:-20,000 Btu/h d:.5 kW"]) {
+      await p.fill("#rec-site-area", "");
+      await p.fill("#rec-site-tags", typed);
+      reads.push(await p.textContent("#rec-will-save"));
+    }
+    check(reads[0] === 'Will save: area 20,000 ft², geoCity "Boston", tz "New_York"' && reads[1] === reads[0] && /^Will save: area 20,000 ft2, geoCity "Boston"/.test(reads[2])
+      && /^Will save: floors 3, meter, elec, load 5 kW/.test(reads[3]) && /^"7up" isn't a tag/.test(reads[4])
+      && /^Will save: ids "101,102,103", codes "100,200,3", tz/.test(reads[5])
+      && /^Will save: a 20,000 ft², b 1,234.5 kW, c -20,000 Btu\/h, d 0.5 kW, tz/.test(reads[6]), `the site form says what it will save [${reads.join(" | ")}]`);
+    await p.fill("#rec-site-tags", "area:20000 ft² geoCity:Boston");  // the form's old example, typed exactly
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-new-site.png", fullPage: true });
     await p.click("#rec-site-create");
     await p.waitForSelector('#tree .node:has-text("Smoke Annex")', { timeout: T });
-    await p.click('#tree .node:has-text("Smoke Annex")');
+    // #487: the new site is the one selected, and the add form names it
+    await p.waitForFunction(() => /now selected/.test((document.querySelector("#rec-msg") || {}).textContent || ""), null, { timeout: T });
+    check(await p.textContent("#point-title") === "Smoke Annex", "a site just created is the one selected");
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-site-created.png", fullPage: true });
+    const siteTags = Object.fromEntries((await p.$$eval("#tags tr", (l) => l.map((r) => [...r.children].map((c) => c.textContent)))));
+    check(/^20,?000 ft²$/.test(siteTags.area) && siteTags.geoCity === "Boston" && !("ft" in siteTags), `the area is saved with its unit and no stray tag [area ${siteTags.area}]`);
     await p.click("#rec-add-equip");
+    await p.waitForSelector("#rec-tpl", { timeout: T });
+    check((await p.textContent("#rec-panel h3")) === "New equipment on site Smoke Annex", "the add form names the site it adds to");
     await p.selectOption("#rec-tpl", { label: "Air handler (15 points)" });
+    const sets = await p.textContent("#rec-will-save");  // #486: what the template sets, and where the time zone is from
+    check(/^Will save: .*ahu.*; time zone New_York, from Smoke Annex; 15 points: .*Discharge Air Temp/.test(sets), `the create form lists what the template will set [${sets.slice(0, 120)}]`);
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-template-sets.png", fullPage: true });
     await p.fill("#rec-equip-name", "AHU-X");
     await p.click("#rec-equip-create");
     await p.waitForFunction(() => /with 15 points/.test((document.querySelector("#rec-msg") || {}).textContent || ""), null, { timeout: T });
     await p.waitForFunction(() => document.querySelector("#point-title").textContent === "AHU-X", null, { timeout: T });
+    // equipment that arrives while the tree is loaded (as a mapped controller does) is counted when Points is opened again
+    const annex = () => [...document.querySelectorAll("#tree .node")].find((n) => /Smoke Annex/.test(n.textContent)).querySelector(".kd").textContent;
+    await p.waitForFunction(`(${annex})() === "site · 1 equip"`, null, { timeout: T });
+    await p.evaluate(async () => {
+      const auth = { Authorization: "Bearer " + localStorage.getItem("baler.token"), "Content-Type": "application/json" };
+      const g = await (await fetch("/api/read?filter=" + encodeURIComponent('site and dis=="Smoke Annex"'), { headers: { ...auth, Accept: "application/json" } })).json();
+      await fetch("/records", { method: "POST", headers: auth, body: JSON.stringify({ kind: "equip", key: "hand/annex/late", dis: "Late unit", parent: "@" + g.rows[0].id.val, tags: {} }) });
+    });
+    await p.click("a[data-tab=dash]");
+    await p.click("a[data-tab=points]");
+    await p.waitForFunction(`(${annex})() === "site · 2 equips"`, null, { timeout: T });
+    check(true, "the tree's count follows equipment added elsewhere, without a reload");
     await p.click("#rec-edit");
     await p.fill("#rec-add-tags", 'critical floor:"2"');
+    // an edited row is in what it will save too, and a removed one
+    const cell = p.locator("#rec-panel tbody tr:first-child input"), was = await cell.inputValue();
+    await cell.fill("1,234 kW");
+    const will = [await p.textContent("#rec-will-save")];
+    await cell.fill(was);
+    for (let i = 0; i < 2; i++) { await p.click("#rec-panel tbody tr:first-child button"); will.push(await p.textContent("#rec-will-save")); }
+    check(/^Will save: \w+ 1,234 kW, critical, floor "2"$/.test(will[0]) && /^Will save: critical, floor "2", without \w+$/.test(will[1])
+      && will[2] === 'Will save: critical, floor "2"', `the edit form says what each change will save [${will.join(" | ")}]`);
     await p.click("#rec-save");
     await p.waitForFunction(() => /saved: critical, floor/.test((document.querySelector("#rec-msg") || {}).textContent || ""), null, { timeout: T });
     const tagText = await p.textContent("#tags");

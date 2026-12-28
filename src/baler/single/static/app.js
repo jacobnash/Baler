@@ -227,7 +227,7 @@
     // nothing of the last user's edit tools, nor of the Users view (who exists, which sites, the audit), stays
     const d = document.getElementById("ui-dialog");
     if (d.open) d.close("cancel");
-    for (const id of ["rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list"]) $(`#${id}`).replaceChildren();
+    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list"]) $(`#${id}`).replaceChildren();
     $("#key-value").value = "";  // a key just made is shown to who made it, not to who signs in next
     $("#key-new").hidden = true;
     $("#rule-form").reset(); $("#rule-form").id.value = ""; $("#rule-form-msg").textContent = "";
@@ -1306,6 +1306,8 @@
     };
     card.replaceChildren(h("h2", { class: "sub" }, "Find devices"), f, out);
   }
+  // 47808 is BACnet's port where none is written: 10.0.0.5 is 10.0.0.5:47808
+  const bacnetAt = (a) => String(a).replace(/^(\d+(?:\.\d+){3})(?:\/\d+)?(?::47808)?$/, "$1");
   async function learn(d) {
     const card = $("#learn-card");
     card.hidden = false;
@@ -1315,21 +1317,41 @@
     catch (e) { card.replaceChildren(h("h2", { class: "sub" }, `Device ${d.device_instance}`), h("p", { class: "error" }, e.message)); return; }
     CX.learned = pts; CX.device = d;
     const site = (await api("GET", "/connectors")).data.settings.site;
+    // what is running for this device now, by object: a point's own setting, else its connection's
+    let conns = [], unknown = false;
+    try { conns = (await wr("GET", "connections")).data.filter((c) => c.device_instance === d.device_instance && bacnetAt(c.device_address) === bacnetAt(d.address)); } catch { unknown = true; }
+    const inUse = {};
+    for (const c of conns) for (const x of c.points) {
+      (inUse[x.object_identifier] = inUse[x.object_identifier] || []).push(`${(x.subscribe_cov ?? c.subscribe_cov) ? "COV" : `polled every ${x.poll_interval ?? c.poll_interval} s`}, in ${c.topic_prefix.split("/").pop()}`);
+    }
     const rows = pts.map((p, i) => h("tr", { class: "obj" },
-      h("td", {}, h("input", { type: "checkbox", name: "pick", value: i, checked: !/^(device|network-port|structured-view|schedule|calendar|notification-class|trend-log)/.test(p.object_type || "") })),
+      h("td", {}, h("input", { type: "checkbox", name: "pick", value: i, checked: !inUse[p.object_identifier] && !/^(device|network-port|structured-view|schedule|calendar|notification-class|trend-log)/.test(p.object_type || "") })),
       h("td", {}, p.dis || p.label), h("td", { class: "mono small" }, p.object_identifier),
       h("td", { class: "mono" }, shortVal(p.present_value)), h("td", {}, p.units && p.units !== "no-units" ? p.units : ""),
+      h("td", { class: "in-use" }, unknown ? "not known" : inUse[p.object_identifier] ? inUse[p.object_identifier].join("; ") : h("span", { class: "muted" }, "not read")),
       h("td", {}, h("select", { name: "how" + i }, h("option", { value: "poll" }, "poll"), h("option", { value: "cov" }, "COV"))),
       h("td", {}, h("input", { name: "every" + i, type: "number", min: 1, step: "any", placeholder: "–", title: "blank: the equipment's poll interval", style: "width:5em" }))));
     const f = h("form", { id: "learn-form" },
-      h("table", { class: "grid", id: "objects" }, h("tr", {}, ...["", "name", "object", "value", "units", "trend by", "every (s)"].map((x) => h("th", {}, x))), ...rows),
+      h("table", { class: "grid", id: "objects" }, h("tr", {}, ...["", "name", "object", "value", "units", "in use now", "new: trend by", "new: every (s)"].map((x) => h("th", {}, x))), ...rows),
+      h("h3", { class: "sub" }, "Make a new connection from the ticked objects"),
+      conns.length ? h("p", { class: "small", id: "learn-in-use" }, `This device is already read as ${conns.map((c) => c.topic_prefix.split("/").pop()).join(", ")}: "in use now" shows those settings. What you choose here adds a connection and doesn't change them.`) : null,
       h("div", { class: "row wrap" },
         h("label", {}, "Equipment ", h("input", { name: "equip", required: true, size: 16, placeholder: "ahu-1" })),
         h("label", {}, "Poll every ", h("input", { name: "poll", type: "number", min: 1, value: 60, style: "width:5em" }), " s"),
-        h("label", { title: "Windrow adds itself to the controller's notification classes: this changes the controller's configuration" },
-          h("input", { name: "alarms", type: "checkbox" }), " Receive the controller's alarms"),
         h("button", { type: "submit", class: "primary" }, "Trend the chosen points"),
-        h("span", { id: "learn-msg", class: "small" })));
+        h("span", { id: "learn-msg", class: "small" })),
+      h("div", { id: "learn-alarms" }));
+    // receiving alarms writes to the controller, so it follows the command switch, and says so without hovering
+    async function alarmsBox() {
+      const st = (await api("GET", "/connectors")).data.commands;
+      f.querySelector("#learn-alarms").replaceChildren(...[
+        h("div", { class: "row wrap" },
+          h("label", {}, h("input", { name: "alarms", type: "checkbox", disabled: !st.enabled, onchange: (e) => { f.alarmsWhy.required = e.target.checked; } }), " Receive the controller's alarms"),
+          h("label", {}, "Why ", h("input", { name: "alarmsWhy", size: 24, disabled: !st.enabled }))),
+        h("p", { class: "small warn", id: "learn-alarms-note" }, "This changes the controller: this server is added to its lists of who is told of alarms. " +
+          "So it needs commands to be on, and why, and it goes in the ", writeAuditLink(), ". Turning commands off ends it. Left unticked, nothing is written to the controller."),
+        st.enabled ? null : commandsNote(st, alarmsBox, BalerChart.sharedZone(st.serves.map((x) => x.tz)))].filter(Boolean));
+    }
     f.onsubmit = async (e) => {
       e.preventDefault();
       const picked = [...f.querySelectorAll("[name=pick]:checked")].map((c) => Number(c.value));
@@ -1342,7 +1364,7 @@
       });
       try {
         await wr("POST", "connections", { device_address: d.address, device_instance: d.device_instance, topic_prefix: `fbf/${site}/${slug}`,
-          poll_interval: Number(f.poll.value) || 60, points, ...(f.alarms.checked ? { forward_alarms: true } : {}) });
+          poll_interval: Number(f.poll.value) || 60, points, ...(f.alarms && f.alarms.checked ? { forward_alarms: true, reason: f.alarmsWhy.value.trim() } : {}) });
       } catch (e2) { $("#learn-msg").textContent = e2.message; return; }
       notify(`Trending ${points.length} points as ${slug}`);
       card.hidden = true;
@@ -1350,6 +1372,31 @@
     };
     card.replaceChildren(h("h2", { class: "sub" }, `Device ${d.device_instance} at ${d.address}: ${pts.length} objects`),
       h("p", { class: "small muted" }, "Choose what to trend. COV: the device sends changes (polled slowly as a check); poll: read every so often."), f);
+    alarmsBox().catch((e) => { $("#learn-alarms").textContent = e.message; });
+  }
+  // a connection with no reading yet: when the first is due (each device is first read within its shortest interval)
+  const firstDue = {};  // connection id -> when this page first saw it waiting
+  function healthText(c) {
+    const ps = c.poll_status || {};
+    if (ps.state && ps.state !== "waiting") { delete firstDue[c.id]; return ps.state + (ps.failing_count ? ` (${ps.failing_count} failing)` : ""); }
+    const every = Math.ceil(Math.min(...c.points.map((x) => x.poll_interval || c.poll_interval), c.poll_interval));
+    const waited = Math.round((Date.now() - (firstDue[c.id] = firstDue[c.id] || Date.now())) / 1000);
+    return waited <= every + 5 ? `waiting: first reading due within ${every} s` : `waiting: no reading after ${waited} s (due within ${every} s)`;
+  }
+  // while one waits, ask again every 3 s and draw the card again once it has a reading or an error; a form open in the
+  // card (Site…) is left alone until it is closed
+  function watchWaiting(conns, ok) {
+    if (!conns.some((c) => ((c.poll_status || {}).state || "waiting") === "waiting")) return;
+    setTimeout(async () => {
+      if (!ok() || $("#view-connectors").hidden) return;
+      let now = conns;
+      try { ({ data: now } = await wr("GET", "connections")); } catch { /* asked again below */ }
+      if (!ok()) return;
+      const state = (c) => (c.poll_status || {}).state;
+      if (!$("#conn-card .map-row") && (now.length !== conns.length || now.some((c, i) => state(c) !== state(conns[i])))) { connectionsCard(true); return; }
+      for (const c of conns) { const el = $(`#conn-card [data-conn="${CSS.escape(c.id)}"] .health`); if (el) el.textContent = healthText(c); }
+      watchWaiting(conns, ok);
+    }, 3000);
   }
   async function connectionsCard(running) {
     const card = $("#conn-card");
@@ -1361,18 +1408,34 @@
     for (const r of (await readAll("equip and windrowSite").catch(() => ({ rows: [] }))).rows) recs[refVal(r.id)] = r;
     const sites = (await readAll("site").catch(() => ({ rows: [] }))).rows;
     const tpls = (await api("GET", "/records/templates").catch(() => ({ data: [] }))).data;
+    const cmd = (await api("GET", "/connectors").catch(() => ({ data: {} }))).data.commands;
     if (!ok()) return;
+    // it receives its controller's alarms: with commands off (since before this followed the switch, or the server's
+    // own BALER_WRITES=off) that is a warning, with the way out
+    const alarmsNote = (c) => {
+      if (!c.forward_alarms) return "";
+      if (!cmd || cmd.enabled) return h("div", { class: "small muted alarms-on" }, "receives alarms");
+      return h("div", { class: "small warn alarms-on" }, "receives alarms, though commands are off: this server stays on the controller's list of who is told ",
+        user.role === "admin" ? h("button", { type: "button", class: "alarms-stop", onclick: async () => {
+          const got = await uiDialog({ title: `Stop receiving alarms from ${c.topic_prefix}`, text: ["This server is taken off the controller's lists. It can't be started again from this page. Why? It goes in the ", writeAuditLink(), "."],
+            ok: "Stop receiving", danger: true, fields: [{ name: "reason", label: "Reason", value: "" }] });
+          if (!got) return;
+          if (!got.reason.trim()) { notify("Say why: it goes in the write audit"); return; }
+          changing("connections");
+          try { await wr("PATCH", "connections/" + c.id, { forward_alarms: false, reason: got.reason.trim() }); connectionsCard(true); } catch (e) { notify(e.message); }
+        } }, "Stop receiving") : "");
+    };
     const body = conns.map((c) => {
       const ps = c.poll_status || {};
       const eqId = "urn:equip:" + c.topic_prefix.replace(/\//g, "~2F");
       const rec = recs[eqId];
       const site = rec && rec.siteRef ? sites.find((x) => refVal(x.id) === refVal(rec.siteRef)) : null;
       const where = rec && rec.siteRef ? "on " + ((site && site.dis) || rec.siteRef.dis || refVal(rec.siteRef)) : "not on a site";
-      const tr = h("tr", { class: "conn state-" + (ps.state || "waiting") },
+      const tr = h("tr", { class: "conn state-" + (ps.state || "waiting"), "data-conn": c.id },
         h("td", {}, h("span", { class: "eq-name" }, (rec && rec.dis) || c.topic_prefix),
-          h("div", { class: "small muted" }, where)),
+          h("div", { class: "small muted" }, where), alarmsNote(c)),
         h("td", { class: "mono small" }, `${c.device_instance} @ ${c.device_address}`), h("td", {}, String(c.points.length)),
-        h("td", { class: "health" }, ps.state || "waiting", ps.failing_count ? ` (${ps.failing_count} failing)` : ""),
+        h("td", { class: "health" }, healthText(c)),
         h("td", {}, agoS(ps.last_value_at)), h("td", { class: "small error" }, ps.last_error ? `${ps.last_error} (${agoS(ps.last_error_at)})` : ""),
         h("td", {}, ["error", "partial"].includes(ps.state) ? h("button", { type: "button", class: "retry", title: "read this device again now", onclick: async (e) => {
             e.target.disabled = true;
@@ -1392,6 +1455,7 @@
       conns.length ? h("table", { class: "grid", id: "connections" },
         h("tr", {}, ...["equipment", "device", "points", "health", "last value", "last error", ""].map((x) => h("th", {}, x))), ...body)
         : h("p", { class: "muted small" }, "None yet: find a device and choose its points."));
+    watchWaiting(conns, ok);
     let mb = [];
     try { ({ data: mb } = await wr("GET", "modbus/connections")); } catch { mb = []; }
     if (!ok()) return;
@@ -1437,6 +1501,7 @@
       changing("connections");
       try {
         await api("POST", "/connectors/map", { equip: "@" + eqId, site: f.site.value, dis: f.dis.value.trim() || undefined, template: f.template.value || undefined });
+        P.loaded = false;  // the Points tree is read again: this equipment is now under its site
         notify("Mapped"); connectionsCard(true);
       } catch (e2) { f.querySelector(".map-msg").textContent = e2.message; }
     };
@@ -1531,8 +1596,9 @@
 
   async function enterPoints() {
     $("#rec-bar").hidden = !isEditor();
+    if (isEditor()) loadUnits();
     loadOverrides();
-    if (P.loaded) return;
+    if (P.loaded) { if (P.recount) P.recount(); return; }
     P.loaded = true;
     await loadTree();
   }
@@ -1628,12 +1694,16 @@
             if (seen.has(refVal(k.id))) continue;
             out.push(k.point ? pointNode(k) : equipFolder(k));
           }
+          recount();  // what is listed now may have come since the tree was read
           return out;
         }, s);
         kinds.set(refVal(s.id), f.querySelector(".kd"));
         top.append(f);
       }
-      if (sites.length) {
+      // equipment arrives without the tree being read again (a controller mapped onto a site, an import), so the
+      // counts are read when the tree is, when a site is opened, and when Points is
+      function recount() {
+        if (!sites.length) return;
         readAll("equip and siteRef", 20000).then(({ rows: eq, more }) => {
           if (!ok()) return;
           const n = new Map();
@@ -1644,6 +1714,8 @@
           }
         }).catch(() => {});
       }
+      P.recount = recount;
+      recount();
       if (loose.length) {
         top.append(folder("Unattached", String(loose.length), async () =>
           loose.map((r) => (r.point ? pointNode(r) : equipFolder(r)))));
@@ -1754,22 +1826,50 @@
   // tags as text: `name` is a marker, name:72°F or name:72 °F a number, name:"text" (or name:text) a string
   const RESERVED = new Set(["id", "equipRef", "siteRef", "navId", "curVal", "curStatus", "his", "hisStart", "hisEnd",
     "mod", "writeVal", "brickClass", "brickHasPart", "brickFeeds", "dis", "site", "equip", "point"]);
-  function parseValue(text) {
-    const t = text.trim();
+  // commas are taken out of a number only when the whole value is one, in thousands, and something says it is a
+  // number: a unit, a decimal part, or (`num`) that the tag holds one already. ids:101,102,103 stays as typed
+  function parseValue(text, num = false) {
+    let t = text.trim();
+    const g = t.match(/^(-?\d{1,3}(?:,\d{3})+)(\.\d+)?\s*([^\s,\d.][^\s,]*)?$/);
+    if (g && (num || g[2] || g[3])) t = `${g[1].replaceAll(",", "")}${g[2] || ""} ${g[3] || ""}`.trim();
     if (t === "" || t === "✓") return true;
     const q = t.match(/^"(.*)"$/);
     if (q) return q[1];
-    const n = t.match(/^(-?\d+(?:\.\d+)?)\s*(\S*)$/);
+    const n = t.match(/^(-?(?:\d+(?:\.\d+)?|\.\d+))\s*([^\s\d.,:-]\S*)?$/);
     if (n) return n[2] ? { val: Number(n[1]), unit: n[2] } : Number(n[1]);
     return t;
   }
   function parseTags(text) {
-    const out = {};
-    for (const tok of text.match(/[A-Za-z_][A-Za-z0-9_]*(?::(?:"[^"]*"|\S+))?/g) || []) {
-      const i = tok.indexOf(":");
-      if (i < 0) out[tok] = true; else out[tok.slice(0, i)] = parseValue(tok.slice(i + 1));
+    const out = {}, words = (text.match(/(?:[^\s"]|"[^"]*")+/g) || []).map((w) => w.replace(/,+$/, "")).filter(Boolean);
+    for (let i = 0; i < words.length; i++) {
+      const m = words[i].match(/^([A-Za-z_]\w*)(?::(.+))?$/);
+      if (!m) throw new Error(`"${words[i]}" isn't a tag: write a name (critical), or name:value (area:1200 ft², floor:"2")`);
+      let v = m[2];
+      // a number and the unit after it are one value, with or without the space between them
+      if (v && /^-?(\d{1,3}(,\d{3})+|\d+)?(\.\d+)?$/.test(v) && /\d/.test(v) && words[i + 1] && isUnit(words[i + 1])) v += " " + words[++i];
+      out[m[1]] = v === undefined ? true : parseValue(v);
     }
     return out;
+  }
+  let unitNames = null, unitsAsked = null;  // GET /records/units, once; asked again if it failed
+  const loadUnits = () => (unitsAsked = unitsAsked || api("GET", "/records/units").then(({ data }) => {
+    unitNames = new Set([...data, ...data.map((u) => u.toLowerCase()).filter((u) => !/^\w+$/.test(u))]);
+  }).catch(() => { unitsAsked = null; }));
+  // as the server reads one: by its name, or in any case (Btu/h) where the word can't be a tag's name
+  function isUnit(w) {
+    if (!unitNames) { loadUnits(); throw new Error("The list of units hasn't loaded yet, so this can't be read: try again in a moment"); }
+    return unitNames.has(w) || unitNames.has(w.toLowerCase()) && !/^\w+$/.test(w);
+  }
+  const tagWords = (tags) => Object.entries(tags).map(([k, v]) => (v === true ? k : `${k} ${typeof v === "string" ? `"${v}"`
+    : typeof v === "object" ? `${v.val.toLocaleString("en-US", { maximumFractionDigits: 10 })} ${v.unit}` : v}`)).join(", ");
+  // under a form that reads tags from text: what it will save, as it is typed
+  function willSave(msg, make) {
+    const p = h("p", { class: "small muted", id: "rec-will-save", role: "status" });
+    const draw = () => { try { const w = make(); p.textContent = w ? `Will save: ${w}` : ""; } catch (e) { p.textContent = e.message; } };
+    msg.before(p);
+    msg.closest(".rec-card").addEventListener("input", draw);
+    draw();
+    if (!unitNames) loadUnits().then(draw);
   }
   const valueText = (v) => (v && v._kind === "marker") ? "✓" : (v && v._kind === "number") ? `${v.val}${v.unit ? " " + v.unit : ""}`
     : typeof v === "string" ? v : show(v);
@@ -1833,46 +1933,113 @@
     $("#ctl-panel").replaceChildren();
     if (r.point && r.writable) pointControl(r);
     else if (r.equip && r.windrowSite) scheduleControl(r);
+    else if (r.site) siteCommands(r);
   }
   const muteText = (a, z) => `period ${(a.value || {}).period} (${(a.value || {}).rule || ""}) until ${fmtEpoch(a.expires_at, z)}`;
-  function auditTable(rows, z) {
+  // the write audit has one place, on Alarms; every mention of it links there (from a dialog, in a new tab)
+  const writeAuditLink = (tab = true) => h("a", { href: "#alarms/audit", class: "to-write-audit", ...(tab ? { target: "_blank" } : { onclick: openWriteAudit }) }, "write audit");
+  async function openWriteAudit() {
+    const box = $("#write-audit"), ok = latest("write-audit");
+    box.open = true;
+    let rows;
+    try { ({ data: rows } = await api("GET", "/writes/audit?via=write&limit=200")); } catch (e) { if (ok()) $("#write-audit-list").textContent = e.message; return; }
+    if (!ok()) return;
+    const t = auditTable(rows, null, true);
+    t.id = "write-audit-table";
+    $("#write-audit-list").replaceChildren(rows.length ? t : h("p", { class: "muted" }, "No command has been sent and no command switch changed yet."));
+    box.scrollIntoView({ block: "start" });
+  }
+  // a change to a connector's command settings, in words
+  function switchChange(a) {
+    if (a.action === "enable") return "commands turned on";
+    if (a.action === "disable") return "commands turned off";
+    const word = { require_reason: "ask for a real reason", high_levels: "levels 1-7", life_safety: "life-safety levels",
+      operator_min: "operators' lowest level", operator_max: "operators' highest level" }, say = (v) => (v === true ? "on" : v === false ? "off" : String(v));
+    return Object.keys(word).filter((k) => a.value && a.before && a.value[k] !== a.before[k]).map((k) => `${word[k]}: ${say(a.value[k])}`).join(", ") || a.action;
+  }
+  // when a connector's commands were turned on and off, by whom and why (nothing for an account limited to some sites)
+  function switchHistory(st, z) {
+    const box = h("div", { class: "ctl-switch" });
+    if (st && !Array.isArray(user.sites)) api("GET", `/writes/audit?limit=50&site=${encodeURIComponent(st.site)}`).then(({ data: rows }) => {
+      if (rows.length) box.append(h("details", {}, h("summary", {}, `Commands turned on and off (${rows.length})`), h("table", { class: "grid small" },
+        h("tr", {}, ...["when", "who", "what", "why"].map((x) => h("th", {}, x))),
+        ...rows.map((a) => h("tr", { class: a.ok ? "" : "fails" }, h("td", {}, fmtEpoch(a.ts, z)), h("td", {}, a.who || ""),
+          h("td", {}, a.ok ? switchChange(a) : `refused: ${a.error || ""}`), h("td", {}, a.reason || "")))),
+        isEditor() ? h("p", {}, "Every command and switch: ", writeAuditLink(false)) : null));
+      else box.append(h("p", { class: "small muted" }, "Commands have never been turned on here."));
+    }).catch(() => {});
+    return box;
+  }
+  // a site's record: the switch of each connector that carries commands to its equipment, and its history
+  async function siteCommands(r) {
+    const ok = latest("ctl");
+    let got;
+    try { got = (await api("GET", "/writes/sites")).data.filter((st) => (st.serves || []).some((x) => x.id === refVal(r.id))); } catch { return; }
+    if (P.shown !== r || !ok() || !got.length) return;
+    ctlCard("Commands to this site's equipment", ...got.flatMap((st) => {
+      const z = st.serves.find((x) => x.id === refVal(r.id)).tz;
+      return [commandsNote(st, () => siteCommands(r), z), switchHistory(st, z)];
+    }).filter(Boolean));
+  }
+  // `z`: the zone of the times; with `of`, a list over many sites: each row says what it is on, and is in that one's zone
+  function auditTable(rows, z, of = false) {
     return h("table", { class: "grid small", id: "ctl-audit" },
-      h("tr", {}, ...["when", "who", "from", "what", "level", "value", "why", "result"].map((x) => h("th", {}, x))),
+      h("tr", {}, ...["when", "who", "from", ...(of ? ["on"] : []), "what", "level", "value", "why", "result"].map((x) => h("th", {}, x))),
       ...rows.map((a) => h("tr", { class: a.ok ? "" : "fails" },
-        h("td", {}, fmtEpoch(a.ts, z)), h("td", {}, a.who || ""),
+        h("td", {}, fmtEpoch(a.ts, of ? a.tz : z)), h("td", {}, a.who || ""),
         h("td", { class: "small" }, [a.ip, a.via === "haystack" ? "Haystack" : a.via === "mute" ? "" : a.via ? "UI" : ""].filter(Boolean).join(" · ")),
-        h("td", {}, a.action),
-        h("td", {}, a.level == null ? "" : String(a.level)), h("td", { class: "mono" }, a.via === "mute" ? muteText(a, z)
-          : a.value == null ? "relinquish" : shortVal(a.value)),
+        of ? h("td", {}, a.dis || a.target || "") : null,
+        h("td", {}, (a.target || "").startsWith("site:") && a.ok ? switchChange(a) : a.action),
+        h("td", {}, a.level == null ? "" : String(a.level)), h("td", { class: "mono" }, a.via === "mute" ? muteText(a, of ? a.tz : z)
+          : /^(site|route):/.test(a.target || "") ? "" : a.value && typeof a.value === "object" ? "schedule" : a.value == null ? "relinquish" : shortVal(a.value)),
         h("td", {}, a.reason || ""),
         h("td", {}, a.ok ? (a.result && "present_value" in a.result ? `controller reads ${shortVal(a.result.present_value)}` : "ok")
           : `failed: ${a.error || ""}`))));
   }
+  // the customer's sites a command switch affects, all of them by name; the connector's own id only when there is none
+  function switchSites(st) {
+    const names = (st.serves || []).map((x) => x.dis), n = st.unplaced || 0;
+    if (n || !names.length) names.push((n ? plural(n, "piece", "pieces") + " of equipment" : "equipment") + ` on no site yet (connector "${st.site}")`);
+    return names.length < 2 ? names[0] : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+  }
   // whether commands are on for a Windrow site, and an admin's switch for it
   function commandsNote(st, reload, z) {
     if (!st) return null;
+    const where = switchSites(st);
     if (st.hard_off) return h("p", { class: "small warn", id: "ctl-off" }, "Commands are switched off on this server (BALER_WRITES=off).");
     const flip = (on) => async () => {
-      const got = await uiDialog({ title: `${on ? "Turn on" : "Turn off"} commands for site ${st.site}`,
-        text: on ? "Operators and admins will be able to command this site's points and schedules. Why? It goes in the audit."
-          : "Nothing new can be commanded at this site; what is held can still be relinquished or put back. Why?",
+      // turning commands off also ends receiving controllers' alarms through this server's own connector: say whose
+      let recv = [], own = true;
+      if (!on) try {
+        own = (await api("GET", "/connectors")).data.settings.site === st.site;
+        if (own) recv = (await wr("GET", "connections")).data.filter((c) => c.forward_alarms);
+      } catch { recv = []; }
+      const got = await uiDialog({ title: `${on ? "Turn on" : "Turn off"} commands for ${where}`,
+        text: on ? [`Operators and admins will be able to command the points and schedules this connector reaches: ${where}. Receiving controllers' alarms isn't started again by this. Why? `, "It goes in the ", writeAuditLink(), "."]
+          : [`Nothing new can be commanded at ${where}; what is held can still be relinquished or put back. ` + (recv.length
+            ? `This server also stops receiving alarms from ${recv.map((c) => c.topic_prefix.split("/").pop()).join(", ")}, and turning commands on again doesn't start that again. `
+            : own ? "" : "This server doesn't run this connector: if it receives controllers' alarms, turn that off where it runs. ") + "Why? ", "It goes in the ", writeAuditLink(), "."],
         ok: on ? "Turn on" : "Turn off", danger: !on, fields: [{ name: "reason", label: "Reason", value: "" }] });
       if (!got) return;
       changing("ctl");
-      try { await api("POST", "/writes/sites", { site: st.site, enabled: on, reason: got.reason }); reload(); }
+      try {
+        const { data } = await api("POST", "/writes/sites", { site: st.site, enabled: on, reason: got.reason });
+        if (!on && data.alarms_pending !== false) notify("Commands are off. " + data.alarms);
+        reload();
+      }
       catch (e) { notify(e.message); }
     };
     if (!st.enabled) {
-      return h("p", { class: "small warn", id: "ctl-off" }, `Commands are off for site ${st.site}. `,
-        user.role === "admin" ? h("button", { type: "button", id: "ctl-enable", onclick: flip(true) }, `Turn on commands for ${st.site}`)
+      return h("p", { class: "small warn", id: "ctl-off" }, `Commands are off for ${where}. `,
+        user.role === "admin" ? h("button", { type: "button", id: "ctl-enable", onclick: flip(true) }, `Turn on commands for ${where}`)
           : "An admin can turn them on.");
     }
     // QA writes 6: a site can ask its people for a real reason (a few words), not "x"
     const reasonRule = async () => {
       const on = !st.require_reason;
-      const got = await uiDialog({ title: on ? `Ask for a real reason at site ${st.site}` : `Stop asking for a real reason at site ${st.site}`,
-        text: on ? "Commands from the UI will need a few words on what and why (at least 10 characters). Haystack pointWrite is recorded with its key and address instead. Why? It goes in the audit."
-          : "Any reason will do again. Why? It goes in the audit.",
+      const got = await uiDialog({ title: on ? `Ask for a real reason at ${where}` : `Stop asking for a real reason at ${where}`,
+        text: on ? ["Commands from the UI will need a few words on what and why (at least 10 characters). Haystack pointWrite is recorded with its key and address instead. Why? It goes in the ", writeAuditLink(), "."]
+          : ["Any reason will do again. Why? It goes in the ", writeAuditLink(), "."],
         ok: on ? "Ask for it" : "Stop asking", fields: [{ name: "reason", label: "Reason", value: "" }] });
       if (!got) return;
       changing("ctl");
@@ -1880,7 +2047,7 @@
       catch (e) { notify(e.message); }
     };
     const rule = st.require_reason ? " A real reason is asked for here." : "";
-    return user.role === "admin" ? h("p", { class: "small muted", id: "ctl-on" }, `Commands are on for site ${st.site}` +
+    return user.role === "admin" ? h("p", { class: "small muted", id: "ctl-on" }, `Commands are on for ${where}` +
       (st.changed_by ? ` (${st.changed_by}, ${fmtEpoch(st.changed_at, z)}: ${st.reason || ""})` : "") + "." + rule + " ",
     h("button", { type: "button", id: "ctl-disable", onclick: flip(false) }, "Turn off"), " ",
     h("button", { type: "button", id: "ctl-reason-rule", onclick: reasonRule },
@@ -1933,7 +2100,7 @@
     async function send(body, title, confirmed = false) {
       let reason = body.reason;
       if (reason == null) {
-        const got = await uiDialog({ title, text: "Why? It goes in the audit with the write.", ok: "Relinquish",
+        const got = await uiDialog({ title, text: ["Why? It goes in the ", writeAuditLink(), "."], ok: "Relinquish",
           fields: [{ name: "reason", label: "Reason", value: "" }] });
         if (!got) return;
         reason = got.reason;
@@ -1983,9 +2150,10 @@
       .filter(Boolean).join(" · ");
     card.replaceChildren(...[h("h3", {}, "Command"),
       h("p", { class: "small muted" }, routed
-        ? `Through Windrow ${st.route.site} / ${st.route.instance}. A timed write is relinquished when it runs out; level 8 is the manual operator's.`
+        ? `Through Windrow (connector "${st.route.site}", instance ${st.route.instance}). A timed write is relinquished when it runs out; level 8 is the manual operator's.`
         : `Not reachable for commands: ${(st.route && st.route.error) || "no route"}.`),
-      routed ? commandsNote(st.site, () => pointControl(r)) : null,
+      routed ? commandsNote(st.site, () => pointControl(r), st.tz) : null,
+      routed ? switchHistory(st.site, st.tz) : null,
       h("p", { id: "ctl-now" }, now.join("")),
       ...warnings.map((w) => h("p", { class: "small warn ctl-warn" }, w)),
       lv,
@@ -2029,7 +2197,12 @@
         h("label", {}, "Why ", h("input", { name: "reason", required: true, size: 24 })), h("button", { type: "submit" }, "Change default"));
       f.onsubmit = (e) => { e.preventDefault(); set(plainVal(f.value.value), f.reason.value.trim()); };
       out.append(f);
-    } else out.append(h("p", { class: "small muted" }, "Only an admin can change it."));
+    } else {  // the reason it can't be changed is the one that holds: the role, else the switch
+      const s = st.site || {};
+      out.append(h("p", { class: "small muted", id: "ctl-default-why" }, user.role !== "admin" ? "Only an admin can change it."
+        : s.hard_off ? "It can't be changed: commands are switched off on this server."
+        : `It can't be changed while commands are off for ${switchSites(s)}: turn them on above.`));
+    }
     out.append(say);
     return out;
   }
@@ -2142,9 +2315,9 @@
     const keys = Object.keys(r).filter((k) => !RESERVED.has(k)).sort();
     const name = h("input", { name: "dis", value: r.dis || "", size: 40 });
     const tbody = h("tbody", {}, keys.map((k) => {
-      const inp = h("input", { value: valueText(r[k]), "data-tag": k, "data-orig": valueText(r[k]), "data-str": typeof r[k] === "string" ? "1" : "" });
+      const inp = h("input", { value: valueText(r[k]), "data-tag": k, "data-orig": valueText(r[k]), "data-str": typeof r[k] === "string" ? "1" : "", "data-num": typeof r[k] === "number" || (r[k] && r[k]._kind === "number") ? "1" : "" });
       const tr = h("tr", {}, h("td", {}, k), h("td", {}, inp),
-        h("td", {}, h("button", { type: "button", title: "remove tag", onclick: () => { tr.classList.toggle("removed"); } }, "×")));
+        h("td", {}, h("button", { type: "button", title: "remove tag", onclick: () => { tr.classList.toggle("removed"); tr.dispatchEvent(new Event("input", { bubbles: true })); } }, "×")));
       rows.push(tr);
       return tr;
     }));
@@ -2152,14 +2325,19 @@
     const save = h("button", { type: "button", class: "primary", id: "rec-save" }, "Save");
     const msg = panel(`Edit ${recKind(r)}`, h("label", {}, "Name ", name),
       h("table", { class: "grid small" }, tbody), h("div", { class: "row" }, add), h("div", { class: "row" }, save, " "));
-    save.addEventListener("click", async () => {
+    const edits = () => {
       const set = {}, remove = [];
       for (const tr of rows) {
         const inp = tr.querySelector("input");
         if (tr.classList.contains("removed")) remove.push(inp.dataset.tag);
-        else if (inp.value !== inp.dataset.orig) set[inp.dataset.tag] = inp.dataset.str ? inp.value : parseValue(inp.value);
+        else if (inp.value !== inp.dataset.orig) set[inp.dataset.tag] = inp.dataset.str ? inp.value : parseValue(inp.value, !!inp.dataset.num);
       }
-      Object.assign(set, parseTags(add.value));
+      return { set: Object.assign(set, parseTags(add.value)), remove };
+    };
+    willSave(msg, () => { const { set, remove } = edits(); return [tagWords(set), ...remove.map((x) => `without ${x}`)].filter(Boolean).join(", "); });
+    save.addEventListener("click", async () => {
+      let set, remove;
+      try { ({ set, remove } = edits()); } catch (e) { msg.textContent = e.message; return; }
       const body = { id: "@" + refVal(r.id) };
       if (name.value.trim() !== (r.dis || "")) body.dis = name.value.trim();
       if (Object.keys(set).length) body.set = set;
@@ -2182,8 +2360,17 @@
     const name = h("input", { id: "rec-equip-name", placeholder: "e.g. AHU-5", size: 24 });
     const tags = h("input", { id: "rec-equip-tags", placeholder: "blank equip: tags, e.g. ahu", size: 30 });
     const go = h("button", { type: "button", class: "primary", id: "rec-equip-create" }, "Create");
-    const msg = panel(`New equipment in ${dis(parent)}`, h("label", {}, "Template ", tpl), h("label", {}, "Name ", name),
+    // a parent with no time zone of its own: the server's (BALER_TZ), as creating it uses
+    const zone = parent.tz ? `${parent.tz}, from ${dis(parent)}` : `${(await hay("about").catch(() => ({ grid: {} }))).grid.rows?.[0]?.tz || "the server's"}, as ${dis(parent)} has none`;
+    const on = parent.site ? "" : parent.siteRef ? `, on site ${parent.siteRef.dis || (await readAll(`id==@${refVal(parent.siteRef)}`).catch(() => ({ rows: [] }))).rows.map(dis)[0] || refVal(parent.siteRef)}` : ", on no site";
+    if (!shown()) return;
+    const msg = panel(`New equipment ${parent.site ? "on site" : "under"} ${dis(parent)}${on}`, h("label", {}, "Template ", tpl), h("label", {}, "Name ", name),
       h("label", {}, "Tags ", tags), h("div", { class: "row" }, go, " "));
+    willSave(msg, () => {
+      const t = templateCache.find((x) => x.id === tpl.value);
+      if (!t) return tagWords(parseTags(tags.value));
+      return `${tagWords(t.equip) || "no tags"}; time zone ${zone}; ${plural(t.points.length, "point")}: ${t.points.map((x) => x.dis).join(", ")}`;
+    });
     go.addEventListener("click", async () => {
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }
       const ok = latest("record");
@@ -2204,12 +2391,13 @@
     const go = h("button", { type: "button", class: "primary", id: "rec-point-create" }, "Create");
     const msg = panel(`New point on ${dis(equip)}`, h("label", {}, "Name ", name), h("label", {}, "Tags ", tags),
       h("label", {}, "Kind ", kind), h("label", {}, "Unit ", unit), h("div", { class: "row" }, go, " "));
+    const make = () => ({ ...parseTags(tags.value), kind: kind.value, ...(unit.value.trim() ? { unit: unit.value.trim() } : {}) });
+    willSave(msg, () => tagWords(make()));
     go.addEventListener("click", async () => {
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }
-      const t = { ...parseTags(tags.value), kind: kind.value };
-      if (unit.value.trim()) t.unit = unit.value.trim();
       const ok = latest("record");
       try {
+        const t = make();
         await api("POST", "/records", { kind: "point", dis: `${dis(equip)} ${name.value.trim()}`, equip: "@" + refVal(equip.id), tags: t,
           key: `hand/${refVal(equip.id).replace(/[^A-Za-z0-9]+/g, "-")}/${name.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-")}` });
         said(await afterChange(refVal(equip.id), ok), "Created", `created point ${name.value.trim()}`);
@@ -2219,7 +2407,7 @@
   async function saveTemplate(equip) {
     const name = h("input", { id: "rec-tpl-name", value: `${dis(equip)} template`, size: 30 });
     const go = h("button", { type: "button", class: "primary", id: "rec-tpl-save" }, "Save template");
-    const msg = panel("Save as template", h("p", { class: "muted small" }, "Copies this equip's tags and its points' names and tags, to stamp more like it."),
+    const msg = panel("Save as template", h("p", { class: "muted small" }, "Copies this equip's tags and its points' names and tags, to stamp more like it. Its site, time zone, controller address and device identity stay with it."),
       h("label", {}, "Name ", name), h("div", { class: "row" }, go, " "));
     go.addEventListener("click", async () => {
       try {
@@ -2251,16 +2439,21 @@
   $("#rec-new-site").addEventListener("click", () => {
     const name = h("input", { id: "rec-site-name", placeholder: "e.g. Riverside Annex", size: 30 });
     const tz = h("input", { id: "rec-site-tz", value: "New_York", size: 14 });
-    const tags = h("input", { id: "rec-site-tags", placeholder: "area:20000 ft² geoCity:Boston", size: 30 });
+    const tags = h("input", { id: "rec-site-tags", placeholder: "geoCity:Boston geoState:MA", size: 30 });
+    const area = h("input", { id: "rec-site-area", type: "number", min: 0, step: "any", placeholder: "20000", style: "width:8em" });
+    const areaUnit = h("select", { id: "rec-site-area-unit", "aria-label": "area unit" }, h("option", {}, "ft²"), h("option", {}, "m²"));
     const go = h("button", { type: "button", class: "primary", id: "rec-site-create" }, "Create site");
-    const msg = panel("New site", h("label", {}, "Name ", name), h("label", {}, "Time zone ", tz), h("label", {}, "Tags ", tags),
-      h("div", { class: "row" }, go, " "));
+    const msg = panel("New site", h("label", {}, "Name ", name), h("label", {}, "Time zone ", tz),
+      h("label", {}, "Floor area ", h("span", { style: "display:flex;gap:.3em" }, area, areaUnit)), h("label", {}, "Other tags ", tags), h("div", { class: "row" }, go, " "));
+    const make = () => ({ ...parseTags(tags.value), ...(area.value ? { area: { val: Number(area.value), unit: areaUnit.value } } : {}), tz: tz.value.trim() || "UTC" });
+    willSave(msg, () => tagWords(make()));
     go.addEventListener("click", async () => {
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }
       const ok = latest("record");
       try {
-        await api("POST", "/records", { kind: "site", dis: name.value.trim(), tags: { ...parseTags(tags.value), tz: tz.value.trim() || "UTC" } });
-        said(await afterChange("", ok), "Created", `created site ${name.value.trim()}: select it to add equipment`);
+        const { data } = await api("POST", "/records", { kind: "site", dis: name.value.trim(), tags: make() });
+        // the new site is the one selected, so "Add equipment here" is about it
+        said(await afterChange(refOf(data.id), ok), "Created", `created site ${name.value.trim()}, now selected: "Add equipment here" adds to it`);
       } catch (e) { msg.textContent = e.message; }
     });
   });
@@ -2415,6 +2608,9 @@
     loadAlarms();
     const evq = (arg || "").startsWith("evidence?") ? new URLSearchParams(arg.slice(9)) : null;
     if (evq) openEvidence(evq); else loadFaults();
+    const wa = $("#write-audit");
+    wa.ontoggle = () => { if (wa.open && !$("#write-audit-table")) openWriteAudit(); };
+    if (isEditor() && (arg === "audit" || wa.open)) openWriteAudit();
     loadRules().then(() => {  // an unsaved rule comes back into an empty form
       const f = $("#rule-form"), find = (k) => rules.find((r) => `rule.${r.id}` === k);
       const k = user && user.role === "admin" && !f.id.value && !f.name.value && !f.code.value && drafts("rule.").find((x) => x === "rule.new" || find(x));
@@ -2530,7 +2726,7 @@
     let rows;
     try { ({ data: rows } = await api("GET", "/writes/audit?via=mute&limit=100")); } catch (e) { return; }
     if (!ok()) return;
-    $("#mute-audit summary").textContent = `Mute audit (${rows.length}), beside the write audit`;
+    $("#mute-audit summary").replaceChildren(`Mute audit (${rows.length}); commands are in the `, writeAuditLink(false));
     $("#mute-audit-list").replaceChildren(auditTable(rows));
     $("#mute-audit-list table").id = "mute-audit-table";
   }

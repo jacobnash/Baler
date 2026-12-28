@@ -108,6 +108,55 @@ def test_haystack_point_write_is_audited_with_its_caller_and_address(site):  # n
     assert (ok["who"], ok["ip"], ok["via"], ok["value"]) == ("op@example.com", "127.0.0.1", "haystack", 69)
 
 
+def test_the_switch_has_a_history_of_its_own_and_the_write_audit_leaves_the_mutes_out(site):  # noqa: F811
+    """#491: when a site's commands were turned on and off, by whom and why."""
+    app, base, hdr, _ = site
+    admin = hdr("admin@example.com")
+    assert requests.post(base + "/writes/sites", headers=admin, json={"site": "site-a", "enabled": False, "reason": "season over"}).ok
+    app.writes.audit("op@example.com", "mute", SP, value={"period": 1}, by={"key": None, "ip": None, "via": "mute"})
+    read = lambda **q: requests.get(base + "/writes/audit", headers=hdr(), params=q).json()
+    assert [(a["action"], a["who"], a["reason"]) for a in read(site="site-a")] == [
+        ("disable", "admin@example.com", "season over"), ("enable", "admin@example.com", "commissioning done")]
+    assert read(site="site-b") == []
+    assert {a["action"] for a in read(via="write")} >= {"enable", "disable"} and "mute" not in {a["action"] for a in read(via="write")}
+    assert [(a["action"], a["dis"]) for a in read(via="mute")] == [("mute", "AHU-1 Zone Setpoint")]
+
+
+def test_each_row_of_the_write_audit_is_on_the_clock_of_the_site_it_is_about(site):  # noqa: F811
+    from baler import record_edit
+
+    app, base, hdr, _ = site
+    unit = "urn:equip:fbf/site-b/rtu-1"
+    for key, tz, conn, equip in (("harbor", "Los_Angeles", "site-a", "ahu-2"), ("pier", "Chicago", "site-b", "rtu-1"), ("elm", "Denver", "site-a", "ahu-3")):
+        record_edit.create_record(app.store, "site", f"urn:site:test/{key}", {"dis": key, "tags": {"tz": tz}})
+        record_edit.create_record(app.store, "equip", f"urn:equip:fbf/{conn}/{equip}", {"dis": equip, "tags": {
+            "windrowSite": conn, "windrowInstance": "w1"}}, f"urn:site:test/{key}")
+    by = {"who": "admin@example.com", "key": "user:test"}
+    app.writes.set_site("site-b", by, "signed off", enabled=True)
+    for target in (unit, "urn:equip:fbf/site-a/ahu-2 schedule,1", "urn:equip:fbf/site-a/gone"):
+        app.writes.audit("op@example.com", "schedule", target)
+    got = {a["target"]: a["tz"] for a in requests.get(base + "/writes/audit", headers=hdr(), params={"via": "write"}).json()}
+    assert got[unit] == got["site:site-b"] == "America/Chicago"
+    assert got["urn:equip:fbf/site-a/ahu-2 schedule,1"] == "America/Los_Angeles"
+    assert got["site:site-a"] is None  # its connector reaches two sites with clocks of their own: the reader's
+    serves = requests.get(base + "/writes", headers=hdr(), params={"point": _ref(SP)}).json()["site"]["serves"]
+    assert {s["dis"]: s["tz"] for s in serves} == {"harbor": "America/Los_Angeles", "elm": "America/Denver"}
+
+
+def test_refused_writes_cannot_push_the_switchs_history_out(site):  # noqa: F811
+    """A refused write keeps what its sender called the point; that text must not read as a connector's switch."""
+    app, base, hdr, _ = site
+    for i in range(60):
+        requests.post(base + "/writes", headers=hdr() if i % 2 else {}, json={"point": "site:site-a" if i % 3 else "@site:site-a",
+                                                                              "value": 1, "reason": "x"})
+    requests.post(base + "/writes/sites", json={"site": "site-a", "enabled": True, "reason": "x"})  # not signed in
+    rows = requests.get(base + "/writes/audit", headers=hdr(), params={"site": "site-a", "limit": 50}).json()
+    assert [(a["action"], a["who"], a["reason"]) for a in rows] == [("enable", "admin@example.com", "commissioning done")]
+    with app.pool.connection() as conn:
+        told = {r[0] for r in conn.execute("SELECT DISTINCT target FROM write_audit WHERE action = 'refused'").fetchall()}
+    assert told == {"not an id: site:site-a", "not an id: @site:site-a", "site:site-a"}  # the last: the switch itself, refused
+
+
 def test_a_site_can_ask_for_a_real_reason(site):  # noqa: F811
     import openhay as oh
 
