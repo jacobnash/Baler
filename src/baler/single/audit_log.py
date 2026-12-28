@@ -173,7 +173,7 @@ def _message(entry: dict) -> bytes:
     # JSON in ASCII: a line break or control character someone typed can't start a message of its own
     said = json.dumps({k: _CONTROL.sub(" ", v)[:400] if isinstance(v, str) else v
                        for k, v in entry.items() if v not in (None, "") and k != "ts"})
-    return f"<{PRI}>1 {at} {host} baler - {entry['kind']} - {said}".encode("ascii")
+    return ("<" + str(PRI) + f">1 {at} {host} baler - {entry['kind']} - {said}").encode("ascii")
 
 
 def _send(cfg: dict, messages: list[bytes]) -> None:

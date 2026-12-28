@@ -156,10 +156,10 @@ def compare(app, sid: str, weather: dict) -> list[dict]:
     from baler.single import units
 
     end = int(time.time() * 1000)
-    start = end - COMPARE_DAYS * 86_400_000
+    since = end - COMPARE_DAYS * 86_400_000
     out = []
     with app.pool.connection() as conn:
-        base = _hours(conn, ha.ref_to_uri(weather["id"].id), start, end)
+        base = _hours(conn, ha.ref_to_uri(weather["id"].id), since, end)
         for p in app.backend.read_filter(f"point and outside and air and temp and sensor and not weather and siteRef=={hisquery.ref(sid)}", None):
             row = {"point": p["id"].id, "dis": str(p.get("dis") or p["id"].id), "unit": weather.get("unit"), "hours": 0,
                    "mean_diff": None, "max_diff": None, "says": None}
@@ -169,7 +169,7 @@ def compare(app, sid: str, weather: dict) -> list[dict]:
             except units.UnitError as exc:
                 row["says"] = str(exc)
                 continue
-            got = _hours(conn, ha.ref_to_uri(row["point"]), start, end)
+            got = _hours(conn, ha.ref_to_uri(row["point"]), since, end)
             diffs = [got[x] * f + off - base[x] for x in got.keys() & base.keys()]
             row["hours"] = len(diffs)
             if len(diffs) < COMPARE_MIN_HOURS:
