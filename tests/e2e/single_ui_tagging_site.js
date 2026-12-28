@@ -178,6 +178,14 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await waitChanges(++n);
   check(true, "the refs table is one change set");
 
+  // the model as a file, or why not (#508)
+  const [file] = await Promise.all([p.waitForEvent("download", { timeout: T }), p.click("#tag-xeto")]);
+  const xeto = require("fs").readFileSync(await file.path(), "utf8");
+  check(file.suggestedFilename() === "baler-model.xeto" && xeto.includes("VAV-1") && xeto.includes("ph::"), "the Xeto button gives a file with the site's model");
+  await p.route("**/tagging/export-model*", (r) => r.fulfill({ status: 400, contentType: "application/json", body: '{"error": "no such site"}' }));
+  await p.click("#tag-xeto");
+  await p.waitForSelector("#toast .toast:has-text('The Xeto file could not be made: no such site')", { timeout: T });
+  check(true, "or a message saying why there is none");
   if (SHOTS) await p.screenshot({ path: `${SHOTS}/tagging-site-done.png`, fullPage: true });
   check(n === await changes(), `every action is one change set in the audit (${n})`);
   console.log("tally " + JSON.stringify(tally));

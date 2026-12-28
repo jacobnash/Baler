@@ -575,8 +575,10 @@
       <div class="row wrap">
         <button type="button" id="tag-export">Export the session as a file</button>
         <label class="editor-only">Re-apply a session file <input type="file" id="tag-reapply" accept=".json,application/json"></label>
-        <a href="/tagging/export-model" class="small" id="tag-xeto" download>Model as Xeto (optional)</a>
+        <button type="button" id="tag-xeto">Export the site's model as a Xeto file</button>
       </div>
+      <p class="muted small">The Xeto file holds the site's equipment, points and tags, to hand to an owner or load in another Haystack tool that reads
+        Xeto. Baler doesn't need it.</p>
       <div id="tag-changes"></div>
     </section>
   </section>

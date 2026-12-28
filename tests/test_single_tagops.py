@@ -245,7 +245,7 @@ def test_one_small_site_is_tagged_end_to_end_from_the_page(tmp_path):
                "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
         r = subprocess.run(["node", str(script)], env=env, capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(x.startswith("ok ") for x in r.stdout.splitlines()) == 24, r.stdout
+        assert sum(x.startswith("ok ") for x in r.stdout.splitlines()) == 26, r.stdout
         snap = tagbase.snapshot(app, with_stats=False)
         eqs = {e["dis"]: e for e in snap["equips"].values()}
         pts = {p["name"]: p for p in snap["points"].values()}

@@ -164,6 +164,15 @@
       document.body.append(a); a.click(); a.remove();
     } catch (e) { notify(e.message); }
   }
+  // asked for with the session, as every request is: a plain link carried none, so the server refused it (#508)
+  async function exportXeto() {
+    try {
+      const { data } = await api("GET", `/tagging/export-model${q()}`, undefined, "text/plain");
+      const a = h("a", { href: URL.createObjectURL(new Blob([data], { type: "text/plain" })), download: "baler-model.xeto" });
+      document.body.append(a); a.click(); a.remove();
+      notify("Exported baler-model.xeto.", "done");
+    } catch (e) { notify(`The Xeto file could not be made: ${e.message}`); }
+  }
   async function reapplyFile(file) {
     let doc;
     try { doc = JSON.parse(await file.text()); } catch { notify("not a JSON file"); return; }
@@ -183,6 +192,7 @@
     $("#tag-pat-preview").addEventListener("click", () => patternRun(false));
     $("#tag-pat-apply").addEventListener("click", () => patternRun(true));
     $("#tag-export").addEventListener("click", exportSession);
+    $("#tag-xeto").addEventListener("click", exportXeto);
     $("#tag-reapply").addEventListener("change", (ev) => { if (ev.target.files[0]) reapplyFile(ev.target.files[0]); ev.target.value = ""; });
   }
   wire();
