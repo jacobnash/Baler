@@ -679,7 +679,8 @@ EXEMPT = {
 FLOOR = {("POST", "/records"), ("PATCH", "/records"), ("POST", "/records/bulk"), ("POST", "/records/from-template"),
          ("POST", "/connectors/map"), ("POST", "/tagging/apply"), ("POST", "/tagging/csv"),
          ("POST", "/tagging/pattern"), ("POST", "/tagging/like"), ("POST", "/tagging/template-apply"),
-         ("POST", "/tagging/reapply"), ("POST", "/tagging/undo"), ("POST", "/tagging/refs-table")}
+         ("POST", "/tagging/reapply"), ("POST", "/tagging/undo"), ("POST", "/tagging/refs-table"),
+         ("POST", "/records/copy-site")}
 ENDS_SESSION = {("POST", "/auth/logout"), ("GET", "/api/close"), ("POST", "/api/close")}
 
 
@@ -727,6 +728,17 @@ def _removal(app, ids, tag) -> str:
 def _like(app, ids, tag) -> dict:
     _admin_sets(app, ids["P"], tag)
     return {"from": ids["E"], "to": [ids["E2"]], "site": ids["sid"], "dry_run": False}
+
+
+def _copy_site(app, ids, tag) -> dict:
+    """A small site of its own, whose point an admin gave the tag: copying the fixture's whole site each time is slow."""
+    site, unit, point = "urn:equip:guard/src", "urn:equip:guard/src/u", "urn:point:guard/src/u/p"
+    if not record_edit.exists(app.store, site):
+        record_edit.create_record(app.store, "site", site, {"dis": "Source", "tags": {"tz": "New_York"}})
+        record_edit.create_record(app.store, "equip", unit, {"dis": "U", "tags": {}}, site)
+        record_edit.create_record(app.store, "point", point, {"dis": "P", "tags": {}}, unit)
+    _admin_sets(app, point, tag, _value(tag))
+    return {"from": site, "dis": f"Guard copy {next(_N)}", "tz": "New_York", "dry_run": False}
 
 
 def _csv_markers(app, ids, tag, row="VAV-2 ZNT") -> str:
@@ -786,6 +798,7 @@ SHAPES = {
     "csv-new-equip": lambda a, i, t: {"site": i["sid"], "csv": _csv_new_equip(a, i, t), "dry_run": False},
     "csv-values": lambda a, i, t: {"site": i["sid"], "csv": _csv_values(a, i, t), "dry_run": False},
     "like": _like,
+    "copy-site": _copy_site,
     "session": lambda a, i, t: {"dry_run": False, "doc": {"format": "baler-tagging-session", "version": 1, "changes": [
         {"title": "g", "ops": [{"op": "tags", "id": i["P"], "set": {t: _value(t)}}]}]}},
     "undo": lambda a, i, t: {"id": _removal(a, i, t)},
