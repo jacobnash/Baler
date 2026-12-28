@@ -585,7 +585,7 @@ def _paths(template: str, ids: list[str]) -> list[str]:
 # can't see what they would show, so each is listed with why. A new one fails until it answers or is listed.
 NO_ANSWER = {
     **{k: "needs parameters of its own (points, a range, a site's data): 400" for k in (
-        "/analysis/cycling", "/analysis/oscillation", "/energy/baseline", "/ingest/history", "/kpis", "/kpis/peak",
+        "/analysis/cycling", "/analysis/oscillation", "/energy/baseline", "/reports/savings", "/ingest/history", "/kpis", "/kpis/peak",
         "/evidence", "/evidence/report", "/export/readings.csv", "/records/edits", "/records/search", "/schedules", "/writes")},
     **{k: "a calc's: the fixture has none (404)" for k in (
         "/calcs/{n}", "/calcs/{n}/versions", "/calcs/{n}/diff", "/calcs/{n}/params", "/calcs/{n}/params/audit",

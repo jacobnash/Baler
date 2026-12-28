@@ -133,6 +133,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('GET', '/jobs'): (),
     ('GET', '/jobs/{id}/runs'): (),
     ('GET', '/reports/committee'): BOTH,
+    ('GET', '/reports/savings'): BOTH,  # as /energy/baseline, once its parameters are good
     ('GET', '/energy/open'): (),
     ('POST', '/energy/open'): (),
     ('DELETE', '/energy/open/{n}'): (),
@@ -435,7 +436,7 @@ def _walk_one(env, tokens, m, t) -> tuple[set, set]:
     for role in ROLES:
         for path in _paths(env, t):
             queries = ("", "?range=pastWeek", _query(env)) if m == "GET" else ("",)  # routes refuse unknown params
-            if m == "GET" and path.endswith("/energy/baseline"):  # runs code only once its parameters are good
+            if m == "GET" and path in ("/energy/baseline", "/reports/savings"):  # runs code only once its parameters are good
                 queries += (f"?site={quote(env['site'])}&baseline=pastWeek",)
             for q, body in ((q, b) for q in queries for b in _bodies(env, m, t)):
                 env["seen"].clear()

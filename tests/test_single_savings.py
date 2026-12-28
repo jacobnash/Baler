@@ -107,3 +107,46 @@ def test_open_records_are_the_callers_sites_only(two):  # noqa: F811
     assert call(two, "viewer", "GET", "/energy/open").json() == []
     assert call(two, "viewer", "GET", f"/energy/open?site={body['site']}").status_code == 404
     call(two, "admin", "DELETE", f"/energy/open/{made.json()['id']}")
+
+
+def test_a_savings_report_prices_the_saving_and_an_unreliable_one_is_never_printed_as_one(live):
+    _app, ask, s1, _s2 = live
+    q = {"site": s1, "baseline": BASE, "range": WEEK}
+    no = ask("viewer", "GET", "/reports/savings", **q)
+    assert no.status_code == 200 and "<h1>No saving is shown: Riverside Hospital</h1>" in no.text
+    for word in ("Saved", "Worth", "How the figure is worked out", "Each day of", "Expected (kWh)"):
+        assert word not in no.text and word not in ask("viewer", "GET", "/reports/savings", format="csv", **q).text, word
+    rec = ask("admin", "POST", "/energy/open", {"site": s1, "from": "2026-03-16", "to": "2026-03-20", "note": "new setback"}).json()
+    flat = ask("admin", "POST", "/energy/tariffs", {"name": "Flat", "energy_rate": 0.2, "demand_rate": 9, "currency": "CAD"}).json()
+    tou = ask("admin", "POST", "/energy/tariffs", {"name": "TOU", "energy_rate": 0.1, "currency": "CAD", "tou": [
+        {"days": "weekdays", "from": "14:00", "to": "19:00", "rate": 0.3}]}).json()
+    try:
+        b = ask("viewer", "GET", "/energy/baseline", **q).json()
+        assert b["money"]["value"] is None and "No tariff is set" in b["money"]["says"]
+        ask("admin", "POST", "/energy/sites", {"site": s1, "tariff_id": flat["id"]})
+        b = ask("viewer", "GET", "/energy/baseline", **q).json()
+        kept = b["report"]["savings_kwh"]
+        assert b["money"]["value"] == pytest.approx(kept * 0.2, abs=0.01) and b["money"]["estimated"] is False
+        page = ask("admin", "GET", "/reports/savings", **q).text
+        assert "<h1>Savings report: Riverside Hospital</h1>" in page and f"Saved: {kept * 0.2:,.2f} CAD ±" in page
+        for words in ("IPMVP option C", "not confirmed", "confirmed open and occupied by admin@example.com", "Site calendar not used",
+                      "Demand and fixed charges are not in this figure", "charges 9 CAD per kW", "Nothing else is adjusted for"):
+            assert words in page, words
+        # time-of-use: the period's own average rate, five hours of each weekday at 0.30, and said to be an estimate
+        ask("admin", "POST", "/energy/sites", {"site": s1, "tariff_id": tou["id"]})
+        use = [(d, kwh(d)) for d in (BREAK[0] + timedelta(days=i) for i in range(7))]
+        rate = sum(v * ((19 * 0.1 + 5 * 0.3) / 24 if d.weekday() < 5 else 0.1) for d, v in use) / sum(v for _d, v in use)
+        m = ask("viewer", "GET", "/energy/baseline", **q).json()["money"]
+        assert m["value"] == pytest.approx(kept * rate, rel=1e-3) and m["estimated"] is True and "Estimated" in m["says"]
+    finally:
+        ask("admin", "DELETE", f"/energy/open/{rec['id']}")
+        for t in (flat, tou):
+            ask("admin", "DELETE", f"/energy/tariffs/{t['id']}")
+
+
+def test_a_savings_report_is_the_callers_sites_only(two):  # noqa: F811
+    from baler import haystack_api as ha
+
+    q = f"&baseline={BASE}&range={WEEK}"
+    r = call(two, "viewer", "GET", f"/reports/savings?site={ha.uri_to_ref(SITE['zulu'])}{q}")
+    assert r.status_code == 404 and REF["zulu"] not in r.text

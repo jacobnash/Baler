@@ -1082,6 +1082,9 @@
       h("p", { class: "small", id: "bl-plain" }, "In plain words: ", r.plain),
       h("p", { class: "small" }, `${r.days} report days: ${fmt1(r.actual_kwh)} kWh used, ${fmt1(r.expected_kwh)} expected ` +
         `(${r.savings_kwh ? `${fmt1(Math.abs(r.savings_kwh))} kWh, ${pct(r.savings_pct == null ? null : Math.abs(r.savings_pct))}, ${r.savings_kwh > 0 ? "less" : "more"} than expected` : "no difference"}; uncertainty ±${fmt1(r.uncertainty_kwh)} kWh at ${r.confidence_pct} %).`),
+      b.money ? h("p", { class: "small", id: "bl-money" }, b.money.value == null ? b.money.says : [h("b", {}, `${r.savings_kwh > 0 ? "Worth" : "Cost"} ${fmt2(b.money.value)} ${b.money.currency} ± ${fmt2(b.money.uncertainty)}`),
+        ` of energy charges. ${b.money.says} ${b.money.demand_says}`]) : "",
+      ...b.cautions.map((c) => h("p", { class: "small warn bl-caution" }, c)),
       r.overlap ? h("p", { class: "small warn", id: "bl-overlap" }, r.overlap) : "",
       m.weather_kind ? h("p", { class: "small muted", id: "bl-weather" }, `The degree days in this baseline are from ${WEATHER_SAYS[m.weather_kind]}.`) : "",
       h("p", { class: "small muted", id: "bl-calendar" }, r.calendar),
@@ -1114,9 +1117,11 @@
         "each as a percentage of the average use. R² is how much of the day-to-day change the model explains (1 is all of it)."),
       h("p", { class: "muted small" }, "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
       ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []),
+      ...[["bl-print", "Report to print", () => openReport(`/reports/savings?${q}`)], ["bl-report-csv", "Report (CSV)", () => download(`/reports/savings?${q}&format=csv`)]].map(([id, label, go]) =>
+        [h("button", { type: "button", id, onclick: () => go().catch((e) => notify(e.message)) }, label), " "]).flat(),
       h("button", { type: "button", id: "bl-csv", onclick: () => saveCsv(`baseline-${b.dis.replace(/[^A-Za-z0-9]+/g, "-")}.csv`, [
         ["Site", "Day (site's clock)", "Time zone", "Actual (kWh)", "Expected (kWh)", "Expected, low (kWh)", "Expected, high (kWh)", "Baseline", "Result"],
-        ...r.daily.map((d) => [b.dis, d.day, r.tz || b.tz, d.actual, d.expected, d.low, d.high, `${from} to ${to}`, r.verdict])]) }, "Download this result (CSV)"));
+        ...r.daily.map((d) => [b.dis, d.day, r.tz || b.tz, d.actual, d.expected, d.low, d.high, `${from} to ${to}`, r.verdict])]) }, "Daily actual and expected (CSV)"));
     const lf = $("#lim-form");  // for the site just compared, whatever the picker says by now
     lf.hidden = user.role !== "admin"; lf.dataset.site = b.site; $("#lim-site").textContent = b.dis; $("#lim-msg").textContent = "";
     lf.cv.value = b.limits.cv_rmse_pct; lf.nmbe.value = b.limits.nmbe_pct; lf.source.value = b.limits.source || ""; lf.reason.value = "";

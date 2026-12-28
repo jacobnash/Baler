@@ -15,6 +15,7 @@ AREAS = {
     "edit": "Creating, changing and deleting sites, equipment and points, by hand or from a template.",
     "energy": "Energy use, tariffs, cost and weather-adjusted baselines, for one site or all of them.",
     "occupancy": "Records that a building was open on days its meter alone can't tell from a closure.",
+    "savings": "A baseline comparison as a report to file, in energy and money.",
     "committee": "One printed page about the buildings for people who don't run them.",
     "evidence": "A point's record against its limits: each time it went outside them, the notes on it, and a page to print.",
     "exports": "Downloads in open formats: readings as CSV, and one site or everything as a zip file.",
@@ -174,6 +175,8 @@ ROUTES = {
     "POST /energy/open": "{site, from, to?, note}: record that a building was open and occupied, so its baseline doesn't take a deep "
                          "saving for a closure. Dates are YYYY-MM-DD, both included, and over. Admins only.",
     "DELETE /energy/open/*": "Delete a record that a building was open. Admins only.",
+    "GET /reports/savings": "One site's baseline comparison (?site=, ?baseline=, ?range=) as a page to print, with its money, method, "
+                            "adjustments and every day's inputs; ?format=csv for the same as a file.",
     "GET /calendar": "The calendar entries, for one site (?site=) or all you reach.",
     "POST /calendar": "{site, from, to?, kind: closed or holiday, label?}, or a list of them: add entries. Dates are "
                       "YYYY-MM-DD, both included. Operators and admins, for the sites they reach.",

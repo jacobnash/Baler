@@ -328,6 +328,7 @@ ROUTES = {
     ("POST", "/energy/open"): SCOPED,
     ("DELETE", "/energy/open/{n}"): SCOPED,
     ("GET", "/reports/committee"): SCOPED,
+    ("GET", "/reports/savings"): SCOPED,
     ("GET", "/evidence"): SCOPED,
     ("GET", "/evidence/report"): SCOPED,
     ("POST", "/evidence/notes"): SCOPED,

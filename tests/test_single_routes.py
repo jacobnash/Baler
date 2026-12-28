@@ -202,6 +202,7 @@ ACCESS = {
     ("GET", "/analysis/cycling"): "viewer",
     ("GET", "/faults"): "viewer",
     ("GET", "/reports/committee"): "viewer",
+    ("GET", "/reports/savings"): "viewer",
     ("GET", "/energy/open"): "viewer",
     ("POST", "/energy/open"): "admin",
     ("DELETE", "/energy/open/{n}"): "admin",
