@@ -566,7 +566,7 @@ class Console:
             if got is not None and got.get("last") in got["by"]:  # an old point a suspected row is about
                 got["by"][got["last"]]["rows"].extend(rows)
             with app.pool.connection() as conn:
-                return hist.write_point_values(conn, rows)
+                return hist.write_point_values(conn, rows, script=True)
         if op == "energy_inputs":  # a script's energy(): the Energy page's own program, run in the worker
             from baler.single import energy
 
@@ -685,7 +685,7 @@ def _rehome(app, name: str, w: dict) -> None:
             link_point_to_equip(app.store, uri, URIRef(w["owner"]))
     # the run's own values, moved: written as the run's (its starter's writer), else as this script snapshot's
     with app.pool.connection() as conn, hist.own(f"script snapshot {name}"):
-        hist.write_point_values(conn, [(str(uri), *r[1:]) for r in w["rows"]])
+        hist.write_point_values(conn, [(str(uri), *r[1:]) for r in w["rows"]], script=True)
 
 
 def _old_topic(name: str, owner: str | None, kpi: bool) -> str:

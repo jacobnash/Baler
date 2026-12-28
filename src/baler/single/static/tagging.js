@@ -80,16 +80,19 @@
   async function loadProblems() {
     let v;
     const ok = latest('problems');
-    try { ({ data: v } = await api("GET", `/tagging/validate${q()}`)); } catch (e) { if (!ok()) return; $("#tag-problems").textContent = e.message; return; }
+    const naming = $("#tag-naming").value.trim();
+    T.checked = null;
+    try { ({ data: v } = await api("GET", `/tagging/validate${q()}${naming ? `${q() ? "&" : "?"}naming=${encodeURIComponent(naming)}` : ""}`)); } catch (e) { if (!ok()) return; $("#tag-problems").textContent = e.message; return; }
     if (!ok()) return;
     const c = v.conformance;
+    T.checked = { ...v, site: ($("#tag-progress-table tr.sel a") || {}).textContent || "All sites" };
     const top = v.problems.slice(0, 60);
     put($("#tag-problems"), 
       h("p", {}, `Conforming: ${c.conforming} of ${c.points} points (${pct(c.conforming, c.points)}); ${c.equips_conforming} of ${c.equips} equipment. `,
         h("span", { class: "muted small" }, Object.entries(v.counts).map(([k, n]) => `${k.replace(/_/g, " ")} ${n}`).join(" · "))),
       h("table", { class: "grid small" }, h("thead", {}, h("tr", {}, ["Damage", "Record", "Problem", "Can't see it", ""].map((x) => h("th", {}, x)))),
         h("tbody", {}, top.map((p) => h("tr", {}, h("td", {}, "●".repeat(p.severity)), h("td", {}, p.dis || p.id),
-          h("td", {}, p.words, h("div", { class: "muted" }, p.detail || "")),
+          h("td", {}, p.words, h("div", { class: "muted" }, p.detail || ""), h("div", { class: "small tag-rule" }, `${p.rule} `, h("strong", {}, p.do))),
           h("td", {}, [...p.blind.pack_rules, ...p.blind.rules, ...p.blind.calcs].slice(0, 4).join(", ")),
           h("td", {}, p.fix && isEditor() ? h("button", { type: "button", onclick: async () => {
             try { await applyOps(p.fix, `fix: ${p.words} on ${p.dis}`); loadSites(); } catch (e) { notify(e.message); }
@@ -97,6 +100,24 @@
             { ...p.suggest, points: [{ name: p.dis, values: p.suggest.values, why: p.suggest.why }] },
             `relabel ${p.dis}: ${p.suggest.from || "no unit"} to ${p.suggest.to}`) }, "Review unit…") : null))))),
       v.problems.length > top.length ? h("p", { class: "muted small" }, `…and ${v.problems.length - top.length} more, less damaging`) : null);
+  }
+  // the score and the open problems, a line per rule, as one page to print and sign
+  function signOffSheet() {
+    const v = T.checked;
+    if (!v) { notify("the problems aren't loaded yet"); return; }
+    const c = v.conformance, by = new Map();
+    v.problems.forEach((p) => by.set(p.code, [...(by.get(p.code) || []), p]));
+    const page = h("html", { lang: "en" }, h("head", {}, h("meta", { charset: "utf-8" }), h("title", {}, `Tagging sign-off: ${v.site}`),
+      h("style", {}, "body{font:13px sans-serif;margin:2em}table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:4px;text-align:left;vertical-align:top}")),
+    h("body", {}, h("h1", {}, `Tagging sign-off: ${v.site}`),
+      h("p", {}, `Checked by ${(UI.me() || {}).email || ""}, ${UI.fmtEpoch(Date.now() / 1000)}`),
+      h("p", {}, `Score: ${c.conforming} of ${c.points} points conform (${pct(c.conforming, c.points)}); ${c.equips_conforming} of ${c.equips} equipment.`),
+      by.size ? h("table", {}, h("thead", {}, h("tr", {}, ["Rule", "What to do", "Open", "Where"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, [...by.values()].map((ps) => h("tr", {}, h("td", {}, ps[0].rule), h("td", {}, ps[0].do), h("td", {}, String(ps.length)),
+          h("td", {}, ps.slice(0, 8).map((p) => p.dis || p.id).join(", ") + (ps.length > 8 ? ` and ${ps.length - 8} more` : "")))))) : h("p", {}, "No open problems."),
+      h("p", {}, "Accepted by: ______________________   Date: ______________")));
+    const a = h("a", { href: URL.createObjectURL(new Blob(["<!doctype html>" + page.outerHTML], { type: "text/html" })), download: "tagging-sign-off.html" });
+    document.body.append(a); a.click(); a.remove();
   }
   async function loadImport() {
     let r;
@@ -150,9 +171,9 @@
     try { ({ data: rows } = await api("GET", "/tagging/changes")); } catch (e) { if (!ok()) return; $("#tag-changes").textContent = e.message; return; }
     if (!ok()) return;
     put($("#tag-changes"), rows.length ? h("table", { class: "grid small" },
-      h("thead", {}, h("tr", {}, ["When", "Who", "What", "Changes", "Recomputed", ""].map((x) => h("th", {}, x)))),
+      h("thead", {}, h("tr", {}, ["When", "Who", "What", "Changes", "Site", "Recomputed", ""].map((x) => h("th", {}, x)))),
       h("tbody", {}, rows.slice(0, 50).map((c) => h("tr", {}, h("td", {}, UI.fmtEpoch(c.ts)),
-        h("td", {}, c.who || ""), h("td", {}, c.title || c.id), h("td", {}, c.count),
+        h("td", {}, c.who || ""), h("td", {}, c.title || c.id), h("td", {}, c.count), h("td", {}, (c.sites || []).join(", ")),
         h("td", {}, c.refreshed && !c.refreshed.skipped ? `${(c.refreshed.calcs || []).length} calcs, ${(c.refreshed.rules || []).length} rules` : ""),
         h("td", {}, c.undone_at ? h("span", { class: "muted" }, "undone") : isEditor() && !String(c.title || "").startsWith("undo") ? h("button", { type: "button", onclick: async () => {
           try { await api("POST", "/tagging/undo", { id: c.id }); notify("Undone.", "done"); loadSites(); } catch (e) { notify(e.message); }
@@ -192,6 +213,8 @@
     $("#tag-pick-q").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); searchPick(); } });
     $("#tag-pat-preview").addEventListener("click", () => patternRun(false));
     $("#tag-pat-apply").addEventListener("click", () => patternRun(true));
+    $("#tag-naming-go").addEventListener("click", loadProblems);
+    $("#tag-sheet").addEventListener("click", signOffSheet);
     $("#tag-export").addEventListener("click", exportSession);
     $("#tag-xeto").addEventListener("click", exportXeto);
     $("#tag-reapply").addEventListener("change", (ev) => { if (ev.target.files[0]) reapplyFile(ev.target.files[0]); ev.target.value = ""; });

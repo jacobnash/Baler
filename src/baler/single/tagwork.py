@@ -17,7 +17,8 @@ everything here works on the model as it is tagged.
     POST /tagging/undo {id}                   undo a change set
     GET  /tagging/changes                     the audit: change sets, newest first
     GET  /tagging/export?session=             a session as a file;  POST /tagging/reapply {doc, dry_run}
-    GET  /tagging/validate?site=              problems ranked by damage, with who can't see each and fixes
+    GET  /tagging/validate?site=&naming=      problems ranked by damage: the rule each breaks, what to do, who
+                                              can't see it, fixes; naming: a name pattern every point should match
     GET  /tagging/import-report               per source: what arrived, what's wrong, the fixes
     GET  /tagging/export-model?site=          the model for other Haystack tools (a .xeto file)
     GET  /tagging/equips?site=                the site's equips and their points, and points on no equip
@@ -647,7 +648,10 @@ def register(app) -> None:
         if not claims or outside(h, claims, site_id(query)):
             return
         snap, ident = snap_for(claims, site_id(query))
-        send_json(h, 200, tagcheck.validate(app, snap, ident))
+        try:
+            send_json(h, 200, tagcheck.validate(app, snap, ident, naming=q(query, "naming")))
+        except tagops.PatternError as exc:
+            send_json(h, 400, {"error": str(exc)})
 
     @app.route("GET", "/tagging/import-report")
     def import_report(h, app, path, query, body):

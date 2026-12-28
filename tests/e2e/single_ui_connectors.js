@@ -177,8 +177,9 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   "an operator sees the connections and their health, without the admin's controls");
   await p.waitForSelector("#conn-audit:not([hidden]) #conn-audit-rows tr", { timeout: T });
   const audit = await p.$$eval("#conn-audit-rows tr", (rows) => rows.slice(1).map((r) => [...r.children].map((td) => td.textContent)));
-  check(audit.some((r) => r[1] === "admin@example.com" && r[2] === "BACnet settings" && r[3] === "done")
-    && audit.some((r) => r[2] === "trend fbf/site-a/ahu-9" && r[3] === "done"),
+  check(audit.some((r) => r[1] === "admin@example.com" && r[2] === "BACnet settings" && r[4] === "done")
+    && audit.some((r) => r[2] === "trend fbf/site-a/ahu-9" && r[3] === "HQ, AHU-9" && r[4] === "done")
+    && audit.some((r) => r[2] === "put equipment on a site" && r[3] === "HQ, AHU-9"),
   `the operator sees who changed the connectors [${audit.slice(0, 4).map((r) => r.join(" / ")).join("; ")}]`);
   await shot("audit");
   await login("viewer@example.com");

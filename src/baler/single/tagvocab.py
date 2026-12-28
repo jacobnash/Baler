@@ -320,6 +320,7 @@ def _pack_points() -> list[tuple[str, str, str | None, str]]:
 QUANTITY = {"temp", "humidity", "pressure", "flow", "co2", "speed", "power", "energy", "volt", "pf", "current", "load",
             "rate"}
 FUNCTION = {"sensor", "cmd", "sp"}
+ONE_OF = FUNCTION | {"synthetic"}  # what a point is: exactly one of these
 STATE = {"run", "enable", "occupied", "alarm"}
 SECTION = {"discharge", "return", "mixed", "outside", "exhaust", "zone", "leaving", "entering", "inlet"}
 PART = {"fan", "valve", "damper", "filter", "pump", "compressor", "reheat"}

@@ -271,7 +271,7 @@ def search(app, text: str, sc) -> dict:
 # ------------------------------------------------------------ templates
 
 def _builtin_templates() -> list[dict]:
-    from baler.single import demo
+    from baler.single import demo, demo_sites
 
     def spec(name, markers, points):
         return {"id": f"builtin:{_slug(name)}", "name": name, "builtin": True,
@@ -279,6 +279,7 @@ def _builtin_templates() -> list[dict]:
                 "points": [{"key": k, "dis": d, "kind": kind, "unit": unit, "his": True,
                             "tags": {m: True for m in mk.split()}} for k, d, kind, unit, mk in points]}
     return [spec("Air handler", "ahu airHandlingEquip", demo.AHU),
+            spec("Rooftop unit", "rtu", demo_sites.RTU),
             spec("VAV box with reheat", "vav terminalUnit airTerminalUnit", demo.VAV),
             spec("Chiller", "chiller", demo.CHILLER),
             spec("Chilled water pump", "pump chilled water", demo.PUMP),

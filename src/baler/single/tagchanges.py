@@ -850,13 +850,37 @@ def undo(app, cid: str, who: str | None, may_delete: bool = True) -> dict:
             **({"warning": res["warning"]} if res.get("warning") else {})}
 
 
+def _sites_of(app, sets: dict[str, list]) -> dict[str, list[str]]:
+    """{change id: the names of the sites its operations are on}, as the model has the records now; an undo's are
+    those of the change it undid."""
+    from baler.single import tagbase
+
+    if not sets:
+        return {}
+    snap = tagbase.snapshot(app, None, with_stats=False)
+    name = {s["uri"]: s["dis"] for s in snap["sites"].values()}
+    where = {r["uri"]: snap["sites"][r["site"]]["dis"] if r["site"] in snap["sites"] else r.get("src_site")
+             for r in [*snap["equips"].values(), *snap["points"].values()]}
+    undone = [o["change"] for ops in sets.values() for o in ops if o.get("op") == "undo" and o["change"] not in sets]
+    with app.pool.connection() as conn:
+        for cid in undone:
+            row = conn.execute("SELECT ops FROM tagging_changes WHERE id = ?", (cid,)).fetchone()
+            sets = {**sets, cid: json.loads(row[0]) if row else []}
+
+    def on(ops):
+        return {name.get(o.get("site")) or where.get(o.get("id")) or where.get(o.get("equip")) for o in ops}
+    return {cid: sorted(on([x for o in ops for x in (sets[o["change"]] if o.get("op") == "undo" else [o])]) - {None, ""})
+            for cid, ops in sets.items()}
+
+
 def history(app, limit: int = 100) -> list[dict]:
     ensure(app)
     with app.pool.connection() as conn:
         rows = conn.execute("SELECT id, ts, who, title, session, ops, undone_at, undone_by, refreshed, source FROM "
                             "tagging_changes ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+    sites = _sites_of(app, {r[0]: json.loads(r[5]) for r in rows})
     return [{"id": i, "ts": ts, "who": who, "title": t, "session": s, "count": len(json.loads(ops)),
-             "undone_at": u, "undone_by": ub, "refreshed": json.loads(rf or "{}"),
+             "undone_at": u, "undone_by": ub, "refreshed": json.loads(rf or "{}"), "sites": sites[i],
              "source": json.loads(src) if src else None}
             for i, ts, who, t, s, ops, u, ub, rf, src in rows]
 

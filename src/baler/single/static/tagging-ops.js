@@ -102,6 +102,34 @@
     await previewThenApply("/tagging/like", { from: "@" + src.id, to }, `like ${src.dis}`, (d) => `${to.length} piece(s) of equipment.`);
   }
 
+  // what kind each piece of equipment is, one or many at a time: the kind its name says is chosen for one that has none
+  async function setKinds(equips, types) {
+    const list = [...equips].sort((a, b) => !!a.type - !!b.type);
+    const picks = list.map((e) => h("select", { "data-kind": e.dis, "aria-label": `Kind of ${e.dis}` }, h("option", { value: "" }, "not set"), types.map((t) => h("option", { value: t.type }, t.name))));
+    picks.forEach((s, i) => { s.value = list[i].type || list[i].likely || ""; });
+    const all = h("select", { "data-field": "kind-all", onchange: () => picks.forEach((s) => { if (!s.value) s.value = all.value; }) },
+      h("option", { value: "" }, "choose…"), types.map((t) => h("option", { value: t.type }, t.name)));
+    const body = h("div", { class: "kind-pick" }, list.length > 1 ? h("label", { class: "small" }, "Every one not set yet is: ", all) : null,
+      h("table", { class: "grid small" }, h("tbody", {}, list.map((e, i) => h("tr", {}, h("td", {}, e.dis), h("td", {}, picks[i]),
+        h("td", { class: "muted" }, !e.type && e.likely ? "suggested from its name" : ""))))));
+    if ((await uiDialog({ title: list.length === 1 ? `Kind of ${list[0].dis}` : "Kinds of equipment", body, ok: "Preview…" })) === null) return;
+    const kindTags = new Set(types.flatMap((t) => t.markers)), ops = [];
+    list.forEach((e, i) => {
+      const t = types.find((x) => x.type === picks[i].value);
+      if (t && t.type !== e.type) ops.push({ op: "tags", id: e.uri, set: Object.fromEntries(t.markers.map((m) => [m, true])),
+        remove: e.markers.filter((m) => kindTags.has(m) && !t.markers.includes(m)) });
+    });
+    return confirmOps(ops, list.length === 1 ? `kind of ${list[0].dis}` : "kinds of equipment");
+  }
+  // from the equipment's own page (app.js): true when it was changed
+  TG.setKind = async (id, site) => {
+    if (!site) { notify("Put this equipment on a site first, then set its kind."); return; }
+    try {
+      const { data: d } = await api("GET", `/tagging/equips?site=${encodeURIComponent(site)}`);
+      return await setKinds(d.equips.filter((e) => e.id === id), d.types);
+    } catch (e) { notify(e.message); }
+  };
+
   // a ref from this equipment (or every one of its kind) to another, e.g. ahuRef
   async function refDialog(e) {
     const guess = { vav: "ahuRef", fcu: "ahuRef", pump: "chillerPlantRef", chiller: "chillerPlantRef", boiler: "hotWaterPlantRef" }[e.type] || "";
@@ -207,6 +235,7 @@
   }
 
   $("#tag-eq-go").addEventListener("click", equipsFromPattern);
+  $("#tag-kinds").addEventListener("click", () => (S.equips.length ? setKinds(S.equips, S.types) : notify("no equipment on this site yet")));
   $("#tag-mv-go").addEventListener("click", movePoints);
   $("#tag-refs-go").addEventListener("click", refsTable);
   $("#tag-csv-export").addEventListener("click", exportCsv);
