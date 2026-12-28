@@ -59,7 +59,8 @@ def _snapshot(app) -> str:
     with app.pool.connection() as conn:
         names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
         for n in names:
-            if n in ("auth_audit", "write_audit", "access_audit", "connector_audit", "calc_passes", "calc_runs"):
+            # sessions: when a session was last used is restamped every so often, whatever the request did
+            if n in ("auth_audit", "write_audit", "access_audit", "connector_audit", "calc_passes", "calc_runs", "sessions"):
                 continue
             for row in conn.execute(f'SELECT * FROM "{n}"').fetchall():
                 h.update(repr((n, tuple(row))).encode())
