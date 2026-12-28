@@ -152,6 +152,12 @@ CREATE TABLE IF NOT EXISTS tariffs (
     id TEXT PRIMARY KEY, body TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS site_tariffs (site_ref TEXT PRIMARY KEY, tariff_id TEXT NOT NULL);
+-- the limits a site's programme sets for its baselines' fit (energy.py): a row per change, the newest stands; no
+-- limits in it: back to the defaults
+CREATE TABLE IF NOT EXISTS baseline_limits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, site_ref TEXT NOT NULL, cv_rmse_pct REAL, nmbe_pct REAL, source TEXT,
+    reason TEXT NOT NULL, set_by TEXT, set_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS weather_sites (
     site_uri TEXT PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL, units TEXT NOT NULL,
     managed INTEGER NOT NULL DEFAULT 1, last_sync REAL, last_ok INTEGER, last_error TEXT, last_samples INTEGER

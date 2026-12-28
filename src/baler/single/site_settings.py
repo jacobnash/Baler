@@ -25,7 +25,7 @@ DEFAULTS = {"reason_required": {"accept": True, "rollback": True, "delete": True
             "findings": {"clear_days": 7, "clear_coverage": 0.8, "confirmer_must_differ": False,
                          "comfort_off_by_f": 2.0, "comfort_minutes": 30, "not_reporting_minutes": 120,
                          "link_days": 14, "new_since_days": 30},
-            "finding_rules": {},
+            "finding_rules": {}, "repair_links": "network",
             "sign_in": {"password_kinds": 1, "password_days": 0, "idle_minutes": 30, "idle_minutes_viewer": 0},
             "login_banner": ""}
 BANNER_MAX = 2000  # characters
@@ -35,6 +35,7 @@ SIGN_IN_LIMITS = {"password_kinds": (1, 4), "password_days": (0, 3650), "idle_mi
 FINDING_LIMITS = {"clear_days": (1, 90), "clear_coverage": (0.1, 1.0), "comfort_off_by_f": (0.5, 20.0),
                   "comfort_minutes": (5, 240), "not_reporting_minutes": (5, 10080), "link_days": (1, 30),
                   "new_since_days": (1, 3650)}
+REPAIR_LINKS = ("network", "sign_in", "link")
 FINDING_CLASSES = ("safety", "comfort", "energy", "equipment", "data")
 DOCS = {"reason_required": "for which calc actions a reason must be given: " + ", ".join(REASON_ACTIONS),
         "display_units": "the unit system KPIs are shown in, SI or IP (°C, m² or °F, ft²); a request's units= "
@@ -56,6 +57,10 @@ DOCS = {"reason_required": "for which calc actions a reason must be given: " + "
                     "long a hand-off link works; new_since_days, how far back a fault opens a finding",
         "finding_rules": "per rule id: {clear_days, clear_coverage, class}, overriding findings for that rule's "
                          "findings (class: " + ", ".join(FINDING_CLASSES) + ")",
+        "repair_links": "where the link in a sent finding's email opens: network, on the building's network only; "
+                        "sign_in, elsewhere too, once signed in to Baler; link, elsewhere too, for whoever holds the "
+                        "link. It applies to links already sent. The last two need the server's public address "
+                        "(BALER_PUBLIC_URL); `note` says whether it has one",
         "sign_in": "password_kinds, how many of lower case, upper case, numbers and symbols a new password must mix; "
                    "password_days, how old a password may be before its owner must choose another at sign-in (0: any "
                    "age); idle_minutes, how long an admin's or operator's session lasts without use, and "
@@ -131,6 +136,13 @@ def _check(key: str, value):
         raise SettingError("tag_suggestions is true or false")
     if key == "code_confinement" and value not in CONFINEMENT:
         raise SettingError("code_confinement is warn or refuse")
+    if key == "repair_links":
+        from baler.single import findings_handoff as fh
+
+        if value not in REPAIR_LINKS:
+            raise SettingError("repair_links is " + ", ".join(REPAIR_LINKS[:-1]) + " or " + REPAIR_LINKS[-1])
+        if value != "network" and not fh.public_address():
+            raise SettingError("repair links can't work outside the building's network yet. " + fh.NO_ADDRESS)
     if key == "validity":
         num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
         if (not isinstance(value, dict) or set(value) - {"floor_minutes", "factor"}
@@ -201,8 +213,13 @@ def put(app, changes: dict, who: str, reason: str | None = None) -> dict:
 
 
 def listing(app) -> list[dict]:
+    from baler.single import findings_handoff as fh
+
+    address = fh.public_address()
+    note = f"Links in emails start with {address}/." if address else fh.NO_ADDRESS
     return [{"key": k, "value": get(app, k), "default": default(k), "doc": DOCS[k],
              **({"basis": BASIS[k]} if k in BASIS else {}),
+             **({"note": note} if k == "repair_links" else {}),
              **({"rules": _sign_in_rules()} if k == "sign_in" else {})} for k in DEFAULTS]
 
 

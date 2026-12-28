@@ -400,10 +400,13 @@ def site_equips(app, site: str | None) -> dict:
     for eid, e in sorted(snap["equips"].items(), key=lambda kv: str(kv[1].get("dis") or "")):
         if e.get("site") != sid:
             continue
-        eqs.append({"id": eid, "uri": e["uri"], "dis": e.get("dis"), "type": tagbase.existing_type(e["markers"]),
+        t = tagbase.existing_type(e["markers"])
+        eqs.append({"id": eid, "uri": e["uri"], "dis": e.get("dis"), "type": t,
+                    "likely": None if t else type_from_name(e.get("dis")),  # the kind its name says, to offer
                     "markers": sorted(set(e["markers"]) - {"equip"}),
                     "points": [pt(pid, p) for pid, p in snap["points"].items() if p.get("equip") == eid]})
     loose = [pt(pid, p) for pid, p in snap["points"].items()
              if p.get("site") in (sid, None) and not p.get("equip")]
     return {"site": site_uri, "equips": eqs, "loose": loose[:500], "loose_count": len(loose),
-            "types": [{"type": k, "name": tv.EQUIP_WORDS_PLAIN[k]} for k in tv.EQUIP_MARKERS]}
+            "types": [{"type": k, "name": tv.EQUIP_WORDS_PLAIN[k], "markers": m.split()}
+                      for k, m in tv.EQUIP_MARKERS.items()]}

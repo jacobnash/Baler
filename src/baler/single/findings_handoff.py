@@ -8,12 +8,16 @@ with that owner and a due date, and the person gets:
   happening now, what to check first, who sent it, the due date, a small chart, and the link. Forwarded into a
   work-order system, nothing is lost;
 - a link to that one finding (H3): a random token (256 bits) of which only the SHA-256 is stored, issued to the
-  named person, expiring (setting findings.link_days, 14 days by default), revocable, and answered only to an
-  address on the building network (private, loopback or link-local: there is no off-network option). The page
-  shows the unit, the problem in plain words, since when, what to check first and the frozen chart, and one form:
-  "Fixed" (what was found, what was done), which moves the finding to Fixed, awaiting verification, under the
-  link holder's name. Opening it counts as "seen". It shows no cost, rule, other equipment, setpoint or command,
-  and runs no code.
+  named person, expiring (setting findings.link_days, 14 days by default) and revocable. On the building network
+  (private, loopback or link-local addresses) it opens the page. Elsewhere the setting repair_links decides (#579):
+  "network", refused; "sign_in", it leads to sign-in and then that finding, under the person's own sites; "link", the
+  same page. The page shows the unit, the problem in plain words, since when, what to check first and the frozen
+  chart, and two forms: "I've seen this", and "Fixed" (what was found, what was done), which moves the finding to
+  Fixed, awaiting verification, under the link holder's name. Opening it changes nothing. It says nothing the email
+  didn't: no site, person, cost, rule, other equipment, setpoint or command, and runs no code.
+
+The link's address is the server's public one (BALER_PUBLIC_URL), never what a request says it is. With none set the
+email carries no link, and the sender is told.
 
 The same text is offered to copy (H4) for a site that pastes into its own system, and email is optional: with
 none configured, the link and text come back to the sender to pass on.
@@ -21,21 +25,24 @@ none configured, the link and text come back to the sender to pass on.
     POST /findings/<id>/send {name, email, due?, note?}      operator: assign, make a link, email it
     GET  /findings/<id>/links                                 operator: the links (never their tokens)
     POST /findings/<id>/links/<n>/revoke                      operator
-    GET  /f/<token>                                           the link holder's page (on-network only)
+    GET  /f/<token>                                           the link holder's page
+    POST /f/<token>/ack                                       the link holder has seen it
     POST /f/<token>/fixed  (a form: found, done)              the link holder reports it fixed
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
+import math
 import re
 import secrets
 import time
 from html import escape
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from baler.single import findings as fx
 
@@ -73,17 +80,17 @@ def on_network(ip: str) -> bool:
 
 
 def client_on_network(h) -> bool:
-    """The caller is on the building network. A request a proxy forwarded (it says so in X-Forwarded-For or
-    Forwarded) while no proxy is trusted (BALER_TRUSTED_PROXIES) is refused: the connecting address is then the
-    proxy's, which says nothing about the client."""
+    """The caller is on the building network. A connecting address that is a proxy's says nothing about the client:
+    off the network, then, for a request forwarded (it says so in X-Forwarded-For or Forwarded) by a proxy that isn't
+    trusted (BALER_TRUSTED_PROXIES), and for one from a trusted proxy that doesn't name the client."""
     import os
 
-    from baler.single.accounts import client_ip
+    from baler.single.accounts import _is_trusted, _trusted, client_ip
 
-    forwarded = h.headers.get("X-Forwarded-For") or h.headers.get("Forwarded")
-    if forwarded and not os.environ.get("BALER_TRUSTED_PROXIES", "").strip():
-        return False
-    return on_network(client_ip(h))
+    named = h.headers.get("X-Forwarded-For") is not None
+    if _is_trusted(str(h.client_address[0]), _trusted(os.environ.get("BALER_TRUSTED_PROXIES", ""))):
+        return named and on_network(client_ip(h))
+    return not named and h.headers.get("Forwarded") is None and on_network(client_ip(h))
 
 
 def issue(app, fid: int, name: str, email: str | None, issued_by: str, now: float | None = None) -> tuple[str, dict]:
@@ -144,23 +151,20 @@ def revoke(app, fid: int, lid: int, actor: dict, now: float | None = None) -> di
 
 
 def by_token(app, token: str, now: float | None = None) -> tuple[dict, dict]:
-    """(link, finding) for a token that works now; LinkGone for one that never did, was withdrawn or ran out."""
+    """(link, finding) for a token that works now; LinkGone for one that never did, was withdrawn or ran out: one
+    lookup and one comparison for each, and never which it was."""
     now = now or time.time()
-    if not isinstance(token, str) or not 20 <= len(token) <= 100:
-        raise LinkGone("no such link")
+    want = _hash(token)
     with app.pool.connection() as conn:
-        row = conn.execute("SELECT id, finding_id, name, email, expires_at, revoked_at FROM finding_links "
-                           "WHERE token_hash = ?", (_hash(token),)).fetchone()
-    if row is None:
-        raise LinkGone("no such link")
-    if row[5] is not None:
-        raise LinkGone("this link was withdrawn")
-    if row[4] <= now:
-        raise LinkGone("this link has expired")
-    f = fx.load(app, row[1])
+        row = conn.execute("SELECT id, finding_id, name, email, expires_at, revoked_at, last_used_at, token_hash "
+                           "FROM finding_links WHERE token_hash = ?", (want,)).fetchone()
+    row = row or (None, None, None, None, 0.0, None, None, "0" * 64)
+    works = hmac.compare_digest(row[7], want) and row[5] is None and row[4] > now
+    f = fx.load(app, row[1]) if works else None
     if f is None:
         raise LinkGone("no such link")
-    return {"id": row[0], "finding_id": row[1], "name": row[2], "email": row[3], "expires_at": row[4]}, f
+    return {"id": row[0], "finding_id": row[1], "name": row[2], "email": row[3], "expires_at": row[4],
+            "last_used_at": row[6]}, f
 
 
 def holder(link: dict) -> dict:
@@ -193,8 +197,9 @@ def text(app, f: dict, link_url: str | None, sender: str, expires: float | None,
              f"Sent by {sender} on {fx.local(now, tz)}. Due: {fx.local(f['due_at'], tz) or 'no due date'}.",
              f"Finding F-{f['number']} at {f['location'].split(',')[0] if f['location'] else 'the site'}."]
     if link_url:
-        lines.append(f"Open it, and report it fixed, here (on the building network only; until "
-                     f"{fx.local(expires, tz)}): {link_url}")
+        where = {"sign_in": "away from the building network it asks you to sign in to Baler; ", "link": ""}.get(
+            reach(app), "on the building network only; ")
+        lines.append(f"Open it, and report it fixed, here ({where}until {fx.local(expires, tz)}): {link_url}")
     return "\n".join(lines)
 
 
@@ -217,17 +222,33 @@ def _html_email(app, f: dict, body: str, snap: dict | None, frozen: bool = True)
     return f"<html><body style=\"font-family:sans-serif\">{paras}{chart}</body></html>"
 
 
-def base_url(app, handler) -> str:
-    """Where the sender reached this server: the link points back there (the building network). A Host header that
-    isn't a plain host[:port] is not used."""
-    host = (handler.headers.get("Host") or "").strip()
-    if not _HOST.match(host):
-        host = "{}:{}".format(*handler.server.server_address[:2])
-    return ("https" if getattr(app, "tls", None) else "http") + "://" + host
+def reach(app) -> str:
+    """Where a link opens (setting repair_links, #579): "network", "sign_in" or "link"."""
+    from baler.single import site_settings
+
+    return site_settings.get(app, "repair_links")
 
 
-def send(app, fid: int, req: dict, actor: dict, base: str, now: float | None = None) -> dict:
-    """H1: assign to a named person, make their link, and email them when email is set up."""
+NO_ADDRESS = ("This server has no public address, so emails can't carry a link. Set BALER_PUBLIC_URL on the server to the "
+              "https address people open Baler at, like https://baler.example.com with nothing after it, and restart it.")
+
+
+def public_address() -> str | None:
+    """The address links are sent with: BALER_PUBLIC_URL, when it is https:// and a host[:port] and nothing else."""
+    from baler.password_reset import public_url
+
+    url = public_url()
+    try:
+        got = urlsplit(url)
+    except ValueError:
+        return None
+    plain = url.lower() == f"https://{got.netloc}".lower() and _HOST.match(got.netloc)
+    return f"https://{got.netloc}" if plain else None
+
+
+def send(app, fid: int, req: dict, actor: dict, base: str | None, now: float | None = None) -> dict:
+    """H1: assign to a named person, make their link, and email them when email is set up. `base`: public_address();
+    with none the email has no link, and the sender is told and given its path."""
     from baler import mailer
     from baler.single import findings_chart
 
@@ -245,7 +266,8 @@ def send(app, fid: int, req: dict, actor: dict, base: str, now: float | None = N
                                     "note": req.get("note"), "how": "sent by email and link"}, actor, now=now)
     revoke_all(app, fid, actor, "sent to someone else", now)  # one holder at a time
     token, link = issue(app, fid, name, email, actor["who"], now)
-    url = f"{base}/f/{token}"
+    path = f"/f/{token}"
+    url = base and base + path
     body = text(app, f, url, actor["who"], link["expires_at"], now)
     if png and not frozen:  # the plain-text part says what the attached chart is, as the page and caption do
         body += "\n" + live_label(snap)
@@ -276,7 +298,8 @@ def send(app, fid: int, req: dict, actor: dict, base: str, now: float | None = N
                          # later only when they have one: never a key's or a device's subject id
                          "sender": actor.get("who"), "sender_email": _mailbox(app, actor),
                          "expires_at": link["expires_at"]}, now=now)
-    return {"finding": f, "link": link, "url": url, "text": body, "emailed": emailed, "email_error": error}
+    return {"finding": f, "link": link, "url": url, "path": path, "text": body, "emailed": emailed, "email_error": error,
+            "link_error": None if url else NO_ADDRESS}
 
 
 def _mailbox(app, actor: dict) -> str | None:
@@ -318,14 +341,14 @@ _CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-acti
         "base-uri 'none'")
 
 
-def _send_html(h, status: int, html: str) -> None:
+def _send_html(h, status: int, html: str, headers: tuple = ()) -> None:
     data = html.encode()
     h.send_response(status)
     h._baler_sent = True
     for k, v in (("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(data))),
                  ("Cache-Control", "no-store"), ("Content-Security-Policy", _CSP), ("Referrer-Policy", "no-referrer"),
                  ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"),
-                 ("X-Robots-Tag", "noindex, nofollow")):
+                 ("X-Robots-Tag", "noindex, nofollow"), *headers):
         h.send_header(k, v)
     h.end_headers()
     h.wfile.write(data)
@@ -347,7 +370,7 @@ def _page(title: str, body: str) -> str:
 
 def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
     """§3.2 items 1, 3 and 6: the unit, the problem, since when and now; the frozen trend with the fault shaded;
-    and the Fixed form. Nothing else of the install."""
+    and the forms. Nothing else of the install, and nothing the email didn't say: no site name, no person."""
     from baler.single import findings_chart
 
     tz = fx.site_tz(app, f["site"] or None)
@@ -357,8 +380,9 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
     j = f["judgeable"]  # judgeable(), through public()
     w = j["now_words"].replace("happening now", "happening right now", 1)
     now_word = "" if j.get("persists") else escape(w[0].upper() + w[1:] + ".")  # PERSISTS: the fixed card says it
-    parts = [f"<p class=\"muted\">Sent to {escape(link['name'])}</p>", f"<h1>{escape(f['equip_dis'] or '')}</h1>",
-             f"<p class=\"muted\">{escape(f['location'] or '')}</p>", f"<p>{escape(_problem(app, f))}</p>",
+    where = fx.location_of(app, fx._records(app, [f["subject"]]).get(f["subject"]), "")  # floor and room, not the site
+    parts = [f"<h1>{escape(f['equip_dis'] or '')}</h1>",
+             f"<p class=\"muted\">{escape(where)}</p>", f"<p>{escape(_problem(app, f))}</p>",
              f"<p>{escape(f['start_words'][0].upper() + f['start_words'][1:])}. <span class=\"now\">{now_word}</span></p>"]
     if f.get("judged") and f["judged"] != "judged":
         parts.append(f"<p class=\"muted\">Data: {escape(f['judged'])} (the evidence this finding was raised on)</p>")
@@ -373,6 +397,9 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
                      "12px\">" + "<br>".join(escape(x) for x in said + findings_chart.legend(snap)) + "</p></div>")
     if done:
         parts.append(f"<div class=\"card\"><b>{escape(done)}</b></div>")
+    if f["state"] in fx.OPEN and (f["state"] == "new" or not link.get("last_used_at")):
+        parts.append(f"<form method=\"post\" action=\"/f/{escape(token)}/ack\" class=\"card\">"
+                     "<button type=\"submit\">I've seen this</button></form>")
     if f["state"] in fx.OPEN:
         parts.append(f"<form method=\"post\" action=\"/f/{escape(token)}/fixed\" class=\"card\"><b>Fixed</b>"
                      "<label>What did you find?<textarea name=\"found\" rows=\"3\" maxlength=\"2000\"></textarea></label>"
@@ -380,7 +407,7 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
                      "</textarea></label><button type=\"submit\">Report it fixed</button></form>")
     elif f["state"] == "fixed":
         c = f["correction"] or {}
-        parts.append(f"<div class=\"card\">Reported fixed by {escape(str(c.get('by') or ''))} on "
+        parts.append(f"<div class=\"card\">Reported fixed on "
                      f"{escape(fx.local(c.get('at'), tz) or '')}. " + (
                          escape(j["persists"] + ".") if j.get("persists") else
                          "Baler is watching the data to confirm it stays fixed." if j["ok"] else
@@ -393,13 +420,16 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
     return _page(f"{f['equip_dis']} - finding F-{f['number']}", "".join(parts))
 
 
-def _gone(why: str) -> str:
-    return _page("Link not available", f"<h1>This link doesn't work</h1><p>{escape(why)}.</p><p class=\"muted\">Ask "
-                 "whoever sent it for a new one.</p>")
+# the one refusal, whatever the reason: an unknown, expired or withdrawn link, or links not open from outside
+GONE = _page("Link not available", "<h1>This link doesn't work here</h1><p>It may have expired or been withdrawn, or it may "
+             "open on the building network only.</p><p class=\"muted\">Try from the building's network, or ask whoever "
+             "sent it for a new one.</p>")
+HELD = _page("Try again later", "<h1>Too many requests</h1><p>Wait a few minutes, then open the link again.</p>")
 
 
 def register(app) -> None:
     from baler.single import access
+    from baler.single.accounts import client_ip
     from baler.single.app import BadRequest, body_length, json_body, require, send_json
 
     def found(h, claims, fid):
@@ -421,7 +451,7 @@ def register(app) -> None:
         actor = fx.actor_of(app, claims)
         try:
             if parts[2] == "send":
-                out = send(app, f["id"], json_body(h), actor, base_url(app, h))
+                out = send(app, f["id"], json_body(h), actor, public_address())
                 out["finding"] = fx.public(app, out["finding"], claims)
                 send_json(h, 200, out)
             else:
@@ -441,41 +471,64 @@ def register(app) -> None:
                                                                                  "last_used_at")}}
                                for x in links(app, f["id"])])
 
-    def holder_ok(h, token):
-        """The link's page is for the building network only; then the token must work."""
-        if not client_on_network(h):
-            _send_html(h, 403, _page("Not available here", "<h1>This link works on the building network only</h1>"
-                                     "<p>Open it from a device on the building's network.</p>"))
+    def holder_ok(h, path):
+        """(link, finding, token) when the page may answer this request; else None, answered: the refusal, the same
+        for every reason, or, off the network where links ask for a sign-in, the way to that finding in the app."""
+        token = path.strip("/").split("/")[1]
+        throttle, ip, mode = app.accounts.throttle, client_ip(h), reach(app)
+        outside = not client_on_network(h)
+        off = outside and mode not in ("sign_in", "link")  # refused before the token is looked at
+        by_ip, by_link = [("link_ip", ip)], [] if off else [("link", token[:8])]
+        wait = throttle.wait(by_ip + by_link)
+        if wait > 0:
+            _send_html(h, 429, HELD, (("Retry-After", str(math.ceil(wait))),))
             return None
+        throttle.count(by_link)
         try:
-            return by_token(app, token)
-        except LinkGone as exc:
-            _send_html(h, 410, _gone(str(exc)))
+            if off:
+                raise LinkGone("off the network")
+            link, f = by_token(app, token)
+        except LinkGone:
+            throttle.count(by_ip)
+            throttle.audit_repeats("link refused", None, ip, "a repair link that doesn't work, or not from there", quick=True)
+            _send_html(h, 410, GONE)
             return None
+        if outside and mode == "sign_in":
+            _send_html(h, 303, "", (("Location", f"/ui/#findings/{int(f['id'])}"),))
+            return None
+        return link, f, token
+
+    def used(conn, link, now):
+        conn.execute("UPDATE finding_links SET last_used_at = ? WHERE id = ?", (now, link["id"]))
 
     @app.route("GET", "/f/", "/f/{id}")
     def get_page(h, app, path, query, body):
-        token = path.strip("/").split("/")[1]
-        got = holder_ok(h, token)
+        got = holder_ok(h, path)
+        if got:  # nothing is changed: a mail scanner opens links too
+            link, f, token = got
+            _send_html(h, 200, page(app, link, f, token))
+
+    @app.route("POST", "/f/", "/f/{id}/ack")
+    def post_ack(h, app, path, query, body):
+        got = holder_ok(h, path)
         if not got:
             return
-        link, f = got
+        link, f, token = got
         now = time.time()
         with app.pool.connection() as conn, conn.transaction():
-            conn.execute("UPDATE finding_links SET last_used_at = ? WHERE id = ?", (now, link["id"]))
-            # opening the link counts as seen (a HEAD, a link checker, doesn't)
-            if h.command == "GET" and conn.execute("UPDATE findings SET state = 'acknowledged', updated_at = ? WHERE id = ? "
-                                                   "AND state = 'new'", (now, f["id"])).rowcount:
-                fx.event(conn, f["id"], holder(link), "acknowledged", "new", "acknowledged", "opened the link", now=now)
-        _send_html(h, 200, page(app, link, fx.load(app, f["id"]), token))
+            used(conn, link, now)
+            if conn.execute("UPDATE findings SET state = 'acknowledged', updated_at = ? WHERE id = ? AND state = 'new'",
+                            (now, f["id"])).rowcount:
+                fx.event(conn, f["id"], holder(link), "acknowledged", "new", "acknowledged", "from the link", now=now)
+        _send_html(h, 200, page(app, {**link, "last_used_at": now}, fx.load(app, f["id"]), token,
+                                "Thank you: recorded as seen."))
 
     @app.route("POST", "/f/", "/f/{id}/fixed")
     def post_fixed(h, app, path, query, body):
-        token = path.strip("/").split("/")[1]
-        got = holder_ok(h, token)
+        got = holder_ok(h, path)
         if not got:
             return
-        link, f = got
+        link, f, token = got
         n = body_length(h)
         raw = h.rfile.read(n) if n else b""
         ctype = (h.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -491,6 +544,8 @@ def register(app) -> None:
         req = {k: v for k, v in req.items() if k in ("found", "done")}  # nothing else of the record is reachable
         try:
             fx.act(app, f["id"], "fixed", {**req, "by": link["name"]}, holder(link))
+            with app.pool.connection() as conn:
+                used(conn, link, time.time())
             done = "Thank you: recorded as fixed. Baler will watch the data to confirm it stays fixed."
             status = 200
         except fx.FindingError as exc:

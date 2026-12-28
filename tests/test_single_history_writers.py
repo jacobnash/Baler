@@ -263,7 +263,7 @@ def test_the_guard_finds_a_writer_planted_anywhere():
     for name, src in planted.items():
         got = _violations({**files, name: src})
         assert any(g.startswith(name) for g in got), (name, got)
-    direct = files[HIST].replace("            _apply(conn, uri, ids[uri], samples=samples)",
+    direct = files[HIST].replace("            _apply(conn, uri, ids[uri], samples=samples, script=script)",
                                          "            _write_point(conn, ids[uri], samples)")
     assert direct != files[HIST]
     got = _violations({**files, HIST: direct})
@@ -467,6 +467,24 @@ def test_a_restatement_by_any_path_moves_what_is_worked_out_from_it(server, tmp_
     assert once["meter_kwh"] and once["eui"]
     assert bit == once, {k: {t: (bit[k].get(t), once[k].get(t)) for t in set(bit[k]) | set(once[k])
                              if bit[k].get(t) != once[k].get(t)} for k in once}
+
+
+def test_history_written_by_hand_into_a_scripts_computed_point_is_refused(server):
+    """#447: a derived/... point takes values only from the script that computes it: a hisWrite, an admin's ingest
+    with a reason and an API key's are refused with the reason, and write nothing."""
+    call = server["app"].console._call
+    ref = call({"op": "derive_point", "name": "Spread", "unit": "°F"}, None)
+    uri = ha.ref_to_uri(ref)
+    assert uri == "urn:point:derived/spread"
+    with hist.writer("machine", "job spread"):
+        call({"op": "his_write", "id": ref, "ts": [T * 1000], "values": [4.0], "unit": "°F"}, None)
+    for who in ("admin", "key"):
+        r = _ingest(server, who, [("derived/spread", 99.0, T + 900)], reason="by hand")
+        assert r.status_code == 403 and "computed point" in r.json()["error"], r.text
+        r = _his_write(server, who, uri, [(T + 900, 99.0)], reason="by hand")
+        assert "computed point" in r.text, r.text
+    with server["app"].pool.connection() as conn:
+        assert hist.read_arrays(conn, uri)[1].tolist() == [4.0]
 
 
 def test_a_scripts_his_write_is_the_callers_to_make(tmp_path):

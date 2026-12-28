@@ -538,6 +538,30 @@ def _equip_of(conn: dict) -> str:
     return str(ingest.topic_prefix_to_equip_uri(str(conn.get("topic_prefix") or "")))
 
 
+def _placed(app, rows: list[dict]) -> list[dict]:
+    """The audit's rows with the `equip` and the `site` each is about, by name, as the model has them now; None where
+    a row is about no equipment (a search, a setting)."""
+    import openhay as oh
+
+    from baler import haystack_api as ha
+
+    def read(refs):
+        refs = sorted(set(refs))
+        return dict(zip(refs, app.backend.read_ids([oh.Ref(x) for x in refs]))) if refs else {}
+
+    def ref_of(r):
+        detail = r["detail"] if isinstance(r["detail"], dict) else {}
+        t = str(detail.get("topic_prefix") or r["target"] or "")
+        return ha.uri_to_ref(t if t.startswith("urn:") else _equip_of({"topic_prefix": t})) if "/" in t else None
+
+    refs = [ref_of(r) for r in rows]
+    equips = read(x for x in refs if x)
+    on = {k: str(e["siteRef"].id) for k, e in equips.items() if e and isinstance(e.get("siteRef"), oh.Ref)}
+    sites = read(on.values())
+    return [{**r, "equip": (equips.get(x) or {}).get("dis"), "site": (sites.get(on.get(x)) or {}).get("dis")}
+            for r, x in zip(rows, refs)]
+
+
 def notices(app, sites=None) -> list[dict]:
     """What the field connectors aren't doing, for a page that says so: [{"connector", "name", "sites", "state",
     "since", "by"}], empty when all is well. `state`: "stopped_by_hand" (one connection an admin stopped, or BACnet
@@ -790,7 +814,8 @@ def register(app) -> None:
                         err = str(json.loads(data).get("error") or status)
                     except (ValueError, AttributeError):
                         err = str(status)
-                audit(who, action, sub, detail, ok=status < 400, error=err)
+                # which connection, by its equipment's topic: its id says nothing once it is gone (#506)
+                audit(who, action, (held or body).get("topic_prefix") or sub, detail, ok=status < 400, error=err)
                 if alarms:
                     app.writes.audit(who, "receive alarms", target, value=alarms, reason=reason or None, ok=status < 400,
                                      error=err, by=by)
@@ -849,9 +874,15 @@ def register(app) -> None:
         with app.pool.connection() as conn:
             rows = conn.execute("SELECT ts, who, action, target, detail, ok, error FROM connector_audit "
                                 "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        send_json(h, 200, {"rows": [{"ts": r[0], "who": r[1], "action": r[2], "target": r[3],
-                                     "detail": json.loads(r[4]) if r[4] and r[4][:1] in "{[" else r[4],
-                                     "ok": bool(r[5]), "error": r[6]} for r in rows]})
+        out = []
+        for r in rows:
+            try:
+                detail = json.loads(r[4]) if r[4] and r[4][:1] in "{[" else r[4]
+            except ValueError:  # cut at 4000 characters when it was kept
+                detail = r[4]
+            out.append({"ts": r[0], "who": r[1], "action": r[2], "target": r[3], "detail": detail, "ok": bool(r[5]),
+                        "error": r[6]})
+        send_json(h, 200, {"rows": _placed(app, out)})
 
     @app.route("POST", "/connectors/map")
     def post_map(h, app, path, query, body):
@@ -862,6 +893,8 @@ def register(app) -> None:
             req = json_body(h)
             if not isinstance(req, dict):
                 raise TypeError("send a JSON object")
-            send_json(h, 200, map_equip(app, req, claims))
+            out = map_equip(app, req, claims)
+            audit(_who(app, claims), "map", out["equip"], req)
+            send_json(h, 200, out)
         except (ValueError, TypeError, KeyError) as exc:
             send_json(h, 400, {"error": str(exc)})

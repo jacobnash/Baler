@@ -86,7 +86,7 @@ Steps marked **sudo** need root. The rest run as any user.
    ```
 
 Caddy and DNS are untouched: Caddy already sends `timberdoodle.nash.engineering` to `127.0.0.1:8080`, where
-`baler-live` publishes. The old multi-service stack must stay stopped (same port).
+`baler-live` publishes. Links in emails start with `PUBLIC_URL`, set in `deploy.sh` (the wrapper passes no environment on). The old multi-service stack must stay stopped (same port).
 
 ## Downgrades and the first deploy
 `deploy.sh` refuses to replace a live container whose `baler.commit` label is not an ancestor of the new sha

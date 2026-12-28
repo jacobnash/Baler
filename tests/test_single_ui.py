@@ -200,12 +200,14 @@ def test_the_pages_show_words_not_internal_names():
     page = {n: re.sub(r'<(?:"[^"]*"|[^">])*>', " ", text) for n, text in zip(parts[1::2], parts[2::2])}
     ranges = ["pastWeek", "pastMonth", "thisMonth", "lastMonth", "thisYear", "pastYear"]
     banned = {"points": ["Haystack filter", "read_all", "airRef", "brickClass", "curVal", "navId"], "alarms": [], "dash": [],
-              "energy": ["occupied()", "HDD", "CDD", "NMBE"], "console": ["Landlock", "namespace"]}
+              "energy": ["occupied()", "HDD", "CDD"], "console": ["Landlock", "namespace"]}
     assert {n: [w for w in words + ranges if w in page[n]] for n, words in banned.items()} == {n: [] for n in banned}
     assert [n for n in page if "Windrow" in page[n]] == ["connectors"] and page["connectors"].count("Windrow") == 1  # introduced once
     js = (STATIC / "app.js").read_text()
     code = "\n".join(line.split("  // ")[0] for line in js.split("\n") if not line.strip().startswith("//"))
     assert [x for x in re.findall(r"[^\n]*Windrow[^\n]*", code) if "the BACnet driver (Windrow)" not in x] == []
+    words = js.split('id: "bl-words"', 1)[1][:700]  # the model's terms, explained above the form for a site's own limits
+    assert all(w in words for w in ("HDD and CDD are", "CV(RMSE) is", "NMBE how"))
     assert "POST /sources (see" not in js and 'Setting code_confinement' in js.split('"Technical details"', 1)[1][:80]
     for tag in ("airRef", "brickClass", "curVal", "navId"):
         assert f"{tag}: \"" in js.split("const TAG_WORDS", 1)[1].split("}", 1)[0]

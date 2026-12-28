@@ -63,7 +63,7 @@
     <div class="split">
       <aside class="pane tree-pane">
         <form id="search-form">
-          <label for="search" class="small">Search <span class="muted">by name, e.g. VAV-1-01, or by tags joined with and, or, not</span></label>
+          <label for="search" class="small">Search <span class="muted">by name, e.g. VAV-1-01, by words in one, e.g. hot water, or by tags joined with and, or, not</span></label>
           <div class="row">
             <input id="search" placeholder="e.g. point and temp and equipRef->ahu" class="mono"
                    title="A Haystack filter: tag names joined by and, or, not; e.g. ahu and not airHandlingEquip, point and unit==&quot;°F&quot;">
@@ -348,6 +348,18 @@
     </div>
     <div id="bl-out"></div>
     <div class="chart" id="bl-chart" hidden></div>
+    <form id="lim-form" class="card" hidden>
+      <p class="small"><b>Limits for <span id="lim-site"></span></b>: when this site's programme requires others. Say where they are from; don't paste the document's text.</p>
+      <div class="row wrap">
+        <label>CV(RMSE) under, % <input type="number" name="cv" min="0.01" max="100" step="any" required></label>
+        <label>NMBE within ±, % <input type="number" name="nmbe" min="0.01" max="20" step="any" required></label>
+        <label class="grow">Source: document, edition, clause <input name="source" maxlength="200" required></label>
+        <label class="grow">Reason <input name="reason" maxlength="200" required></label>
+        <button type="submit">Save limits</button>
+        <button type="button" id="lim-reset">Use the defaults</button>
+      </div>
+      <p id="lim-msg" class="small muted"></p>
+    </form>
 
     <h2 class="sub">Site calendar</h2>
     <p class="muted small">The days a site isn't in its normal use. <b>Closed</b>: a school's breaks, a shutdown, a refit.
@@ -516,7 +528,13 @@
     <section class="card"><h2 class="sub">Sites</h2><div id="tag-progress"></div></section>
     <section id="tag-suggest-card" class="card" hidden><h2 class="sub">Suggestions <span class="pill">experimental</span></h2><div id="tag-batches"></div></section>
     <section id="tag-equip" class="card" hidden></section>
-    <section class="card"><h2 class="sub">Problems, by damage</h2><div id="tag-problems"></div></section>
+    <section class="card"><h2 class="sub">Problems, by damage</h2>
+      <div class="row wrap">
+        <label>Check names against your pattern <input id="tag-naming" class="mono" placeholder="AHU-*_*"></label>
+        <button type="button" id="tag-naming-go">Check</button>
+        <button type="button" id="tag-sheet">Save a sign-off sheet</button>
+      </div>
+      <div id="tag-problems"></div></section>
     <section class="card">
       <h2 class="sub">Tag by name</h2>
       <div class="row wrap">
@@ -560,6 +578,7 @@
         <label class="editor-only">Import an edited CSV <input type="file" id="tag-csv-import" accept=".csv,text/csv"></label>
       </div>
       <p class="muted small editor-only">One row per equipment and per point: edit tags (space between them), unit, kind, a point's equipment and the equipment's refs (by name) in a spreadsheet, then import it: only the differences are applied, as one change, after a preview. An equipment row with no id is new equipment.</p>
+      <div class="row editor-only"><button type="button" id="tag-kinds">Set kinds…</button></div>
       <div id="tag-equips"></div>
     </section>
     <section class="card editor-only" id="tag-tpl-card">
@@ -673,6 +692,15 @@
       <button type="button" id="banner-clear">Clear message</button>
       <span id="banner-msg" class="small error"></span>
     </form>
+    <form id="repair-links" class="card">
+      <h2 class="sub">Repair links</h2>
+      <p><label>The link in a sent finding opens
+          <select name="reach"><option value="network">on the building's network only</option><option value="sign_in">outside it too, after signing in to Baler</option><option value="link">outside it too, for anyone who has the link</option></select></label><br>
+        <span class="small">This also applies to links already sent. A person without a Baler account can't use the second choice from outside.</span></p>
+      <p id="repair-links-note" class="small"></p>
+      <button type="submit" id="repair-links-save">Save</button>
+      <span id="repair-links-msg" class="small error"></span>
+    </form>
     <div class="card">
       <h2 class="sub">Open sessions</h2>
       <div id="session-list"></div>
@@ -709,7 +737,7 @@
 
   <!-- 4. python console -->
   <section id="view-console" class="view" hidden>
-    <p id="console-denied" class="card error" hidden>The Python console is for admins only. Ask an admin to run scripts for you.</p>
+    <p id="console-denied" class="card error" hidden></p>
     <div id="confinement" class="small muted" hidden></div>
     <div class="split" id="console-body">
       <div class="pane console-pane">
@@ -720,7 +748,6 @@
           <button type="button" id="from-axon" title="Turn the Axon in the editor into console Python">From Axon</button>
           <button type="button" id="fn-save">Save as function</button>
         </div>
-        <p class="warn small code-note" hidden></p>
         <textarea id="code" class="mono code" rows="10" spellcheck="false" placeholder="read_all('ahu')"></textarea>
         <div class="row wrap">
           <button type="button" id="run" class="primary">Run <span class="muted small">(Ctrl+Enter)</span></button>

@@ -373,15 +373,22 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   check(await kept() === 1, "a session ended elsewhere keeps it for the same person");
   await signIn("plain@example.com", PASS, "#logout:not([hidden])");
   await p.click("a[data-tab=console]");
-  await p.waitForSelector("#console-body:not([hidden])", { timeout: T });
+  await p.waitForSelector("#console-denied:not([hidden])", { timeout: T });
+  check(await p.isHidden("#console-body") && /can't use the Console.*ask admin@example\.com/.test(await p.textContent("#console-denied")),
+        "an admin who may not save code is told the Console needs it, and who to ask");
+  await shot("19-console-needs-the-grant");
   check(await kept() === 0 && (await ran()).length === 0, "another account signing in finds no history");
+  await signIn("admin@example.com", PASS, "#logout:not([hidden])");
+  await p.click("a[data-tab=console]");
+  await p.waitForSelector("#console-body:not([hidden])", { timeout: T });
 
   // what is typed in the editor: the same person's again after a session that ended by itself, nobody else's
   await p.fill("#code", "'half typed'");
   await ended();
-  await signIn("plain@example.com", PASS, "#logout:not([hidden])");
+  await signIn("admin@example.com", PASS, "#logout:not([hidden])");
   check(await p.inputValue("#code") === "'half typed'", "a session that ends by itself keeps the Console's editor for the same person");
   await ended();
+  await signIn("plain@example.com", PASS, "#logout:not([hidden])");
   await signIn("admin@example.com", PASS, "#logout:not([hidden])");
   check(!(await p.inputValue("#code")).includes("half typed"), "and empties it for another");
 
@@ -422,6 +429,17 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
         "nor is Axon converted for them put in the next person's editor or history");
   await p.unroute("**/script/axon");
   await tab3.close();
+
+  // #611: an admin key made for someone before they are given the grant would have it too: the question names it
+  await signIn("admin@example.com", PASS, "#logout:not([hidden])");
+  await call("POST", "/auth/api-keys", { name: "old plain key", role: "admin", user: "plain@example.com" });
+  await p.click("a[data-tab=users]");
+  await p.click("[data-code-of='plain@example.com']");
+  await p.waitForSelector("#ui-dialog-ok", { timeout: T });
+  const asked = await p.textContent("#ui-dialog");
+  check(/run code in the Console\?.*admin API key made for them can then do the same: old plain key \(made by admin@example\.com\)/.test(asked), `giving the grant names the keys that get it too: "${asked}"`);
+  await shot("20-grant-names-keys");
+  await p.click("#ui-dialog-cancel");
   }
 
   // 4. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API
