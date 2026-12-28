@@ -93,6 +93,7 @@ def test_new_entries_go_to_the_log_server_and_wait_while_it_is_away(srv):  # noq
     assert audit_log.tick(app) == 2  # that, and the change of the setting; nothing from before
     assert audit_log.tick(app) == 0
     assert call(base, admin, "POST", "/audit/forwarding/test").status_code == 200
+    s.shutdown(socket.SHUT_RDWR)  # or the thread waiting in accept() takes one more
     s.close()
     time.sleep(0.1)
     sent = b"".join(got)
