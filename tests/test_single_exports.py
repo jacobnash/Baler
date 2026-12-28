@@ -62,6 +62,8 @@ def test_an_admin_takes_one_site_or_everything_and_nobody_else_does(two):  # noq
     names = z.namelist()
     assert {"README.txt", "model/model.json", "model/points.csv", "calendar.csv", "findings.csv", "finding_history.csv", "shift_notes.csv", "excursion_notes.csv",
             "tariffs.json", "rules.json", "calculations.json", "dashboards.json", "settings.json"} <= set(names)
+    points = {p["Id"]: p for p in _rows(z.read("model/points.csv").decode())}
+    assert "point" in points[REF["alpha"].lstrip("@")]["Tags"].split()
     readings = [n for n in names if n.startswith("readings/")]
     assert sum(len(_rows(z.read(n).decode())) for n in readings) >= 60
     assert {x["name"] for x in json.loads(z.read("rules.json"))} == {"too warm"}

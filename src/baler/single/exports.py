@@ -124,8 +124,10 @@ def _table(conn, sql: str, args=(), tz=None, times=()) -> str:
 
 
 def _model_csv(recs: list[dict], dis: dict[str, str]) -> str:
+    import openhay as oh
+
     def tags(r):
-        return " ".join(sorted(k for k, v in r.items() if type(v).__name__ == "Marker"))
+        return " ".join(sorted(k for k, v in r.items() if v is oh.MARKER))
     return lines([("Id", "Name", "Site", "Equipment", "Unit", "Kind", "Tags"),
                   *((text(_ref(r["id"])), text(r.get("dis")), text(dis.get(_ref(r.get("siteRef")), "")),
                      text(dis.get(_ref(r.get("equipRef")), "")), text(r.get("unit")), text(r.get("kind")), tags(r))
