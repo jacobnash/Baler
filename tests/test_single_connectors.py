@@ -155,10 +155,13 @@ def test_settings_are_an_admins_and_checked(node):
 
 
 def _driver(app, monkeypatch):
-    """The driver's connections, held in memory: (what it was asked to change, the connections by id)."""
+    """The driver's connections, held in memory: (what it was asked to change, the connections by id). Among those,
+    "silent": it doesn't answer; "refuse": the status of every change; "before": called with each request first."""
     sent, held = [], {}
 
     def call(method, path, body=None, timeout=30.0):
+        if held.get("before"):
+            held["before"](method, path, timeout)
         if held.get("silent"):
             return 502, b'{"error": "Windrow didn\'t answer"}', "application/json"
         rows = {k: v for k, v in held.items() if isinstance(v, dict)}
@@ -166,6 +169,8 @@ def _driver(app, monkeypatch):
             return 200, json.dumps([] if "modbus" in path else list(rows.values())).encode(), "application/json"
         body = body and json.loads(body)
         sent.append((method, path, body))
+        if held.get("refuse"):
+            return held["refuse"], b'{"error": "no"}', "application/json"
         cid = path.split("/")[-1] if method != "POST" else f"c{len(rows) + 1}"
         if "reason" in (body or {}):
             return 400, b'{"error": "reason is not a field"}', "application/json"
@@ -241,6 +246,103 @@ def test_turning_commands_off_ends_receiving_alarms_even_if_the_driver_is_silent
     held["c1"] = dict(ahu)
     app.writes.sweep()
     assert held["c1"]["forward_alarms"] is True  # done once, not a standing watch
+
+
+@pytest.fixture()
+def receiving(node, monkeypatch):
+    """BACnet set up on site local, with commands on and one connection that receives alarms: (app, held, switch, rows,
+    calls to the connectors' API)."""
+    app, base, hdr = node
+    _sent, held = _driver(app, monkeypatch)
+    monkeypatch.setattr(app.windrow, "restart", lambda: None)
+    monkeypatch.setattr(connectors, "ALARMS_S", 1.0, raising=False)
+    admin = hdr()
+    call = lambda m, path, body=None: requests.request(m, base + "/connectors/bacnet" + path, headers=admin, json=body)
+    switch = lambda on, why, site="local": requests.post(base + "/writes/sites", headers=admin,
+                                                        json={"site": site, "enabled": on, "reason": why}).json()
+    rows = lambda: [(a["who"], a["value"], a["ok"], a["reason"]) for a in requests.get(
+        base + "/writes/audit", headers=admin, params={"point": "urn:equip:fbf/local/ahu-1"}).json()]
+    assert call("POST", "", {"address": "127.0.0.1/8"}).ok and switch(True, "signed off")["enabled"]
+    held["c1"] = {"id": "c1", "topic_prefix": "fbf/local/ahu-1", "device_address": "10.0.0.5", "forward_alarms": True}
+    yield app, held, switch, rows, call
+    held.pop("before", None)
+
+
+def _blocks(held, when):
+    """The driver holds the first request `when` picks: (it has it, let it go)."""
+    has, go = threading.Event(), threading.Event()
+
+    def before(method, path, _timeout):
+        if when(method, path) and not has.is_set():
+            has.set()
+            go.wait(20)
+    held["before"] = before
+    return has, go
+
+
+def test_a_sweep_under_way_stops_when_commands_are_turned_on_again(receiving):
+    app, held, switch, rows, _call = receiving
+    held["silent"] = True
+    assert switch(False, "leak")["alarms_pending"] is True
+    del held["silent"]
+    has, go = _blocks(held, lambda m, p: m == "GET" and p == "connections")
+    t = threading.Thread(target=connectors.alarms_off_again, args=(app,))
+    t.start()
+    assert has.wait(10)
+    got = switch(True, "leak fixed")
+    go.set()
+    t.join(10)
+    app.writes.sweep()
+    assert held["c1"]["forward_alarms"] is True, "turned off after commands were on again"
+    assert rows() == [] and got["enabled"] and "doesn't start receiving" in got["alarms"]
+
+
+def test_alarms_being_turned_on_while_commands_go_off_do_not_stay_on(receiving):
+    app, held, switch, rows, call = receiving
+    held["c1"]["forward_alarms"] = False
+    has, go = _blocks(held, lambda m, p: m == "PATCH")
+    t = threading.Thread(target=call, args=("PATCH", "/api/connections/c1", {"forward_alarms": True, "reason": "wanted"}))
+    t.start()
+    assert has.wait(10)
+    began = time.time()
+    got, took = switch(False, "leak"), time.time() - began
+    go.set()
+    t.join(10)
+    app.writes.sweep()
+    assert held["c1"]["forward_alarms"] is False, "left on with commands off"
+    assert got["alarms_pending"] is True and "keeps trying" in got["alarms"] and took < 5
+    assert rows() == [("admin@example.com", "off", True, "leak"), ("admin@example.com", "on", True, "wanted")]
+
+
+def test_moving_the_connector_to_a_site_with_commands_off_ends_receiving_alarms(receiving):
+    _app, held, switch, rows, call = receiving
+    other = switch(False, "over", "north")  # not the connector's site
+    assert switch(True, "signed off", "north")["enabled"] and held["c1"]["forward_alarms"] is True
+    assert call("POST", "", {"site": "north"}).ok and held["c1"]["forward_alarms"] is True  # commands are on there too
+    r = call("POST", "", {"site": "south"})
+    assert held["c1"]["forward_alarms"] is False, "left on at a site with commands off"
+    assert r.json()["alarms_pending"] is False
+    assert other["alarms_pending"] is None and "doesn't run that connector" in other["alarms"]
+    assert rows() == [("admin@example.com", "off", True, "the connector was moved to site south, where commands are off")]
+
+
+def test_a_driver_that_does_not_answer_holds_a_sweep_up_once_and_is_said_once(receiving):
+    app, held, switch, rows, _call = receiving
+    held["c2"] = {**held["c1"], "id": "c2", "topic_prefix": "fbf/local/ahu-2"}
+    asked = []
+    held["before"] = lambda m, p, timeout: asked.append((m, p, timeout))
+    held["silent"] = True
+    assert switch(False, "leak")["alarms_pending"] is True
+    del held["silent"]
+    held["refuse"] = 502
+    for _ in range(3):
+        del asked[:]
+        app.writes.sweep()
+        assert [m for m, _p, _t in asked] == ["GET", "PATCH"] and all(t <= 5 for _m, _p, t in asked), asked  # not c2 as well
+    assert [r[1:3] for r in rows()] == [("off", False)]
+    del held["refuse"]
+    app.writes.sweep()
+    assert not held["c1"]["forward_alarms"] and not held["c2"]["forward_alarms"] and rows()[0][1:3] == ("off", True)
 
 
 def test_notices_say_which_connector_isnt_doing_its_work_and_who_stopped_it(node, monkeypatch):
@@ -431,7 +533,7 @@ def test_the_connectors_page_in_a_browser(node, tmp_path):
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr + "\n".join(app.windrow.log)
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 17, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 20, r.stdout
     finally:
         dev.terminate()
         dev.wait(10)

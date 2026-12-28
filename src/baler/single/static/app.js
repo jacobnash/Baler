@@ -1331,7 +1331,23 @@
     for (const r of (await readAll("equip and windrowSite").catch(() => ({ rows: [] }))).rows) recs[refVal(r.id)] = r;
     const sites = (await readAll("site").catch(() => ({ rows: [] }))).rows;
     const tpls = (await api("GET", "/records/templates").catch(() => ({ data: [] }))).data;
+    const cmd = (await api("GET", "/connectors").catch(() => ({ data: {} }))).data.commands;
     if (!ok()) return;
+    // it receives its controller's alarms: with commands off (since before this followed the switch, or the server's
+    // own BALER_WRITES=off) that is a warning, with the way out
+    const alarmsNote = (c) => {
+      if (!c.forward_alarms) return "";
+      if (!cmd || cmd.enabled) return h("div", { class: "small muted alarms-on" }, "receives alarms");
+      return h("div", { class: "small warn alarms-on" }, "receives alarms, though commands are off: this server stays on the controller's list of who is told ",
+        user.role === "admin" ? h("button", { type: "button", class: "alarms-stop", onclick: async () => {
+          const got = await uiDialog({ title: `Stop receiving alarms from ${c.topic_prefix}`, text: ["This server is taken off the controller's lists. It can't be started again from this page. Why? It goes in the ", writeAuditLink(), "."],
+            ok: "Stop receiving", danger: true, fields: [{ name: "reason", label: "Reason", value: "" }] });
+          if (!got) return;
+          if (!got.reason.trim()) { notify("Say why: it goes in the write audit"); return; }
+          changing("connections");
+          try { await wr("PATCH", "connections/" + c.id, { forward_alarms: false, reason: got.reason.trim() }); connectionsCard(true); } catch (e) { notify(e.message); }
+        } }, "Stop receiving") : "");
+    };
     const body = conns.map((c) => {
       const ps = c.poll_status || {};
       const eqId = "urn:equip:" + c.topic_prefix.replace(/\//g, "~2F");
@@ -1340,7 +1356,7 @@
       const where = rec && rec.siteRef ? "on " + ((site && site.dis) || rec.siteRef.dis || refVal(rec.siteRef)) : "not on a site";
       const tr = h("tr", { class: "conn state-" + (ps.state || "waiting"), "data-conn": c.id },
         h("td", {}, h("span", { class: "eq-name" }, (rec && rec.dis) || c.topic_prefix),
-          h("div", { class: "small muted" }, where)),
+          h("div", { class: "small muted" }, where), alarmsNote(c)),
         h("td", { class: "mono small" }, `${c.device_instance} @ ${c.device_address}`), h("td", {}, String(c.points.length)),
         h("td", { class: "health" }, healthText(c)),
         h("td", {}, agoS(ps.last_value_at)), h("td", { class: "small error" }, ps.last_error ? `${ps.last_error} (${agoS(ps.last_error_at)})` : ""),
@@ -1904,20 +1920,22 @@
     if (st.hard_off) return h("p", { class: "small warn", id: "ctl-off" }, "Commands are switched off on this server (BALER_WRITES=off).");
     const flip = (on) => async () => {
       // turning commands off also ends receiving controllers' alarms through this server's own connector: say whose
-      let recv = [];
+      let recv = [], own = true;
       if (!on) try {
-        if ((await api("GET", "/connectors")).data.settings.site === st.site) recv = (await wr("GET", "connections")).data.filter((c) => c.forward_alarms);
+        own = (await api("GET", "/connectors")).data.settings.site === st.site;
+        if (own) recv = (await wr("GET", "connections")).data.filter((c) => c.forward_alarms);
       } catch { recv = []; }
       const got = await uiDialog({ title: `${on ? "Turn on" : "Turn off"} commands for ${where}`,
-        text: on ? [`Operators and admins will be able to command the points and schedules this connector reaches: ${where}. Why? `, "It goes in the ", writeAuditLink(), "."]
+        text: on ? [`Operators and admins will be able to command the points and schedules this connector reaches: ${where}. Receiving controllers' alarms isn't started again by this. Why? `, "It goes in the ", writeAuditLink(), "."]
           : [`Nothing new can be commanded at ${where}; what is held can still be relinquished or put back. ` + (recv.length
-            ? `This server also stops receiving alarms from ${recv.map((c) => c.topic_prefix.split("/").pop()).join(", ")}, and turning commands on again doesn't start that again. ` : "") + "Why? ", "It goes in the ", writeAuditLink(), "."],
+            ? `This server also stops receiving alarms from ${recv.map((c) => c.topic_prefix.split("/").pop()).join(", ")}, and turning commands on again doesn't start that again. `
+            : own ? "" : "This server doesn't run this connector: if it receives controllers' alarms, turn that off where it runs. ") + "Why? ", "It goes in the ", writeAuditLink(), "."],
         ok: on ? "Turn on" : "Turn off", danger: !on, fields: [{ name: "reason", label: "Reason", value: "" }] });
       if (!got) return;
       changing("ctl");
       try {
         const { data } = await api("POST", "/writes/sites", { site: st.site, enabled: on, reason: got.reason });
-        if (data.alarms_pending) notify("Commands are off. The connector isn't answering: if it receives controllers' alarms, that is stopped when it answers.");
+        if (!on && data.alarms_pending !== false) notify("Commands are off. " + data.alarms);
         reload();
       }
       catch (e) { notify(e.message); }

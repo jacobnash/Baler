@@ -114,6 +114,34 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   check(true, "mapped: AHU-9 on site HQ, with the AHU template's tags");
   await shot("mapped");
 
+  // receiving the controller's alarms is on the row; with commands off (as on an install from before it followed the
+  // switch: the page is told so here) it is a warning, with a way out that asks why
+  await p.evaluate(async () => {
+    const call = (m, path, body) => fetch(path, { method: m, body: JSON.stringify(body), headers: { "Content-Type": "application/json", Authorization: "Bearer " + localStorage.getItem("baler.token") } });
+    await call("POST", "/writes/sites", { site: "site-a", enabled: true, reason: "signed off" });
+    const id = document.querySelector("#connections tr.conn").dataset.conn;
+    const r = await call("PATCH", "/connectors/bacnet/api/connections/" + id, { forward_alarms: true, reason: "alarms wanted" });
+    if (!r.ok) throw new Error(await r.text());
+  });
+  const again = async () => { await p.click("#tabs a[data-tab=points]"); await p.click("#tabs a[data-tab=connectors]"); await p.waitForSelector("#connections tr.conn .alarms-on", { timeout: T }); };
+  await again();
+  check((await p.textContent("#connections .alarms-on")) === "receives alarms" && !(await p.locator(".alarms-stop").count()), "a connection that receives its controller's alarms says so");
+  await p.route("**/connectors", async (route) => {
+    const res = await route.fetch(), st = await res.json();
+    await route.fulfill({ response: res, json: { ...st, commands: { ...st.commands, enabled: false } } });
+  });
+  await p.click("#tabs a[data-tab=points]");
+  await p.click("#tabs a[data-tab=connectors]");
+  await p.waitForSelector(".alarms-stop", { timeout: T });
+  check((await p.textContent("#connections .alarms-on")).includes("though commands are off"), "with commands off that is a warning on the row");
+  await shot("alarms-warning");
+  await p.click(".alarms-stop");
+  await p.fill("#ui-dialog [data-field=reason]", "commands are off here");
+  await p.click("#ui-dialog-ok");
+  await p.waitForFunction(() => document.querySelector("#connections tr.conn") && !document.querySelector("#connections .alarms-on"), null, { timeout: T });
+  check(true, "an admin stops it there, saying why");
+  await p.unroute("**/connectors");
+
   // the points arrive in the tree under the site, named and with units
   await p.click("#tabs a[data-tab=points]");
   await p.fill("#search", "temp and sensor");
