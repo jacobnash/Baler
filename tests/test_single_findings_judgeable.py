@@ -422,6 +422,9 @@ NAMES_FINDINGS = {
     ("findings_pdf", "register.delete_logo"): "a route", ("findings_pdf", "register.export_pdf"): "a route",
     ("findings_pdf", "register.get_logo"): "a route", ("findings_pdf", "register.put_logo"): "a route",
     ("findings_pdf", "render"): "words",
+    ("person_access", "<module>"): "reads: the finding a person's repair links open (#555)",
+    ("security_page", "destinations"): "words (#553)", ("security_page", "storage"): "words",
+    ("system_page", "<module>"): "words (#554)", ("system_page", "retention"): "words",
     ("unit_health", "estate"): "reads (every site's findings, once a request, #466)",
     ("unit_health", "site_units"): "reads (estate()'s findings)",
 }
@@ -589,6 +592,7 @@ NO_ANSWER = {
         "/dashboards/{id}", "/dashboards/{id}/data", "/dashboards/{id}/report")},
     "/sources/{id}/report": "a source's: the fixture has none (404)",
     "/findings/logo": "the PDF's logo: none uploaded (404)",
+    "/auth/users/{id}/access": "a person's: the fixture's ids are none (404). It gives a finding's number and title, no state",
     **{k: "the tagging workbench needs an equip or point id (404)" for k in (
         "/tagging/equip", "/tagging/point", "/tagging/workbench")},
     **{f"/connectors/bacnet/api/{k}": "the BACnet connector isn't running in tests (503)" for k in (
@@ -1309,7 +1313,8 @@ BACKGROUND = {("alarms", "evaluate_all"), ("jobs", "tick"), ("sources", "tick"),
               ("connector_alarms", "evaluate"), ("calc_library", "upgrade"),
               # merge of sn-audit: the health and safety check's worker (it decides each rule's H&S equivalence and
               # stores it in hs_decisions; it is run here like every loop, and must move no finding)
-              ("health_safety", "tick")}
+              ("health_safety", "tick"),
+              ("audit_log", "tick")}  # sends new audit rows to the log server (#551): reads histories, writes meta
 NOT_RUN = {("demo", "start_feed"): "only with BALER_DEMO_LIVE: the demo's own feed of readings"}
 
 

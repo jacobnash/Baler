@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 REASON_ACTIONS = ("accept", "rollback", "delete", "reject", "override", "restore", "switch")
@@ -27,7 +28,8 @@ DEFAULTS = {"reason_required": {"accept": True, "rollback": True, "delete": True
                          "link_days": 14, "new_since_days": 30},
             "finding_rules": {}, "repair_links": "network",
             "sign_in": {"password_kinds": 1, "password_days": 0, "idle_minutes": 30, "idle_minutes_viewer": 0},
-            "login_banner": ""}
+            "login_banner": "", "syslog": {"host": "", "port": 514, "protocol": "udp"}}
+ADMIN_ONLY = ("syslog",)  # the server's own plumbing: not in what a viewer or operator reads of the settings
 BANNER_MAX = 2000  # characters
 IDLE_MIN = 5  # a session's last use is kept to the minute (accounts.TOUCH_S): a shorter limit would not be one
 SIGN_IN_LIMITS = {"password_kinds": (1, 4), "password_days": (0, 3650), "idle_minutes": (0, 720),
@@ -66,7 +68,9 @@ DOCS = {"reason_required": "for which calc actions a reason must be given: " + "
                    "age); idle_minutes, how long an admin's or operator's session lasts without use, and "
                    "idle_minutes_viewer, a viewer's (0: never ended for that, e.g. a wall display's own viewer account; "
                    f"else {IDLE_MIN} to 720). `rules` says what always applies",
-        "login_banner": f"text shown above the sign-in form to anyone who opens it, up to {BANNER_MAX} characters; empty: none"}
+        "login_banner": f"text shown above the sign-in form to anyone who opens it, up to {BANNER_MAX} characters; empty: none",
+        "syslog": "the log server each new audit entry is sent to: host (empty: none is sent), port, and protocol, udp or "
+                  "tcp. Sent as plain text, so only over a network you trust"}
 
 
 def _sign_in_rules() -> list[str]:
@@ -187,6 +191,16 @@ def _check(key: str, value):
         if not isinstance(value, str) or len(value) > BANNER_MAX:
             raise SettingError(f"login_banner is text, up to {BANNER_MAX} characters")
         value = value.strip()
+    if key == "syslog":
+        if not isinstance(value, dict) or set(value) - set(DEFAULTS["syslog"]):
+            raise SettingError("syslog is {host, port, protocol}")
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{0,253}", str(value.get("host", ""))):
+            raise SettingError("syslog.host is a name or an address, like logs.example.com or 10.0.0.5, or empty")
+        port = value.get("port", 514)
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise SettingError("syslog.port is a whole number from 1 to 65535")
+        if value.get("protocol", "udp") not in ("udp", "tcp"):
+            raise SettingError("syslog.protocol is udp or tcp")
     if key == "display_units" and value not in ("SI", "IP"):
         raise SettingError("display_units is SI or IP")
     return value
@@ -256,8 +270,9 @@ def register(app) -> None:
 
     @app.route("GET", "/settings")
     def read(h, app, path, query, body):
-        if require(h, app, "viewer"):
-            send_json(h, 200, listing(app))
+        claims = require(h, app, "viewer")
+        if claims:
+            send_json(h, 200, [s for s in listing(app) if claims.get("role") == "admin" or s["key"] not in ADMIN_ONLY])
 
     @app.route("GET", "/settings/audit")
     def read_audit(h, app, path, query, body):

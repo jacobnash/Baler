@@ -763,3 +763,51 @@ def test_a_band_saved_before_the_floor_never_blocks_turning_commands_off(tmp_pat
             a.writes.set_site("s1", by, "band", operator_min=5)
     finally:
         a.close()
+
+
+def _in_hand(base, head):
+    r = requests.get(base + "/writes/in-hand", headers=head)
+    assert r.status_code == 200, r.text
+    return r.json(), [p for s in r.json() for p in s["points"]]
+
+
+def test_what_is_left_in_hand_is_listed_with_its_start_until_it_is_released(site):
+    """#399: a level a person holds is listed, Baler's own as Baler's; the controller's schedule is not."""
+    app, base, hdr, _win = site
+    sites, held = _in_hand(base, hdr())
+    assert held == [] and [s["reporting"] for s in sites] == [0] * len(sites)  # nothing reports: said, not "none"
+    t0 = time.time()
+    for topic, levels in (("dat", {"16": 55}), ("dat", {"16": 55, "8": 60}), ("mode", {"16": "heat", "6": "heat"}),
+                          ("fan-cmd", {"8": 1})):
+        app.writes.note_priority(f"fbf/site-a/ahu-1/{topic}", {"active": min(map(int, levels)), "levels": levels})
+    _sites, held = _in_hand(base, hdr())
+    got = {p["point"]: p for p in held}
+    assert set(got) == {_ref(DAT)[1:], _ref(FAN)[1:]}, held  # not the point following its schedule
+    dat, fan = got[_ref(DAT)[1:]], got[_ref(FAN)[1:]]
+    assert dat["value"] == 60 and dat["level"] == 8 and dat["by"] == "controller" and dat["who"] is None
+    assert dat["since_known"] and t0 <= dat["since"] <= time.time()
+    assert not fan["since_known"]  # already held when first seen: since then at the latest
+    app.writes.note_priority("fbf/site-a/ahu-1/dat", {"active": 8, "levels": {"16": 56, "8": 61}})
+    assert next(p for p in _in_hand(base, hdr())[1] if p["dis"] == dat["dis"])["since"] == dat["since"]  # still the same hold
+    app.writes.note_priority("fbf/site-a/ahu-1/dat", {"active": 16, "levels": {"16": 56, "8": None}})
+    assert [p["point"] for p in _in_hand(base, hdr())[1]] == [_ref(FAN)[1:]]
+
+
+def test_a_level_baler_holds_is_labelled_as_balers_once_and_goes_when_released(site):
+    app, base, hdr, _win = site
+    post = lambda **k: requests.post(base + "/writes", headers=hdr(), json={"point": _ref(SP), "reason": "warm", **k})
+    assert post(value=66).status_code == 200
+    app.writes.note_priority("fbf/site-a/ahu-1/zone-sp", {"active": 8, "levels": {"8": 66, "16": 70}})  # the controller says it too
+    _s, held = _in_hand(base, hdr())
+    assert [(p["by"], p["who"], p["value"], p["reason"]) for p in held] == [("baler", "op@example.com", 66, "warm")]
+    assert held[0]["expires_at"] > time.time()
+    assert post(action="relinquish", level=8).status_code == 200
+    assert _in_hand(base, hdr())[1] == []  # at once, though the controller's last report still has it
+
+
+def test_a_person_limited_to_some_sites_sees_nothing_in_hand_elsewhere(site):
+    app, base, hdr, _win = site
+    app.writes.note_priority("fbf/site-a/ahu-1/dat", {"active": 8, "levels": {"8": 60}})
+    assert len(_in_hand(base, hdr())[1]) == 1
+    app.accounts.create_user("far@example.com", "correct-horse-9", "operator", sites=["urn:site:elsewhere"])
+    assert _in_hand(base, hdr("far@example.com")) == ([], [])

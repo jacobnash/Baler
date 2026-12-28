@@ -16,6 +16,7 @@
       <a href="#today" data-tab="today">Today</a>
       <a href="#findings" data-tab="findings">Findings</a>
       <a href="#alarms" data-tab="alarms">Alarms</a>
+      <a href="#inhand" data-tab="inhand">In hand</a>
     </div>
     <div role="group" aria-label="Look closer">
       <a href="#points" data-tab="points">Points</a>
@@ -29,6 +30,9 @@
       <a href="#tagging" data-tab="tagging">Tagging</a>
       <a href="#keys" data-tab="keys" id="tab-keys" class="admin-only">API keys</a>
       <a href="#users" data-tab="users" id="tab-users" class="admin-only">Users</a>
+      <a href="#audit" data-tab="audit" class="admin-only">Audit</a>
+      <a href="#system" data-tab="system" class="admin-only">System</a>
+      <a href="#security" data-tab="security" class="admin-only">Security</a>
       <a href="#console" data-tab="console" class="admin-only">Console</a>
     </div>
   </nav>
@@ -614,6 +618,15 @@
     </section>
   </section>
 
+  <!-- In hand: what has been left overridden, site by site -->
+  <section id="view-inhand" class="view" hidden>
+    <h1>In hand or overridden</h1>
+    <p class="muted small">Points a person is holding away from their schedule or program: every level Baler commands, and every point its
+      controller says is held at priority 1 to 5, 7 or 8. The controller does not say who set it. Levels 9 to 16 set outside Baler are left out: controllers' own
+      programs and schedules write there.</p>
+    <div id="inhand-list"></div>
+  </section>
+
   <!-- API keys (admins): for unattended clients that a 12-hour login would cut off -->
   <section id="view-keys" class="view" hidden>
     <h1>API keys</h1>
@@ -721,6 +734,58 @@
     </details>
   </section>
 
+  <!-- Audit (admins): every history of who did what, in one place -->
+  <section id="view-audit" class="view" hidden>
+    <h1>Audit</h1>
+    <p class="muted small">Who did what: sign-ins, users and keys, settings, records, commands, mutes, connectors and calculations.</p>
+    <form id="audit-form" class="card row wrap">
+      <label>Kind <select name="kind"><option value="">everything</option></select></label>
+      <label>Person <input name="who" maxlength="254" autocomplete="off" placeholder="part of an email or key name"></label>
+      <label>From <input name="from" type="date"></label>
+      <label>To <input name="to" type="date"></label>
+      <button type="submit" class="primary">Show</button>
+      <button type="button" id="audit-csv">Download CSV</button>
+    </form>
+    <div id="audit-list"></div>
+    <form id="syslog-form" class="card">
+      <h2 class="sub">Send to a log server (syslog)</h2>
+      <p class="muted small">Each new entry is sent as it is made, as plain text: use it only on a network you trust.</p>
+      <div class="row wrap">
+        <label>Address <input name="host" maxlength="253" autocomplete="off" placeholder="empty: off"></label>
+        <label>Port <input name="port" type="number" min="1" max="65535" required></label>
+        <label>Protocol <select name="protocol"><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
+        <button type="submit">Save</button>
+        <button type="button" id="syslog-test">Send a test</button>
+      </div>
+      <p id="syslog-state" class="small"></p>
+      <span id="syslog-msg" class="small error"></span>
+    </form>
+  </section>
+
+  <!-- System (admins): backups, updates, disk, services -->
+  <section id="view-system" class="view" hidden>
+    <h1>System</h1>
+    <div id="system-body"></div>
+    <details class="card" id="system-restore">
+      <summary>How to back up and restore</summary>
+      <p>Both are run on the server itself, by whoever looks after it, not from this page.</p>
+      <ol>
+        <li>Back up, beside the running server: <code>python -m baler.single backup --data DATA --out baler-backup.tar.gz</code>. Run it every night from the host's scheduler, and keep copies on another machine.</li>
+        <li>Test it: <code>python -m baler.single restore --from baler-backup.tar.gz --data EMPTY_FOLDER --live DATA</code>. Every file is checked against its checksum, and the counts against the backup's. This page then shows the test.</li>
+        <li>Restore for real: stop Baler, restore into an empty folder as above, start Baler with <code>--data</code> set to that folder.</li>
+      </ol>
+      <p class="small">DATA is the data folder shown above. A backup has no password of its own: it holds every account and key, so keep it where only administrators can read it.</p>
+    </details>
+  </section>
+
+  <!-- Security and network (admins): what a firewall request or an assessor asks for -->
+  <section id="view-security" class="view" hidden>
+    <h1>Security and network</h1>
+    <p class="muted small">Each control and its value now, what is listening and connected, every place this server can call out to, and where data is stored.
+      <button type="button" id="security-csv">Download CSV</button></p>
+    <div id="security-body"></div>
+  </section>
+
   <!-- your own password: from the name in the header (#account), or a one-time one, replaced before anything else -->
   <section id="view-password" class="view" hidden>
     <form id="password-form" class="card narrow">
@@ -779,6 +844,7 @@
 <script src="tagging-ops.js"></script>
 <script src="tagging-suggest.js"></script>
 <script src="users.js"></script>
+<script src="admin.js"></script>
 <script src="findings.js"></script>
 </body>
 </html>
