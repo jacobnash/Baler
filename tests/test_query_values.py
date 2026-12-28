@@ -145,7 +145,7 @@ REVIEWED = {
         # findings.list: fixed clauses with `?` (state, site, rule, class, the caller's sites)
         ("single/findings.py", "'WHERE ' + ' AND '.join(where) if where else ''"),
         # throttle.recent: "event = ?" and "ts < ?", whichever were asked for
-        ("single/throttle.py", "f' WHERE {' AND '.join(where)}' if where else ''"),
+        ("single/throttle.py", "' WHERE ' + ' AND '.join(where) if where else ''"),
     ],
     "a savepoint name of our own counter (sp1, sp2...), or a pragma value of ours": [
         ("single/db.py", "name"), ("single/db.py", "_synchronous()"), ("single/db.py", "cache_kb()"),
