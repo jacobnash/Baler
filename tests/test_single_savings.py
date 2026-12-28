@@ -332,3 +332,19 @@ def test_the_savings_parts_of_the_energy_page_in_a_browser(live):
     env = {**os.environ, "BASE": ask.base, "PASS": "correct-horse-9", "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
     r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_savings.js"))], env=env, capture_output=True, text=True, timeout=300, check=False)
     assert r.returncode == 0 and "ok all steps" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_return_duct_co2_sensor_is_not_a_classrooms():
+    from types import SimpleNamespace as NS
+
+    from baler.single import measured
+
+    site = {"id": NS(id="s"), "dis": "Elm School", "primaryFunction": "K-12 School"}
+    point = lambda tags: {"siteRef": NS(id="s"), **dict.fromkeys([*tags.split(), "sensor", "point"], True)}
+    points = [point("zone air temp"), point("return air co2")]
+    rows = {"site": [site], "meter and equip": []}
+    app = NS(backend=NS(read_filter=lambda f, _n: rows.get(f, points)))
+    co2 = lambda: [what for what, _why in measured.about(app)[0]["missing"]]
+    assert co2() == ["classroom air quality (CO₂) sensors"]
+    points.append(point("zone air co2"))
+    assert co2() == []

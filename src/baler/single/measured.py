@@ -15,7 +15,7 @@ from __future__ import annotations
 from baler.single import access
 
 ROOM = ("zone", "room", "space")
-CO2 = ("classroom air quality (CO₂) sensors", lambda t: "co2" in t,
+CO2 = ("classroom air quality (CO₂) sensors", lambda t: "co2" in t and any(r in t for r in ROOM),
        "UK Department for Education, Building Bulletin 101 (2018) sets CO₂ limits for classrooms")
 PRESSURE = ("room pressure sensors", lambda t: "pressure" in t and any(r in t for r in ROOM), None)
 HUMIDITY = ("room humidity sensors", lambda t: "humidity" in t and any(r in t for r in ROOM), None)
