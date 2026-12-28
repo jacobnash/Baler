@@ -10,7 +10,7 @@ where it has none), and where known object (analog-input,3 or AI3) and tags. Wha
 its site and equipment, one function, its kind, and a unit on a number.
 
 A point is made under the very topic the BACnet driver will publish it on, so connecting it needs no merge: its readings
-land on the record already there. It counts as connected once it holds a reading."""
+land on the record already there. It counts as connected once it holds a reading later than any history loaded onto it from a file."""
 
 from __future__ import annotations
 
@@ -117,11 +117,12 @@ def read_list(app, text, site_uri: str, site_rec: dict) -> tuple[list[dict], lis
 
 def planned(app, scope, point: str | None = None) -> list[dict]:
     """The points made from a list that `scope` reaches and that are still here: each with its record and whether it holds
-    a reading."""
+    a reading that didn't come from a history file."""
     import openhay as oh
 
     with app.pool.connection() as conn:
-        rows = conn.execute("SELECT l.uri, l.equip_uri, l.object, l.ts, l.who, l.file, p.last_ts FROM planned_points l "
+        rows = conn.execute("SELECT l.uri, l.equip_uri, l.object, l.ts, l.who, l.file, p.last_ts > COALESCE("
+                            "(SELECT ROUND(MAX(h.to_ts) * 1000) FROM history_loads h WHERE h.point_uri = l.uri), 0) FROM planned_points l "
                             "LEFT JOIN points p ON p.uri = l.uri WHERE l.uri = COALESCE(?, l.uri) ORDER BY l.uri", (point,)).fetchall()
     rows = [r for r in rows if scope.allows(r[0])]
     if not rows:
@@ -129,7 +130,7 @@ def planned(app, scope, point: str | None = None) -> list[dict]:
     recs = app.backend.read_ids([oh.Ref(ha.uri_to_ref(r[0])) for r in rows])
     eq = sorted({r[1] for r in rows})
     equips = dict(zip(eq, app.backend.read_ids([oh.Ref(ha.uri_to_ref(u)) for u in eq])))
-    return [{"uri": r[0], "equip_uri": r[1], "object": r[2], "ts": r[3], "who": r[4], "file": r[5], "connected": r[6] is not None,
+    return [{"uri": r[0], "equip_uri": r[1], "object": r[2], "ts": r[3], "who": r[4], "file": r[5], "connected": bool(r[6]),
              "rec": rec, "equip": str((equips.get(r[1]) or {}).get("dis") or ""),
              "site": getattr(rec.get("siteRef"), "id", None)} for r, rec in zip(rows, recs) if rec]
 

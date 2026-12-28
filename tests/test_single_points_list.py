@@ -57,6 +57,12 @@ def test_a_points_list_makes_points_that_wait_for_a_controller(node):  # noqa: F
         ("Power Factor", None, False, "operator@example.com")}
     assert see("pier") == [] and {r["who"] for r in see("hq")} == {None}
 
+    # old history loaded onto one doesn't connect it: it still waits for its controller, and is matched below
+    r = requests.post(base + "/history/loads", headers=hdr("admin"), json={"file": "old.csv", "site": HQ, "dry_run": False,
+                      "csv": "ts,AHU-2 Supply Temp\n2025-06-01T00:00:00,55\n2025-06-01T00:15:00.123,56\n"})
+    assert r.json()["loaded"] == 2, r.text
+    assert not any(r["connected"] for r in see("operator"))
+
     # a controller's objects: by the object given, else by name; another unit or kind is said, not matched
     equip = see("operator")[0]["equip_id"]
     objs = [{"object_identifier": "analog-input,3", "name": "SAT", "units": "degrees-celsius"}, {"object_identifier": "binary-output,1", "name": "x"},
