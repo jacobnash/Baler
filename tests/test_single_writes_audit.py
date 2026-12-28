@@ -122,6 +122,20 @@ def test_the_switch_has_a_history_of_its_own_and_the_write_audit_leaves_the_mute
     assert [(a["action"], a["dis"]) for a in read(via="mute")] == [("mute", "AHU-1 Zone Setpoint")]
 
 
+def test_refused_writes_cannot_push_the_switchs_history_out(site):  # noqa: F811
+    """A refused write keeps what its sender called the point; that text must not read as a connector's switch."""
+    app, base, hdr, _ = site
+    for i in range(60):
+        requests.post(base + "/writes", headers=hdr() if i % 2 else {}, json={"point": "site:site-a" if i % 3 else "@site:site-a",
+                                                                              "value": 1, "reason": "x"})
+    requests.post(base + "/writes/sites", json={"site": "site-a", "enabled": True, "reason": "x"})  # not signed in
+    rows = requests.get(base + "/writes/audit", headers=hdr(), params={"site": "site-a", "limit": 50}).json()
+    assert [(a["action"], a["who"], a["reason"]) for a in rows] == [("enable", "admin@example.com", "commissioning done")]
+    with app.pool.connection() as conn:
+        told = {r[0] for r in conn.execute("SELECT DISTINCT target FROM write_audit WHERE action = 'refused'").fetchall()}
+    assert told == {"not an id: site:site-a", "not an id: @site:site-a", "site:site-a"}  # the last: the switch itself, refused
+
+
 def test_a_site_can_ask_for_a_real_reason(site):  # noqa: F811
     import openhay as oh
 

@@ -198,7 +198,8 @@ def audited(action: str):
                     # what was typed and sent, not the error's words (QA regression 6): a NaN is recorded as NaN
                     sent = inspect.signature(fn).bind_partial(self, target, *a, **k).arguments
                     why = sent.get("reason", sent.get("why"))
-                    self.audit(by["who"] if by else k.get("who") or "baler", "refused", _target(target),
+                    self.audit(by["who"] if by else k.get("who") or "baler", "refused",
+                               f"site:{target}" if action == "site settings" else _target(target),
                                sent.get("level") if isinstance(sent.get("level"), int) else None,
                                value=sent.get("value"), reason=why if isinstance(why, str) else None,
                                ok=False, error=f"{action}: {exc}", by=by)
@@ -209,8 +210,11 @@ def audited(action: str):
 
 
 def _target(ref) -> str:
+    """The audit's target for an id as a caller sent it. Anything that isn't a record's id is marked so: it can't
+    read as `site:...`, a connector's command switch."""
     text = str(ref or "")
-    return ha.ref_to_uri(text) if text.startswith(("@", "urn:")) else text or "(none given)"
+    uri = ha.ref_to_uri(text) if text.startswith(("@", "urn:")) else text
+    return uri if uri.startswith("urn:") else f"not an id: {text}" if text else "(none given)"
 
 
 def actor(app, claims: dict | None, handler=None) -> dict | None:
@@ -1387,7 +1391,8 @@ def register(app) -> None:
                     (*args, "mute" if via == "write" else via)
             conn_site = arg(query, "site")
             if conn_site:  # when a connector's command switch and settings changed, by whom and why
-                q, args = q + (" AND" if args else " WHERE") + " target = ?", (*args, f"site:{conn_site}")
+                q, args = q + (" AND" if args else " WHERE") + (" target = ? AND action IN ('enable', 'disable', 'site settings')"), \
+                    (*args, f"site:{conn_site}")  # what changed it: refusals, anyone's to cause, don't push those out
             with app.pool.connection() as conn:
                 rows = conn.execute(q + " ORDER BY id DESC" + ("" if lim else " LIMIT ?"),
                                     args if lim else (*args, limit)).fetchall()
