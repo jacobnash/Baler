@@ -218,17 +218,25 @@
     $("#code").value = "";
     location.hash = "";
   });
-  window.addEventListener("storage", (ev) => { if (ev.key === "baler.forget") forgetDrafts(); });
+  window.addEventListener("storage", (ev) => {  // logged out in another tab: here too, but the token is not this tab's to
+    if (ev.key !== "baler.forget") return;     // remove: someone else may be signed in with it by now
+    forgetDrafts();
+    $("#code").value = "";
+    if (user) leave();
+  });
   // the session is over, by the button, by itself or by an admin: the sign-in form, and nothing of theirs left behind
   // it. The address stays unless they logged out: signing in again goes back to the page they were on
   function signedOut() {
     localStorage.removeItem(TOKEN);
+    leave();
+  }
+  function leave() {
     user = null;
     document.body.classList.remove("is-admin", "is-editor", "is-limited");
     // nothing of the last user's edit tools, nor of the Users view (who exists, which sites, the audit), stays
     const d = document.getElementById("ui-dialog");
     if (d.open) d.close("cancel");
-    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list", "history", "out"]) $(`#${id}`).replaceChildren();
+    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list", "history", "out", "run-info"]) $(`#${id}`).replaceChildren();
     lastResult = null;
     $("#key-value").value = "";  // a key just made is shown to who made it, not to who signs in next
     $("#key-new").hidden = true;
@@ -3355,10 +3363,11 @@
     fillHistory();
   }
   async function fromAxon() {
-    const src = $("#code").value;
+    const src = $("#code").value, who = user;
     if (!src.trim()) return;
     try {
       const { data } = await api("POST", "/script/axon", { axon: src });
+      if (user !== who) return;  // signed out meanwhile: the answer is not for whoever is here now
       if (data.status === "failed") {
         $("#run-info").textContent = `Not converted: ${data.error}. The editor still holds your Axon.`;
         return;
@@ -3370,7 +3379,7 @@
         : `Partly converted: finish ${data.unmapped.map((f) => f + "()").join(", ")} by hand (marked # AXON).`;
       $("#code").focus();
     } catch (e) {
-      $("#run-info").textContent = e.message;
+      if (user === who) $("#run-info").textContent = e.message;
     }
   }
   // a run that changes stored readings (derive_once again, his_write over existing timestamps) needs the reason,
@@ -3387,7 +3396,7 @@
     input.focus();
   }
   async function runCode(reason, again) {
-    const code = again || $("#code").value;
+    const code = again || $("#code").value, who = user;
     if (!code.trim()) return;
     if (!reason) remember(code);
     const btn = $("#run");
@@ -3397,11 +3406,13 @@
     try {
       const path = reason ? `/script/run?reason=${encodeURIComponent(reason)}` : "/script/run";
       const { data } = await api("POST", path, { code });
+      if (user !== who) return;  // as in fromAxon
       lastResult = data;
       $("#run-info").textContent = `${data.ok ? "ok" : "error"}${data.axon && data.axon.ran ? " (ran as Axon)" : ""} · ${data.seconds ?? "?"} s run, ${((performance.now() - t) / 1000).toFixed(2)} s total`;
       renderResult(data);
       if (!data.ok && !reason && NEEDS_REASON.test(data.error || "")) askReason(code);
     } catch (e) {
+      if (user !== who) return;
       if (e.status === 403) { $("#console-denied").hidden = false; $("#console-body").hidden = true; }
       $("#run-info").textContent = "";
       $("#out").replaceChildren(h("pre", { class: "error" }, e.message));
@@ -3504,11 +3515,13 @@
 
   // ------------------------------------------------------------ start
   // every sign-in comes through here: /auth/me says what a sign-in's own reply does not, the zone times show in
+  let lastId;  // who was signed in on this page last: what they typed in the Console is not for anyone else
   async function start() {
     if (!localStorage.getItem(TOKEN)) { showLogin(); return; }
     try {
       const { data } = await api("GET", "/auth/me");
       forgetDrafts(data.id);
+      if (lastId !== data.id) { if (lastId !== undefined) $("#code").value = ""; lastId = data.id; }
       loggedIn(data);
     } catch (e) {
       if (e.status !== 401) { await showLogin(); $("#login-error").textContent = `Could not open your account: ${e.message}. Reload the page to try again.`; }

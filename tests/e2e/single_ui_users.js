@@ -375,6 +375,53 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("a[data-tab=console]");
   await p.waitForSelector("#console-body:not([hidden])", { timeout: T });
   check(await kept() === 0 && (await ran()).length === 0, "another account signing in finds no history");
+
+  // what is typed in the editor: the same person's again after a session that ended by itself, nobody else's
+  await p.fill("#code", "'half typed'");
+  await ended();
+  await signIn("plain@example.com", PASS, "#logout:not([hidden])");
+  check(await p.inputValue("#code") === "'half typed'", "a session that ends by itself keeps the Console's editor for the same person");
+  await ended();
+  await signIn("admin@example.com", PASS, "#logout:not([hidden])");
+  check(!(await p.inputValue("#code")).includes("half typed"), "and empties it for another");
+
+  // logged out in one tab: the other goes to the sign-in form with nothing left, and the next sign-in is not undone
+  const tab3 = await p.context().newPage();
+  await tab3.goto(BASE + "/ui/#console", { timeout: T });
+  await tab3.waitForSelector("#console-body:not([hidden])", { timeout: T });
+  await tab3.fill("#code", "6 * 7");
+  await tab3.click("#run");
+  await tab3.waitForFunction(() => document.querySelector("#out").textContent.includes("42"), null, { timeout: T });
+  // and an answer still on its way when they log out is not shown to the next person (signIn logs out first)
+  await p.click("a[data-tab=console]");
+  await p.fill("#code", "import time\ntime.sleep(3)\n'late answer'");
+  const late = p.waitForResponse((r) => r.url().includes("/script/run"), { timeout: T });
+  await p.click("#run");
+  await signIn("plain@example.com", PASS, "#logout:not([hidden])");
+  await tab3.waitForSelector("#view-login:not([hidden])", { timeout: T });
+  const left = await tab3.evaluate(() => [document.querySelector("#code").value, document.querySelector("#out").textContent,
+    [...document.querySelectorAll("#history option")].map((o) => o.value).join(""), document.querySelector("#who").textContent].join(""));
+  check(left === "", `Log out in one tab empties the Console in the other and shows its sign-in form: "${left}"`);
+  check(await p.evaluate(() => !!localStorage.getItem("baler.token")) && await kept() === 0, "and leaves the next person signed in, with no history of the last");
+  await late;
+  await p.click("a[data-tab=console]");
+  await p.waitForTimeout(300);
+  check(!(await p.textContent("#out")) && !(await p.textContent("#run-info")), "an answer that comes after they log out is dropped");
+  // the same for Axon being converted
+  await signIn("admin@example.com", PASS, "#logout:not([hidden])");
+  await p.route("**/script/axon", async (r) => { await new Promise((go) => setTimeout(go, 2500)); await r.fulfill({ json: { status: "converted", python: "'late python'" } }); });
+  await p.click("a[data-tab=console]");
+  await p.fill("#code", "readAll(late)");
+  const conv = p.waitForResponse((r) => r.url().includes("/script/axon"), { timeout: T });
+  await p.click("#from-axon");
+  await signIn("plain@example.com", PASS, "#logout:not([hidden])");
+  await conv;
+  await p.click("a[data-tab=console]");
+  await p.waitForTimeout(300);
+  check(!(await p.inputValue("#code")).includes("late") && !(await p.evaluate(() => JSON.stringify(localStorage))).includes("readAll(late)"),
+        "nor is Axon converted for them put in the next person's editor or history");
+  await p.unroute("**/script/axon");
+  await tab3.close();
   }
 
   // 4. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API
