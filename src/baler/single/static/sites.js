@@ -1,4 +1,4 @@
-// What belongs to a building: who to call (baler.single.contacts). Built with h() only: nothing typed or stored goes into innerHTML.
+// What belongs to a building: who to call (baler.single.contacts), a copy of it (site_copy). Built with h() only: nothing typed or stored goes into innerHTML.
 (function () {
   "use strict";
   const UI = window.BalerUI;
@@ -35,6 +35,39 @@
     edit ? h("button", { type: "button", class: "small", id: "contact-add", onclick: () => contactForm(site, null, again) }, "Add a contact") : "");
   }
 
+  function copySite(r) {
+    const panel = $("#rec-panel"), from = "@" + idOf(r);
+    const inp = (id, attrs) => h("input", { id: `copy-${id}`, ...attrs });
+    const name = inp("name", { size: 30 }), tz = inp("tz", { size: 16, placeholder: "e.g. New_York" }), country = inp("country", { size: 6, placeholder: "US" });
+    const area = inp("area", { type: "number", min: 0, step: "any", style: "width:8em" }), unit = h("select", { id: "copy-area-unit", "aria-label": "area unit" }, h("option", {}, "ft²"), h("option", {}, "m²"));
+    const says = h("div", { id: "copy-says", role: "status" });
+    const go = h("button", { type: "button", class: "primary", id: "copy-create", disabled: true }, "Create the copy");
+    const send = (dry) => api("POST", "/records/copy-site", { from, dis: name.value.trim(), tz: tz.value.trim(), dry_run: dry, ...(country.value.trim() ? { country: country.value.trim() } : {}),
+      ...(area.value ? { area: { val: Number(area.value), unit: unit.value } } : {}) }).then((x) => x.data);
+    const look = async () => {
+      go.disabled = true;
+      try {
+        const p = await send(true);
+        const also = [p.calendar_entries ? plural(p.calendar_entries, "calendar entry", "calendar entries") : "", p.tariff ? "its tariff" : "", p.limits ? "its baseline limits" : ""].filter(Boolean);
+        says.replaceChildren(h("p", {}, `This makes the site ${p.site} (${p.tz}) with ${plural(p.equips.length, "unit")} and ${plural(p.points, "point")}${also.length ? `, and copies ${also.join(", ")}` : ""}.`),
+          h("details", {}, h("summary", {}, "The units"), h("p", { class: "small" }, p.equips.join(", "))),
+          p.points_not_commandable ? h("p", { class: "small" }, `${plural(p.points_not_commandable, "point")} can be commanded or ${p.points_not_commandable === 1 ? "has" : "have"} write limits at the old site. The copies can't be commanded until an admin sets that, one point at a time.`) : "",
+          p.points_left_out ? h("p", { class: "small" }, `${plural(p.points_left_out, "point")} left out: computed ones are made again by their calculation, and one on no unit can't be copied.`) : "",
+          p.admin_sets.length ? h("p", { class: "small" }, `An admin sets the ${p.admin_sets.join(" and the ")}.`) : "",
+          h("p", { class: "small muted" }, `Not copied: ${p.not_copied.join("; ")}.`));
+        go.disabled = false;
+      } catch (e) { says.replaceChildren(h("p", { class: "error" }, e.message)); }
+    };
+    go.addEventListener("click", async () => {
+      go.disabled = true;
+      try { const p = await send(false); await UI.reloadTree(); UI.openRecord(UI.refOf(p.id)); notify(`Created ${p.site}. It is waiting for data: connect its controllers, or load its readings from a file.`, "done"); }
+      catch (e) { go.disabled = false; says.replaceChildren(h("p", { class: "error" }, e.message)); }
+    });
+    const card = h("div", { class: "card rec-card", id: "copy-site" }, h("h3", {}, `New site like ${r.dis || "this one"}`), h("label", {}, "Name ", name), h("label", {}, "Time zone ", tz), h("label", {}, "Country ", country),
+      h("label", {}, "Floor area ", area, unit), h("div", { class: "row" }, h("button", { type: "button", id: "copy-preview", onclick: look }, "Preview"), go), says);
+    card.addEventListener("input", () => { go.disabled = true; });  // what is created is what was previewed
+    panel.replaceChildren(card);
+  }
 
 
   function more(r, box) {
@@ -42,5 +75,5 @@
     box.replaceChildren(people);
     contacts("@" + idOf(r), people);
   }
-  window.BalerSites = { more };
+  window.BalerSites = { more, copySite };
 })();

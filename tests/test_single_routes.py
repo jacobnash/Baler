@@ -250,6 +250,7 @@ ACCESS = {
     ("GET", "/records/units"): "viewer",
     ("GET", "/records/summary"): "viewer",
     ("GET", "/records/faults"): "viewer",
+    ("POST", "/records/copy-site"): "operator",
     ("GET", "/contacts"): "viewer",
     ("POST", "/contacts"): "operator",
     ("DELETE", "/contacts/{n}"): "operator",

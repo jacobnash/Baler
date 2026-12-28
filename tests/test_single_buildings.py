@@ -1,4 +1,4 @@
-"""What belongs to a building: who to call (#565). Each with a person limited to one site."""
+"""What belongs to a building: who to call (#565), a copy of it (#573). Each with a person limited to one site."""
 
 from __future__ import annotations
 
@@ -75,3 +75,34 @@ def test_contacts_are_for_people_who_reach_the_building(env):
     audit = call(env, "admin", "GET", "/auth/changes").text
     assert "contact changed" in audit and "new person" not in audit and "555 0100" not in audit
     assert call(env, "operator", "DELETE", f"/contacts/{a['id']}").status_code == 200
+
+
+def test_a_copy_carries_the_units_and_nothing_of_the_old_sites_own(env):
+    app = env["app"]
+    body = {"from": REF["alpha"], "dis": "Store 301", "tz": "Chicago", "dry_run": True}
+    assert call(env, "operator", "POST", "/records/copy-site", body).status_code == 403  # limited to some sites
+    assert call(env, "admin", "POST", "/records/copy-site", {**body, "tz": ""}).status_code == 400
+    assert call(env, "admin", "POST", "/records/copy-site", {**body, "tz": "Nowhere"}).status_code == 400
+    plan = call(env, "admin", "POST", "/records/copy-site", body).json()
+    assert plan["equips"] == ["Store 301 RTU-1", "VAV-1"] and plan["points"] == 2 and plan["points_not_commandable"] == 1
+    assert plan["tariff"] and plan["calendar_entries"] == 1
+    assert len(app.backend.read_filter("site", None)) == 2  # a preview makes nothing
+    wide = call(env, "wide", "POST", "/records/copy-site", body).json()
+    assert not wide["tariff"] and wide["admin_sets"] == ["tariff"]
+    made = call(env, "admin", "POST", "/records/copy-site", {**body, "dry_run": False})
+    assert made.status_code == 201, made.text
+    new = ha.uri_to_ref(made.json()["id"])
+    site = app.backend.read_filter(f"id==@{new}", 1)[0]
+    assert (site["tz"], site["primaryFunction"]) == ("Chicago", "Retail Store") and not {"geoCity", "geoCountry", "area"} & set(site)
+    recs = {str(r["dis"]): r for r in app.backend.read_filter(f"siteRef==@{new}", None)}
+    assert set(recs) == {"Store 301 RTU-1", "VAV-1", "Store 301 RTU-1 DAT", "Store 301 RTU-1 SP"}
+    rtu, sp = recs["Store 301 RTU-1"], recs["Store 301 RTU-1 SP"]
+    assert "rtu" in rtu and rtu["capacity"].val == 5 and recs["VAV-1"]["airRef"].id == rtu["id"].id
+    assert not {"serialNumber", "bacnetDeviceId", "windrowSite", "password", "apiToken"} & set(rtu)
+    assert not {"writable", "maxVal", "bacnetObj"} & set(sp) and sp["equipRef"].id == rtu["id"].id and sp["tz"] == "Chicago"
+    assert "hisEnd" not in recs["Store 301 RTU-1 DAT"]
+    got = call(env, "admin", "GET", "/records/summary?id=@" + new).json()
+    assert (got["points"], got["with_readings"]) == (2, 0)
+    assert [e["label"] for e in call(env, "admin", "GET", "/calendar?site=" + new).json()] == ["Christmas"]
+    assert call(env, "operator", "GET", "/records/summary?id=@" + new).status_code == 404  # it is given to nobody
+    assert call(env, "admin", "POST", "/records/copy-site", {**body, "dry_run": False}).status_code == 409

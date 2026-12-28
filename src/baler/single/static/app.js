@@ -2111,6 +2111,7 @@
     bar.replaceChildren(...[
       h("button", { type: "button", id: "rec-edit", onclick: () => editRecord(r) }, "Edit tags"),
       k !== "point" ? h("button", { type: "button", id: "rec-add-equip", onclick: () => newEquip(r) }, "Add equipment here") : null,
+      k === "site" && !Array.isArray(user.sites) ? h("button", { type: "button", id: "rec-copy-site", onclick: () => window.BalerSites.copySite(r) }, "Copy this site") : null,
       k === "equip" ? h("button", { type: "button", id: "rec-kind", onclick: async () => {
         const ok = latest("record");
         if (await window.BalerTagging.setKind(refVal(r.id), r.siteRef && refVal(r.siteRef))) afterChange(refVal(r.id), ok);
@@ -3821,7 +3822,7 @@
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
-  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, openRecord, isEditor, fmtEpoch, fmtIso, plural,
+  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, openRecord, reloadTree: loadTree, refOf, isEditor, fmtEpoch, fmtIso, plural,
     role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
   start();
 })();

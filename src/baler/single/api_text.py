@@ -35,6 +35,7 @@ AREAS = {
     "script": "The Python console and its saved functions.",
     "security_page": "Each security control and its value, every port and destination, and where data is stored.",
     "site_calendar": "Each site's calendar: the holidays and closed days that energy baselines, tariffs and rules allow for.",
+    "site_copy": "Setting up a site by copying one like it.",
     "site_settings": "Settings that apply to the whole server. Each change is recorded.",
     "sources": "Other Haystack servers whose records and history are copied here on a schedule.",
     "system_page": "Backups, updates, disk space, and whether each part of the server is working.",
@@ -242,6 +243,8 @@ ROUTES = {
                             "or a site's type, number and address, and how many of its points have readings.",
     "GET /records/faults": "?id=: every finding on a unit, newest first: what was found and done, whether it held, how often it came back "
                            "and how many days in a row.",
+    "POST /records/copy-site": "{from, dis, tz, country?, area?, dry_run?}: make a site with the same units and points as another, without its "
+                               "readings, connections or commands. dry_run only says what would be made. Operators and admins who reach every site.",
     "GET /contacts": "Who to call, by trade, for one site (?site=) or all you reach. For people signed in, never an API key.",
     "POST /contacts": "{site, trade, name, company?, phone?, email?, note?, id?}: add a contact, or change the one with that id. Operators and admins.",
     "DELETE /contacts/*": "Remove a contact. Operators and admins, for the sites they reach.",

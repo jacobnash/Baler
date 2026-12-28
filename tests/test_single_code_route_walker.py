@@ -254,6 +254,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('POST', '/records'): (),
     ('POST', '/records/bulk'): (),
     ('POST', '/records/from-template'): (),
+    ('POST', '/records/copy-site'): (),
     ('POST', '/contacts'): (),
     ('POST', '/records/templates'): (),
     ('POST', '/rules'): (),

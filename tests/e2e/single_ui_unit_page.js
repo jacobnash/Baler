@@ -64,6 +64,20 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.waitForSelector("#contacts", { timeout: T });
     check(/Sam <b>Lee<\/b>/.test(await p.textContent("#contacts")), "a contact, its name as typed");
     await shot(p, "contacts");
+    // a new site like this one (#573)
+    const a = await signIn("admin@example.com");
+    await a.click("a[data-tab=points]");
+    await a.click('#tree .node:has-text("Alpha Campus")');
+    await a.click("#rec-copy-site");
+    await a.fill("#copy-name", "Beta Campus"); await a.fill("#copy-tz", "Chicago");
+    check(await a.isDisabled("#copy-create"), "nothing is made before it is previewed");
+    await a.click("#copy-preview");
+    await a.waitForSelector("#copy-create:not([disabled])", { timeout: T });
+    check(/2 units and 7 points/.test(await a.textContent("#copy-says")), "the preview: " + await a.textContent("#copy-says"));
+    await shot(a, "copy");
+    await a.click("#copy-create");
+    await a.waitForFunction(() => /Beta Campus/.test((document.querySelector("#site-card h2") || {}).textContent), null, { timeout: T });
+    check(/none of its 7 points/.test(await a.textContent("#site-waiting")), "the copy is waiting for data");
     check(!external.length, "no request to another origin " + external.join());
     check(!errs.length, "no page errors " + errs.join("; "));
     console.log("ok all steps");

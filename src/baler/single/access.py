@@ -327,6 +327,7 @@ ROUTES = {
     ("GET", "/records/units"): GLOBAL,
     ("GET", "/records/summary"): SCOPED,
     ("GET", "/records/faults"): SCOPED,
+    ("POST", "/records/copy-site"): SCOPED,  # makes a site: refused to a limited account, as POST /records is
     ("GET", "/contacts"): SCOPED,
     ("POST", "/contacts"): SCOPED,
     ("DELETE", "/contacts/{n}"): SCOPED,
