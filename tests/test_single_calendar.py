@@ -190,11 +190,12 @@ def test_a_closure_inside_the_uncertainty_or_outweighed_is_not_asked_about():
     assert "didn't use less than the baseline expects" in _row(r)["not_judged"]
 
 
-def _office(days, cut=1.0):
-    """Weekdays 600 kWh and 40 a degree day, weekends 530 and 8: level on a mild day, far apart on a hot one."""
+def _office(days, cut=1.0, cdd=None, shut=()):
+    """Weekdays 600 kWh and 40 a degree day, weekends 530 and 8: level on a mild day, far apart on a hot one.
+    A day in `shut` runs as a weekend day."""
     n = [dt.date.fromisoformat(d).toordinal() for d in days]
-    cdd = [max(0.0, 8 + 10 * math.sin(i / 11) + 2 * math.sin(i * 1.7)) for i in n]
-    y = [(cut * (600 + 40 * c) if dt.date.fromisoformat(d).weekday() < 5 else 530 + 8 * c) + 6 * math.sin(i * 2.3)
+    cdd = cdd or [max(0.0, 8 + 10 * math.sin(i / 11) + 2 * math.sin(i * 1.7)) for i in n]
+    y = [(cut * (600 + 40 * c) if dt.date.fromisoformat(d).weekday() < 5 and d not in shut else 530 + 8 * c) + 6 * math.sin(i * 2.3)
          for d, c, i in zip(days, cdd, n)]
     return y, [0.0] * len(days), cdd
 
@@ -212,8 +213,51 @@ def test_a_real_cut_on_mild_days_is_still_saved():
     assert sum(q[work]) < 0.7 * sum(e[work])  # the average passes; four days in a row don't
     assert max(len(list(g)) for k, g in itertools.groupby(work, key=lambda i: y[i] < (e[i] + q[i]) / 2) if k) >= 4
     r = mv.savings(f, report, y, hdd, cdd)
-    assert r["verdict"].startswith("Saved 3,404 kWh ± 63 kWh ") and _row(r)["ok"] is True, r["verdict"]  # as before #468
+    assert r["verdict"].startswith("Saved 3,404 kWh ± 63 kWh "), r["verdict"]  # as before #468
+    assert _row(r)["ok"] is None and _row(r)["value"].startswith("none; ")  # low on mild days: not sure, and says so
     assert r["savings_kwh"] == pytest.approx(sum(0.1 * (600 + 40 * cdd[i]) for i in work), rel=0.03)
+
+
+def _office_report(start, end, mild, cut=1.0, shut=()):
+    """The office from `start` to `end`, 10 degree days a day but 1 on the days in `mild`."""
+    base, days = _days("2026-04-06", "2026-08-02"), _days(start, end)
+    y, hdd, cdd = _office(days, cut, [1.0 if d in mild else 10.0 for d in days], shut)
+    return mv.savings(mv.fit(base, *_office(base)), days, y, hdd, cdd)
+
+
+def test_two_stoppages_weeks_apart_are_not_joined_over_mild_days():
+    """Shut on 3 and 4 September and on 8 and 9 October, both hot; open between, a 12 % cut in five mild weeks."""
+    shut = {"2026-09-03", "2026-09-04", "2026-10-08", "2026-10-09"}
+    r = _office_report("2026-08-17", "2026-10-09", _days("2026-09-05", "2026-10-07"), 0.88, shut)
+    assert r["verdict"].startswith("Saved ") and _row(r)["value"].startswith("2 (3 Sep 2026 to 4 Sep 2026); 23 low days")
+    # a closed week with one mild day in it still asks; with two in a row, the row says it can't tell
+    week = _days("2026-09-07", "2026-09-11")
+    r = _office_report("2026-08-17", "2026-09-13", ["2026-09-09"], shut=week)
+    assert ASKS in r["verdict"] and ": 4 working days between 7 Sep 2026 and 11 Sep 2026" in r["verdict"]
+    assert "; 1 low day couldn't be judged" in _row(r)["value"]
+    r = _office_report("2026-08-17", "2026-09-13", ["2026-09-08", "2026-09-09"], shut=week)
+    assert r["verdict"].startswith("Saved ") and _row(r)["ok"] is None and "too mild to judge" in _row(r)["not_judged"]
+
+
+@pytest.mark.parametrize(("first", "n", "ok"), [("2026-09-28", 10, None), ("2026-10-06", 4, None), ("2026-10-07", 3, True)])
+def test_a_closure_in_mild_weather_is_not_called_ok(first, n, ok):
+    """The last days of eight weeks shut, too mild for a weekend's use to stand out: the row can't say ok, unless
+    they are too few to be looked for, and names them either way."""
+    r = _office_report("2026-08-17", "2026-10-09", _days("2026-09-28", "2026-10-09"), shut=_days(first, "2026-10-09"))
+    assert ASKS not in r["verdict"] and _row(r)["ok"] is ok
+    assert _row(r)["value"] == f"none; {n} low days couldn't be judged because a weekend day would use nearly as much"
+    assert ("closure can't be told from a saving" in _row(r).get("not_judged", "")) is (ok is None)
+
+
+def test_a_normal_day_between_low_mild_days_ends_the_row_of_them():
+    shut = ["2026-09-28", "2026-09-29", "2026-09-30", "2026-10-02", "2026-10-05", "2026-10-06"]  # open on 1 October
+    r = _office_report("2026-08-17", "2026-10-09", _days("2026-09-28", "2026-10-09"), shut=shut)
+    assert _row(r)["ok"] is True and _row(r)["value"].startswith("none; 6 low days"), r["checks"]
+
+
+def test_a_period_with_too_few_working_days_says_so():
+    r = _until_today(_days("2026-03-18", "2026-03-22"))
+    assert _row(r)["ok"] is None and _row(r)["not_judged"] == "fewer than 4 working days in this period"
 
 
 @pytest.mark.parametrize(("wednesday", "ok"), [(500.0, False), (600.0, True)])

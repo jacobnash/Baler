@@ -586,6 +586,8 @@ def _closure(best: dict, days: list[str], actual, expected, hdd, cdd, calendar: 
     work = {d: i for i, d in enumerate(days) if not w[i].any()}
     if not work and w[:, 1].any():
         return {**row, "value": "every working day is in the site calendar", "ok": True}, ""
+    if len(work) < MIN_RUN:
+        return {**row, "not_judged": f"fewer than {MIN_RUN} working days in this period"}, ""
     if "weekend" not in best["terms"]:
         return {**row, "not_judged": "the baseline has no separate weekend level, so a closure can't be told from a "
                                      "saving"}, ""
@@ -595,27 +597,39 @@ def _closure(best: dict, days: list[str], actual, expected, hdd, cdd, calendar: 
     if len(judged) < MIN_RUN:
         return {**row, "not_judged": f"fewer than {MIN_RUN} working days on which a weekend day would use at least "
                                      f"{MIN_WEEKEND_DROP_PCT:g} % less, so a closure can't be told from a saving"}, ""
-    longest, run, missing = [], [], 0
+    # skipped: working days in a row that say nothing, with no data or low on a day too mild to judge, counted
+    # together. One neither counts nor ends the run; two end it, or stoppages weeks apart would join up
+    longest, run, skipped = [], [], 0
+    low, mild, unsure = [], 0, False  # low days in a row, judged or not; all the low mild ones; 4 in a row with one
     d, last = (_dt.date.fromisoformat(x) for x in (days[0], days[-1]))
     while d <= last:
         i = work.get(d.isoformat())
-        if i is not None:
-            missing = 0
-        if i is None:  # a weekend, a holiday or a recorded closure doesn't end a run, nor does one working day with
-            missing += not _weekend([d.isoformat()], calendar).any()  # no data; two with none between them do
-            if missing > 1:
-                run = []
+        if i is None:  # a weekend, a holiday or a recorded closure doesn't end a run
+            skipped += not _weekend([d.isoformat()], calendar).any()
         elif actual[i] >= (expected[i] + weekend[i]) / 2:
+            run, skipped, low = [], 0, []
+        else:
+            low = [*low, i]
+            if i in judged:
+                run, skipped = [*run, i], 0
+                longest = max(longest, run, key=len)
+            else:
+                mild, skipped = mild + 1, skipped + 1
+            unsure = unsure or (len(low) >= MIN_RUN and not judged.issuperset(low))
+        if skipped > 1:
             run = []
-        elif i in judged:  # a low day that can't be judged neither counts nor ends the run
-            run = [*run, i]
-            longest = max(longest, run, key=len)
         d += _dt.timedelta(days=1)
-    if not longest:
-        return {**row, "value": "none", "ok": True}, ""
-    d0, d1 = (f"{_dt.date.fromisoformat(days[i]):%-d %b %Y}" for i in (longest[0], longest[-1]))
-    row["value"] = f"{len(longest)} ({d0} to {d1})" if len(longest) > 1 else f"1 ({d0})"
+    row["value"] = "none"
+    if longest:
+        d0, d1 = (f"{_dt.date.fromisoformat(days[i]):%-d %b %Y}" for i in (longest[0], longest[-1]))
+        row["value"] = f"{len(longest)} ({d0} to {d1})" if len(longest) > 1 else f"1 ({d0})"
+    if mild:
+        row["value"] += (f"; {mild} low day{'s' if mild != 1 else ''} couldn't be judged because a weekend day would use "
+                         "nearly as much")
     if len(longest) < MIN_RUN:
+        if unsure:
+            return {**row, "not_judged": f"{MIN_RUN} or more low days in a row, some of them too mild to judge, so a "
+                                         "closure can't be told from a saving"}, ""
         return {**row, "ok": True}, ""
     e, q, a = (float(np.mean(x[longest])) for x in (expected, weekend, actual))
     return {**row, "ok": False}, (
