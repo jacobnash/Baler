@@ -184,6 +184,7 @@ ACCESS = {
     ("POST", "/findings/logo"): "admin",
     ("DELETE", "/findings/logo"): "admin",
     ("GET", "/f/{id}"): "public",
+    ("POST", "/f/{id}/ack"): "public",
     ("POST", "/f/{id}/fixed"): "public",
     ("GET", "/morning"): "viewer",
     ("GET", "/morning/notes"): "viewer",

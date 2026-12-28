@@ -112,6 +112,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('POST', '/findings/logo'): (),
     ('DELETE', '/findings/logo'): (),
     ('GET', '/f/{id}'): (),
+    ('POST', '/f/{id}/ack'): (),
     ('POST', '/f/{id}/fixed'): (),
     ('GET', '/morning'): (),
     ('GET', '/morning/notes'): (),

@@ -656,6 +656,15 @@
       <button type="submit" id="sign-in-save">Save rules</button>
       <span id="sign-in-msg" class="small error"></span>
     </form>
+    <form id="repair-links" class="card">
+      <h2 class="sub">Repair links</h2>
+      <p><label>The link in a sent finding opens
+          <select name="reach"><option value="network">on the building's network only</option><option value="sign_in">outside it too, after signing in to Baler</option><option value="link">outside it too, for anyone who has the link</option></select></label><br>
+        <span class="small">This also applies to links already sent. A person without a Baler account can't use the second choice from outside.</span></p>
+      <p id="repair-links-note" class="small"></p>
+      <button type="submit" id="repair-links-save">Save</button>
+      <span id="repair-links-msg" class="small error"></span>
+    </form>
     <div class="card">
       <h2 class="sub">Open sessions</h2>
       <div id="session-list"></div>

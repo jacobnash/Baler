@@ -112,9 +112,11 @@ ROUTES = {
     "GET /findings/logo": "The logo printed on the PDF.",
     "POST /findings/logo": "{png: base64}: set the logo printed on the PDF. A PNG of at most 300 KB and 600 pixels. Admins only.",
     "DELETE /findings/logo": "Remove the logo printed on the PDF. Admins only.",
-    "GET /f/*": "The page a finding's link opens, for someone with no account. It works on the building's network only. Opening it "
-                "acknowledges a new finding.",
-    "POST /f/*/fixed": "{done, found?}: the repair, reported from that page, as a form or JSON. The building's network only.",
+    "GET /f/*": "The page a finding's link opens, for someone with no account. Opening it changes nothing. "
+                "Outside the building's network an admin's setting decides: it is refused (the default), it leads to signing in, "
+                "or it opens there too.",
+    "POST /f/*/ack": "The person with the link has seen the finding: a new one is acknowledged. Open where the page is.",
+    "POST /f/*/fixed": "{done, found?}: the repair, reported from that page, as a form or JSON. Open where the page is.",
     "GET /findings/*/links": "The links made for a finding: to whom and when, never the links themselves. Operators and admins.",
     "POST /findings/*/links/*/revoke": "Stop a link working. Operators and admins.",
     "POST /findings/*/send": "{name, email, due?, note?}: assign the finding and email its link to that person. Operators and admins.",

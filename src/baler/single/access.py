@@ -278,8 +278,10 @@ ROUTES = {
     ("GET", "/findings/logo"): GLOBAL,  # the firm's logo: no site's data
     # the hand-off link: no sign-in, so no site scope applies; GLOBAL here only says no caller's sites are read.
     # It does show one site's finding: the one its token (256 bits, hashed at rest, expiring, revocable) was
-    # issued for, to whoever holds it, from the building network only (findings_handoff)
+    # issued for, to whoever holds it. From outside the building network the setting repair_links
+    # decides: refused (the default), sent to sign in, or the same page (findings_handoff)
     ("GET", "/f/{id}"): GLOBAL,
+    ("POST", "/f/{id}/ack"): GLOBAL,
     ("POST", "/f/{id}/fixed"): GLOBAL,
     # the morning view and the shift notes: one site's, a limited user's own sites only
     ("GET", "/morning"): SCOPED,

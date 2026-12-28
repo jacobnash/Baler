@@ -1,0 +1,333 @@
+"""#579: where a sent finding's link opens is an admin's setting (repair_links): on the building network only,
+elsewhere after signing in, or elsewhere for whoever holds it. The app is asked as through a trusted proxy on this
+machine: X-Forwarded-For says where the client is."""
+
+from __future__ import annotations
+
+import email
+import email.policy
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+requests = pytest.importorskip("requests")
+
+from test_single_findings import (  # noqa: F401 - fixtures
+    PW,
+    app,
+    served,
+)
+from test_single_findings_reading import (  # noqa: F401 - fixtures
+    _no_mail_server,
+    _two_sites,
+    _wait,
+    reporting_to_now,
+    sink,
+)
+
+from baler.single import findings as fx
+from baler.single import findings_handoff as fh
+from baler.single import site_settings
+from baler.single import throttle as th
+
+PUBLIC = "https://baler.example.org"
+INSIDE, OUTSIDE = {"X-Forwarded-For": "10.1.2.3"}, {"X-Forwarded-For": "8.8.8.8"}
+# tables a request may write whoever makes it: sign-ins and refusals
+AUDIT = {"auth_audit"}
+
+
+@pytest.fixture(autouse=True)
+def _behind_a_proxy(monkeypatch):
+    monkeypatch.setenv("BALER_TRUSTED_PROXIES", "127.0.0.1")
+    monkeypatch.setenv("BALER_PUBLIC_URL", PUBLIC)
+
+
+def _mode(base, h, mode):
+    r = requests.patch(base + "/settings", headers=h["admin"], json={"repair_links": mode}, timeout=30)
+    assert r.status_code == 200, r.text
+
+
+def _send(base, h, fid, **headers):
+    r = requests.post(f"{base}/findings/{fid}/send", headers={**h["operator"], **headers}, timeout=60,
+                      json={"name": "Tom Tech", "email": "tom@acme.example"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _get(url, where, **kw):
+    return requests.get(url, headers=where, timeout=60, allow_redirects=False, **kw)
+
+
+def _post(url, where, **kw):
+    return requests.post(url, headers=where, timeout=60, allow_redirects=False, **kw)
+
+
+def _dump(app) -> dict:  # noqa: F811 - fixtures
+    with app.pool.connection() as conn:
+        names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        return {n: [tuple(r) for r in conn.execute('SELECT * FROM "' + n + '"')] for n in names if n not in AUDIT}
+
+
+def _answer(r):
+    return r.status_code, r.text, {k: v for k, v in r.headers.items() if k != "Date"}
+
+
+# what each choice answers off the network: (status, whether the finding is shown, where it leads)
+@pytest.mark.parametrize("mode, status, shown", [("network", 410, False), ("sign_in", 303, False), ("link", 200, True)])
+def test_each_choice_on_and_off_the_network(app, served, mode, status, shown):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    if mode != "network":  # the default
+        _mode(base, h, mode)
+    link = base + _send(base, h, alpha["id"])["path"]
+    r = _get(link, INSIDE)
+    assert r.status_code == 200 and "AHU-1" in r.text  # on the network: the page, whatever the choice
+    r = _get(link, OUTSIDE)
+    assert (r.status_code, "AHU-1" in r.text) == (status, shown), r.text
+    assert r.headers.get("Location") == (f"/ui/#findings/{alpha['id']}" if mode == "sign_in" else None)
+    for what in ("ack", "fixed"):
+        r = _post(f"{link}/{what}", OUTSIDE, data={"done": "re-clamped it"})
+        assert r.status_code == status, (what, r.text)
+    assert fx.load(app, alpha["id"])["state"] == ("fixed" if mode == "link" else "assigned")
+    assert _post(link + "/fixed", INSIDE, data={"done": "re-clamped it"}).status_code == (409 if mode == "link" else 200)
+
+
+def test_the_choice_is_an_admins_and_who_changed_it_and_when_is_kept(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    assert site_settings.get(app, "repair_links") == "network"
+    for role in ("operator", "viewer"):
+        assert requests.patch(base + "/settings", headers=h[role], json={"repair_links": "link"}, timeout=30).status_code == 403
+    for bad in ("everyone", True, None, ["link"]):
+        r = requests.patch(base + "/settings", headers=h["admin"], json={"repair_links": bad}, timeout=30)
+        assert r.status_code == 400 and "repair_links is network, sign_in or link" in r.text, r.text
+    assert site_settings.get(app, "repair_links") == "network"
+    _mode(base, h, "link")
+    got = site_settings.audit(app)[0]
+    assert (got["key"], got["before"], got["after"], got["who"]) == ("repair_links", None, "link", "admin@example.com")
+    assert got["ts"] > 0
+
+
+def test_a_choice_that_is_not_one_of_the_three_opens_nothing(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    link = base + _send(base, h, alpha["id"])["path"]
+    with app.pool.connection() as conn:
+        site_settings.ensure(conn)
+        conn.execute("INSERT INTO site_settings (k, v, who, at) VALUES ('repair_links', ?, 'x', 0)", (json.dumps("open"),))
+    assert _get(link, OUTSIDE).status_code == 410
+
+
+def test_signing_in_shows_the_finding_only_to_someone_who_reaches_its_site(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, zulu = _two_sites(app)
+    _mode(base, h, "sign_in")
+    for f, status in ((alpha, 200), (zulu, 404)):  # the operator is limited to alpha
+        token, _l = fh.issue(app, f["id"], "Tom Tech", None, "admin@example.com")
+        # nothing in the request chooses where it leads
+        r = _get(f"{base}/f/{token}?next=https://evil.example/&return=//evil.example", {**OUTSIDE, "Host": "evil.example"})
+        assert r.status_code == 303 and r.headers["Location"] == f"/ui/#findings/{f['id']}" and not r.text
+        assert "evil" not in str(r.headers)
+        fid = r.headers["Location"].rsplit("/", 1)[1]
+        assert requests.get(f"{base}/findings/{fid}", headers=OUTSIDE, timeout=30).status_code == 401
+        assert requests.get(f"{base}/findings/{fid}", headers={**OUTSIDE, **h["operator"]}, timeout=30).status_code == status
+
+
+@pytest.mark.parametrize("mode", ["network", "sign_in", "link"])
+def test_every_refusal_is_the_same(app, served, monkeypatch, mode):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, zulu = _two_sites(app)
+    if mode != "network":
+        _mode(base, h, mode)
+    live, expired, withdrawn = (fh.issue(app, i, "Tom Tech", None, "admin@example.com") for i in (alpha["id"], alpha["id"], zulu["id"]))
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE finding_links SET expires_at = 1 WHERE id = ?", (expired[1]["id"],))
+        conn.execute("UPDATE finding_links SET revoked_at = 1 WHERE id = ?", (withdrawn[1]["id"],))
+    tokens = {"unknown": "A" * 43, "short": "x", "expired": expired[0], "withdrawn": withdrawn[0]}
+    compared = []
+    real = fh.hmac.compare_digest
+    monkeypatch.setattr(fh.hmac, "compare_digest", lambda a, b: compared.append(a) or real(a, b))
+    looked = []
+    find = fh.by_token
+    monkeypatch.setattr(fh, "by_token", lambda *a, **k: looked.append(1) or find(*a, **k))
+    want = None
+    for where in (INSIDE, OUTSIDE):
+        off = where is OUTSIDE and mode == "network"
+        for name, token in {**tokens, **({"switched off": live[0]} if off else {})}.items():
+            compared.clear()
+            looked.clear()
+            for r in (_get(f"{base}/f/{token}", where), _post(f"{base}/f/{token}/ack", where),
+                      _post(f"{base}/f/{token}/fixed", where, data={"done": "x"})):
+                want = want or _answer(r)
+                assert _answer(r) == want and r.status_code == 410, (name, where, r.text)
+            # the same work for each, and none of it once links are switched off
+            assert (len(looked), len(compared)) == ((0, 0) if off else (3, 3)), (name, where)
+
+
+@pytest.mark.parametrize("mode", ["network", "sign_in", "link"])
+def test_opening_a_link_changes_nothing_and_a_button_acknowledges(app, served, mode):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    if mode != "network":
+        _mode(base, h, mode)
+    token, link = fh.issue(app, alpha["id"], "Tom Tech", None, "admin@example.com")
+    url = f"{base}/f/{token}"
+    _get(url, INSIDE)  # whatever the first read of a finding caches
+    before = _dump(app)
+    for where in (INSIDE, OUTSIDE):
+        page = _get(url, where)
+        requests.head(url, headers=where, timeout=30)
+        _get(url + "/ack", where)
+        _get(url + "/fixed", where)
+    after = _dump(app)
+    assert [t for t in before if before[t] != after[t]] == []
+    assert fx.load(app, alpha["id"])["state"] == "new"
+    page = _get(url, INSIDE).text
+    assert f'<form method="post" action="/f/{token}/ack"' in page and "I've seen this" in page
+    r = _post(url + "/ack", INSIDE)
+    assert r.status_code == 200 and "recorded as seen" in r.text and "/ack" not in r.text
+    assert fx.load(app, alpha["id"])["state"] == "acknowledged"
+    ev = fx.history(app, alpha["id"])[-1]
+    assert (ev["action"], ev["who"], ev["who_kind"]) == ("acknowledged", "Tom Tech", "link")
+    assert _post(url + "/ack", INSIDE).status_code == 200  # again: said once
+    assert [e["action"] for e in fx.history(app, alpha["id"])].count("acknowledged") == 1
+    assert fh.links(app, alpha["id"], link["id"])[0]["last_used_at"]
+
+
+def test_the_emailed_address_is_the_configured_one_never_the_requests(app, served, sink):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    out = _send(base, h, alpha["id"], Host="evil.example", **{"X-Forwarded-Host": "evil.example"})
+    assert out["url"] == PUBLIC + out["path"] and out["link_error"] is None
+    _wait(sink)
+    text = email.message_from_string(sink[0], policy=email.policy.default).get_body(("plain",)).get_content()
+    assert out["url"] in text and "evil" not in sink[0] + json.dumps(out)
+
+
+@pytest.mark.parametrize("url, want", [
+    ("https://baler.example.org", "https://baler.example.org"), ("https://baler.example.org:8443/", "https://baler.example.org:8443"),
+    ("", None), ("http://baler.example.org", None), ("https://me@baler.example.org", None), ("https://me:pw@baler.example.org", None),
+    ("https://baler.example.org?x=1", None), ("https://baler.example.org/?", None), ("https://baler.example.org#a", None),
+    ("https://baler.example.org/x", None), ("https://", None), ("baler.example.org", None), ("https://[::1", None),
+    ("javascript:alert(1)", None), ("https://a b", None)])
+def test_what_counts_as_a_public_address(monkeypatch, url, want):
+    monkeypatch.setenv("BALER_PUBLIC_URL", url)
+    assert fh.public_address() == want
+
+
+def test_with_no_public_address_the_admin_is_told_and_no_link_is_emailed(app, served, sink, monkeypatch):  # noqa: F811
+    base, h = served
+    alpha, _z = _two_sites(app)
+    _mode(base, h, "link")
+    monkeypatch.setenv("BALER_PUBLIC_URL", "http://10.0.0.5:8080")  # not https
+    out = _send(base, h, alpha["id"], Host="evil.example")
+    assert out["url"] is None and out["link_error"] == fh.NO_ADDRESS and "BALER_PUBLIC_URL" in fh.NO_ADDRESS
+    _wait(sink)
+    assert "/f/" not in sink[0] and "evil" not in sink[0] and "10.0.0.5" not in sink[0]
+    assert _get(base + out["path"], INSIDE).status_code == 200  # the link itself is made, for the sender to pass on
+    for mode in ("sign_in", "link"):
+        monkeypatch.delenv("BALER_PUBLIC_URL", raising=False)
+        with app.pool.connection() as conn:
+            conn.execute("DELETE FROM site_settings WHERE k = 'repair_links'")
+        r = requests.patch(base + "/settings", headers=h["admin"], json={"repair_links": mode}, timeout=30)
+        assert r.status_code == 400 and "BALER_PUBLIC_URL" in r.json()["error"], r.text
+        assert site_settings.get(app, "repair_links") == "network"
+    row = next(s for s in requests.get(base + "/settings", headers=h["admin"], timeout=30).json() if s["key"] == "repair_links")
+    assert row["note"] == fh.NO_ADDRESS
+
+
+def test_the_email_says_where_the_link_opens(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    said = {}
+    for mode in ("network", "sign_in", "link"):
+        _mode(base, h, mode)
+        said[mode] = next(x for x in _send(base, h, alpha["id"])["text"].splitlines() if "/f/" in x)
+    assert "on the building network only" in said["network"]
+    assert "asks you to sign in to Baler" in said["sign_in"] and "only" not in said["sign_in"]
+    assert "network" not in said["link"] and "sign in" not in said["link"]
+
+
+def test_the_page_names_no_site_person_or_other_finding(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    reporting_to_now(app)
+    _mode(base, h, "link")
+    link = base + _send(base, h, alpha["id"])["path"]
+    seen = [_get(link, OUTSIDE), _post(link + "/ack", OUTSIDE), _post(link + "/fixed", OUTSIDE, data={"done": "x"}), _get(link, OUTSIDE)]
+    for r in seen:
+        assert r.status_code == 200 and "AHU-1" in r.text and "room Mech 2.14" in r.text
+        for never in ("Alpha", "Campus", "Zulu", "AHU-2", "Tom", "acme", "operator", "example.com", "cost", "r-hc", "<script"):
+            assert never not in r.text, never
+        assert set(re.findall(r"F-\d+", r.text)) == {f"F-{alpha['number']}"}
+
+
+@pytest.mark.parametrize("trusted, headers, on", [
+    ("", {}, True),                                                      # straight from this machine
+    ("", {"X-Forwarded-For": "10.1.2.3"}, False),                        # no proxy trusted: the header is anyone's
+    ("", {"Forwarded": "for=10.1.2.3"}, False),
+    ("172.16.0.9", {"X-Forwarded-For": "10.1.2.3"}, False),              # another is trusted: this peer isn't it
+    ("172.16.0.9", {"Forwarded": "for=10.1.2.3"}, False),
+    ("172.16.0.9", {"X-Forwarded-For": ""}, False),
+    ("127.0.0.1", {"X-Forwarded-For": "10.1.2.3"}, True),
+    ("127.0.0.1", {"X-Forwarded-For": "8.8.8.8"}, False),
+    ("127.0.0.1", {"X-Forwarded-For": "10.1.2.3, 8.8.8.8"}, False),      # what the client sent, then what the proxy saw
+    ("127.0.0.1", {"X-Forwarded-For": "10.1.2.3, 8.8.8.8, 127.0.0.1"}, False),
+    ("127.0.0.1", {"X-Forwarded-For": "nonsense"}, False),
+    ("127.0.0.1", {}, False),                                            # the proxy doesn't say who asked
+    ("127.0.0.1", {"Forwarded": "for=10.1.2.3"}, False)])
+def test_a_forwarded_address_is_believed_from_a_trusted_proxy_only(app, served, monkeypatch, trusted, headers, on):  # noqa: F811
+    base, _h = served
+    alpha, _z = _two_sites(app)
+    token, _l = fh.issue(app, alpha["id"], "Tom Tech", None, "admin@example.com")
+    monkeypatch.setenv("BALER_TRUSTED_PROXIES", trusted)
+    assert _get(f"{base}/f/{token}", headers).status_code == (200 if on else 410)
+
+
+def test_links_are_rate_limited_by_address_and_by_what_they_begin_with(app, served, monkeypatch):  # noqa: F811
+    base, h = served
+    del app.accounts.throttle.wait_why  # the fixture's: never held
+    now = [1000.0]
+    app.accounts.throttle._now = lambda: now[0]
+    alpha, zulu = _two_sites(app)
+    good, _l = fh.issue(app, alpha["id"], "Tom Tech", None, "admin@example.com")
+    other, _l = fh.issue(app, zulu["id"], "Ann", None, "admin@example.com")
+    _mode(base, h, "link")
+    # an address that tries links that don't work
+    for n in range(th.LINK_FREE):
+        assert _get(f"{base}/f/{n:043d}", OUTSIDE).status_code == 410
+    held = _get(f"{base}/f/{'B' * 43}", OUTSIDE)
+    assert held.status_code == 429 and int(held.headers["Retry-After"]) == 2
+    assert _answer(_get(f"{base}/f/{good}", OUTSIDE)) == _answer(held)  # a good one from there learns nothing either
+    assert _get(f"{base}/f/{good}", INSIDE).status_code == 200  # another address isn't held
+    # one link, from many addresses: held whatever the address; another link isn't
+    for n in range(th.LINK_USES):
+        r = _get(f"{base}/f/{good}", {"X-Forwarded-For": f"9.9.{n}.1"})
+    assert r.status_code == 429
+    assert _post(f"{base}/f/{good}/fixed", {"X-Forwarded-For": "9.8.7.6"}, data={"done": "x"}).status_code == 429
+    assert _get(f"{base}/f/{good[:8]}{'C' * 35}", {"X-Forwarded-For": "9.8.7.6"}).status_code == 429
+    assert _get(f"{base}/f/{other}", {"X-Forwarded-For": "9.8.7.6"}).status_code == 200
+    now[0] += th.FORGET + 1
+    assert _get(f"{base}/f/{good}", OUTSIDE).status_code == 200
+    # the audit says who was refused, never the link
+    with app.pool.connection() as conn:
+        rows = [tuple(r) for r in conn.execute("SELECT event, ip, detail FROM auth_audit WHERE event = 'link refused'")]
+    assert [r[1] for r in rows] == ["8.8.8.8"] and good[:8] not in str(rows)
+
+
+def test_the_setting_the_send_box_and_the_sign_in_in_a_browser(app, served):  # noqa: F811 - fixtures
+    """tests/e2e/single_ui_repair_links.js"""
+    if subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False).returncode:
+        pytest.skip("Playwright isn't available to node")
+    base, _h = served
+    alpha, _z = _two_sites(app)
+    token, _l = fh.issue(app, alpha["id"], "Tom Tech", None, "admin@example.com")
+    script = Path(__file__).resolve().parent / "e2e" / "single_ui_repair_links.js"
+    r = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=240, check=False,
+                       env={**os.environ, "BASE": base, "PASS": PW, "FID": str(alpha["id"]), "TOKEN": token,
+                            "SHOTS": os.environ.get("BALER_UI_SHOTS", "")})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 7, r.stdout
