@@ -316,6 +316,8 @@ ROUTES = {
     # weather, calendar, energy, KPIs and the portfolio
     ("GET", "/weather"): SCOPED,
     ("GET", "/calendar"): SCOPED,
+    ("POST", "/calendar"): SCOPED,
+    ("DELETE", "/calendar/{n}"): SCOPED,
     ("GET", "/energy"): SCOPED,
     ("GET", "/energy/(tariffs|baseline)"): SCOPED,
     ("GET", "/kpis"): SCOPED,

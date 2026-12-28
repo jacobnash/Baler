@@ -786,6 +786,16 @@
   const EN = { choices: null, tariffs: [], sort: { i: 2, up: false } };
   const fmt1 = (x) => (x == null ? "–" : Number(x).toLocaleString(undefined, { maximumFractionDigits: 1 }));
   const fmt2 = (x) => (x == null ? "–" : Number(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const canCal = () => user.role === "admin" || user.role === "operator";
+  // the closed days and holidays of the sites on a chart (`sites`: {id: name}), first..last, as its shading (#560)
+  function closedDays(rows, sites, first, last, zone) {
+    const nextDay = (ymd) => BalerChart.wall(Date.parse(ymd) + 86400e3, "UTC").slice(0, 10);
+    const on = rows.filter((e) => sites[e.site] && e.from <= last && e.to >= first);
+    const says = on.map((e) => `${Object.keys(sites).length > 1 ? `${sites[e.site]} ` : ""}${e.from}${e.to === e.from ? "" : ` to ${e.to}`}${e.label ? ` (${e.label})` : ""}`);
+    return { bands: on.map((e) => ({ start: BalerChart.unwall(`${e.from}T00:00`, zone), end: BalerChart.unwall(`${nextDay(e.to)}T00:00`, zone), color: "#888", strong: true })),
+      shaded: on.length ? `closed days and holidays: ${says.slice(0, 6).join(", ")}${says.length > 6 ? ` and ${says.length - 6} more` : ""}` : "" };
+  }
+  const calendarOf = (site) => api("GET", `/calendar${site ? `?${new URLSearchParams({ site })}` : ""}`).then((x) => x.data, () => []);
   async function enterEnergy() {
     $("#en-admin").hidden = user.role !== "admin";
     if (!EN.choices) {
@@ -795,7 +805,7 @@
       fillSelect($("#tariff-site"), EN.choices.sites);
       fillSelect($("#cal-site"), EN.choices.sites);
     }
-    $("#cal-form").hidden = user.role !== "admin";
+    $("#cal-form").hidden = !canCal();
     loadCalendar();
     loadTariffs();  // every role sees the tariffs, read-only; admins change them (acceptance run 3)
     showEnergy();
@@ -845,6 +855,7 @@
     const t0 = performance.now();
     const ok = latest("energy");
     let e;
+    const cal = calendarOf();
     try { ({ data: e } = await api("GET", `/energy?${q}`)); } catch (err) { if (ok()) msg.textContent = err.message; return; }
     if (!ok()) return;
     msg.textContent = `${e.range}${period(e.resolved)} · ${Math.round(performance.now() - t0)} ms`;
@@ -950,7 +961,9 @@
       return out;
     });
     $("#en-chart").hidden = !series.length;
-    if (series.length) BalerChart.draw($("#en-chart"), series, { zone, says: drawn.length > 1 && !zone ? "each site's local days" : "" });
+    const closed = closedDays(await cal, Object.fromEntries(drawn.map((r) => [r.site, r.dis])), e.resolved.first, e.resolved.last, zone);
+    if (!ok()) return;
+    if (series.length) BalerChart.draw($("#en-chart"), series, { ...closed, zone, says: drawn.length > 1 && !zone ? "each site's local days" : "" });
   }
   $("#en-show").addEventListener("click", showEnergy);
   $("#en-area").addEventListener("change", showEnergy);
@@ -978,6 +991,7 @@
     out.replaceChildren(h("p", { class: "muted small" }, "fitting…"));
     const q = new URLSearchParams({ site: $("#bl-site").value, baseline: `${from}..${to}`, range: $("#en-range").value });
     let b;
+    const site = $("#bl-site").value, cal = calendarOf(site);
     try { ({ data: b } = await api("GET", `/energy/baseline?${q}`)); } catch (e) { out.replaceChildren(h("p", { class: "error small" }, e.message)); $("#bl-chart").hidden = true; return; }
     const m = b.model, r = b.report;
     const pct = (v) => v == null ? "–" : `${fmt1(Math.abs(v) < 0.05 ? 0 : v)} %`;
@@ -1015,11 +1029,13 @@
         "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
       ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []));
     const t = Float64Array.from(r.daily, (d) => BalerChart.unwall(d.day + "T12:00", r.tz));
+    const days = r.daily.map((d) => d.day);
+    const closed = closedDays(await cal, { [site]: site }, days[0], days[days.length - 1], r.tz);
     $("#bl-chart").hidden = false;
     BalerChart.draw($("#bl-chart"), [{ name: "actual", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.actual) },
       { name: "expected", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.expected) },
       { name: "expected, low", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.low), color: "#999", faint: true },
-      { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], { zone: r.tz });
+      { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], { ...closed, zone: r.tz });
   });
   // QA portfolio audit 2: each site's closed days and holidays, read by baselines, TOU and occupied()
   async function loadCalendar() {
@@ -1029,12 +1045,11 @@
     let rows;
     try { ({ data: rows } = await api("GET", `/calendar?${new URLSearchParams({ site })}`)); } catch (e) { if (ok()) $("#cal-msg").textContent = e.message; return; }
     if (!ok()) return;
-    const admin = user.role === "admin";
     $("#cal-list").replaceChildren(rows.length ? h("table", { class: "grid small", id: "cal-table" },
       h("thead", {}, h("tr", {}, ["From", "To", "Kind", "Label", ""].map((c) => h("th", {}, c)))),
       h("tbody", {}, rows.map((e) => h("tr", { "data-cal": e.label || e.from },
         h("td", {}, e.from), h("td", {}, e.to), h("td", {}, e.kind), h("td", {}, e.label),
-        h("td", {}, admin ? h("button", { type: "button", class: "danger del", onclick: async () => {
+        h("td", {}, canCal() ? h("button", { type: "button", class: "danger del", onclick: async () => {
           if (!(await askConfirm(`Delete ${e.kind} ${e.from} to ${e.to}${e.label ? ` (${e.label})` : ""}?`, "Delete"))) return;
           changing("calendar");
           try { await api("DELETE", `/calendar/${e.id}`); } catch (err) {
@@ -1054,7 +1069,7 @@
       await api("POST", "/calendar", { site: $("#cal-site").value, from: f.from.value, to: f.to.value || f.from.value,
         kind: f.kind.value, label: f.label.value });
     } catch (e) { $("#cal-msg").textContent = e.message; return; }
-    $("#cal-msg").textContent = "Added. Run Compare again to see the baseline with it.";
+    $("#cal-msg").textContent = "Added. Press Show or Compare again to see the charts with it.";
     f.reset();
     loadCalendar();
   });

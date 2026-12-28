@@ -138,8 +138,8 @@ ROUTES = {
     "GET /energy/baseline": "A site's use over a period against what its baseline period and the weather predict.",
     "GET /calendar": "The calendar entries, for one site (?site=) or all you reach.",
     "POST /calendar": "{site, from, to?, kind: closed or holiday, label?}, or a list of them: add entries. Dates are "
-                      "YYYY-MM-DD, both included. Admins only.",
-    "DELETE /calendar/*": "Delete a calendar entry. Admins only.",
+                      "YYYY-MM-DD, both included. Operators and admins, for the sites they reach.",
+    "DELETE /calendar/*": "Delete a calendar entry. Operators and admins, for the sites they reach.",
     "POST /weather/sites": "{site, lat, lon, units: metric or imperial}: set where a site's weather is read for. Admins only.",
     "DELETE /weather/sites/*": "Stop reading weather for a site. Admins only.",
     "POST /weather/sync": "{site?, start?}: read the weather now. Admins only.",
