@@ -36,6 +36,10 @@ def test_a_points_list_makes_points_that_wait_for_a_controller(node):  # noqa: F
     pv = post(csv, dry_run=True).json()
     assert [x["row"] for x in pv["not_imported"]] == [4, 5, 6, 7, 8, 9] and pv["made"] == 0, pv["not_imported"]
     assert app.backend.read_filter('equip and dis=="AHU-2"', None) == []
+    settings = app.windrow.settings
+    app.windrow.settings = lambda: {**settings(), "site": "h\u00f4pital"}
+    assert post(csv).status_code == 400 and "BACnet site id" in post(csv).json()["error"]
+    app.windrow.settings = settings
     assert post(csv, "viewer").status_code == 403 and post(csv, "hqop", "@urn:site:test~2Fpier").status_code == 404
     assert post(csv).json()["made"] == 3 and post(csv).json()["made"] == 0  # sent again: nothing twice
 

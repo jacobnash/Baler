@@ -64,6 +64,8 @@ def read_list(app, text, site_uri: str, site_rec: dict) -> tuple[list[dict], lis
     if len(rows) > MAX_ROWS:
         raise ValueError(f"at most {MAX_ROWS:,} rows at once")
     route = app.windrow.settings()["site"]
+    if not re.fullmatch(r"[A-Za-z0-9_.,~-]+", route):
+        raise ValueError(f"the BACnet site id is {route!r}: give it letters, digits, - or _ in Connectors first, as points are named by it")
     out, refused, seen = [], [], {}
     for n, raw in enumerate(rows, 2):
         r = {(k or "").strip().lower(): (v or "").strip() if isinstance(v, str) else "" for k, v in raw.items()}
