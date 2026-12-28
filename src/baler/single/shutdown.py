@@ -33,7 +33,8 @@ LOOK_BACK, NEAR_DAYS, MIN_DAYS = 400, 28, 3
 DOWN, PART = 0.75, 0.25
 HARDLY = 0.85  # a level above this share of a working day is no shut-down level to judge by
 SAYS = ("Estimates, not adjusted for the weather. Each building's weekdays in the closure are set between a working weekday near it and a "
-        f"weekday of its earlier closures: at least {DOWN:.0%} of the way down is \"shut down\", at least {PART:.0%} is \"partly\".")
+        f"weekday of its earlier closures: at least {DOWN:.0%} of the way down is \"shut down\", at least {PART:.0%} is \"partly\". "
+        "These two limits are Baler's own, not from a standard.")
 
 
 def _level(daily: dict, days) -> tuple[float | None, int]:

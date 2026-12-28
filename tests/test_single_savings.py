@@ -231,6 +231,7 @@ def test_each_building_is_said_to_have_shut_down_partly_or_not_with_the_extra_en
     app, ask, s1, s2 = live
     get = lambda who="viewer", a="2026-03-16", b="2026-03-22", **k: ask(who, "GET", "/energy/shutdown", **{"from": a, "to": b}, **k).json()["sites"]
     assert [r["result"] for r in get()] == ["no calendar"] * 2
+    assert "Baler's own, not from a standard" in ask("viewer", "GET", "/energy/shutdown", **{"from": "2026-03-16", "to": "2026-03-22"}).json()["says"]
     t = ask("admin", "POST", "/energy/tariffs", {"name": "Flat", "energy_rate": 0.2}).json()
     ask("admin", "POST", "/energy/sites", {"site": s1, "tariff_id": t["id"]})
     fan = "urn:point:haystack/site/s1.ahu1.sfs"
