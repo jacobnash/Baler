@@ -29,7 +29,8 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS history_loads (
     rows INTEGER NOT NULL, from_ts REAL NOT NULL, to_ts REAL NOT NULL)"""
 _SLASHED = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})[ ,T]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?")
 _ZONE_NAMED = re.compile(r"(\S+(?:[+-]\d\d:\d\d|Z))\s+[A-Za-z][\w/+-]*")  # Haystack: an offset, then the zone's name
-_NUMBER = re.compile(r"([+-]?(?:\d[\d,]*\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(.*)")
+# commas only between groups of three; what follows is a unit, never more of the number ("72,5", "1 234", "1.234,5")
+_NUMBER = re.compile(r"([+-]?(?:(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?!\s*[\d.,])\s*(.*)")
 _UNIT_AT_END = re.compile(r"\s*[(\[]([^()\[\]]+)[)\]]\s*$")
 _ON, _OFF = ("true", "on", "active", "1"), ("false", "off", "inactive", "0")
 
@@ -74,7 +75,7 @@ def read_value(text: str, rec: dict, unit: str | None):
         return text
     m = _NUMBER.fullmatch(text)
     if not m or not math.isfinite(float(m[1].replace(",", ""))):
-        raise ValueError(f"{text!r} is not a number")
+        raise ValueError(f"{text!r} is not a number" + (": a comma only separates thousands (1,234.5); write decimals with a point" if "," in text else ""))
     own, given = rec.get("unit"), m[2].strip() or unit
     x = float(m[1].replace(",", ""))
     return float(units.convert(x, given, own)) if given and own else x  # UnitError is a ValueError

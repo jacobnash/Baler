@@ -58,6 +58,8 @@ def _held(app, uri):
 
 
 def test_a_file_of_history_is_shown_first_and_never_changes_a_reading_held(node):
+    from baler.single import history_load
+
     app, base, hdr = node
     post = lambda body, who="admin": requests.post(base + "/history/loads", headers=hdr(who), json={"file": "old.csv", "site": "urn:site:test~2Fhq", **body})
     # 2 November 2025: 01:30 comes twice in New York; 9 March: 02:30 doesn't come at all. °C in the file, °F on the point
@@ -84,6 +86,12 @@ def test_a_file_of_history_is_shown_first_and_never_changes_a_reading_held(node)
     assert one["from"] == 1743685200
     assert "2 points" in post({"csv": "ts,Supply Temp\n2025-01-01,50\n", "site": None}).json()["unmatched"][0]["why"]
     assert "future" in post({"csv": "ts,Supply Temp\n2999-01-01,50\n"}).json()["problems"][0]["why"]
+
+    # a comma separates thousands and nothing else: 72,5 is refused with why, never kept as 725
+    pv = post({"csv": 'ts,Supply Temp\n2025-01-01,"72,5"\n2025-01-02,"0,725"\n2025-01-03,"1.234,5"\n2025-01-04,1 234\n2025-01-05,"1,234.5"\n2025-01-06,"-1,234,567 °F"\n'}).json()
+    assert [p["row"] for p in pv["problems"]] == [2, 3, 4, 5] and "'72,5'" in pv["problems"][0]["why"] and "thousands" in pv["problems"][0]["why"]
+    rec = {"kind": "Number"}
+    assert (history_load.read_value("1,234.5", rec, None), history_load.read_value("-1,234,567", rec, None)) == (1234.5, -1234567.0)
 
     # where it came from, to whoever sees the point: not another site's, and no name to an account limited to a site
     see = lambda who, q="": requests.get(base + "/history/loads" + q, headers=hdr(who)).json()
