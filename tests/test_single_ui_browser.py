@@ -221,7 +221,70 @@ def test_every_time_is_in_the_sites_zone_and_says_so_whatever_the_browsers(tmp_p
         r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_time_zone.js"))], env=env, capture_output=True,
                            text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 18, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 19, r.stdout
+    finally:
+        srv.shutdown()
+        app.close()
+
+
+@pytest.mark.skipif(not _playwright(), reason="needs node with the playwright package")
+def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
+    """tests/e2e/single_ui_chart_zone.js (#473): sites in Boston and Chicago, an install in UTC, a browser in Tokyo.
+    A point's trend, a finding's evidence and a dashboard tile of one site's points are on that site's clock; a chart
+    over both sites is on the install's; each names its zone. Each point reads its site's hour of the day."""
+    from zoneinfo import ZoneInfo
+
+    from test_single_findings import _rec, uri
+
+    from baler.haystack_import import import_records
+    from baler.single import calcs, dashboards, history
+    from baler.single import findings as fx
+    from baler.single.app import App, make_server
+
+    app = App(tmp_path / "data", graph_in_memory=True)
+    zones = {"boston": "New_York", "chicago": "Chicago"}
+    recs = []
+    for s, tz in zones.items():
+        recs += [_rec(s, site=True, tz=tz, dis=s.title()),
+                 _rec(f"{s}.ahu", equip=True, ahu=True, siteRef="@" + s, dis=f"{s[0].upper()}-AHU"),
+                 _rec(f"{s}.hour", point=True, his=True, kind="Number", unit="h", temp=True, sensor=True, tz=tz,
+                      equipRef=f"@{s}.ahu", siteRef="@" + s, dis=f"{s.title()} hour"),
+                 _rec(f"{s}.mtr", equip=True, elec=True, meter=True, siteRef="@" + s, dis=f"{s.title()} meter"),
+                 _rec(f"{s}.kw", point=True, his=True, kind="Number", unit="kW", elec=True, power=True, sensor=True, tz=tz,
+                      equipRef=f"@{s}.mtr", siteRef="@" + s, dis=f"{s.title()} kW")]
+    import_records(app.store, [oh.from_hayson(r) for r in recs], "site")
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    noon = now.replace(hour=12) - timedelta(days=2)  # a day over at both sites, whatever the hour now
+    local = {s: ZoneInfo(f"America/{tz}") for s, tz in zones.items()}
+    with app.pool.connection() as conn:
+        history.write_point_values(conn, [(uri(f"{s}.{p}"), float(t.astimezone(z).hour), t, u) for s, z in local.items()
+                                          for t in (now - timedelta(minutes=15 * i) for i in range(4 * 96))
+                                          for p, u in (("hour", "h"), ("kw", "kW"))])
+        conn.execute("INSERT INTO rules (id, name, filter, code, created_at, pack_rule) VALUES "
+                     "('r-hc', 'Runs at night', 'temp', 'his.gt(10)', 0, 'ahu_heat_cool')")
+        conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, cleared_at, backfilled) "
+                     "VALUES ('r-hc', ?, 'm', 'warning', ?, ?, 0)",
+                     (uri("boston.hour"), now.timestamp() - 30 * 3600, now.timestamp() - 28 * 3600))
+    fx.sync(app, now.timestamp())
+    with app.pool.connection() as conn:
+        (finding,) = conn.execute("SELECT id FROM findings").fetchone()
+    dash = dashboards.save(app, {"name": "Hours", "range": noon.date().isoformat(), "tiles": [
+        {"type": "chart", "title": "Boston", "filter": 'temp and siteRef->dis=="Boston"', "interval": "1h"},
+        {"type": "chart", "title": "Both", "filter": "temp", "interval": "1h"}]}, "admin@example.com")
+    calc = calcs.save(app, {"name": "Hour copy", "targets": "ahu", "inputs": {"t": "temp"}, "interval": "1h", "fold": "mean",
+                            "unit": "h", "expr": "t"}, "admin@example.com")
+    pw = "zone-pass-2026"
+    app.accounts.create_user("admin@example.com", pw, "admin")
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        env = {**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}", "PASS": pw, "FINDING": str(finding),
+               "DASH": str(dash["id"]), "CALC": str(calc["id"]), "AT": str(int(noon.timestamp() * 1000)),
+               "DAY": noon.date().isoformat(), "HOURS_AT_UTC_NOON": ",".join(str(noon.astimezone(z).hour) for z in local.values())}
+        r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_chart_zone.js"))], env=env, capture_output=True,
+                           text=True, timeout=300, check=False)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 29, r.stdout
     finally:
         srv.shutdown()
         app.close()

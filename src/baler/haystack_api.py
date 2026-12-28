@@ -1074,6 +1074,7 @@ class Backend:
             tz: str = raw_tz if isinstance(raw_tz, str) else DEFAULT_TZ
             span = _resolve_range(range_text, tz)
             zone = oh.haystack_tz(tz)
+            iana = getattr(zone, "key", None) or "UTC"  # the zone's full name, for a chart of the readings (#473)
             unit = rec["curVal"].unit if isinstance(rec.get("curVal"), oh.Number) else None
             unit = _canonical_unit(unit) if unit else unit  # text rows go out unconverted
             hist = _ts(conn)
@@ -1085,13 +1086,13 @@ class Backend:
                 history = hist.read_range_many(conn, [uri], span.start, span.end, HIS_LIMIT)
         if fast is not None:
             ts_ms, vals, truncated = fast
-            meta = {"id": rec["id"], "hisStart": span.start.astimezone(zone), "hisEnd": span.end.astimezone(zone)}
+            meta = {"id": rec["id"], "hisStart": span.start.astimezone(zone), "hisEnd": span.end.astimezone(zone),
+                    "tzName": iana}
             if truncated:
                 meta["hisLimit"] = oh.Number(HIS_LIMIT)
             meta.update(marks)
             grid = oh.Grid(meta=meta, cols=[oh.Col("ts"), oh.Col("val")], rows=[])
             # encode_grid splices the rows in, formatted for the response
-            iana = getattr(zone, "key", None) or "UTC"
             grid._rows_text = lambda fmt: hist.his_rows_text(ts_ms, vals, tz, iana, unit, fmt)
             return grid
         rows, truncated = history.get(uri, ([], False))
@@ -1100,7 +1101,7 @@ class Backend:
             if isinstance(val, (int, float)) and not isinstance(val, bool):
                 val = oh.Number(float(val), unit)
             out.append({"ts": ts.astimezone(zone), "val": val})
-        meta = {"id": rec["id"], "hisStart": span.start.astimezone(zone), "hisEnd": span.end.astimezone(zone)}
+        meta = {"id": rec["id"], "hisStart": span.start.astimezone(zone), "hisEnd": span.end.astimezone(zone), "tzName": iana}
         if truncated:
             meta["hisLimit"] = oh.Number(HIS_LIMIT)
         meta.update(marks)

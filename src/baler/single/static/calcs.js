@@ -436,7 +436,7 @@
     const chart = h("div", { class: "chart", id: "calc-test-chart", style: "height:220px" });
     put(el, h("p", { class: "okc small", id: "calc-test-ok" }, `${plural(r.values, "value")} on ${r.dis} (${r.start} to ${r.end}), the last ${last == null ? "empty" : last} ${r.unit || ""}; `,
       `fits ${plural(r.targets, "target")}${(r.left_out || []).length ? `, ${r.left_out.length} left out` : ""}. Nothing is stored.`), chart);
-    window.BalerChart.draw(chart, [{ name: `${r.dis} (test)`, unit: r.unit || "", t: Float64Array.from(r.t), v: Float64Array.from(r.v, (x) => (x == null ? NaN : x)) }], {});
+    window.BalerChart.draw(chart, [{ name: `${r.dis} (test)`, unit: r.unit || "", t: Float64Array.from(r.t), v: Float64Array.from(r.v, (x) => (x == null ? NaN : x)) }], { zone: r.tz });
   }
   async function switchOn(c) {
     const got = await uiDialog({ title: `Switch on ${c.name}`, fields: [{ name: "reason", label: "Why (the site may require a reason)" }], ok: "Switch on" });
@@ -502,7 +502,7 @@
       chart ? [h("p", { class: "small muted" }, `Old against new on ${d.chart.dis}, the target that changed most:`), chart] : null));
     if (chart) window.BalerChart.draw(chart, [
       { name: "live", unit: "", t: Float64Array.from(d.chart.t), v: Float64Array.from(d.chart.old, (x) => (x == null ? NaN : x)) },
-      { name: `version ${d.version}`, unit: "", t: Float64Array.from(d.chart.t), v: Float64Array.from(d.chart.new, (x) => (x == null ? NaN : x)) }], {});
+      { name: `version ${d.version}`, unit: "", t: Float64Array.from(d.chart.t), v: Float64Array.from(d.chart.new, (x) => (x == null ? NaN : x)) }], { zone: d.chart.tz });
   }
   async function params(c, el) {
     let t;
@@ -598,9 +598,10 @@
     const target = h("input", { name: "target", placeholder: "target id (blank: the first)", class: "mono" });
     const now = BalerChart.wall(Date.now());
     const at = h("input", { name: "at", type: "datetime-local", value: now, required: true });
+    const zone = BalerChart.fmtTime(Date.now(), true).slice(17);  // read on the pages' clock: the target's isn't known until the answer, which gives both
     put(el, h("h3", {}, "Explain"), h("form", { class: "row wrap", id: "calc-explain-ask", onsubmit: (ev) => {
       ev.preventDefault(); explain(c.id, { target: target.value.replace(/^@/, ""), at: String(BalerChart.unwall(at.value)) });
-    } }, target, h("label", {}, c.shape === "kpi" ? "the day of " : "at ", at), h("button", { type: "submit" }, "Explain")));
+    } }, target, h("label", {}, `${c.shape === "kpi" ? "the day of" : "at"} (${zone}) `, at), h("button", { type: "submit" }, "Explain")));
   }
   const at = (pairs, ms) => { let v = null; for (const [t, x] of pairs || []) { if (t <= ms) v = x; else break; } return v; };
   async function explain(cid, q) {
@@ -612,6 +613,7 @@
     let e;
     try { ({ data: e } = await api("GET", `/calcs/${cid}/explain?${qs}`)); } catch (err) { put(box, h("h2", { class: "sub" }, "Explain"), h("p", { class: "error", id: "explain-error" }, err.message)); return; }
     const c = e.calc;
+    const fmtIso = (s) => (s ? BalerChart.fmtTime(BalerChart.parse(s), true, e.tz) : "");  // the target's zone, as its chart here
     const close = h("button", { type: "button", onclick: () => { box.hidden = true; } }, "Close");
     const headline = h("div", { class: "row wrap" }, h("h2", { class: "sub grow", id: "explain-title" },
       `Explain: ${c.name} (calc ${c.id}, version ${c.version})${e.dis ? ` on ${e.dis}` : ""}${q.day ? `, day ${q.day}` : ""}`), close);
@@ -626,9 +628,11 @@
     const ms = e.result ? e.result.at_ms : Number(q.at);
     const series = [...Object.entries(e.used || {}).map(([k, v]) => [k, "input, as used", v]),
       ...Object.entries(e.steps || {}).map(([k, v]) => [k, "step", v])].filter(([, , v]) => Array.isArray(v));
+    const [asked, there] = q.at ? [BalerChart.fmtTime(Number(q.at), true), BalerChart.fmtTime(Number(q.at), true, e.tz)] : [];
     const chart = h("div", { class: "chart", id: "explain-chart", style: "height:220px" });
     put(box, headline,
       c.expr != null ? h("pre", { class: "mono small", id: "explain-expr" }, c.expr) : h("p", { class: "muted small" }, "(the expression is hidden from viewers)"),
+      asked !== there ? h("p", { class: "small", id: "explain-asked" }, `Asked for ${asked}, which is ${there} at the target.`) : null,
       h("p", { class: "small" }, `Span ${fmtIso(e.span.start)} to ${fmtIso(e.span.end)}; inputs read from ${fmtIso(e.read_from)}.`),
       e.error ? h("p", { class: "error", id: "explain-failed" }, `It fails here: ${e.error}`) : null,
       e.result ? h("p", { id: "explain-result" }, h("b", {}, `Result at ${fmtIso(e.result.at)}: ${e.result.value}`)) : null,
@@ -642,7 +646,7 @@
       e.quality ? h("p", { class: "small", id: "explain-coverage" }, `Coverage ${e.quality.coverage ?? "–"}`) : null,
       (e.masked || []).length ? h("p", { class: "small" }, `Masked: ${e.masked.map((m) => `${m.point} ${fmtIso(m.start)}–${fmtIso(m.end) || "open"} (${m.fault})`).join("; ")}`) : null,
       series.length ? chart : null);
-    if (series.length) window.BalerChart.draw(chart, series.map(([k, , v]) => ({ name: k, unit: "", t: Float64Array.from(v, (p) => p[0]), v: Float64Array.from(v, (p) => (p[1] == null ? NaN : p[1])) })), {});
+    if (series.length) window.BalerChart.draw(chart, series.map(([k, , v]) => ({ name: k, unit: "", t: Float64Array.from(v, (p) => p[0]), v: Float64Array.from(v, (p) => (p[1] == null ? NaN : p[1])) })), { zone: e.tz });
     box.scrollIntoView({ block: "start" });
   }
 

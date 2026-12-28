@@ -325,6 +325,7 @@ def test_the_test_route_the_runs_and_the_capacity_route(server, app):
     requests, base, hdr = server
     a = hdr("admin")
     r = requests.post(base + "/calcs/test", json={**FRAGILE, "days": 2}, headers=a)
+    assert r.json()["tz"] == "America/New_York"  # what its chart is drawn in (#473)
     assert r.status_code == 200 and r.json()["ok"] and len(r.json()["t"]) == len(r.json()["v"])
     assert requests.post(base + "/calcs/test", json={**FRAGILE, "days": 30}, headers=a).status_code == 400
     assert requests.post(base + "/calcs/test", json=FRAGILE, headers=hdr("operator")).status_code == 403

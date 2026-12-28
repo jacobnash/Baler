@@ -1,10 +1,12 @@
 // Trend chart for single-node Baler: <canvas>, no libraries. Used by the
 // point browser and the Python console.
 //
-//   BalerChart.draw(el, series, {start, end})
+//   BalerChart.draw(el, series, {start, end, zone, says})
 //     series: [{name, unit, bool, t: Float64Array (epoch ms, ascending),
 //               v: Float64Array (NaN = gap), color?, faint? (thin and dashed: a band's edge),
 //               dots? (a ring at each value, for a few marked points)}]
+//     zone: the IANA zone of the one site (or sites sharing it) the series are from; left out, the pages' zone.
+//           The chart names its zone under the time axis; `says` replaces those words.
 //
 // Every series is downsampled to the pixel width (min/max/first/last per
 // pixel column), so a year of 15-minute data (35,040 samples) draws as
@@ -15,7 +17,7 @@
   "use strict";
   // Okabe-Ito, the colour-blind-safe set, less its yellow and black (neither reads on both paper and charcoal)
   const COLORS = ["#009E73", "#D55E00", "#0072B2", "#E69F00", "#CC79A7", "#56B4E9"];
-  const AXIS_W = 50, PAD_T = 10, PAD_B = 24;
+  const AXIS_W = 50, PAD_T = 10, PAD_B = 38;  // under the plot: the times, then the units and the zone the times are in
   const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
   const T_STEPS = [MIN, 5 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR,
     DAY, 2 * DAY, 7 * DAY, 14 * DAY, 30 * DAY, 91 * DAY, 182 * DAY, 365 * DAY];
@@ -41,30 +43,44 @@
   // Every time on every page is formatted here, in one zone, and a full time names it (#407): the sites' zone
   // (app.js sets it at sign-in, from /auth/me), never the browser's. wall/unwall are the same clock for a
   // datetime-local input ("2026-12-24T07:42").
-  // ponytail: one zone a sign-in (the sites' shared one, else the install's); a zone per row if sites in
-  // different zones must each read in their own on one page
-  let fmt;
-  const fmtIn = (z) => new Intl.DateTimeFormat("en-US", { timeZone: z, hourCycle: "h23", year: "numeric", month: "2-digit",
-    day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
-  function setZone(z) {
-    try {
-      fmt = fmtIn(z || "UTC");
-    } catch (e) { setZone("UTC"); }  // a zone this browser has no rules for
-  }
-  setZone("UTC");
-  const parts = (ms, f = fmt) => Object.fromEntries(f.formatToParts(ms).map((p) => [p.type, p.value]));
-  // in `z` when given: one site's own clock, for a day the server reads there (a snooze)
-  const wall = (ms, z) => { const p = parts(ms, z ? fmtIn(z) : fmt); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; };
-  const zoneOff = (ms) => ms - (ms % MIN) - Date.parse(wall(ms) + "Z");  // UTC minus the zone's clock, in ms
-  const unwall = (s) => { const u = Date.parse(s + "Z"); return Number.isNaN(u) ? NaN : u + zoneOff(u + zoneOff(u)); };
+  // One zone a sign-in (the sites' shared one, else the install's), but where `z` is given: one site's own (#473)
+  const newFmt = (z) => Object.assign(new Intl.DateTimeFormat("en-US", { timeZone: z, hourCycle: "h23", year: "numeric", month: "2-digit",
+    day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short" }), { zone: z });
+  let fmt = newFmt("UTC");
+  const made = new Map();
+  const fmtIn = (z) => {
+    if (!z) return fmt;
+    if (!made.has(z)) {
+      let f = null;
+      try { f = newFmt(z); } catch (e) { /* a zone this browser has no rules for: the pages' zone */ }
+      made.set(z, f);
+    }
+    return made.get(z) || fmt;
+  };
+  function setZone(z) { fmt = newFmt("UTC"); fmt = fmtIn(z); }
+  const parts = (ms, z) => Object.fromEntries(fmtIn(z).formatToParts(ms).map((p) => [p.type, p.value]));
+  const wall = (ms, z) => { const p = parts(ms, z); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; };
+  const zoneOff = (ms, z) => ms - (ms % MIN) - Date.parse(wall(ms, z) + "Z");  // UTC minus the zone's clock, in ms
+  // when the zone's clock reads `u` (the reading, as if it were UTC); a reading the clocks skip is that much after the
+  // change, so a day whose midnight is skipped (Santiago) starts as the change does, not an hour before it
+  const atWall = (u, z) => {
+    const a = u + zoneOff(u, z), b = u + zoneOff(a, z);
+    return b - zoneOff(b, z) === u ? b : Math.max(a, b);
+  };
+  const unwall = (s, z) => { const u = Date.parse(s + "Z"); return Number.isNaN(u) ? NaN : atWall(u, z); };
   // a time the server or a script gave: by its own offset, else (a daily figure's day, a script's times without a
   // zone) on the zone's clock. Date.parse alone would read those on the browser's
   const parse = (s) => (/T.*(Z|[+-]\d\d:?\d\d)$/.test(s) ? Date.parse(s) : unwall(s));
-  const fmtDay = (ms) => { const p = parts(ms); return `${MON[p.month - 1]} ${+p.day}`; };
 
-  function fmtTime(ms, full) {
-    const p = parts(ms), hm = `${p.hour}:${p.minute}`;
-    return full ? `${p.year}-${p.month}-${p.day} ${hm} ${p.timeZoneName}` : hm === "00:00" ? fmtDay(ms) : hm;
+  function fmtTime(ms, full, z) {
+    const p = parts(ms, z), hm = `${p.hour}:${p.minute}`;
+    return full ? `${p.year}-${p.month}-${p.day} ${hm} ${p.timeZoneName}` : hm === "00:00" ? `${MON[p.month - 1]} ${+p.day}` : hm;
+  }
+  // "times in EST", as the times in the text beside it say it; both names where the clocks change on the chart
+  // ("EDT/EST"); a zone English has no letters for is named: "times in Asia/Tokyo (GMT+9)", or `short`, "times in GMT+9"
+  function zoneSays(times, z, short) {
+    const names = [...new Set(times.map((t) => parts(t, z).timeZoneName))].join("/");
+    return `times in ${!short && /GMT[+-]/.test(names) ? `${fmtIn(z).zone} (${names})` : names}`;
   }
 
   // Index of the sample nearest t (binary search).
@@ -104,7 +120,8 @@
     if (!base) {
       base = document.createElement("canvas"); base.className = "base";
       const over = document.createElement("canvas"); over.className = "over";
-      el.append(base, over);
+      const zone = document.createElement("div"); zone.className = "chart-zone";
+      el.append(base, over, zone);
       bindHover(el, over);
       if (window.ResizeObserver) {
         let w = 0;
@@ -118,7 +135,8 @@
 
   function render(el) {
     const { series, opts } = el._chart;
-    const base = el.querySelector("canvas.base"), over = el.querySelector("canvas.over");
+    const base = el.querySelector("canvas.base"), over = el.querySelector("canvas.over"), zone = el.querySelector(".chart-zone");
+    zone.textContent = "";
     const dpr = window.devicePixelRatio || 1;
     const W = el.clientWidth, H = el.clientHeight;
     for (const c of [base, over]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
@@ -194,20 +212,32 @@
         ctx.fillText(ax.bool ? (y ? "on" : "off") : fmtNum(y), tx, py + 4);
         if (ax === axList[0]) { ctx.globalAlpha = 0.1; ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(padL + pw, py); ctx.strokeStyle = fg; ctx.stroke(); ctx.globalAlpha = 1; }
       }
-      if (ax.unit) { ctx.fillText(ax.unit, tx, PAD_T + ph + 16); }
+      if (ax.unit) { ctx.fillText(ax.unit, tx, PAD_T + ph + 29); }
     }
     ctx.fillStyle = fg;
 
-    // time ticks (aligned in the zone's time)
+    // time ticks (aligned in the zone's time: each is found on its clock, so they stay on the hour and the day
+    // across a clock change; an hour the clocks skip has no tick of its own)
     const want = Math.max(2, Math.floor(pw / 90));
     const step = T_STEPS.find((s) => (t1 - t0) / s <= want) || T_STEPS[T_STEPS.length - 1];
-    const off = zoneOff(t0);
+    const shown = [t0];
     ctx.textAlign = "center";
-    for (let t = Math.ceil((t0 - off) / step) * step + off; t <= t1; t += step) {
+    for (let w = Math.ceil((t0 - zoneOff(t0, opts.zone)) / step) * step; ; w += step) {
+      const t = atWall(w, opts.zone);
+      if (t > t1) break;
+      if (t < t0 || (shown.length > 1 && t <= shown[shown.length - 1])) continue;
+      shown.push(t);
       const x = Math.round(X(t)) + 0.5;
       ctx.globalAlpha = 0.1; ctx.beginPath(); ctx.moveTo(x, PAD_T); ctx.lineTo(x, PAD_T + ph); ctx.stroke(); ctx.globalAlpha = 1;
-      ctx.fillText(step >= DAY ? fmtDay(t) : fmtTime(t), x, PAD_T + ph + 15);
+      const says = step >= DAY ? fmtTime(w, false, "UTC") : fmtTime(t, false, opts.zone);
+      ctx.fillText(says, Math.min(x, W - 2 - ctx.measureText(says).width / 2), PAD_T + ph + 15);  // the last one kept whole
     }
+    zone.style.right = `${padR}px`;  // clear of a right-hand axis's unit
+    zone.style.maxWidth = `${pw}px`;
+    // the ticks alone can all fall in one season of a chart over years: times spread over it are asked too
+    const asked = [...shown, ...Array.from({ length: 24 }, (_, i) => t0 + ((t1 - t0) * (i + 1)) / 24)].sort((a, b) => a - b);
+    zone.textContent = opts.says || zoneSays(asked, opts.zone);
+    if (!opts.says && zone.scrollWidth > zone.clientWidth) zone.textContent = zoneSays(asked, opts.zone, true);
 
     // series
     ctx.save();
@@ -289,7 +319,7 @@
         lines.push(`<div><span style="color:${s.color}">■</span> ${esc(s.name)}: <b>${esc(txt)}</b></div>`);
       }
       if (!tip) return;
-      tip.innerHTML = `<div>${esc(fmtTime(tShown, true))}</div>` + lines.join("");
+      tip.innerHTML = `<div>${esc(fmtTime(tShown, true, el._chart.opts.zone))}</div>` + lines.join("");
       tip.hidden = false;
       const tw = tip.offsetWidth;
       tip.style.left = `${Math.max(4, Math.min(window.innerWidth - tw - 4, ev.clientX + (ev.clientX + tw + 20 > window.innerWidth ? -tw - 12 : 12)))}px`;

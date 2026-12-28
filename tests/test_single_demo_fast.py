@@ -155,7 +155,7 @@ def test_oscillation_evidence(srv):
                      params={"id": _point("d1.ahu1.vav01.dmp"), "range": "2026-12-09"})
     assert r.status_code == 200, r.text
     j = r.json()
-    assert j["verdict"] == "hunting" and j["unit"] == "%"
+    assert j["verdict"] == "hunting" and j["unit"] == "%" and j["tz"] == "America/New_York"  # what its charts are drawn in (#473)
     e = j["episodes"][j["episode"]]
     assert abs(e["period_s"] / 720 - 1) <= 0.1 and e["words"].startswith("Oscillating every 12 min")
     sp = j["spectrum"]
@@ -180,7 +180,7 @@ def test_cycling_evidence(srv):
     base, h = srv
     j = requests.get(base + "/analysis/cycling", headers=h, params={
         "id": _point("d1.ch1.run"), "range": "2026-12-03", "min_on": 900, "min_off": 600}).json()
-    assert j["verdict"] == "cycling" and j["from"] == "run status"
+    assert j["verdict"] == "cycling" and j["from"] == "run status" and j["tz"] == "America/New_York"
     assert "starts in" in j["episodes"][0]["words"]
     assert set(j["trend"]["on"]) == {0, 1}
     j = requests.get(base + "/analysis/cycling", headers=h, params={

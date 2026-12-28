@@ -101,6 +101,8 @@ textarea.code { width: 100%; tab-size: 4; resize: vertical; }
 
 .chart { position: relative; width: 100%; height: 320px; border: 1px solid var(--border); border-radius: 4px; touch-action: pan-y; }
 .chart canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.chart-zone { position: absolute; bottom: 3px; font: 11px/14px system-ui, sans-serif; pointer-events: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .legend { display: flex; flex-wrap: wrap; gap: .25rem .9rem; margin: .3rem 0; font-size: .85em; }
 .legend .sw { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: .3rem; }
 .legend button, .legend button:hover:not(:disabled) { padding: 0 .3rem; border: none; background: none; color: var(--muted); }
