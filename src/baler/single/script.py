@@ -16,8 +16,8 @@ wall-clock limits, and reads/writes only through the data calls below,
 which this process answers from the stores. Calcs, rules, jobs and dashboard
 tiles run sandboxed (baler.single.sandbox: no secrets in the environment, an
 empty directory of their own, no network); the console keeps the server's
-environment. Admin-only: neither is a security boundary (see runner's
-docstring).
+environment. Running code in the console needs the code grant, as saving it does
+(app.require_code): neither worker is a security boundary (see runner's docstring).
 """
 
 from __future__ import annotations
@@ -784,7 +784,7 @@ def register(app) -> None:
 
     @app.route("POST", "/script/run")
     def run(h, app, path, query, body):
-        claims = require(h, app, "admin")
+        claims = require_code(h, app)  # it runs any code, so it needs what saving code needs (#611)
         if not claims:
             return
         req = json_body(h)

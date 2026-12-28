@@ -3282,11 +3282,17 @@
     "df = his_read(read_all('point and equipRef->ahu and kind==\"Number\"'), '2026-06-01', '2026-07-01')\nrollup(df, '1D', 'mean')",
   ];
   let consoleInit = false, lastResult = null;
+  function consoleDenied(why) {  // "": open
+    $("#console-denied").textContent = why;
+    $("#console-denied").hidden = !why;
+    $("#console-body").hidden = !!why;
+    if (why) $("#confinement").hidden = true;
+  }
   function enterConsole() {
-    const admin = user.role === "admin";
-    $("#console-denied").hidden = admin;
-    $("#console-body").hidden = !admin;
-    if (!admin) return;
+    // it runs any code, so it needs what saving code needs; the server refuses the run either way (#611)
+    const why = user.may_save_code === false ? `You can't use the Console: ${user.code_refused}.` : "";
+    consoleDenied(why);
+    if (why) return;
     if (!consoleInit) {
       consoleInit = true;
       for (const ex of EXAMPLES) $("#examples").append(h("option", { value: ex }, ex.split("\n").pop().slice(0, 70)));
@@ -3415,7 +3421,7 @@
       if (!data.ok && !reason && NEEDS_REASON.test(data.error || "")) askReason(code);
     } catch (e) {
       if (user !== who) return;
-      if (e.status === 403) { $("#console-denied").hidden = false; $("#console-body").hidden = true; }
+      if (e.status === 403) consoleDenied(e.message);
       $("#run-info").textContent = "";
       $("#out").replaceChildren(h("pre", { class: "error" }, e.message));
     } finally { btn.disabled = false; }

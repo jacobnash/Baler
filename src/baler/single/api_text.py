@@ -149,7 +149,7 @@ ROUTES = {
     "DELETE /jobs/*": "Delete a job. Admins only.",
     "POST /jobs/*/run": "Run a job now. Admins only.",
     "GET /jobs/*/runs": "A job's last runs: when, how long and the result.",
-    "POST /script/run": "{code, format: full or summary}: run Python against the live data and answer with the result. Admins only.",
+    "POST /script/run": "{code, format: full or summary}: run Python against the live data and answer with the result. Admins who may save code.",
     "POST /script/axon": "{axon} -> {python, status: converted, partial or failed, unmapped, error}: the same expression in Python; "
                          "unmapped names the functions left to convert by hand. Nothing is run. Admins only.",
     "GET /script/confinement": "Which limits on what saved code can do are active here, and why any is not. Admins only.",
