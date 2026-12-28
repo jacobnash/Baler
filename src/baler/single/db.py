@@ -837,6 +837,7 @@ def _dirty_log_autoincrement(conn) -> None:
 # writes is either here or in META_NOT_ALARM_IDS (tests/test_single_alarm_ids.py checks the code against both)
 ALARM_ID_META = ("findings_alarm_seen", "findings_from_alarm")
 META_NOT_ALARM_IDS = ("jwt_secret", "snapshot_links_from", "findings_rescan_judged", "findings_history_taken",
+                      "energy_site_days",  # a time (#614: daily-energy calcs computed again once), not an alarm id
                       "findings_replays_taken",  # a time (#396: the stored replays read once), not an alarm id
                       "system_alarms_notify_from",  # a time (#416 upgrade watermark), not an alarm id
                       "points_gen",  # a count of point deletions and renames (#425), not an alarm id

@@ -940,6 +940,32 @@ def inputs(app, rng: str = "pastMonth", sites: list | None = None, start: float 
                       "WEATHER": _weather_by_site(app, ids), "_START": start, "_END": end}
 
 
+def recompute_days(app) -> None:
+    """Once, on a file from before #614: every calc of a site's daily energy is computed again over everything its
+    meters have. Its days may have been cut on the meter points' tagged clock; the engine alone would put new days,
+    cut on the site's, after them, with the hours between counted twice. Only the note of how far each target was
+    computed goes: the engine then replaces the values whole. A version staged beside the live one is staged again."""
+    from baler.single import calc_versions
+
+    with app.pool.connection() as conn, conn.transaction():
+        if not conn.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('energy_site_days', ?)", (str(time.time()),)).rowcount:
+            return
+        had: dict[int, list[int]] = {}
+        for cid, v, d in conn.execute("SELECT v.calc_id, v.version, v.definition FROM calc_versions v JOIN calcs c "
+                                      "ON c.id = v.calc_id WHERE c.shape != 'periods'").fetchall():
+            if any(isinstance(x, dict) and "energy" in x for x in (json.loads(d).get("inputs") or {}).values()):
+                had.setdefault(cid, []).append(v)
+        for cid, vs in had.items():
+            targets = [t for (t,) in conn.execute("SELECT target FROM calc_spans WHERE calc_id = ? UNION SELECT target "
+                                                  "FROM calc_stage_spans WHERE calc_id = ?", (cid, cid)).fetchall()]
+            if not targets:
+                continue
+            for v in vs:
+                conn.execute("DELETE FROM calc_spans WHERE calc_id = ? AND version = ?", (cid, v))
+            calc_versions.stage_again(conn, cid, "energy days are now cut on the site's clock (#614): computed again",
+                                      targets, "", tuple(vs))  # "": no one staged point to drop, they are replaced whole
+
+
 def _before(app, ids: list[str], start: float, spans: dict) -> dict:
     """Each register's last reading before its site's range starts (point id -> ISO time): the range's first rise
     is the increase over it, however long before (review of fbe78e4, H2: a fixed hour's margin lost the rise over a
@@ -1123,10 +1149,15 @@ def _summary(app, rng: str, resolved, v: dict) -> dict:
             tot[k] = None
     notes = [r for r in rows if r.get("cost_note")]
     tot["cost_note"] = "; ".join(f"{r['dis']}: {r['cost_note']}" for r in notes) or None
+    from baler import haystack_api as ha
+
     other = _tagged_elsewhere(app, v["METERS"], v["ZONES"])
+    own = ha._site_tzs(app.store, {ha.ref_to_uri(sid) for sid in other})  # a site's record reads a default it doesn't hold
     tot["zone_note"] = ("days, months and time-of-use hours are on each site's own clock, not the time zone its meter "
                         "points are tagged with: " + "; ".join(
-                            f"{r['dis']} is on {v['ZONES'][r['site']]} time, its meter points are tagged "
+                            (f"{r['dis']} is on {v['ZONES'][r['site']]} time" if ha.ref_to_uri(r["site"]) in own else
+                             f"{r['dis']} has no time zone set, so the server's, {v['ZONES'][r['site']]}, is used")
+                            + ", its meter points are tagged "
                             f"{' and '.join(sorted(other[r['site']]))}" for r in rows if r["site"] in other)
                         ) if other else None
     doubtful = [r for r in rows if r.get("doubtful")]

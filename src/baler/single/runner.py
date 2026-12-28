@@ -473,7 +473,8 @@ class _Api:
             return pd.Series(dtype=float, name="kWh")
         r = rows[0]
         days = sorted(d for d, v in r["daily"].items() if v is not None and d not in r["partial_days"])
-        idx = pd.DatetimeIndex([pd.Timestamp(d) for d in days]).tz_localize(r.get("tz") or "UTC")
+        idx = pd.DatetimeIndex([pd.Timestamp(d) for d in days]).tz_localize(  # a clock changed at 00:00: calc_engine's rule
+            r.get("tz") or "UTC", ambiguous=self.np.ones(len(days), dtype=bool), nonexistent="shift_forward")
         return pd.Series([r["daily"][d] for d in days], index=idx, name="kWh", dtype=float)
 
     def kpi(self, name: str, series, site=None, equip=None, unit: str | None = None, inputs: dict | None = None,

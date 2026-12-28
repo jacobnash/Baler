@@ -33,16 +33,16 @@ def _rec(i, **tags):
                    if isinstance(v, str) and v.startswith("@") else v) for k, v in tags.items()}}
 
 
-def _app(path):
+def _app(path, tz="New_York", tagged="New_York"):
     from baler.haystack_import import import_records
     from baler.single.app import App
 
     app = App(path, graph_in_memory=True)
     import_records(app.store, [oh.from_hayson(r) for r in (
-        _rec("m1", site=True, tz="New_York", area={"_kind": "number", "val": 1000, "unit": "ft²"}),
+        _rec("m1", site=True, **({"tz": tz} if tz else {}), area={"_kind": "number", "val": 1000, "unit": "ft²"}),
         _rec("m1.m", equip=True, meter=True, elec=True, siteRef="@m1"),
         _rec("m1.kwh", point=True, his=True, kind="Number", unit="kWh", equipRef="@m1.m", siteRef="@m1",
-             tz="New_York", elec=True, energy=True, sensor=True))], "site")
+             tz=tagged, elec=True, energy=True, sensor=True))], "site")
     return app, calc_library.install(app, "eui", "admin@example.com")["id"]
 
 
@@ -95,3 +95,92 @@ def test_a_register_read_every_three_hours_piecewise_equals_at_once(tmp_path):
     finally:
         bit.close()
         once.close()
+
+
+def _hourly(app, a, b):
+    x, rows = 0.0, []
+    while a <= b:
+        x += 10.0 + a.hour
+        rows.append((a, x))
+        a = (a.astimezone(timezone.utc) + timedelta(hours=1)).astimezone(a.tzinfo)
+    _write(app, rows)
+
+
+def _stamps(app, cid):
+    """{each stored value's local time: the value}, and the point it is stored in."""
+    [row] = calcs.bind(app, calcs.get(app, cid)["definition"], cid)["bound"]
+    with app.pool.connection() as conn:
+        t, v = hist.read_arrays(conn, row["output"])
+    return {datetime.fromtimestamp(a / 1000, Z).isoformat(): round(float(b), 1) for a, b in zip(t, v)}
+
+
+def test_days_stored_on_the_meters_tagged_clock_are_computed_again_once(tmp_path, monkeypatch):
+    """#614: a New York site whose meter is tagged UTC, its daily values stored with UTC days by the code before. The
+    step at start has the engine compute them all again on New York's days, none left over; it runs once."""
+    from baler.single import energy
+
+    app, cid = _app(tmp_path / "old", tagged="UTC")
+    fresh, fresh_id = _app(tmp_path / "fresh")
+    spans = "SELECT calc_id, target, start_ts, end_ts FROM calc_spans"
+    try:
+        for a in (app, fresh):
+            _hourly(a, D0 - timedelta(hours=3), NOW)
+        with monkeypatch.context() as m:
+            was = energy.TEMPLATE.replace("tz = ZONES.get(sid)", "tz = None")
+            assert was != energy.TEMPLATE
+            m.setattr(energy, "TEMPLATE", was)
+            _tick(app, NOW)
+            calcs.save(app, {**calcs.get(app, cid)["definition"], "id": cid, "expr": "e * 1.0"}, "admin@example.com")
+            for _ in range(3):  # a changed version, staged on UTC days too
+                _tick(app, NOW)
+        old = _stamps(app, cid)
+        assert old and all("T20:00" in t for t in old), old
+        later = NOW + timedelta(days=1)
+        with app.pool.connection() as conn:
+            readings = hist.read_arrays(conn, PT)[1].tolist()
+            staged = conn.execute("SELECT version, state FROM calc_stage WHERE calc_id = ? AND kind = 'pending'", (cid,)).fetchone()
+            assert staged == (2, "ready"), staged
+            conn.execute("DELETE FROM meta WHERE k = 'energy_site_days'")  # a file from before the step
+        energy.recompute_days(app)
+        with app.pool.connection() as conn:
+            assert conn.execute(spans).fetchall() == []
+            assert conn.execute("SELECT state FROM calc_stage WHERE calc_id = ? AND version = 2", (cid,)).fetchone() == ("staging",)
+        for a in (app, fresh):
+            _tick(a, later)
+        got = _stamps(app, cid)
+        assert got == _stamps(fresh, fresh_id) and len(got) == DAYS and all("T00:00" in t for t in got), got
+        with app.pool.connection() as conn:
+            assert hist.read_arrays(conn, PT)[1].tolist() == readings
+            done = conn.execute(spans).fetchall()
+        energy.recompute_days(app)  # the next start
+        with app.pool.connection() as conn:
+            assert done and conn.execute(spans).fetchall() == done
+    finally:
+        app.close()
+        fresh.close()
+
+
+def test_daily_energy_in_a_zone_whose_clock_changes_at_midnight(tmp_path):
+    """8 Mar 2026 has no 00:00 in Havana: energy_daily() in a script raised; the day starts at 01:00."""
+    app, _cid = _app(tmp_path, tz="Havana", tagged="UTC")
+    try:
+        hav = ZoneInfo("America/Havana")
+        _hourly(app, datetime(2026, 3, 5, 22, tzinfo=hav), datetime(2026, 3, 11, 2, tzinfo=hav))
+        site = app.backend.read_filter("site", 1)[0]["id"].id
+        r = app.console.run(f"[str(t) for t in energy_daily('{site}', '2026-03-06..2026-03-10').index]", None, wall_s=60, cpu_s=60)
+        assert r["ok"], r["error"]
+        assert "2026-03-08 01:00:00-04:00" in str(r["value"]) and str(r["value"]).count("2026-03-") == 5, r["value"]
+    finally:
+        app.close()
+
+
+def test_a_site_with_no_time_zone_says_so(tmp_path):
+    from baler.single import energy
+
+    app, _cid = _app(tmp_path, tz=None)
+    try:
+        _hourly(app, D0, NOW)
+        assert energy.summary(app, "2026-06-02")["totals"]["zone_note"].endswith(
+            ": M1 has no time zone set, so the server's, UTC, is used, its meter points are tagged New_York")
+    finally:
+        app.close()
