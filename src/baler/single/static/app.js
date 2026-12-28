@@ -1229,6 +1229,8 @@
     };
     card.replaceChildren(h("h2", { class: "sub" }, "Find devices"), f, out);
   }
+  // 47808 is BACnet's port where none is written: 10.0.0.5 is 10.0.0.5:47808
+  const bacnetAt = (a) => String(a).replace(/^(\d+(?:\.\d+){3})(?:\/\d+)?(?::47808)?$/, "$1");
   async function learn(d) {
     const card = $("#learn-card");
     card.hidden = false;
@@ -1240,7 +1242,7 @@
     const site = (await api("GET", "/connectors")).data.settings.site;
     // what is running for this device now, by object: a point's own setting, else its connection's
     let conns = [], unknown = false;
-    try { conns = (await wr("GET", "connections")).data.filter((c) => c.device_instance === d.device_instance && c.device_address === d.address); } catch { unknown = true; }
+    try { conns = (await wr("GET", "connections")).data.filter((c) => c.device_instance === d.device_instance && bacnetAt(c.device_address) === bacnetAt(d.address)); } catch { unknown = true; }
     const inUse = {};
     for (const c of conns) for (const x of c.points) {
       (inUse[x.object_identifier] = inUse[x.object_identifier] || []).push(`${(x.subscribe_cov ?? c.subscribe_cov) ? "COV" : `polled every ${x.poll_interval ?? c.poll_interval} s`}, in ${c.topic_prefix.split("/").pop()}`);
