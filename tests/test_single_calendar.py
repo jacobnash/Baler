@@ -166,7 +166,7 @@ def test_in_a_row_does_not_bridge_days_with_no_data():
     assert ASKS not in r["verdict"] and _row(r)["value"].startswith("3 ("), r["checks"]
     for kind in ("closed", "holiday"):
         r = _until_today(_days("2026-03-16", "2026-03-22"), calendar=_closed(["2026-03-18"], kind))
-        assert ASKS in r["verdict"] and ": 4 working days between 16 Mar 2026 and 20 Mar 2026" in r["verdict"], kind
+        assert ASKS in r["verdict"] and ": 4 working days (16 Mar to 17 Mar and 19 Mar to 20 Mar 2026)" in r["verdict"], kind
 
 
 def test_the_question_names_the_closure_not_a_stray_low_day():
@@ -341,6 +341,48 @@ def test_the_verdict_says_more_when_more_was_used():
     up = {d: 1100.0 for d in CONTEXT if d >= "2026-03-09"}
     r = mv.savings(f, REPORT, _use(REPORT, level=up), context=_context((), up))
     assert r["verdict"].startswith("Used ") and " kWh more than the baseline expects, ± " in r["verdict"]
+
+
+# ------------------------------------------------------------------ #497: what the reader is asked to mark
+
+def test_a_run_that_used_more_is_not_asked_to_be_marked_closed():
+    up = {d: 1218.0 for d in _days("2026-02-09", "2026-02-20")}
+    f = mv.fit(BASE, _use(BASE, level=up))
+    assert f["reliable"] is False
+    assert "the 10 weekdays 9 Feb to 20 Feb 2026 used 1" in f["reason"] and "% more than the model expects" in f["reason"]
+    assert "calendar" not in f["reason"] and "holiday" not in f["reason"]
+    assert f["reason"].endswith("Find out what used more on them, or choose a baseline without them")
+    # one week low and one high: each asked its own question
+    both = mv._say_runs([{"from": "2026-02-02", "to": "2026-02-06", "days": 5, "difference_kwh_per_day": -500, "difference_pct": -50.0},
+                         {"from": "2026-02-16", "to": "2026-02-20", "days": 5, "difference_kwh_per_day": 300, "difference_pct": 30.0}])
+    low, high = both.split(". Also ")
+    assert "2 Feb to 6 Feb 2026 used 50 % less" in low and low.endswith("Mark them in the site calendar as closed or holiday")
+    assert "16 Feb to 20 Feb 2026 used 30 % more" in high and "calendar" not in high
+
+
+def test_days_already_in_the_calendar_are_not_asked_for_again():
+    """Three weeks shut, the middle one entered: the other two are asked about, by date."""
+    shut, entered = set(_days("2026-02-02", "2026-02-20")), _closed(_days("2026-02-09", "2026-02-13"))
+    base = _days("2026-01-05", "2026-04-12")
+    f = mv.fit(base, _use(base, shut), calendar=entered)
+    assert "the 10 weekdays 2 Feb to 6 Feb and 16 Feb to 20 Feb 2026 used " in f["reason"], f["reason"]
+    # the same in the question about a closure at the end of the report
+    report = _days("2026-03-02", "2026-03-20")
+    cal = _closed(["2026-03-16"])
+    r = mv.savings(mv.fit(BASE, _use(BASE)), report, _use(report, set(_days("2026-03-11", "2026-03-20"))), calendar=cal)
+    assert ": 7 working days (11 Mar to 13 Mar and 17 Mar to 20 Mar 2026) were each" in r["verdict"], r["verdict"]
+    assert r["checks"][0]["value"] == "7 (11 Mar to 13 Mar and 17 Mar to 20 Mar 2026)"
+
+
+def test_a_balance_point_says_f_or_c():
+    rng = np.random.default_rng(4)
+    for base, unit in ((65.0, "°F"), (18.0, "°C")):
+        temp = base - 10 + 25 * rng.random(120)
+        y = 1000 + 30 * np.maximum(temp - base, 0) + rng.normal(0, 5, 120)
+        days = _days("2026-01-05", "2026-05-04")
+        f = mv.fit(days, y, np.maximum(base - temp, 0), np.maximum(temp - base, 0), base=base)
+        named = [c["name"] for c in f["candidates"] if c["balance_points"]]
+        assert named and all(n.count("°") == n.count(unit) > 0 for n in named), named
 
 
 # ------------------------------------------------------------------ the calendar's own API

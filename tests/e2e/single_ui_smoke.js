@@ -311,9 +311,12 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     const er = await p.$$eval('#en-table tr[data-site="Riverside Hospital"] td', (l) => l.map((td) => td.textContent));
     const nr = await p.$$eval('#en-table tr[data-site="Northgate Clinic"] td', (l) => l.map((td) => td.textContent));
     await p.selectOption("#bl-site", { label: "Riverside Hospital" });
-    await p.fill("#bl-period", "pastWeek");
+    const week = await p.evaluate(() => [7, 0].map((n) => BalerChart.wall(Date.now() - n * 86400e3).slice(0, 10)));
+    await p.fill("#bl-from", week[0]);
+    await p.fill("#bl-to", week[1]);
     await p.click("#bl-run");
     await p.waitForSelector("#bl-result", { timeout: T });
+    check(/share \d days? \(/.test(await p.textContent("#bl-overlap")), "a baseline overlapping the period says so");
     const bl = await p.textContent("#bl-result");
     const blOut = await p.textContent("#bl-out");
     const blFails = await p.$$eval('#bl-checks tr.fails td:first-child', (l) => l.map((td) => td.textContent));

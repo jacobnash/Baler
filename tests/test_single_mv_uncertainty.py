@@ -151,10 +151,11 @@ def test_the_baseline_shows_how_its_uncertainty_is_worked_out_in_a_browser(tmp_p
         script = Path(__file__).resolve().parent / "e2e" / "single_ui_uncertainty.js"
         r = subprocess.run(["node", str(script)], env={**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}",
                                                        "PASS": "uncertainty-pass-1", "BASELINE": f"{first}..{last}", "CLOSED_SITE": closed_site,
+                                                       "LOW_FROM": str((now - timedelta(days=11)).date()), "LOW_TO": str((now - timedelta(days=1)).date()),
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=180, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 6, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 10, r.stdout
     finally:
         srv.shutdown()
         app.close()

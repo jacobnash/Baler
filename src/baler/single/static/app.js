@@ -773,6 +773,10 @@
     if (!ok()) return;
     msg.textContent = `${e.range}${period(e.resolved)} · ${Math.round(performance.now() - t0)} ms`;
     showKpis(q);
+    if (!EN.baselinePicked) {  // the year before this period, until someone picks dates
+      const ymd = e.resolved.first, back = (n) => BalerChart.wall(Date.parse(ymd) - n * 86400e3, "UTC").slice(0, 10);
+      $("#bl-from").value = back(365); $("#bl-to").value = back(1);
+    }
     const cur = e.totals.currency && e.totals.currency !== "mixed" ? ` (${e.totals.currency})` : "";
     const areaUnits = [...new Set(e.sites.map((r) => r.kwh_per_area_unit).filter(Boolean))];
     const perArea = e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
@@ -853,18 +857,27 @@
       h("p", { class: "muted" }, "LBNL's tests of this formula on interval data found it understates the real error of savings, " +
         "so read the band as the least the uncertainty could be."));
   }
+  ["#bl-from", "#bl-to"].forEach((id) => $(id).addEventListener("input", () => { EN.baselinePicked = true; }));
   $("#bl-run").addEventListener("click", async () => {
-    const out = $("#bl-out");
+    const out = $("#bl-out"), from = $("#bl-from").value, to = $("#bl-to").value;
+    if (!from || !to || from > to) {
+      out.replaceChildren(h("p", { class: "error small" }, from && to ? "The baseline's last day is before its first." : "Choose the baseline's first and last day."));
+      $("#bl-chart").hidden = true;
+      return;
+    }
     out.replaceChildren(h("p", { class: "muted small" }, "fitting…"));
-    const q = new URLSearchParams({ site: $("#bl-site").value, baseline: $("#bl-period").value.trim(), range: $("#en-range").value });
+    const q = new URLSearchParams({ site: $("#bl-site").value, baseline: `${from}..${to}`, range: $("#en-range").value });
     let b;
     try { ({ data: b } = await api("GET", `/energy/baseline?${q}`)); } catch (e) { out.replaceChildren(h("p", { class: "error small" }, e.message)); $("#bl-chart").hidden = true; return; }
     const m = b.model, r = b.report;
     const pct = (v) => v == null ? "–" : `${fmt1(Math.abs(v) < 0.05 ? 0 : v)} %`;
+    const u = m.degree_day_unit;  // "°F·day": "per HDD" and "per degree" say which degrees
+    const dday = (k) => (u ? k.replace(/HDD|CDD/, `$& (${u})`).replace("per degree", `per ${u.replace("·day", "")}`) : k);
     out.replaceChildren(
       h("p", { class: `small ${r.finding ? "" : "warn"}`, id: "bl-result" }, h("strong", {}, r.verdict)),
       h("p", { class: "small" }, `${r.days} report days: ${fmt1(r.actual_kwh)} kWh used, ${fmt1(r.expected_kwh)} expected ` +
-        `(difference ${fmt1(r.savings_kwh)} kWh, ${pct(r.savings_pct)}; uncertainty ±${fmt1(r.uncertainty_kwh)} kWh at ${r.confidence_pct} %).`),
+        `(${r.savings_kwh ? `${fmt1(Math.abs(r.savings_kwh))} kWh, ${pct(r.savings_pct == null ? null : Math.abs(r.savings_pct))}, ${r.savings_kwh > 0 ? "less" : "more"} than expected` : "no difference"}; uncertainty ±${fmt1(r.uncertainty_kwh)} kWh at ${r.confidence_pct} %).`),
+      r.overlap ? h("p", { class: "small warn", id: "bl-overlap" }, r.overlap) : "",
       h("p", { class: "small muted", id: "bl-calendar" }, r.calendar),
       ...((m.closed_days || m.closed_days_left_out.length || r.closed_days_left_out.length) ? [h("p", { class: "small muted", id: "bl-closed" },
         m.closed_days ? `${plural(m.closed_days, "closed day")} in the baseline, modelled as a day type of their own. ` : "",
@@ -874,7 +887,7 @@
       ...(m.partial_days_left_out.length || r.partial_days_left_out.length ? [h("p", { class: "small muted", id: "bl-partial" },
         `Left out as partial days (readings for only part of the day): ${[...m.partial_days_left_out, ...r.partial_days_left_out].join(", ")}.`)] : []),
       h("p", { class: "small" }, `Model: ${m.kind}, chosen by fit from ${plural(m.candidates.length, "candidate")}; ` +
-        `${Object.entries(m.coefficients).map(([k, v]) => `${k} ${fmt1(v)}`).join(", ")}. ` +
+        `${Object.entries(m.coefficients).map(([k, v]) => `${dday(k)} ${fmt1(v)}`).join(", ")}. ` +
         `${m.days} baseline days (${m.weekend_days} weekend), R² ${m.r2 == null ? "–" : m.r2.toFixed(3)}.`),
       h("table", { class: "grid small", id: "bl-checks" },
         h("thead", {}, h("tr", {}, ["Check", "This model", "Needs", ""].map((c) => h("th", {}, c)))),
