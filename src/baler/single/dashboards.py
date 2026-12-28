@@ -582,7 +582,7 @@ def _match_not_judged(r: dict, cav: dict | None, ch: dict) -> dict:
     `ch`: choices(), for the site of a unit no rule spoke of."""
     from baler import haystack_api as ha
 
-    if cav and "units" not in cav:  # it doesn't name them: one list, as it can't be said which were only partly judged
+    if not cav or "units" not in cav:  # it doesn't name them: one list, as it can't be said which were only partly judged
         n = len(r["not_judged"])
         return {**r, "not_judged": r["not_judged"][:50], **({"not_judged_more": n - 50} if n > 50 else {})}
     counted = {u["equip"]: u for u in (cav or {}).get("units") or []}
@@ -994,13 +994,19 @@ def _report_tz(v: dict) -> str:
 
 def _at(t, tz: str) -> str:
     """An ISO time, or epoch seconds, on a zone's clock, which it names (#607). A time with no offset (a saved
-    function's own) is read on that clock, as the page reads it."""
+    function's own) is read on that clock, as the page reads it. A label that is no time (2026-10, Mon, a date) is
+    left as it is."""
     from zoneinfo import ZoneInfo
 
     from baler.single import findings as fx
 
     if isinstance(t, str):
-        d = datetime.fromisoformat(t)
+        try:
+            d = datetime.fromisoformat(t) if len(t) > 10 else None  # up to a date, with no time of day: a label
+        except ValueError:
+            d = None
+        if d is None:
+            return t[:16]
         t = (d if d.tzinfo else d.replace(tzinfo=ZoneInfo(tz))).timestamp()
     return fx.local(t, tz)
 

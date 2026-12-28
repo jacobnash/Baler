@@ -170,6 +170,22 @@ def test_a_view_defined_by_a_saved_function(live):
     assert bad["kind"] == "error" and "nope" in bad["error"]  # one broken tile doesn't sink the rest
 
 
+def test_a_report_prints_a_functions_chart_whose_labels_are_no_times(live):
+    """A saved function's labels can be months or weekdays: printed as they are, never a refused report."""
+    _, base, hdr, _, _ = live
+    h = hdr()
+    for fn, ts in (("bymonth", ["2026-10", "2026-11"]), ("byday", ["Mon", "Tue"]), ("bydate", ["2026-10-01", "2026-10-02"])):
+        r = requests.post(base + "/script/functions", headers=h, json={"name": fn, "code": (
+            f"def {fn}(sites=None, equips=None, range='pastWeek'):\n"
+            f"    return {{'kind': 'chart', 'ts': {ts!r}, 'series': [{{'name': 'a', 'unit': '', 'values': [1.0, 2.0]}}]}}\n")})
+        assert r.status_code == 200, r.text
+        did = requests.post(base + "/dashboards", headers=h, json={
+            "name": fn, "range": "pastWeek", "tiles": [{"type": "function", "fn": fn}]}).json()["id"]
+        got = requests.get(base + f"/dashboards/{did}/report", headers=h)
+        assert got.status_code == 200, got.text
+        assert all(f">{x}</text>" in got.text for x in ts), got.text
+
+
 def test_the_report_prints_and_emails_on_schedule(live, monkeypatch):
     from baler.single import dashboards
 
@@ -570,6 +586,9 @@ def test_the_count_of_units_not_judged_is_the_length_of_its_list():
     assert lines[2] == ("79 other units had a rule that could not check them as of now; only what that rule would have "
                         "found is missing:")
     assert len(lines) == 3 + 50 + 1 and lines[-1] == "and 29 more not judged"
+    # no caveat (every unit judged by some rule), or one that doesn't name its units: one list, none left out
+    d = db._match_not_judged({"kind": "faults", "not_judged": [e(n) for n in range(1, 4)]}, None, ch)
+    assert "partly_judged" not in d and [x["equip_dis"] for x in d["not_judged"]] == ["Unit 1", "Unit 2", "Unit 3"]
     # a caveat that doesn't name its units: none is said to be only partly judged
     d = db._match_not_judged({"kind": "faults", "not_judged": [e(n) for n in range(1, 81)]}, {"words": "1 of 80"}, ch)
     assert "partly_judged" not in d and len(d["not_judged"]) == 50 and db._not_judged_lines(d)[-1] == "and 30 more not judged"

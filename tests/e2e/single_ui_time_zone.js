@@ -87,6 +87,13 @@ const inZone = (ms, zone) => {
   const daySays = await p.textContent("#job-zone");
   check(/^daily 06:00 \(UTC\), 0[12]:00 E[SD]T$/.test(daySays), "Jobs: a daily time says its zone before it is saved: " + daySays);
 
+  // across a clock change: at noon the day before, it next runs after the change
+  await p.evaluate(() => { window.realNow = Date.now; Date.now = () => Date.parse("2026-10-31T12:00Z"); });
+  await p.fill("#job-form [name=schedule]", "daily 07:00");
+  const changed = await p.textContent("#job-zone");
+  await p.evaluate(() => { Date.now = window.realNow; });
+  check(changed === "daily 07:00 (UTC), 02:00 EST", "Jobs: the hour is the next run's, after the clocks change: " + changed);
+
   // a daily figure is drawn on its own day: the chart's tooltips against the server's figures by date
   const daily = await p.evaluate(async () => (await (await fetch("/energy?range=pastWeek",
     { headers: { Authorization: "Bearer " + localStorage.getItem("baler.token") } })).json()).sites.find((s) => Object.keys(s.daily).length).daily);

@@ -127,6 +127,15 @@ const T = { timeout: 60000 };
   const said = await p.evaluate(() => document.querySelector("#explain-asked")?.textContent || "");
   check(new RegExp(`Asked for .* UTC, which is ${process.env.DAY} 14:00 E[SD]T`).test(said), "Explain: the time asked for, on both clocks: " + said);
 
+  // Enter in the target box before its zone has arrived: the time is still read on that target's clock
+  await p.route(/explain\?zone=1/, async (r) => { await new Promise((go) => setTimeout(go, 1500)); await r.continue(); });
+  await p.fill("#calc-explain-ask [name=target]", "urn:equip:haystack:site:chicago.ahu");
+  await Promise.all([p.waitForResponse((r) => /explain\?.*at=/.test(r.url()), T), p.press("#calc-explain-ask [name=target]", "Enter")]);
+  await p.waitForFunction(() => /C[SD]T/.test(document.querySelector("#explain-asked")?.textContent || ""), null, T);
+  const early = await p.textContent("#explain-asked");
+  check(new RegExp(`which is ${process.env.DAY} 14:00 C[SD]T`).test(early), "Explain: Enter before the zone is known waits for it: " + early);
+  await p.unroute(/explain\?zone=1/);
+
   // Energy: a day is each site's own; one site's chart names its zone
   await p.click("a[data-tab=energy]");
   await p.waitForSelector("#en-sites option:nth-child(2)", { state: "attached", ...T });
@@ -142,10 +151,12 @@ const T = { timeout: 60000 };
   check(/^times in E[SD]T(\/E[SD]T)?$/.test(one), "Energy, one site: " + one);
   // #607: each site's peak, and one site's portfolio peak, on that site's clock
   const peak = (sel) => p.$$eval(sel, (l) => l.map((x) => x.textContent));
-  const mine = [...await peak("#en-table td.peak"), ...await peak("#en-table .coincident-peak")];
+  const boston = [...await peak("#en-table td.peak"), ...await peak("#en-table .coincident-peak")];
+  await energy(["Chicago"]);  // its meter's points are tagged UTC
+  const mine = [...boston, ...await peak("#en-table td.peak"), ...await peak("#en-table .coincident-peak")];
   await energy([]);
   const each = await peak("#en-table td.peak");
-  check(mine.length === 2 && mine.every((x) => /\d\d:\d\d E[SD]T/.test(x)) && each.length === 2 && each.some((x) => / E[SD]T/.test(x)) && each.some((x) => / C[SD]T/.test(x)),
+  check(mine.length === 4 && mine.every((x, i) => (i < 2 ? /\d\d:\d\d E[SD]T/ : /\d\d:\d\d C[SD]T/).test(x)) && each.length === 2 && each.some((x) => / E[SD]T/.test(x)) && each.some((x) => / C[SD]T/.test(x)),
     "Energy: each peak is on its own site's clock: " + JSON.stringify([mine, each]));
   if (SHOTS) await p.screenshot({ path: `${SHOTS}/energy-peaks.png` });
 

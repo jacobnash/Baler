@@ -226,7 +226,7 @@ def test_every_time_is_in_the_sites_zone_and_says_so_whatever_the_browsers(tmp_p
         r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_time_zone.js"))], env=env, capture_output=True,
                            text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 20, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 21, r.stdout
     finally:
         srv.shutdown()
         app.close()
@@ -255,7 +255,8 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
                  _rec(f"{s}.hour", point=True, his=True, kind="Number", unit="h", temp=True, sensor=True, tz=tz,
                       equipRef=f"@{s}.ahu", siteRef="@" + s, dis=f"{s.title()} hour"),
                  _rec(f"{s}.mtr", equip=True, elec=True, meter=True, siteRef="@" + s, dis=f"{s.title()} meter"),
-                 _rec(f"{s}.kw", point=True, his=True, kind="Number", unit="kW", elec=True, power=True, sensor=True, tz=tz,
+                 _rec(f"{s}.kw", point=True, his=True, kind="Number", unit="kW", elec=True, power=True, sensor=True,
+                      tz="UTC" if s == "chicago" else tz,  # a meter point tagged with another zone than its site's
                       equipRef=f"@{s}.mtr", siteRef="@" + s, dis=f"{s.title()} kW")]
     import_records(app.store, [oh.from_hayson(r) for r in recs], "site")
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
@@ -291,7 +292,7 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
         r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_chart_zone.js"))], env=env, capture_output=True,
                            text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 33, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 34, r.stdout
     finally:
         srv.shutdown()
         app.close()

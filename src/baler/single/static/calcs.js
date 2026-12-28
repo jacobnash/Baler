@@ -597,7 +597,7 @@
     }
     const target = h("input", { name: "target", placeholder: "target id (blank: the first)", class: "mono" });
     // read in the target's zone once the server has said which target that is, else the pages'; the box names it (#607)
-    let tz = null, asked = 0;
+    let tz = null, asked = 0, ready;
     const at = h("input", { name: "at", type: "datetime-local", value: BalerChart.wall(Date.now()), required: true });
     const what = c.shape === "kpi" ? "the day of" : "at", zone = h("span", {});
     const say = (dis) => { zone.textContent = `${what} (${BalerChart.fmtTime(Date.now(), true, tz).slice(17)}${dis ? `, ${dis}'s clock` : ""}) `; };
@@ -612,11 +612,13 @@
       if (!at.dataset.typed) at.value = BalerChart.wall(Date.now(), tz);  // now, on that clock; a time typed is left as typed
       say(got && got.dis);
     };
-    target.addEventListener("change", findZone);
+    target.addEventListener("change", () => { ready = findZone(); });
     say();
-    findZone();
-    put(el, h("h3", {}, "Explain"), h("form", { class: "row wrap", id: "calc-explain-ask", onsubmit: (ev) => {
-      ev.preventDefault(); explain(c.id, { target: target.value.replace(/^@/, ""), at: String(BalerChart.unwall(at.value, tz)) });
+    ready = findZone();
+    put(el, h("h3", {}, "Explain"), h("form", { class: "row wrap", id: "calc-explain-ask", onsubmit: async (ev) => {
+      ev.preventDefault();
+      await ready;  // Enter in the target box: its zone first, as the time is read in it
+      explain(c.id, { target: target.value.replace(/^@/, ""), at: String(BalerChart.unwall(at.value, tz)) });
     } }, target, h("label", {}, zone, at), h("button", { type: "submit" }, "Explain")));
   }
   const at = (pairs, ms) => { let v = null; for (const [t, x] of pairs || []) { if (t <= ms) v = x; else break; } return v; };

@@ -29,7 +29,8 @@
   function scheduleSays(text, next) {
     const m = /^\s*daily\s+(\d\d:\d\d)\s*$/i.exec(text || "");
     if (!m) return text || "";
-    const t = next ? next * 1000 : BalerChart.unwall(`${BalerChart.wall(Date.now(), "UTC").slice(0, 10)}T${m[1]}`, "UTC");
+    let t = next ? next * 1000 : BalerChart.unwall(`${BalerChart.wall(Date.now(), "UTC").slice(0, 10)}T${m[1]}`, "UTC");
+    if (t <= Date.now()) t += 86400e3;  // past for today: it runs next tomorrow, when the clocks may have changed
     const here = Number.isNaN(t) ? "" : BalerChart.fmtTime(t, true).slice(11);
     return `daily ${m[1]} (UTC)${here && here !== `${m[1]} UTC` ? `, ${here}` : ""}`;
   }
@@ -791,6 +792,8 @@
       const ymd = e.resolved.first, back = (n) => BalerChart.wall(Date.parse(ymd) - n * 86400e3, "UTC").slice(0, 10);
       $("#bl-from").value = back(365); $("#bl-to").value = back(1);
     }
+    // the site's clock, whatever tz tag its meter's points carry (#607)
+    const siteTz = (r) => ((e.resolved.sites || {})[r.site] || {}).tz || r.tz;
     const cur = e.totals.currency && e.totals.currency !== "mixed" ? ` (${e.totals.currency})` : "";
     const areaUnits = [...new Set(e.sites.map((r) => r.kwh_per_area_unit).filter(Boolean))];
     const perArea = e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
@@ -814,7 +817,7 @@
           ? h("td", { class: "num doubtful", title: r.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
           : i === 3 && r.peak_at  // the peak's interval and when it ended (interval-ending, as readings are)
             ? h("td", { class: "num peak", title: `highest ${r.demand_interval_min}-minute average (${r.demand_window} intervals), labelled by the end of its interval` },
-              x, h("div", { class: "small muted" }, `${r.demand_interval_min} min ending ${fmtIso(r.peak_at, r.tz)}`))
+              x, h("div", { class: "small muted" }, `${r.demand_interval_min} min ending ${fmtIso(r.peak_at, siteTz(r))}`))
             : (i === 9 || i === 10) && r.dd_not_judged  // no jurisdiction, no base: said, never a guessed base
               ? h("td", { class: "num dd-not-judged", title: r.dd_not_judged }, h("span", { class: "muted" }, `not judged: ${r.dd_not_judged.replace(/:.*/, "")}`))
               : h("td", { class: i ? "num" : "" }, x)))),
@@ -823,7 +826,7 @@
           : h("td", { class: i ? "num" : "" }, x))))),
       ...(e.totals.coincident_peak_kw != null ? [h("p", { class: "small coincident-peak" },
         `Portfolio peak (the sites' demand added at each instant): ${fmt1(e.totals.coincident_peak_kw)} kW in the 15 minutes ending `,
-        fmtIso(e.totals.coincident_peak_at, BalerChart.sharedZone(e.sites.map((r) => r.tz).filter(Boolean))),
+        fmtIso(e.totals.coincident_peak_at, BalerChart.sharedZone(e.sites.map(siteTz).filter(Boolean))),
         e.totals.coincident.sites > 1 ? `; each site's own peak added would be ${fmt1(e.totals.coincident.site_peaks_sum_kw)} kW` : "", ".")] : []),
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
       ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
