@@ -1354,10 +1354,10 @@
     try { ({ data: pts } = await wr("POST", "learn", { device_address: d.address, device_instance: d.device_instance })); }
     catch (e) { card.replaceChildren(h("h2", { class: "sub" }, `Device ${d.device_instance}`), h("p", { class: "error" }, e.message)); return; }
     CX.learned = pts; CX.device = d;
-    const site = (await api("GET", "/connectors")).data.settings.site;
+    const { site, limits } = (await api("GET", "/connectors")).data.settings;
     // what is running for this device now, by object: a point's own setting, else its connection's
-    let conns = [], unknown = false;
-    try { conns = (await wr("GET", "connections")).data.filter((c) => c.device_instance === d.device_instance && bacnetAt(c.device_address) === bacnetAt(d.address)); } catch { unknown = true; }
+    let conns = [], every = [], unknown = false;
+    try { conns = (every = (await wr("GET", "connections")).data).filter((c) => c.device_instance === d.device_instance && bacnetAt(c.device_address) === bacnetAt(d.address)); } catch { unknown = true; }
     const inUse = {};
     for (const c of conns) for (const x of c.points) {
       (inUse[x.object_identifier] = inUse[x.object_identifier] || []).push(`${(x.subscribe_cov ?? c.subscribe_cov) ? "COV" : `polled every ${x.poll_interval ?? c.poll_interval} s`}, in ${c.topic_prefix.split("/").pop()}`);
@@ -1378,7 +1378,14 @@
         h("label", {}, "Poll every ", h("input", { name: "poll", type: "number", min: 1, value: 60, style: "width:5em" }), " s"),
         h("button", { type: "submit", class: "primary" }, "Trend the chosen points"),
         h("span", { id: "learn-msg", class: "small" })),
+      h("p", { id: "learn-load", class: "small" }),
       h("div", { id: "learn-alarms" }));
+    // what the choice would add to the device's traffic (#541)
+    const chosen = () => [...f.querySelectorAll("[name=pick]:checked")].map((c) => Number(c.value)).map((i) => ({ object_identifier: pts[i].object_identifier,
+      subscribe_cov: f["how" + i].value === "cov", poll_interval: Number(f["every" + i].value) || undefined }));
+    f.oninput = () => window.BalerConnect.estimateNote(f.querySelector("#learn-load"),
+      { device_address: d.address, max_apdu: d.max_apdu, poll_interval: Number(f.poll.value) || 60, points: chosen() }, every, limits);
+    f.oninput();
     // receiving alarms writes to the controller, so it follows the command switch, and says so without hovering
     async function alarmsBox() {
       const st = (await api("GET", "/connectors")).data.commands;
@@ -1439,15 +1446,16 @@
   async function connectionsCard(running) {
     const card = $("#conn-card");
     const ok = latest("connections");
-    if (!running) { card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", { class: "muted small" }, "The BACnet driver isn't running.")); $("#modbus-card").hidden = true; return; }
+    if (!running) { card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", { class: "muted small" }, "The BACnet driver isn't running.")); $("#modbus-card").hidden = $("#load-card").hidden = true; return; }
     let conns;
     try { ({ data: conns } = await wr("GET", "connections")); } catch (e) { if (ok()) card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", {}, e.message)); return; }
     const recs = {};
     for (const r of (await readAll("equip and windrowSite").catch(() => ({ rows: [] }))).rows) recs[refVal(r.id)] = r;
     const sites = (await readAll("site").catch(() => ({ rows: [] }))).rows;
     const tpls = (await api("GET", "/records/templates").catch(() => ({ data: [] }))).data;
-    const cmd = (await api("GET", "/connectors").catch(() => ({ data: {} }))).data.commands;
+    const state = (await api("GET", "/connectors").catch(() => ({ data: {} }))).data, cmd = state.commands;
     if (!ok()) return;
+    window.BalerConnect.loadCard($("#load-card"), conns, state, () => connectionsCard(true));
     // it receives its controller's alarms: with commands off (since before this followed the switch, or the server's
     // own BALER_WRITES=off) that is a warning, with the way out
     // starting or stopping it: both ask why, and the server holds starting to the command switch (#620)
@@ -1477,7 +1485,8 @@
       const tr = h("tr", { class: "conn state-" + (ps.state || "waiting"), "data-conn": c.id },
         h("td", {}, h("span", { class: "eq-name" }, (rec && rec.dis) || c.topic_prefix),
           h("div", { class: "small muted" }, where), alarmsNote(c)),
-        h("td", { class: "mono small" }, `${c.device_instance} @ ${c.device_address}`), h("td", {}, String(c.points.length)),
+        h("td", { class: "mono small" }, `${c.device_instance} @ ${c.device_address}`,
+          h("div", { class: "muted conn-load", title: "estimated from its points and how often each is read" }, `about ${window.BalerConnect.perMinute([c])} messages a minute`)), h("td", {}, String(c.points.length)),
         h("td", { class: "health" }, healthText(c)),
         h("td", {}, agoS(ps.last_value_at)), h("td", { class: "small error" }, ps.last_error ? `${ps.last_error} (${agoS(ps.last_error_at)})` : ""),
         h("td", {}, ["error", "partial"].includes(ps.state) ? h("button", { type: "button", class: "retry", title: "read this device again now", onclick: async (e) => {

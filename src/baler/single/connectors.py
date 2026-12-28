@@ -18,7 +18,7 @@ documented for a Windrow on another host (a building's own network), which
 is the same as compose's edge node.
 
     GET   /connectors                 state: installed, settings, running, problem, interfaces, log tail
-    POST  /connectors/bacnet          admin: {enabled, address, site, foreign, ttl, network}
+    POST  /connectors/bacnet          admin: {enabled, address, site, foreign, ttl, network, limits}
     *     /connectors/bacnet/api/...  Windrow's own API, through Baler: reads for
                                       operators, changes for admins; no /write (commands
                                       go through Baler's guarded /writes). A connection with
@@ -79,7 +79,10 @@ WHOIS_GAP = float(os.environ.get("BALER_WHOIS_GAP", "30"))
 # to a connection waits for another
 ALARMS_S = 5.0
 BUSY = "another change to a connection is under way: try again in a moment"
-DEFAULTS = {"enabled": False, "address": "", "site": "local", "foreign": "", "ttl": 300, "network": None}
+DEFAULTS = {"enabled": False, "address": "", "site": "local", "foreign": "", "ttl": 300, "network": None, "limits": {}}
+# how many messages a minute each BACnet network should carry at most: {network number, "" for the one this server is
+# on: messages}. Baler's own, never passed to the driver: it warns (the page), and changing it restarts nothing
+LOAD_EVERY, LOAD_SAMPLES = 15.0, 41  # the driver's count of what it sent, kept for ten minutes (sample_load)
 INSTANCE = "baler"  # the instance id of the Windrow Baler runs itself (cmd/<site>/baler/...)
 
 # Windrow's API through Baler: (method, path pattern, role). A path segment
@@ -159,6 +162,15 @@ def check_address(value: str) -> str:
     return value
 
 
+def check_limits(value) -> dict:
+    if not isinstance(value, dict) or not all(re.fullmatch(r"\d{0,5}", k) for k in value):
+        raise ValueError("limits is {network number: messages a minute}, with \"\" for the network this server is on")
+    kept = {k: v for k, v in value.items() if v not in (None, "")}
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and 1 <= v <= 1e6 for v in kept.values()):
+        raise ValueError("a limit is a number of messages a minute, 1 or more")
+    return kept
+
+
 QUICK_S = 10.0  # a Windrow up longer than this (and 3 times as long as its refused start took) did start
 _OPTION = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*")
 _UNKNOWN = ": error: unrecognized arguments:"
@@ -196,6 +208,7 @@ class Windrow:
         self.port = 0
         self.proc: subprocess.Popen | None = None
         self.log: collections.deque[str] = collections.deque(maxlen=200)
+        self.sent: collections.deque[tuple[float, dict]] = collections.deque(maxlen=LOAD_SAMPLES)  # sample_load
         self.started_at: float | None = None
         self.restarts = 0
         self.last_exit: dict | None = None
@@ -240,11 +253,13 @@ class Windrow:
         new["ttl"] = int(new["ttl"] or 300)
         new["network"] = None if new["network"] in (None, "") else int(new["network"])
         new["foreign"] = str(new["foreign"] or "").strip()
+        new["limits"] = check_limits(new["limits"])
         with self.app.pool.connection() as conn:
             conn.execute("INSERT INTO connector_settings (name, value, by, ts) VALUES ('bacnet', ?, ?, ?) "
                          "ON CONFLICT(name) DO UPDATE SET value = excluded.value, by = excluded.by, ts = excluded.ts",
                          (json.dumps(new), who, time.time()))
-        self.restart()
+        if set(req) != {"limits"}:
+            self.restart()
         return self.settings()
 
     # --- the device account Windrow logs in to the broker with
@@ -317,6 +332,11 @@ class Windrow:
     def start(self) -> None:
         self._thread = threading.Thread(target=write_guard.machine_target("device", self._supervise), name="windrow", daemon=True)
         self._thread.start()
+        threading.Thread(target=self._sampling, name="windrow-load", daemon=True).start()
+
+    def _sampling(self) -> None:
+        while not self._stop.wait(LOAD_EVERY):
+            sample_load(self.app)
 
     def restart(self) -> None:
         self._kill()
@@ -355,6 +375,7 @@ class Windrow:
                 self._wake.wait(backoff)
                 backoff = min(backoff * 2, 60.0)
                 continue
+            self.sent.clear()  # a new driver counts from nothing
             with self._lock:
                 self.proc, self.started_at = proc, time.time()
             self.log.append(f"[baler] started Windrow (pid {proc.pid}) on {cfg['address']}, site {cfg['site']}")
@@ -442,6 +463,34 @@ def connections(app, kind: str = "connections", timeout: float = 30.0) -> list[d
         return None
     got = got.get("connections") if isinstance(got, dict) else got
     return got if status == 200 and isinstance(got, list) else None
+
+
+def sample_load(app) -> None:
+    """Keep the driver's own count of what it has sent, to work the rate out from (load)."""
+    if not app.windrow.running():
+        return
+    status, data, _ = app.windrow.call("GET", "status", timeout=2)
+    try:
+        got = json.loads(data).get("bacnet_requests") if status == 200 else None
+    except (ValueError, AttributeError):
+        return
+    if isinstance(got, dict):
+        app.windrow.sent.append((time.time(), got))
+
+
+def load(app) -> dict | None:
+    """What the driver sent over the last ten minutes or since it started: requests a minute, by kind, and the change
+    notifications it was sent. For all its devices together: the driver doesn't count by device. None until two
+    samples are in."""
+    kept = list(app.windrow.sent)
+    if len(kept) < 2 or kept[-1][0] - kept[0][0] < 1:
+        return None
+    (t0, a), (t1, b) = kept[0], kept[-1]
+    mins = (t1 - t0) / 60
+    by = {k: round((b.get(k, 0) - a.get(k, 0)) / mins, 1) for k in (
+        "read_property", "read_property_multiple", "read_priority_array", "subscribe_cov", "cov_notifications")}
+    return {"per_minute": round(sum(by.values()), 1), "by": by, "seconds": round(t1 - t0), "at": t1,
+            "cov_live": b.get("cov_subscriptions")}
 
 
 def commands_switched(app, site: str, on: bool, who: str, reason: str, by: dict | None = None) -> dict:
@@ -687,6 +736,7 @@ def register(app) -> None:
             # names, so admins only
             st["brokerRefused"] = dict(app.mqtt.refused)
         st["commands"] = app.writes.described(st["settings"]["site"], access.scope(app, claims))  # the switch this Windrow's devices follow
+        st["load"] = load(app)
         try:
             st["interfaces"] = interfaces()
         except Exception as exc:  # noqa: BLE001 - psutil missing or refused

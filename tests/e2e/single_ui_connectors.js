@@ -76,6 +76,10 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.selectOption(`#learn-form [name=how${zat}]`, "cov");
   await p.fill("#learn-form [name=equip]", "AHU 9");
   await p.fill("#learn-form [name=poll]", "60");
+  // #541: what the choice adds, before it is made: the setpoint's read once a minute, what commands it once a minute, and
+  // the change-of-value point's renewals (0.4) and check reads (0.2)
+  const load = await p.textContent("#learn-load");
+  check(/^About 2\.6 messages a minute to this device, plus one for each change of 1 point/.test(load), `the form says how many messages a minute the choice would send [${load}]`);
   await p.click("#learn-form button[type=submit]");
   await p.waitForSelector("#connections tr.conn", { timeout: T });
   // #488: the row says when the first reading is due, and changes by itself when it arrives (the page is not reopened)
@@ -90,6 +94,15 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     `the connection shows its 2 points, health and when it last had a value [${cells.join(" | ")}]`);
   check(row.includes("not on a site"), "until it's mapped, the equipment is on no site");
   await shot("connection");
+  // #541: a limit is set on the page, and passing it is a warning there
+  await p.fill("#load-networks [name=limit]", "2");
+  await p.click("#load-networks button");
+  await p.waitForSelector("#load-networks tr.over", { timeout: T });
+  await p.waitForFunction(() => /^Measured: [\d.]+ messages/.test(document.querySelector("#load-measured").textContent) || (document.querySelector("a[data-tab=points]").click(),
+    document.querySelector("a[data-tab=connectors]").click(), false), null, { timeout: 60000, polling: 5000 });
+  check(/2\.6/.test(await p.textContent("#load-networks tr.over")), `traffic over the limit is a warning, beside what was measured [${await p.textContent("#load-measured")}]`);
+  await p.locator("#load-card").scrollIntoViewIfNeeded();
+  await shot("traffic");
 
   // #490: the device's objects again: each with the setting in use, and the form says it makes a new connection
   await p.click("#devices tr.device .learn");

@@ -253,6 +253,32 @@ def test_the_audit_names_the_site_and_the_connection_and_a_mapping_is_in_it(node
     assert by["POST discover"]["detail"] == {"address": "10.0.0.5"} and by["POST discover"]["site"] is None
 
 
+def test_the_drivers_traffic_is_measured_and_a_limit_is_kept_without_restarting_it(node, monkeypatch):
+    """#541: messages a minute from the driver's own counters, and a limit for each network."""
+    app, base, hdr = node
+    counts = {"read_property": 0, "read_property_multiple": 10, "cov_notifications": 4, "cov_subscriptions": 1}
+    monkeypatch.setattr(app.windrow, "running", lambda: True)
+    monkeypatch.setattr(app.windrow, "call", lambda *a, **k: (200, json.dumps({"bacnet_requests": counts}).encode(), "application/json"))
+    restarts = []
+    monkeypatch.setattr(app.windrow, "restart", lambda: restarts.append(1))
+    now = [1000.0]
+    monkeypatch.setattr(connectors.time, "time", lambda: now[0])
+    connectors.sample_load(app)
+    assert connectors.load(app) is None  # one sample says nothing about a rate
+    now[0] += 120
+    counts |= {"read_property_multiple": 50, "cov_notifications": 10}
+    connectors.sample_load(app)
+    monkeypatch.undo()
+    got = connectors.load(app)
+    assert (got["per_minute"], got["by"]["read_property_multiple"], got["by"]["cov_notifications"], got["seconds"]) == (23.0, 20.0, 3.0, 120)
+    assert requests.get(base + "/connectors", headers=hdr("op@example.com")).json()["load"]["cov_live"] == 1
+
+    monkeypatch.setattr(app.windrow, "restart", lambda: restarts.append(1))
+    post = lambda limits, who="admin@example.com": requests.post(base + "/connectors/bacnet", headers=hdr(who), json={"limits": limits})
+    assert post({"": 600, "5": None}).json()["limits"] == {"": 600} and not restarts
+    assert post({"5": 0}).status_code == 400 and post({"x": 5}).status_code == 400 and post({"5": 9}, "op@example.com").status_code == 403
+
+
 def test_turning_commands_off_ends_receiving_alarms_even_if_the_driver_is_silent_then(node, monkeypatch):
     app, base, hdr = node
     _sent, held = _driver(app, monkeypatch)
@@ -650,7 +676,7 @@ def test_the_connectors_page_in_a_browser(node, tmp_path):
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr + "\n".join(app.windrow.log)
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 24, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 26, r.stdout
     finally:
         dev.terminate()
         dev.wait(10)
