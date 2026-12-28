@@ -1364,7 +1364,7 @@
     let rows;
     try { ({ data: rows } = await api("GET", "/sources")); } catch (e) { if (ok()) list.textContent = e.message; return; }
     if (!ok()) return;
-    if (!rows.length) { list.replaceChildren(h("p", { class: "muted small" }, "No sources. They are added by a program, not on this page (see ", h("a", { href: "/docs/api#sources", target: "_blank", rel: "noopener" }, "the API reference"), ").")); return; }
+    if (!rows.length) { list.replaceChildren(h("p", { class: "muted small" }, "No sources yet: add one below, or by a program (", h("a", { href: "/docs/api#sources", target: "_blank", rel: "noopener" }, "the API reference"), ").")); return; }
     const ago = (s) => (s == null ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`);
     list.replaceChildren(h("table", { class: "grid small" },
       h("thead", {}, h("tr", {}, ["Source", "State", "Complete to", "Behind", "Last run", ""].map((x) => h("th", {}, x)))),
@@ -1381,7 +1381,13 @@
           changing("sources");
           try { await api("POST", `/sources/${encodeURIComponent(s.id)}/run`); } catch (e) { notify(e.message); }
           loadSources();
-        } }, "Run now")))))));
+        } }, "Run now"), h("button", { type: "button", class: "edit", onclick: () => window.BalerConnect.sourceForm(s, loadSources) }, "Edit"),
+        h("button", { type: "button", class: "delete", onclick: async () => {
+          if (!(await uiDialog({ title: `Delete ${s.name}?`, text: "Its points and their history stay.", ok: "Delete", danger: true }))) return;
+          changing("sources");
+          try { await api("DELETE", `/sources/${encodeURIComponent(s.id)}`); } catch (e) { notify(e.message); }
+          loadSources();
+        } }, "Delete")))))));
   }
   // A station's own certificate, refused with its SHA-256 fingerprint (baler.single.tlspin): an admin may accept
   // the fingerprint it presents (the last one in the message) for this one source, after checking it with the owner
@@ -1560,6 +1566,8 @@
     if (admin && st.running) discoverCard();
     if (!(admin && st.running)) $("#learn-card").hidden = true;
     connectionsCard(st.running);
+    window.BalerConnect.sitesCard($("#sites-state-card"));
+    window.BalerConnect.listCard();
   }
   function discoverCard() {
     const card = $("#discover-card");
@@ -1596,10 +1604,10 @@
     try { ({ data: pts } = await wr("POST", "learn", { device_address: d.address, device_instance: d.device_instance })); }
     catch (e) { card.replaceChildren(h("h2", { class: "sub" }, `Device ${d.device_instance}`), h("p", { class: "error" }, e.message)); return; }
     CX.learned = pts; CX.device = d;
-    const site = (await api("GET", "/connectors")).data.settings.site;
+    const { site, limits } = (await api("GET", "/connectors")).data.settings;
     // what is running for this device now, by object: a point's own setting, else its connection's
-    let conns = [], unknown = false;
-    try { conns = (await wr("GET", "connections")).data.filter((c) => c.device_instance === d.device_instance && bacnetAt(c.device_address) === bacnetAt(d.address)); } catch { unknown = true; }
+    let conns = [], every = [], unknown = false;
+    try { conns = (every = (await wr("GET", "connections")).data).filter((c) => c.device_instance === d.device_instance && bacnetAt(c.device_address) === bacnetAt(d.address)); } catch { unknown = true; }
     const inUse = {};
     for (const c of conns) for (const x of c.points) {
       (inUse[x.object_identifier] = inUse[x.object_identifier] || []).push(`${(x.subscribe_cov ?? c.subscribe_cov) ? "COV" : `polled every ${x.poll_interval ?? c.poll_interval} s`}, in ${c.topic_prefix.split("/").pop()}`);
@@ -1620,7 +1628,15 @@
         h("label", {}, "Poll every ", h("input", { name: "poll", type: "number", min: 1, value: 60, style: "width:5em" }), " s"),
         h("button", { type: "submit", class: "primary" }, "Trend the chosen points"),
         h("span", { id: "learn-msg", class: "small" })),
+      h("p", { id: "learn-load", class: "small" }),
       h("div", { id: "learn-alarms" }));
+    // what the choice would add to the device's traffic (#541)
+    const chosen = () => [...f.querySelectorAll("[name=pick]:checked")].map((c) => Number(c.value)).map((i) => ({ object_identifier: pts[i].object_identifier,
+      subscribe_cov: f["how" + i].value === "cov", poll_interval: Number(f["every" + i].value) || undefined }));
+    f.oninput = () => window.BalerConnect.estimateNote(f.querySelector("#learn-load"),
+      { device_address: d.address, max_apdu: d.max_apdu, poll_interval: Number(f.poll.value) || 60, points: chosen() }, every, limits);
+    f.oninput();
+    window.BalerConnect.planPick(f, pts, site).catch((e) => { $("#learn-msg").textContent = e.message; });
     // receiving alarms writes to the controller, so it follows the command switch, and says so without hovering
     async function alarmsBox() {
       const st = (await api("GET", "/connectors")).data.commands;
@@ -1639,11 +1655,11 @@
       const slug = f.equip.value.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "");
       const points = picked.map((i) => {
         const p = pts[i], every = f["every" + i].value;
-        return { object_identifier: p.object_identifier, label: p.label, dis: p.dis || p.label, units: p.units,
+        return { object_identifier: p.object_identifier, label: p.label, dis: p.dis || p.label, units: p.units, ...window.BalerConnect.planned(f, p),
           ...(f["how" + i].value === "cov" ? { subscribe_cov: true } : {}), ...(every ? { poll_interval: Number(every) } : {}) };
       });
       try {
-        await wr("POST", "connections", { device_address: d.address, device_instance: d.device_instance, topic_prefix: `fbf/${site}/${slug}`,
+        await wr("POST", "connections", { device_address: d.address, device_instance: d.device_instance, topic_prefix: f.matched ? f.matched.prefix : `fbf/${site}/${slug}`,
           poll_interval: Number(f.poll.value) || 60, points, ...(f.alarms && f.alarms.checked ? { forward_alarms: true, reason: f.alarmsWhy.value.trim() } : {}) });
       } catch (e2) { $("#learn-msg").textContent = e2.message; return; }
       notify(`Trending ${points.length} points as ${slug}`);
@@ -1681,15 +1697,16 @@
   async function connectionsCard(running) {
     const card = $("#conn-card");
     const ok = latest("connections");
-    if (!running) { card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", { class: "muted small" }, "The BACnet driver isn't running.")); $("#modbus-card").hidden = true; return; }
+    if (!running) { card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", { class: "muted small" }, "The BACnet driver isn't running.")); $("#modbus-card").hidden = $("#load-card").hidden = true; return; }
     let conns;
     try { ({ data: conns } = await wr("GET", "connections")); } catch (e) { if (ok()) card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", {}, e.message)); return; }
     const recs = {};
     for (const r of (await readAll("equip and windrowSite").catch(() => ({ rows: [] }))).rows) recs[refVal(r.id)] = r;
     const sites = (await readAll("site").catch(() => ({ rows: [] }))).rows;
     const tpls = (await api("GET", "/records/templates").catch(() => ({ data: [] }))).data;
-    const cmd = (await api("GET", "/connectors").catch(() => ({ data: {} }))).data.commands;
+    const state = (await api("GET", "/connectors").catch(() => ({ data: {} }))).data, cmd = state.commands;
     if (!ok()) return;
+    window.BalerConnect.loadCard($("#load-card"), conns, state, () => connectionsCard(true));
     // it receives its controller's alarms: with commands off (since before this followed the switch, or the server's
     // own BALER_WRITES=off) that is a warning, with the way out
     // starting or stopping it: both ask why, and the server holds starting to the command switch (#620)
@@ -1719,8 +1736,9 @@
       const tr = h("tr", { class: "conn state-" + (ps.state || "waiting"), "data-conn": c.id },
         h("td", {}, h("span", { class: "eq-name" }, (rec && rec.dis) || c.topic_prefix),
           h("div", { class: "small muted" }, where), alarmsNote(c)),
-        h("td", { class: "mono small" }, `${c.device_instance} @ ${c.device_address}`), h("td", {}, String(c.points.length)),
-        h("td", { class: "health" }, healthText(c)),
+        h("td", { class: "mono small" }, `${c.device_instance} @ ${c.device_address}`,
+          h("div", { class: "muted conn-load", title: "estimated from its points and how often each is read" }, `about ${window.BalerConnect.perMinute([c])} messages a minute`)), h("td", {}, String(c.points.length)),
+        h("td", {}, h("span", { class: "health" }, healthText(c)), window.BalerConnect.covNote(c, conns, state)),
         h("td", {}, agoS(ps.last_value_at)), h("td", { class: "small error" }, ps.last_error ? `${ps.last_error} (${agoS(ps.last_error_at)})` : ""),
         h("td", {}, ["error", "partial"].includes(ps.state) ? h("button", { type: "button", class: "retry", title: "read this device again now", onclick: async (e) => {
             e.target.disabled = true;
@@ -1729,6 +1747,7 @@
             catch (e2) { notify(e2.message); e.target.disabled = false; }
           } }, "Retry") : "",
           isEditor() ? h("button", { type: "button", class: "map", onclick: () => mapForm(tr, eqId, rec, sites, tpls) }, "Site…") : "",
+          user.role === "admin" ? h("button", { type: "button", class: "reading", onclick: () => window.BalerConnect.readingForm(tr, c, () => connectionsCard(true)) }, "Reading…") : "",
           user.role === "admin" ? h("button", { type: "button", class: "danger del", onclick: async () => {
             if (!(await askConfirm(`Stop reading ${c.topic_prefix}? Its history stays.`, "Stop"))) return;
             changing("connections");
@@ -1795,7 +1814,7 @@
 
   async function enterJobs() {
     $("#job-form").hidden = user.role !== "admin";
-    if (user.role === "admin") loadSources();
+    if (user.role === "admin") { loadSources(); window.BalerConnect.sourceForm(null, loadSources); window.BalerConnect.loadForm(); }
     if (isEditor()) loadFieldSources();
     window.BalerCalcs.capacity($("#jobs-capacity"));
     const list = $("#job-list");
@@ -2106,6 +2125,7 @@
     $("#tags").replaceChildren(...rows);
     $("#point-calc").replaceChildren();
     if (r.calcId != null) window.BalerCalcs.pointStatus(r, $("#point-calc"));
+    else if (r.point) window.BalerConnect.pointNotes($("#point-calc"), refVal(r.id), latest("record"));
     if (r.site) siteWeather(r);
     recTools(r);
     controls(r);
@@ -2315,8 +2335,10 @@
     const ok = latest("ctl");
     let got;
     try { got = (await api("GET", "/writes/sites")).data.filter((st) => (st.serves || []).some((x) => x.id === refVal(r.id))); } catch { return; }
-    if (P.shown !== r || !ok() || !got.length) return;
-    ctlCard("Commands to this site's equipment", ...got.flatMap((st) => {
+    if (P.shown !== r || !ok()) return;
+    const state = window.BalerConnect.siteState({ id: refVal(r.id), dis: r.dis }, got, () => siteCommands(r));
+    if (!got.length) { ctlCard("Commands to this site's equipment", ...state); return; }
+    ctlCard("Commands to this site's equipment", ...state, ...got.flatMap((st) => {
       const z = st.serves.find((x) => x.id === refVal(r.id)).tz;
       return [commandsNote(st, () => siteCommands(r), z), switchHistory(st, z)];
     }).filter(Boolean));
@@ -3945,6 +3967,7 @@
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
   window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural, priced,
-    role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
+    role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER,
+    readAll, refVal, switchSites, switchHistory, switchChange, writeAuditLink, changing, latest };
   start();
 })();

@@ -679,7 +679,8 @@ EXEMPT = {
 FLOOR = {("POST", "/records"), ("PATCH", "/records"), ("POST", "/records/bulk"), ("POST", "/records/from-template"),
          ("POST", "/connectors/map"), ("POST", "/tagging/apply"), ("POST", "/tagging/csv"),
          ("POST", "/tagging/pattern"), ("POST", "/tagging/like"), ("POST", "/tagging/template-apply"),
-         ("POST", "/tagging/reapply"), ("POST", "/tagging/undo"), ("POST", "/tagging/refs-table")}
+         ("POST", "/tagging/reapply"), ("POST", "/tagging/undo"), ("POST", "/tagging/refs-table"),
+         ("POST", "/points/list")}
 ENDS_SESSION = {("POST", "/auth/logout"), ("GET", "/api/close"), ("POST", "/api/close")}
 
 
@@ -766,6 +767,13 @@ def _inert(ids) -> dict:
             "dry_run": False}
 
 
+def _points_list(app, ids, tag) -> dict:
+    with app.pool.connection() as conn:  # an earlier shape may have saved a connector site id no topic can carry
+        conn.execute("DELETE FROM connector_settings WHERE name = 'bacnet'")
+    return {"site": ids["S"], "file": "guard.csv", "dry_run": False,
+            "csv": "equip,point,function,kind,unit,tags\nGuard AHU,g" + str(next(_N)) + ",sensor,Number,none," + tag}
+
+
 # every way a body carries a tag, each (app, ids, tag) -> body; some set up what they need first. Where a body takes
 # a value, a route or a limit is sent as one (text, a number, states): not only as a marker
 SHAPES = {
@@ -792,6 +800,7 @@ SHAPES = {
     "refs": lambda a, i, t: {"site": i["sid"], "tag": f"{t}Ref", "text": "VAV-1,AHU-1", "dry_run": False},
     "from-template": lambda a, i, t: {"template": _template_row(a, t), "site": i["S"], "dis": f"T{next(_N)}",
                                       "key": f"guard/t{next(_N)}"},
+    "points-list": _points_list,
     "map": lambda a, i, t: {"equip": i["AHU"], "site": i["S"], "template": _template_row(a, t)},
     "sink": lambda a, i, t: _sink(i, t),
 }

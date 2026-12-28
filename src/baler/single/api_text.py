@@ -28,12 +28,14 @@ AREAS = {
     "findings_export": "The findings log as a spreadsheet.",
     "findings_handoff": "Sending a finding to someone who has no account, as a link.",
     "findings_morning": "The Today page: what changed at a site since the last shift, and the notes left for the next one.",
+    "history_load": "History kept by another system, loaded from a CSV file.",
     "findings_pdf": "The findings log as a PDF, with each finding's charts, and the logo printed on it.",
     "jobs": "Jobs: console code run on a schedule. The last 50 runs of each are kept.",
     "kpis": "KPIs over a period, by site and for all sites, against their goals.",
     "mutes": "Muting a fault for a while, with the reason.",
     "notify": "Who is told about alarms, by webhook or email, and after how long.",
     "person_access": "What one person still holds, and ending all of it.",
+    "points_list": "Points made from a points list before any controller is connected, and matched to one when it is.",
     "rule_library": "Ready-made rules to add and then change like any other.",
     "rule_packs": "Ready-made rules grouped by equipment type, switched on together and run over the history already stored.",
     "script": "The Python console and its saved functions.",
@@ -218,6 +220,15 @@ ROUTES = {
     "GET /sources": "Every source, with its last run; never its password. Admins only.",
     "POST /sources": "{name, url, username, password, point_filter?, equip_filter?, since?, schedule?, enabled?, overlap_s?, "
                      "recheck_days?}: add a source, or change the one of that name. Admins only.",
+    "POST /sources/test": "The same body: sign in there and say what it is and how many points this user sees. Keeps nothing. Admins only.",
+    "GET /points/list": "The points made from a points list, and whether a controller has been connected to each. ?site= or ?point= narrows it.",
+    "POST /points/list": "{file, csv, site, dry_run?}: make equipment and points from a CSV points list, before any controller is "
+                         "connected. dry_run (the default) only says what would be made and which rows are refused. Operators and admins.",
+    "POST /points/list/match": "{equip, objects: [{object_identifier, name, units}]}: which of a controller's objects is which listed "
+                               "point of that equipment, and why the rest are not matched. Changes nothing. Operators and admins.",
+    "GET /history/loads": "The history loaded from files, newest first: file, point, period, readings and time zone. ?point= for one.",
+    "POST /history/loads": "{file, csv, site?, tz?, dates?, dry_run?}: history from a CSV file onto points already here. dry_run "
+                           "(the default) says what matched, the period and the gaps; readings held already are never changed. Admins only.",
     "DELETE /sources/*": "Remove a source. Admins only.",
     "POST /sources/*/run": "Read a source now. Admins only.",
     # connectors
