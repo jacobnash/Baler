@@ -258,7 +258,9 @@ def test_the_same_finding_reads_the_same_on_the_list_detail_today_alarms_and_the
     # the Alarms row's own words: the finding's ("Stopped <time>" is its "stopped <time>")
     assert al["ended_words"] == (f"stopped {_local(END)}" if case == "stopped" else word), al["ended_words"]
     assert alarms_row["finding"]["not_now"]["state"] == case
-    assert word[:1].lower() + word[1:] in email and "not happening now" not in email, email
+    # someone outside is told that it can't be judged, never why (#579)
+    told = "not judged right now" if case == "cannot_check" else word[:1].lower() + word[1:]
+    assert told in email and "not happening now" not in email, email
     # when it ended, on the detail and on Alarms (fault history's row)
     assert detail["not_now"]["end_local"] == _local(END) and alarms_row["ended_words"] == f"stopped {_local(END)}"
 
