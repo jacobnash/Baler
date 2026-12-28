@@ -1123,8 +1123,11 @@ def _summary(app, rng: str, resolved, v: dict) -> dict:
         raise _failed(res)
     rows, peak = res["value"]["rows"], res["value"]["coincident"]
     # QA B10: every figure says what it is per. A site's area carries its unit (ft², m²); kWh per area is per that
-    area_unit = {}
+    from baler.single import weather
+
+    area_unit, site_rec = {}, {}
     for rec in app.backend.read_filter("site", 5000):
+        site_rec[rec["id"].id] = rec
         a = rec.get("area")
         area_unit[rec["id"].id] = getattr(a, "unit", None) or None
     for r in rows:
@@ -1134,6 +1137,7 @@ def _summary(app, rng: str, resolved, v: dict) -> dict:
         # the unit's own name (units.name: "degF", "fahrenheit" are °F), never a guess from an "F" in it
         from baler.single import units as _units
         u = r.get("dd_base_unit")
+        r["weather_kind"] = weather.kind(site_rec.get(r["site"]), v["WEATHER"].get(r["site"]))  # simulated, estimated (#536)
         r["degree_day_unit"] = f"{_units.name(u)}·day" if u and r.get("dd_base") is not None else None
     tot = {k: round(sum(r[k] for r in rows if r.get(k) is not None), 2) if any(r.get(k) is not None for r in rows)
            else None for k in ("kwh", "cost", "cost_energy", "cost_demand", "cost_fixed")}
@@ -1314,6 +1318,7 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
                        "Site calendar not used: it has no closed days or holidays in the baseline or this period, so "
                        "every weekday counts as a working day.")
     model["degree_day_unit"] = b.get("degree_day_unit")
+    model["weather_kind"] = b.get("weather_kind") if f["weather"] else None
     # the days compared in both: whole ones, less the closed days a model left out
     shared = sorted((set(series(b)[0]) - set(f["closed_days_left_out"]))
                     & (set(series(r)[0]) - set(rep["closed_days_left_out"])))

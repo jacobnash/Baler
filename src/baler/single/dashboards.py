@@ -497,7 +497,7 @@ def _dd(r: dict, k: str) -> str:
         return _hs_text(r["dd_not_judged"])
     if r.get(k) is None:
         return "–"
-    return f"{_fmt(r[k])} {r.get('degree_day_unit') or ''}".strip()
+    return " ".join(x for x in (_fmt(r[k]), r.get("degree_day_unit"), f"({r['weather_kind']} weather)" if r.get("weather_kind") else "") if x)
 
 
 def _fault_cost(r: dict):
@@ -576,7 +576,7 @@ def _energy_tile(app, sites: list | None, equips: list | None, rng: str) -> dict
     e = energy.summary(app, rng, sites)
     return {"kind": "energy", "totals": e["totals"], "range": rng, "resolved": e["resolved"],
             "sites": [{k: r.get(k) for k in ("dis", "kwh", "peak_kw", "peak_at", "cost", "currency", "kwh_per_area", "kwh_per_area_unit", "hdd",
-                                             "cdd", "degree_day_unit", "dd_not_judged", "doubtful", "doubtful_reason",
+                                             "cdd", "degree_day_unit", "dd_not_judged", "weather_kind", "doubtful", "doubtful_reason",
                                              "cost_note")}
                       for r in e["sites"]]}
 

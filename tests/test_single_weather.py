@@ -201,3 +201,45 @@ def test_old_utc_station_points_are_put_right_at_start_without_a_sync(tmp_path):
     recs = {r["dis"]: r for r in app.backend.read_filter("weather and sensor", None)}
     assert recs["s outside air temp"]["tz"] == "New_York"
     assert wx.fix_old_tz(app) == 0
+
+
+def test_a_sites_weather_says_its_source_what_it_loses_and_how_its_own_sensor_compares(live):
+    """#536: a site without weather names what it goes without; Open-Meteo's is called an estimate wherever its
+    degree days are; and the site's outdoor air sensor is compared with it, in one unit."""
+    from baler import haystack_api as ha
+    from baler import record_edit
+    from baler.single import dashboards, energy, history, weather
+
+    app, base, h = live
+    _ensure_synced(app, base, h)
+
+    def about(ref):
+        return requests.get(base + "/weather/site", headers=h, params={"site": ref}).json()
+
+    with_wx = weather.sites(app)[0]
+    oat = "urn:point:test/roof-oat"
+    record_edit.create_record(app.store, "point", oat, {"dis": "Roof OAT", "tags": {
+        "outside": True, "air": True, "temp": True, "sensor": True, "kind": "Number", "unit": "°F"}}, with_wx["site_uri"])
+    _e, temp, _h = weather.station_uris(with_wx["site_uri"])
+    now = int(datetime.now(UTC).timestamp() * 1000)
+    with app.pool.connection() as conn:
+        ts, vals = history.read_arrays(conn, temp, now - 3 * 86_400_000, now)
+        # two degrees C above the weather, in °F, and one bad hour 12 above
+        history.write_point_values(conn, [(oat, (float(v) + (12 if i == 5 else 2)) * (1 if with_wx["units"] == "imperial" else 1.8)
+                                           + (0 if with_wx["units"] == "imperial" else 32), int(t), "°F")
+                                          for i, (t, v) in enumerate(zip(ts, vals))])
+    got = about(with_wx["site_ref"])
+    row = next(c for c in got["compare"] if c["dis"] == "Roof OAT")
+    assert got["source"] == "open-meteo" and got["kind"] == "estimated" and "not measured" in got["says"] and got["loses"] == []
+    assert row["hours"] >= 48 and 2.0 <= row["mean_diff"] <= 2.3 and row["max_diff"] == 12.0, row
+
+    record_edit.create_record(app.store, "site", "urn:site:bare", {"dis": "Bare", "tags": {"tz": "UTC"}}, None)
+    bare = about(ha.uri_to_ref("urn:site:bare"))
+    assert bare["source"] == "none" and "heating and cooling degree days" in bare["loses"] and bare["compare"] == []
+    assert requests.get(base + "/weather/site", headers=h, params={"site": "nope"}).status_code == 404
+
+    # and beside every degree day: the energy rows, and the printed report's
+    r = next(x for x in energy.summary(app, "last7Days", [with_wx["site_ref"]])["sites"])
+    assert r["weather_kind"] == "estimated"
+    assert dashboards._dd({**r, "dd_not_judged": None, "hdd": 5.0, "degree_day_unit": "°F·day"}, "hdd").endswith("°F·day (estimated weather)")
+    assert weather.kind({"weatherSimulated": True}, temp) == "simulated" and weather.kind({}, "urn:point:own/oat") is None

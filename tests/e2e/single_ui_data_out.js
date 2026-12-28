@@ -66,6 +66,20 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     check(/\.zip$/.test(zip.name) && zip.bytes.subarray(0, 2).toString() === "PK" && zip.bytes.includes("model/points.csv"), `everything in one file: ${zip.name}`);
     await p.locator("#export-form").scrollIntoViewIfNeeded();
     await shot("users");
+    // a new site asks where its weather comes from, and says what goes missing without it (#536)
+    await p.click("a[data-tab=points]");
+    await p.click("#rec-new-site");
+    await p.fill("#rec-site-name", "Harbor Annex");
+    await p.click("#rec-site-create");
+    check(/latitude and longitude/.test(await p.textContent("#rec-msg")), "a weather source without coordinates is asked about, and nothing is made");
+    await p.fill("#rec-site-lat", "42.36"); await p.fill("#rec-site-lon", "-71.06"); await p.fill("#rec-site-country", "US");
+    await shot("new-site");
+    await p.click("#rec-site-create");
+    await p.waitForFunction(() => /coordinates are kept, but the weather couldn't be read from Open-Meteo yet/.test(document.querySelector("#rec-panel").textContent), null, { timeout: T });
+    await p.waitForSelector("#wx-loses", { timeout: T });
+    check(/heating and cooling degree days/.test(await p.textContent("#wx-loses")) && await p.inputValue("#wx-lat") === "42.36", "the site's page says what it goes without until its weather is read");
+    check(!/HTTPConnection|127\.0\.0\.1/.test(await p.textContent("#view-points")), "a failed read is said in plain words");
+    await shot("site-weather");
     // STEP last
 
     check(!errs.length, "no page errors: " + errs.join("; "));

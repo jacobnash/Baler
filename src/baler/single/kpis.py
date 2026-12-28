@@ -76,7 +76,8 @@ SYSTEMS = {  # a quantity's unit in each display system; one not here (kWh, kW, 
 # a KPI's degree-day base: the one its definition names (for every site, named in every label: HDD65°F), else
 # each site's jurisdiction's (weather.DD_BASES by geoCountry; review round 2: 65 °F was used for every site). A
 # site with no known jurisdiction, or one whose method isn't implemented (SE), is not judged, with why
-from baler.single.weather import dd_base_for, dd_not_judged
+from baler.single.weather import KIND_SAYS, dd_base_for, dd_not_judged
+from baler.single.weather import kind as weather_kind
 
 PER_SITE = None  # a base's value when each site takes its own jurisdiction's
 HOURS_REFUSED = ("per operating hour isn't offered: no site holds its operating hours (the site calendar has "
@@ -1004,6 +1005,10 @@ def kpi(app, name: str, rng: str = "pastMonth", sites: list[str] | None = None, 
     for x in rows:
         sm = by_site.get(x["site"]) or []
         x["cautions"] = [sus[m["uri"]] for m in sm if m["uri"] in sus]
+        kind = weather_kind(recs.get(x["site"]), (weather.get(x["site"]) or (None,))[0]) if any(n in DD for n in view.norm) else None
+        if kind and x["value"] is not None:  # a figure per degree day says when its weather isn't measured (#536)
+            x["cautions"].append(f"its degree days are from {KIND_SAYS[kind]}")
+            port["cautions"].append({"site": x["site"], "dis": x["dis"], "point": weather[x["site"]][0], "caution": x["cautions"][-1]})
         x["without"] = [f"computed without {w}" for m in sm for w in wo.get(m["uri"], [])]
         port["cautions"] += [{"site": x["site"], "dis": x["dis"], "point": ha.uri_to_ref(m["uri"]), "caution": sus[m["uri"]]}
                              for m in sm if m["uri"] in sus]

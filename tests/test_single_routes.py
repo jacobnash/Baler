@@ -259,6 +259,7 @@ ACCESS = {
     ("DELETE", "/notify/targets/{id}"): "admin",
     ("GET", "/notify/log"): "admin",
     ("GET", "/weather"): "viewer",
+    ("GET", "/weather/site"): "viewer",
     ("POST", "/weather/sites"): "admin",
     ("DELETE", "/weather/sites/{id}"): "admin",
     ("POST", "/weather/sync"): "admin",

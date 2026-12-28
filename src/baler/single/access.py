@@ -318,6 +318,7 @@ ROUTES = {
     ("POST", "/records/from-template"): SCOPED,
     # weather, calendar, energy, KPIs and the portfolio
     ("GET", "/weather"): SCOPED,
+    ("GET", "/weather/site"): SCOPED,
     ("GET", "/calendar"): SCOPED,
     ("GET", "/energy"): SCOPED,
     ("GET", "/energy/(tariffs|baseline)"): SCOPED,

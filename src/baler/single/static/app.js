@@ -852,6 +852,7 @@
       routineNote(k.kpis.filter((x) => x.rollup_routine).map((x) => x.kpi), k.kpis.length));
   }
   // why a KPI's figure is blank or marked, as text under its row: read in print and on touch, never only on hover
+  const WEATHER_SAYS = { simulated: "simulated weather, not measured", estimated: "weather estimated by a model for the site's coordinates (Open-Meteo), not measured" };
   function kpiWhy(x) {
     const p = x.portfolio, why = [];
     if (p.value == null && !p.by_currency && p.not_shown) why.push(`Portfolio: no figure. ${p.not_shown}`);
@@ -892,7 +893,7 @@
     const mixed = !!e.totals.cost_by_currency;  // each site's cost with its own currency (QA B11)
     const cost = (r, x) => (mixed && x != null ? `${fmt2(x)} ${r.currency}` : fmt2(x));
     // each figure with its unit (°F·day, °C·day): sites in several jurisdictions share the column (round-3 review)
-    const dd = (r, v) => (r.dd_not_judged ? "not judged" : v == null ? "–" : `${fmt1(v)} ${r.degree_day_unit || ""}`.trim());
+    const dd = (r, v) => (r.dd_not_judged ? "not judged" : v == null ? "–" : `${fmt1(v)} ${r.degree_day_unit || ""}${r.weather_kind ? ` (${r.weather_kind})` : ""}`.trim());
     const row = (r) => [r.dis, r.meter_points, fmt1(r.kwh), fmt1(r.peak_kw), cost(r, r.cost), r.rates_hidden ? "hidden" : cost(r, r.cost_energy), monthly(r, r.cost_demand),
       monthly(r, r.cost_fixed), r.kwh_per_area == null ? "–" : r.kwh_per_area.toFixed(3) + (e.totals.kwh_per_area_unit ? "" : ` ${r.kwh_per_area_unit || ""}`),
       dd(r, r.hdd), dd(r, r.cdd), r.tariff || ""];
@@ -917,6 +918,8 @@
         `Portfolio peak (the sites' demand added at each instant): ${fmt1(e.totals.coincident_peak_kw)} kW in the 15 minutes ending `,
         fmtIso(e.totals.coincident_peak_at, BalerChart.sharedZone(e.sites.map(siteTz).filter(Boolean))),
         e.totals.coincident.sites > 1 ? `; each site's own peak added would be ${fmt1(e.totals.coincident.site_peaks_sum_kw)} kW` : "", ".")] : []),
+      ...["simulated", "estimated"].filter((k) => e.sites.some((r) => r.weather_kind === k && !r.dd_not_judged)).map((k) => h("p", { class: "small muted weather-note" },
+        `Degree days marked "${k}" are from ${WEATHER_SAYS[k]}: ${e.sites.filter((r) => r.weather_kind === k && !r.dd_not_judged).map((r) => r.dis).join(", ")}.`)),
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
       ...(e.totals.zone_note ? [h("p", { class: "small muted zone-note" }, e.totals.zone_note[0].toUpperCase() + e.totals.zone_note.slice(1), ".")] : []),
       ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
@@ -954,9 +957,9 @@
   $("#en-csv").addEventListener("click", () => {
     const { e, siteTz } = EN.shown;
     saveCsv(`energy-sites-${e.resolved.first}-to-${e.resolved.last}.csv`, [["Site", "First day", "Last day", "Time zone", "Energy (kWh)", "Peak (kW)", "Peak interval ends", "Cost",
-      "Energy cost", "Demand cost", "Fixed cost", "Currency", "Energy per area", "Per-area unit", "Heating degree days", "Cooling degree days", "Degree-day unit", "Tariff", "Partial days", "Note"],
+      "Energy cost", "Demand cost", "Fixed cost", "Currency", "Energy per area", "Per-area unit", "Heating degree days", "Cooling degree days", "Degree-day unit", "Degree days' weather", "Tariff", "Partial days", "Note"],
     ...e.sites.map((r) => { const d = (e.resolved.sites || {})[r.site] || e.resolved; return [r.dis, d.first, d.last, siteTz(r), r.kwh, r.peak_kw, r.peak_at, r.cost,
-      r.cost_energy, r.cost_demand, r.cost_fixed, r.currency, r.kwh_per_area, r.kwh_per_area_unit, r.hdd, r.cdd, r.degree_day_unit, r.tariff, Object.keys(r.partial_days || {}).length,
+      r.cost_energy, r.cost_demand, r.cost_fixed, r.currency, r.kwh_per_area, r.kwh_per_area_unit, r.hdd, r.cdd, r.degree_day_unit, r.weather_kind, r.tariff, Object.keys(r.partial_days || {}).length,
       [r.doubtful ? `doubtful: ${r.doubtful_reason}` : "", r.cost_note, r.dd_not_judged ? `degree days not judged: ${r.dd_not_judged}` : ""].filter(Boolean).join("; ")]; })]);
   });
   $("#en-csv-days").addEventListener("click", () => {
@@ -1001,6 +1004,7 @@
       h("p", { class: "small" }, `${r.days} report days: ${fmt1(r.actual_kwh)} kWh used, ${fmt1(r.expected_kwh)} expected ` +
         `(${r.savings_kwh ? `${fmt1(Math.abs(r.savings_kwh))} kWh, ${pct(r.savings_pct == null ? null : Math.abs(r.savings_pct))}, ${r.savings_kwh > 0 ? "less" : "more"} than expected` : "no difference"}; uncertainty ±${fmt1(r.uncertainty_kwh)} kWh at ${r.confidence_pct} %).`),
       r.overlap ? h("p", { class: "small warn", id: "bl-overlap" }, r.overlap) : "",
+      m.weather_kind ? h("p", { class: "small muted", id: "bl-weather" }, `The degree days in this baseline are from ${WEATHER_SAYS[m.weather_kind]}.`) : "",
       h("p", { class: "small muted", id: "bl-calendar" }, r.calendar),
       ...((m.closed_days || m.closed_days_left_out.length || r.closed_days_left_out.length) ? [h("p", { class: "small muted", id: "bl-closed" },
         m.closed_days ? `${plural(m.closed_days, "closed day")} in the baseline, modelled as a day type of their own. ` : "",
@@ -1903,8 +1907,50 @@
     $("#tags").replaceChildren(...rows);
     $("#point-calc").replaceChildren();
     if (r.calcId != null) window.BalerCalcs.pointStatus(r, $("#point-calc"));
+    if (r.site) siteWeather(r);
     recTools(r);
     controls(r);
+  }
+
+  // a site's weather (#536): where it comes from, what goes missing without it, and the site's own outdoor air sensors
+  // beside it; an admin sets the coordinates it is read for
+  async function siteWeather(r, said = "") {
+    const id = refVal(r.id);
+    let w;
+    try { ({ data: w } = await api("GET", `/weather/site?${new URLSearchParams({ site: id })}`)); } catch (e) { w = { error: e.message }; }
+    if (P.shown !== r) return;
+    if (w.error) { $("#point-calc").replaceChildren(h("p", { class: "error" }, `Weather: ${w.error}`)); return; }
+    const admin = user.role === "admin" && w.source !== "simulated";
+    const lat = h("input", { type: "number", id: "wx-lat", step: "any", min: -90, max: 90, value: w.lat ?? "", style: "width:8em" });
+    const lon = h("input", { type: "number", id: "wx-lon", step: "any", min: -180, max: 180, value: w.lon ?? "", style: "width:8em" });
+    const msg = h("span", { role: "status", id: "wx-msg" }, said);
+    const signed = (v) => `${v > 0 ? "+" : ""}${fmt1(v)}`;
+    $("#point-calc").replaceChildren(h("div", { class: "card", id: "site-weather" }, h("h3", {}, "Weather"),
+      h("p", { id: "wx-says" }, w.says[0].toUpperCase() + w.says.slice(1), w.lat == null ? "." : ` (${w.lat}, ${w.lon}).`,
+        w.last_error ? h("span", { class: "warn" }, ` At the last try ${w.last_error}.`) : ""),
+      w.loses.length ? h("p", { class: "warn", id: "wx-loses" }, `Without weather this site has no: ${w.loses.join("; ")}.`) : "",
+      w.dd_not_judged ? h("p", { class: "warn" }, `No degree days yet: ${w.dd_not_judged}.`) : "",
+      w.loses.length ? "" : w.compare.length ? h("table", { class: "grid small", id: "wx-compare" },
+        h("thead", {}, h("tr", {}, ["Outdoor air sensor against this weather, last 7 days", "Mean difference", "Largest", "Hours compared"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, w.compare.map((c) => h("tr", {}, h("td", {}, c.dis), ...(c.says ? [h("td", { colspan: 3 }, c.says)]
+          : [h("td", { class: "num" }, `${signed(c.mean_diff)} ${c.unit}`), h("td", { class: "num" }, `${signed(c.max_diff)} ${c.unit}`), h("td", { class: "num" }, c.hours)])))))
+        : h("p", { class: "muted" }, "No outdoor air temperature sensor at this site to compare it with."),
+      admin ? h("form", { class: "row wrap", onsubmit: async (ev) => {
+        ev.preventDefault();
+        msg.textContent = "reading the weather…";
+        const done = await setWeather(id, lat.value, lon.value, r.area && r.area.unit);
+        if (P.shown === r) siteWeather(r, done);
+      } }, h("label", {}, "Latitude ", lat), h("label", {}, "Longitude ", lon), h("button", { type: "submit" }, "Read weather for here from Open-Meteo"), msg) : msg));
+  }
+  // coordinates kept, then read at once: what happened, in words
+  async function setWeather(id, lat, lon, areaUnit) {
+    if (lat === "" || lon === "") return "Weather needs a latitude and a longitude.";
+    try {
+      await api("POST", "/weather/sites", { site: id, lat: Number(lat), lon: Number(lon), units: areaUnit === "ft²" ? "imperial" : "metric" });
+      const { data } = await api("POST", "/weather/sync", { site: id });
+      const x = data[id] || {};
+      return x.ok ? "Weather read." : `The coordinates are kept, but the weather couldn't be read from Open-Meteo yet: it is tried again every hour.`;
+    } catch (e) { return `Weather not set: ${e.message}`; }
   }
 
   // ------------------------------------------------------------ record editing (baler.single.edit)
@@ -2532,17 +2578,29 @@
     const area = h("input", { id: "rec-site-area", type: "number", min: 0, step: "any", placeholder: "20000", style: "width:8em" });
     const areaUnit = h("select", { id: "rec-site-area-unit", "aria-label": "area unit" }, h("option", {}, "ft²"), h("option", {}, "m²"));
     const go = h("button", { type: "button", class: "primary", id: "rec-site-create" }, "Create site");
-    const msg = panel("New site", h("label", {}, "Name ", name), h("label", {}, "Time zone ", tz),
+    const country = h("input", { id: "rec-site-country", placeholder: "US", size: 6, title: "sets the base degree days are counted from" });
+    const lat = h("input", { id: "rec-site-lat", type: "number", step: "any", min: -90, max: 90, placeholder: "42.36", style: "width:7em" });
+    const lon = h("input", { id: "rec-site-lon", type: "number", step: "any", min: -180, max: 180, placeholder: "-71.06", style: "width:7em" });
+    const wx = h("select", { id: "rec-site-weather" }, h("option", { value: "open-meteo" }, "Open-Meteo, for these coordinates"), h("option", { value: "" }, "none for now"));
+    const admin = user.role === "admin";
+    if (!admin) { wx.value = ""; wx.disabled = lat.disabled = lon.disabled = true; }
+    const lost = h("p", { class: "small muted", id: "rec-site-loses" });
+    const hint = () => { lost.textContent = (wx.value ? "Weather here is estimated by a model for the coordinates, not measured." : `${admin ? "" : "An admin sets a site's weather, on the site's page. "}Without weather the site has no degree days, no energy baseline that allows for the weather, and no KPIs per degree day.`); };
+    wx.addEventListener("change", hint); hint();
+    const msg = panel("New site", h("label", {}, "Name ", name), h("label", {}, "Time zone ", tz), h("label", {}, "Country ", country),
+      h("label", {}, "Latitude, longitude ", h("span", { style: "display:flex;gap:.3em" }, lat, lon)), h("label", {}, "Weather ", wx), lost,
       h("label", {}, "Floor area ", h("span", { style: "display:flex;gap:.3em" }, area, areaUnit)), h("label", {}, "Other tags ", tags), h("div", { class: "row" }, go, " "));
-    const make = () => ({ ...parseTags(tags.value), ...(area.value ? { area: { val: Number(area.value), unit: areaUnit.value } } : {}), tz: tz.value.trim() || "UTC" });
+    const make = () => ({ ...parseTags(tags.value), ...(area.value ? { area: { val: Number(area.value), unit: areaUnit.value } } : {}), ...(country.value.trim() ? { geoCountry: country.value.trim() } : {}), tz: tz.value.trim() || "UTC" });
     willSave(msg, () => tagWords(make()));
     go.addEventListener("click", async () => {
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }
+      if (wx.value && (lat.value === "" || lon.value === "")) { msg.textContent = 'give the latitude and longitude its weather is read for, or choose "none for now"'; return; }
       const ok = latest("record");
       try {
         const { data } = await api("POST", "/records", { kind: "site", dis: name.value.trim(), tags: make() });
+        const weather = wx.value ? ` ${await setWeather(refOf(data.id), lat.value, lon.value, areaUnit.value)}` : "";
         // the new site is the one selected, so "Add equipment here" is about it
-        said(await afterChange(refOf(data.id), ok), "Created", `created site ${name.value.trim()}, now selected: "Add equipment here" adds to it`);
+        said(await afterChange(refOf(data.id), ok), "Created", `created site ${name.value.trim()}, now selected: "Add equipment here" adds to it.${weather}`);
       } catch (e) { msg.textContent = e.message; }
     });
   });
