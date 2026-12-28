@@ -456,7 +456,7 @@ def map_equip(app, req: dict, claims: dict) -> dict:
 
 def register(app) -> None:
     from baler import ingest
-    from baler.single import writes
+    from baler.single import access, writes
     from baler.single.app import (
         BadRequest,
         body_length,
@@ -497,7 +497,7 @@ def register(app) -> None:
             # messages the broker's ingest refused, by device account (baler.single.mqtt): every site's account
             # names, so admins only
             st["brokerRefused"] = dict(app.mqtt.refused)
-        st["commands"] = app.writes.described(st["settings"]["site"])  # the switch this Windrow's devices follow
+        st["commands"] = app.writes.described(st["settings"]["site"], access.scope(app, claims))  # the switch this Windrow's devices follow
         try:
             st["interfaces"] = interfaces()
         except Exception as exc:  # noqa: BLE001 - psutil missing or refused

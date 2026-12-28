@@ -470,9 +470,10 @@ class Writes:
             names |= {r[0] for r in conn.execute("SELECT site FROM write_sites").fetchall()}
         return [self.site(n) for n in sorted(n for n in names if isinstance(n, str))]
 
-    def described(self, site: str, scope=ha.EVERYTHING) -> dict:
+    def described(self, site: str, scope) -> dict:
         """site(), with what its switch reaches in the customer's words: `serves` is the sites whose equipment it
-        carries commands for (as far as the caller sees), `unplaced` how many of its equipment are on no site."""
+        carries commands for, `unplaced` how many of its equipment are on no site, both only as far as `scope`
+        (the caller's, access.scope) reaches: it has no default, so none is forgotten."""
         eq = [r for r in self.app.backend.read_filter("equip and windrowSite", None, scope) if r.get("windrowSite") == site]
         ids = sorted({r["siteRef"].id for r in eq if isinstance(r.get("siteRef"), oh.Ref)})
         recs = self.app.backend.read_ids([oh.Ref(i) for i in ids]) if ids else []
@@ -749,7 +750,7 @@ class Writes:
                 return site, inst, c["id"]
         raise WriteError(f"Windrow {site}/{inst} has no BACnet connection for {prefix}")
 
-    def schedules(self, ref: str) -> dict:
+    def schedules(self, ref: str, scope) -> dict:
         uri, rec = self._equip(ref)
         site, inst, cid = self._connection(uri, rec)
         try:
@@ -757,7 +758,7 @@ class Writes:
         except pw.CommandError as exc:
             raise WriteError(str(exc), 400 if exc.invalid else 502) from None  # 502: the site, not the request
         return {"equip": uri, "dis": rec.get("dis"), "site": site, "instance": inst, "connection": cid,
-                **(got if isinstance(got, dict) else {}), "writes": self.schedule_writes(uri), "commands": self.described(site)}
+                **(got if isinstance(got, dict) else {}), "writes": self.schedule_writes(uri), "commands": self.described(site, scope)}
 
     def _read_object(self, site, inst, cid, obj) -> dict:
         got = self.commander.command(site, inst, "connection_schedules", {"id": cid}, timeout=30) or {}
@@ -1462,7 +1463,7 @@ def register(app) -> None:
             return
         try:
             mine(claims, arg(query, "equip") or "", "equipment")
-            send_json(h, 200, app.writes.schedules(arg(query, "equip") or ""))
+            send_json(h, 200, app.writes.schedules(arg(query, "equip") or "", sc))
         except WriteError as exc:
             fail(h, exc)
 

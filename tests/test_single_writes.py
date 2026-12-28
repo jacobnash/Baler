@@ -368,6 +368,30 @@ def test_the_switch_names_every_site_of_the_customers_it_affects(bare):
     assert every == {"site-a": ["Harbor Point Tower", "Pier 9"], "site-b": ["Elm Street"]}
 
 
+def test_someone_limited_to_one_site_is_not_told_the_other_sites_a_connector_serves(bare):
+    """GET /schedules answers with the connector's switch: only the caller's own sites are named in it."""
+    from baler import record_edit
+
+    app, base, hdr, _ = bare
+    for key, dis in (("harbor", "Harbor Point Tower"), ("pier", "Pier 9")):
+        record_edit.create_record(app.store, "site", f"urn:site:test/{key}", {"dis": dis, "tags": {}})
+        record_edit.create_record(app.store, "equip", f"urn:equip:fbf/site-a/{key}", {"dis": key, "tags": {
+            "windrowSite": "site-a", "windrowInstance": "w1"}}, f"urn:site:test/{key}")
+    app.accounts.create_user("pier@example.com", "correct-horse-9", "viewer", sites=["urn:site:test/pier"])
+
+    class Driver:
+        def command(self, site, inst, action, params=None, timeout=10):
+            return [{"id": "c1", "topic_prefix": "fbf/site-a/pier"}] if action == "list_connections" else {"schedules": []}
+    app.writes._commander = Driver()
+    see = lambda who: requests.get(base + "/schedules", headers=hdr(who), params={"equip": "@urn:equip:fbf~2Fsite-a~2Fpier"})
+    got = see("pier@example.com")
+    assert got.status_code == 200, got.text
+    assert [s["dis"] for s in got.json()["commands"]["serves"]] == ["Pier 9"] and got.json()["commands"]["unplaced"] == 0
+    assert "harbor" not in got.text.lower()
+    every = see("viewer@example.com").json()["commands"]  # one who isn't limited: both, and the unit on no site
+    assert ([s["dis"] for s in every["serves"]], every["unplaced"]) == (["Harbor Point Tower", "Pier 9"], 1)
+
+
 def test_operators_write_in_their_band_and_life_safety_levels_are_refused(site):
     _app, base, hdr, _win = site
     post = lambda level, email="op@example.com", value=70: requests.post(
