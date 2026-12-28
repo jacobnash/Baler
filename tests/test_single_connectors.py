@@ -154,6 +154,35 @@ def test_settings_are_an_admins_and_checked(node):
     assert refused["detail"] == {"enabled": True, "address": "127.0.0.1/8"}  # what was tried, too
 
 
+def test_receiving_a_controllers_alarms_follows_the_command_switch(node, monkeypatch):
+    """#492: it writes to the controller, so: commands on, a reason, and a row in the write audit."""
+    app, base, hdr = node
+    sent = []
+
+    def call(method, path, body=None, timeout=30.0):
+        sent.append((method, path, body and json.loads(body)))
+        return 201, b'{"id": "c1"}', "application/json"
+    monkeypatch.setattr(app.windrow, "call", call)
+    add = lambda **more: requests.post(base + "/connectors/bacnet/api/connections", headers=hdr(), json={
+        "device_address": "10.0.0.5", "device_instance": 7, "topic_prefix": "fbf/local/ahu-1", "points": [], **more})
+    r = add(forward_alarms=True, reason="fire panel alarms")
+    assert r.status_code == 403 and "changes the controller" in r.json()["error"] and "commands are off" in r.json()["error"], r.text
+    assert sent == []
+    assert add().status_code == 201  # reading alone never needs the switch
+    assert requests.post(base + "/writes/sites", headers=hdr(), json={"site": "local", "enabled": True, "reason": "signed off"}).ok
+    r = add(forward_alarms=True)
+    assert r.status_code == 400 and "say why" in r.json()["error"] and len(sent) == 1, r.text
+    assert add(forward_alarms=True, reason="fire panel alarms").status_code == 201
+    assert sent[-1][2]["forward_alarms"] is True and "reason" not in sent[-1][2]
+    rows = requests.get(base + "/writes/audit", headers=hdr(), params={"point": "urn:equip:fbf/local/ahu-1"}).json()
+    assert [(a["who"], a["action"], a["ok"], a["reason"]) for a in rows] == [
+        ("admin@example.com", "receive alarms", True, "fire panel alarms"), ("admin@example.com", "refused", False, None),
+        ("admin@example.com", "refused", False, "fire panel alarms")], rows
+    # taking it off again is never refused
+    assert requests.post(base + "/writes/sites", headers=hdr(), json={"site": "local", "enabled": False, "reason": "done"}).ok
+    assert requests.patch(base + "/connectors/bacnet/api/connections/c1", headers=hdr(), json={"forward_alarms": False}).ok
+
+
 @pytest.mark.skipif(not HAVE_WINDROW, reason="Windrow isn't installed here")
 def test_bacnet_end_to_end_through_windrow_run_by_baler(node, tmp_path):
     from baler import record_edit
@@ -280,7 +309,7 @@ def test_the_connectors_page_in_a_browser(node, tmp_path):
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr + "\n".join(app.windrow.log)
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 16, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 17, r.stdout
     finally:
         dev.terminate()
         dev.wait(10)

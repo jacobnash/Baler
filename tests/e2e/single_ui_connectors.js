@@ -62,6 +62,10 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const objs = await p.$$eval("#objects tr.obj", (rows) => rows.map((r) => [...r.children].map((td) => td.textContent)));
   const zat = objs.findIndex((r) => r[1] === "Zone Air Temp");
   check(zat >= 0 && /fahrenheit/i.test(objs[zat][4]), `objects come with names and units [${objs.map((r) => r[1] + " " + r[4]).join("; ")}]`);
+  // #492: what receiving alarms does is on the page beside the box, and it can't be ticked while commands are off
+  await p.waitForSelector("#learn-alarms-note", { timeout: T });
+  check((await p.textContent("#learn-alarms-note")).includes("This changes the controller") && await p.locator("#learn-form [name=alarms]").isDisabled()
+    && await p.locator("#learn-alarms #ctl-enable").count() === 1, "receiving alarms says it changes the controller, and waits for commands to be turned on");
   await shot("objects");
   // trend the two analog values: Zone Air Temp by COV, the setpoint polled
   const rows = p.locator("#objects tr.obj");

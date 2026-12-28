@@ -98,8 +98,11 @@ def test_bacnet_proof_through_windrow_run_by_single_node(node, tmp_path, monkeyp
                                                               "device_instance": 3456}).json()}
         assert {"Zone Air Temp", "Zone Temp Setpoint", "Return Air Temp"} <= set(learned), learned.keys()
         pick = lambda name, **extra: {**{k: learned[name][k] for k in ("object_identifier", "label", "dis", "units")}, **extra}
+        # receiving the controller's alarms changes the controller: it follows the command switch (#492)
+        assert requests.post(base + "/writes/sites", headers=hdr(), json={
+            "site": "site-a", "enabled": True, "reason": "proof"}).status_code == 200
         r = api("POST", "connections", {
-            "device_address": found[0]["address"], "device_instance": 3456, "topic_prefix": PREFIX,
+            "reason": "proof: alarms", "device_address": found[0]["address"], "device_instance": 3456, "topic_prefix": PREFIX,
             "poll_interval": 30, "forward_alarms": True, "points": [
                 pick("Zone Air Temp", subscribe_cov=True), pick("Zone Temp Setpoint", poll_interval=POLL),
                 pick("Return Air Temp", poll_interval=POLL)]})
@@ -133,8 +136,6 @@ def test_bacnet_proof_through_windrow_run_by_single_node(node, tmp_path, monkeyp
 
         # 6. (with 4) a write at level 8 for 15 s: the controller's array holds it at 8; 90 °F is past the
         # setpoint's high limit (82), so the controller raises an alarm, which clears when the write expires
-        assert requests.post(base + "/writes/sites", headers=hdr(), json={
-            "site": "site-a", "enabled": True, "reason": "proof"}).status_code == 200
         _until(lambda: (rec(SP) or {}).get("writable"), "the setpoint marked writable")
         write_at = time.time()
         r = requests.post(base + "/writes", headers=hdr(), json={"point": _ref(SP), "value": 90, "level": 8,

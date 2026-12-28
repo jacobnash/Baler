@@ -1259,10 +1259,20 @@
       h("div", { class: "row wrap" },
         h("label", {}, "Equipment ", h("input", { name: "equip", required: true, size: 16, placeholder: "ahu-1" })),
         h("label", {}, "Poll every ", h("input", { name: "poll", type: "number", min: 1, value: 60, style: "width:5em" }), " s"),
-        h("label", { title: "Windrow adds itself to the controller's notification classes: this changes the controller's configuration" },
-          h("input", { name: "alarms", type: "checkbox" }), " Receive the controller's alarms"),
         h("button", { type: "submit", class: "primary" }, "Trend the chosen points"),
-        h("span", { id: "learn-msg", class: "small" })));
+        h("span", { id: "learn-msg", class: "small" })),
+      h("div", { id: "learn-alarms" }));
+    // receiving alarms writes to the controller, so it follows the command switch, and says so without hovering
+    async function alarmsBox() {
+      const st = (await api("GET", "/connectors")).data.commands;
+      f.querySelector("#learn-alarms").replaceChildren(...[
+        h("div", { class: "row wrap" },
+          h("label", {}, h("input", { name: "alarms", type: "checkbox", disabled: !st.enabled, onchange: (e) => { f.alarmsWhy.required = e.target.checked; } }), " Receive the controller's alarms"),
+          h("label", {}, "Why ", h("input", { name: "alarmsWhy", size: 24, disabled: !st.enabled }))),
+        h("p", { class: "small warn", id: "learn-alarms-note" }, "This changes the controller: this server is added to its lists of who is told of alarms. " +
+          "So it needs commands to be on, and why, and it goes in the write audit. Without it, nothing is written to the controller."),
+        st.enabled ? null : commandsNote(st, alarmsBox)].filter(Boolean));
+    }
     f.onsubmit = async (e) => {
       e.preventDefault();
       const picked = [...f.querySelectorAll("[name=pick]:checked")].map((c) => Number(c.value));
@@ -1275,7 +1285,7 @@
       });
       try {
         await wr("POST", "connections", { device_address: d.address, device_instance: d.device_instance, topic_prefix: `fbf/${site}/${slug}`,
-          poll_interval: Number(f.poll.value) || 60, points, ...(f.alarms.checked ? { forward_alarms: true } : {}) });
+          poll_interval: Number(f.poll.value) || 60, points, ...(f.alarms && f.alarms.checked ? { forward_alarms: true, reason: f.alarmsWhy.value.trim() } : {}) });
       } catch (e2) { $("#learn-msg").textContent = e2.message; return; }
       notify(`Trending ${points.length} points as ${slug}`);
       card.hidden = true;
@@ -1283,6 +1293,7 @@
     };
     card.replaceChildren(h("h2", { class: "sub" }, `Device ${d.device_instance} at ${d.address}: ${pts.length} objects`),
       h("p", { class: "small muted" }, "Choose what to trend. COV: the device sends changes (polled slowly as a check); poll: read every so often."), f);
+    alarmsBox().catch((e) => { $("#learn-alarms").textContent = e.message; });
   }
   // a connection with no reading yet: when the first is due (each device is first read within its shortest interval)
   const firstDue = {};  // connection id -> when this page first saw it waiting

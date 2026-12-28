@@ -21,7 +21,10 @@ is the same as compose's edge node.
     POST  /connectors/bacnet          admin: {enabled, address, site, foreign, ttl, network}
     *     /connectors/bacnet/api/...  Windrow's own API, through Baler: reads for
                                       operators, changes for admins; no /write (commands
-                                      go through Baler's guarded /writes)
+                                      go through Baler's guarded /writes). A connection with
+                                      forward_alarms changes the controller, so it follows the
+                                      command switch: commands on for the site, a {reason}, and
+                                      a row in the write audit
     POST  /connectors/map             operator: an equip onto a site {equip, site, dis, template}
     POST  /connectors/bacnet/retry/<id>  operator: read a failed connection again now
     GET   /connectors/audit           operator: the changes and refused attempts, newest first
@@ -452,6 +455,8 @@ def map_equip(app, req: dict, claims: dict) -> dict:
 
 
 def register(app) -> None:
+    from baler import ingest
+    from baler.single import writes
     from baler.single.app import (
         BadRequest,
         body_length,
@@ -492,6 +497,7 @@ def register(app) -> None:
             # messages the broker's ingest refused, by device account (baler.single.mqtt): every site's account
             # names, so admins only
             st["brokerRefused"] = dict(app.mqtt.refused)
+        st["commands"] = app.writes.site(st["settings"]["site"])  # the switch this Windrow's devices follow
         try:
             st["interfaces"] = interfaces()
         except Exception as exc:  # noqa: BLE001 - psutil missing or refused
@@ -559,6 +565,26 @@ def register(app) -> None:
                                             f"a router need the network quiet: try again in {wait:.0f} s",
                                    "retry_after": round(wait)}, {"Retry-After": str(max(1, round(wait)))})
                 return
+        # receiving a controller's alarms writes to it (its notification classes' recipient lists), so it needs what
+        # a command needs: the site's switch, a reason, and the write audit. Turning it off again is never refused.
+        by = None
+        if change and isinstance(detail, dict) and detail.get("forward_alarms") not in (None, False):
+            by, reason = writes.actor(app, claims, h), str(detail.get("reason") or "").strip()
+            target = str(ingest.topic_prefix_to_equip_uri(str(detail["topic_prefix"]))) if detail.get("topic_prefix") else sub
+            st = app.writes.site(app.windrow.settings()["site"])
+            why = ("commands are switched off on this server (BALER_WRITES=off)" if st["hard_off"] else
+                   "commands are off here: an admin turns them on first" if not st["enabled"] else
+                   "say why (reason): it goes in the write audit" if not reason else
+                   "a real reason is asked for here: a few words on what and why (at least 10 characters)"
+                   if st["require_reason"] and not writes.real_reason(reason) else None)
+            if why:
+                why = f"receiving the controller's alarms changes the controller, and {why}"
+                code = 403 if not st["enabled"] else 400
+                app.writes.audit(who, "refused", target, value="receive alarms", reason=reason or None, ok=False, error=why, by=by)
+                audit(who, action, sub, detail, ok=False, error=why)
+                send_json(h, code, {"error": why})
+                return
+            raw = json.dumps({k: v for k, v in detail.items() if k != "reason"}).encode()  # Baler's, not Windrow's
         qs = urllib.parse.urlencode(query, doseq=True)
         status, data, ctype = app.windrow.call(method, sub + (f"?{qs}" if qs else ""), raw,
                                                timeout=120 if sub in ("discover", "learn") else 30)
@@ -570,6 +596,8 @@ def register(app) -> None:
                 except (ValueError, AttributeError):
                     err = str(status)
             audit(who, action, sub, detail, ok=status < 400, error=err)
+            if by is not None:
+                app.writes.audit(who, "receive alarms", target, value="on", reason=reason, ok=status < 400, error=err, by=by)
         h.send_response(status)
         h.send_header("Content-Type", ctype)
         h.send_header("Content-Length", str(len(data)))
