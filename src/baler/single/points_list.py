@@ -120,8 +120,7 @@ def planned(app, scope, point: str | None = None) -> list[dict]:
 
     with app.pool.connection() as conn:
         rows = conn.execute("SELECT l.uri, l.equip_uri, l.object, l.ts, l.who, l.file, p.last_ts FROM planned_points l "
-                            "LEFT JOIN points p ON p.uri = l.uri" + (" WHERE l.uri = ?" if point else "") + " ORDER BY l.uri",
-                            (point,) if point else ()).fetchall()
+                            "LEFT JOIN points p ON p.uri = l.uri WHERE l.uri = COALESCE(?, l.uri) ORDER BY l.uri", (point,)).fetchall()
     rows = [r for r in rows if scope.allows(r[0])]
     if not rows:
         return []
@@ -165,7 +164,7 @@ def match(points: list[dict], objects: list) -> list[dict]:
 def register(app) -> None:
     import openhay as oh
 
-    from baler.single import access, edit, write_guard
+    from baler.single import access, edit
     from baler.single.app import json_body, require, send_json
 
     with app.pool.connection() as conn:
@@ -205,7 +204,7 @@ def register(app) -> None:
         made = 0
         if req.get("dry_run", True) is False:
             who = edit._who(app, claims)
-            with edit.lock(app), write_guard.editor():  # the record lock, as every record write takes
+            with edit.lock(app):  # as every record write takes; a command marker here is write_guard's to refuse, as from any file
                 for p in points:
                     if record_edit.exists(app.store, p["uri"]):
                         continue
