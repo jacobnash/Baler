@@ -33,7 +33,8 @@ import logging
 import math
 import sqlite3
 import time
-from dataclasses import asdict, dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -41,6 +42,8 @@ from baler import hisquery as _hq  # record ids into filters: _hq.ref
 from baler.single import frozen
 
 log = logging.getLogger(__name__)
+# what judgeable() and a finding's state words read, read once for a whole list (_prefetch, #472 review H4)
+_PRE: ContextVar[dict | None] = ContextVar("findings_pre", default=None)
 
 STATES = ("new", "acknowledged", "assigned", "fixed", "verified", "wontfix", "recurred")
 OPEN = ("new", "acknowledged", "assigned", "recurred")
@@ -148,6 +151,11 @@ def _finite(v):
 def settings(app) -> dict:
     from baler.single import site_settings
 
+    pre = _PRE.get()
+    if pre is not None:  # read once for a whole list (_prefetch)
+        if "settings" not in pre:
+            pre["settings"] = site_settings.get(app, "findings")
+        return pre["settings"]
     return site_settings.get(app, "findings")
 
 
@@ -188,10 +196,16 @@ def _dis(rec, fallback="") -> str:
 def site_tz(app, site: str | None) -> str:
     from baler.single import ranges
 
+    pre = _PRE.get()
+    if pre is not None and site in pre["tz"]:  # read once for a whole list (_prefetch)
+        return pre["tz"][site]
     try:
-        return ranges.zone_of(app, [site] if site else None)
+        got = ranges.zone_of(app, [site] if site else None)
     except Exception:  # noqa: BLE001 - a site with no zone reads in the install's
-        return "UTC"
+        got = "UTC"
+    if pre is not None:
+        pre["tz"][site] = got
+    return got
 
 
 def site_short(app, site: str | None) -> str:
@@ -662,6 +676,9 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
 
 
 def _snap_points(app, fid: int) -> list[str]:
+    pre = _PRE.get()
+    if pre is not None and fid in pre["snap"]:  # read once for a whole list (_prefetch)
+        return pre["snap"][fid]
     with app.pool.connection() as conn:
         rows = conn.execute("SELECT DISTINCT point_uri FROM finding_occurrences WHERE finding_id = ? ORDER BY point_uri",
                             (fid,)).fetchall()
@@ -1931,24 +1948,39 @@ def edit(app, fid: int, req: dict, actor: dict, now: float | None = None) -> dic
     return load(app, fid)
 
 
-def mark_held(app, rows: list[dict]) -> None:
+def mark_held(app, rows: list[dict], end: float | None = None, now: float | None = None) -> None:
     """OP-6: each fault-history row (rule_id, equip) a finding already holds gets "finding": {id, ref}, so its
-    button opens that finding instead of raising one."""
-    from baler.single import access
+    button opens that finding instead of raising one; #472: with the finding's state in its own words (state_word,
+    now_words, not_now: fault_dates.not_now, as the finding says it). A row not open whose fault ended inside the
+    range (`end`, its end in epoch seconds) gets "ended" and "ended_words" ("stopped <time>", the site's clock):
+    its end as fault_dates says it (#472 review M3: the finding's end, or for a fault no finding holds
+    fault_dates.alarm_ends), never worked out again from the row's own intervals. The findings' words come from
+    states(): a fixed number of queries for any number of rows (H4)."""
+    from baler.single import access, fault_dates
 
+    now = now or time.time()
     keys = {(r["rule_id"], access.to_uri(f"@{r['equip']}")) for r in rows if r.get("rule_id") and r.get("equip")}
     if not keys:
         return
     with app.pool.connection() as conn:
-        held = {(rid, subj): (fid, n, site) for fid, n, rid, subj, site in conn.execute(
-            "SELECT id, number, rule_id, subject, site FROM findings WHERE kind != 'manual' AND rule_id IS NOT NULL")
+        held = {(rid, subj): fid for fid, rid, subj in conn.execute(
+            "SELECT id, rule_id, subject FROM findings WHERE kind != 'manual' AND rule_id IS NOT NULL")
             if (rid, subj) in keys}
+    pub = states(app, list(held.values()), now)
+    ends = fault_dates.alarm_ends(app, keys - set(held))
     for r in rows:
-        if r.get("rule_id") and r.get("equip"):
-            got = held.get((r["rule_id"], access.to_uri(f"@{r['equip']}")))
-            if got:
-                r["finding"] = {"id": got[0], "ref": f"F-{got[1]}",
-                                "site_ref": f"{site_short(app, got[2])} F-{got[1]}".strip()}
+        if not (r.get("rule_id") and r.get("equip")):
+            continue
+        k = (r["rule_id"], access.to_uri(f"@{r['equip']}"))
+        p = pub.get(held[k]) if k in held else None
+        last = (p["end"] if not p["occurring"] else None) if p else ends.get(k)
+        if not r.get("open") and last is not None and (end is None or last < end - 1):
+            site = access.to_uri("@" + r["site"]) if r.get("site") else None
+            r["ended"] = last
+            r["ended_words"] = f"stopped {local(last, site_tz(app, site))}"
+        if p:
+            r["finding"] = {"id": p["id"], "ref": p["ref"], "site_ref": p["site_ref"], "state_word": p["state_word"],
+                            "now_words": (p.get("judgeable") or {}).get("now_words"), "not_now": p.get("not_now")}
 
 
 def raise_finding(app, req: dict, actor: dict, sc, now: float | None = None) -> tuple[dict, bool]:
@@ -2141,12 +2173,19 @@ def data_gap(app, f: dict, now: float) -> dict | None:
         return {"points": 0, "of": 0, "since": None, "since_local": None, "stale": [], "gone_uris": [], "last": {}}
     limit = now - settings(app)["not_reporting_minutes"] * 60
     last: dict = {}
-    with app.pool.connection() as conn:
-        for i in range(0, len(pts), 500):
-            part = pts[i:i + 500]
-            for uri, ms in conn.execute(f"SELECT uri, last_ts FROM points WHERE uri IN ({','.join('?' * len(part))})",
-                                        part):
-                last[uri] = ms / 1000 if ms is not None else None
+    pre = _PRE.get()
+    if pre is not None and f["id"] in pre["snap"]:  # read once for a whole list (_prefetch)
+        last = {u: pre["last"].get(u) for u in pts}
+        pts_read: list = []
+    else:
+        pts_read = pts
+    if pts_read:
+        with app.pool.connection() as conn:
+            for i in range(0, len(pts_read), 500):
+                part = pts_read[i:i + 500]
+                for uri, ms in conn.execute(
+                        f"SELECT uri, last_ts FROM points WHERE uri IN ({','.join('?' * len(part))})", part):
+                    last[uri] = ms / 1000 if ms is not None else None
     stale = [u for u in pts if u in gone or last.get(u) is None or last[u] < limit]
     if not stale:
         return None
@@ -2168,6 +2207,9 @@ def gap_words(gap: dict) -> str:
 
 def _on_points(app, fid: int, opened_by: float | None = None) -> set[str]:
     """The finding's points with a fault open on them now (opened_by: one open since that time or before)."""
+    pre = _PRE.get()
+    if opened_by is None and pre is not None and fid in pre["snap"]:  # read once for a whole list (_prefetch)
+        return set(pre["on"].get(fid, ()))
     with app.pool.connection() as conn:
         return {u for (u,) in conn.execute(
             "SELECT DISTINCT o.point_uri FROM finding_occurrences o JOIN alarms a ON a.id = o.alarm_id LEFT JOIN "
@@ -2257,7 +2299,9 @@ class Judgeable:
         return "not happening now" if self.ok else (self.words or "not judged")
 
     def asdict(self) -> dict:
-        return {**asdict(self), "clock": self.clock, "fault_now": self.fault_now, "now_words": self.now_words}
+        # its fields are plain values: read directly (dataclasses.asdict deep-copies, a list's cost per finding)
+        return {**{k: getattr(self, k) for k in self.__dataclass_fields__}, "clock": self.clock,
+                "fault_now": self.fault_now, "now_words": self.now_words}
 
 
 STALE_CHECK = 2 * CHECK_EVERY  # a fixed finding whose clear check hasn't run for this long is not judged from it
@@ -2283,7 +2327,8 @@ def judgeable(app, f: dict, now: float, checking: bool = False) -> Judgeable:
     from baler.single import unit_health
 
     try:
-        miss = unit_health.finding_missed(app, f, now)
+        pre = _PRE.get()
+        miss = unit_health.finding_missed(app, f, now, pre if pre is not None and pre.get("now") == now else None)
     except Exception:  # default-deny
         log.exception("findings: the rule's run on %s", f.get("id"))
         miss = ("its rule's last run could not be read", None, "finding_not_judged")
@@ -2432,7 +2477,27 @@ def sentence(f: dict, tz: str, now: float) -> str:
 def state_word(f: dict, now: float) -> str:
     """§5.3 for a finding: fault now, fault not now, or its lifecycle state."""
     j = _j_of(f)
+    nn = f.get("not_now")  # #472: which of the four "not now" it is (fault_dates.not_now), never one phrase for all
+    if f["kind"] == "data" and nn and f["state"] != "fixed":
+        # #474 review H3: its rule switched off or deleted: nobody checks it, whatever its open alarms say (state 4)
+        return nn["words"]
+    if f["kind"] == "data" and not (f["state"] == "fixed" and not j["ok"]) and f.get("stuck") is not None:
+        # #474: a stuck sensor reports; its value can't be trusted (point_status.stuck, the one answer): never
+        # "Not reporting" unless its points really stopped
+        if f["stuck"]:
+            return "; ".join(x["words"] if len(f["stuck"]) == 1 else f"{x['dis']}: {x['words']}" for x in f["stuck"])
+        if f["occurring"]:
+            if f.get("stale_now"):
+                return "Not reporting"
+            if f.get("not_stuck"):  # what holds a value legitimately (M2: a running total): never "Stuck"
+                return f"Not stuck: {f['not_stuck'][0]}"
+            return "Stuck: not confirmed now"
+        return f"Not stuck now (stuck until {local(f['last_seen'], f.get('tz') or 'UTC')})"
     if f["kind"] == "data" and not (f["state"] == "fixed" and not j["ok"]):
+        if f["occurring"] and f.get("silent_rule") is False and not f.get("stale_now"):
+            # a data rule that is not about reporting (a range check, an edited flatline test): its points
+            # report, so never "Not reporting" (#474 review H2, H3)
+            return j.get("fault_now") or "Fault now"
         return "Not reporting" if f["occurring"] else "Reporting again"
     if f["state"] == "fixed" and j.get("persists"):  # PERSISTS: one sentence, its detail inside it
         return j["persists"]
@@ -2457,6 +2522,9 @@ def state_word(f: dict, now: float) -> str:
         return f"Open ({WORDS[f['state']].lower()})"
     if j.get("on"):  # the positive verdict, marked partial when it is
         return j["fault_now"]
+    if nn:
+        # it had cleared when found in history: never "Fault now" from that, and said so (as before, when judged)
+        return nn["words"] + (f" ({f['from_history']})" if f.get("from_history") and j["ok"] else "")
     if not j["ok"]:
         w = j["words"]
         return w[0].upper() + w[1:]
@@ -2465,9 +2533,105 @@ def state_word(f: dict, now: float) -> str:
     return "Fault, not now"
 
 
+def _prefetch(app, fs: list[dict], now: float) -> dict:
+    """What judgeable() and a finding's state words read, for a whole list at once (#472 review H4): each finding's
+    points (_snap_points), the ones with a fault open on them (_on_points), those points' last readings, every
+    rule as of now (unit_health.rules), each unit's points and the site zones. A fixed number of queries for any
+    number of findings; the functions that read one finding at a time take their answer from here while it is set
+    (_batch)."""
+    from baler.single import fault_dates, unit_health
+
+    fids = sorted({f["id"] for f in fs if f.get("id")})
+    snap: dict = {fid: [] for fid in fids}
+    on: dict = {}
+    last: dict = {}
+    with app.pool.connection() as conn:
+        for i in range(0, len(fids), 500):
+            part = fids[i:i + 500]
+            for fid, u in conn.execute(f"SELECT DISTINCT finding_id, point_uri FROM finding_occurrences WHERE "
+                                       f"finding_id IN ({','.join('?' * len(part))}) ORDER BY finding_id, point_uri",
+                                       part):
+                snap[fid].append(u)
+            for fid, u in conn.execute(f"SELECT DISTINCT o.finding_id, o.point_uri FROM finding_occurrences o JOIN "
+                                       f"alarms a ON a.id = o.alarm_id WHERE o.finding_id IN "
+                                       f"({','.join('?' * len(part))}) AND a.cleared_at IS NULL AND o.ended IS NULL",
+                                       part):
+                on.setdefault(fid, set()).add(u)
+        bare = [fid for fid in fids if not snap[fid]]  # one from before occurrences were kept: its first snapshot
+        for i in range(0, len(bare), 500):
+            part = bare[i:i + 500]
+            for fid, ev in conn.execute(
+                    "SELECT finding_id, evidence FROM finding_snapshots WHERE id IN (SELECT min(id) FROM "
+                    f"finding_snapshots WHERE finding_id IN ({','.join('?' * len(part))}) GROUP BY finding_id)", part):
+                snap[fid] = json.loads(ev).get("flagged") or []
+        uris = sorted({u for ps in snap.values() for u in ps})
+        for i in range(0, len(uris), 500):
+            part = uris[i:i + 500]
+            for uri, ms in conn.execute(f"SELECT uri, last_ts FROM points WHERE uri IN ({','.join('?' * len(part))})",
+                                        part):
+                last[uri] = ms / 1000 if ms is not None else None
+    by_key: dict = {}
+    for r in unit_health.rules(app, now):
+        by_key.setdefault(r.key, []).append(r)
+    return {"now": now, "snap": snap, "on": on, "last": last, "rules": by_key, "tz": {},
+            "eq": {e: set(ps) for e, ps in fault_dates._by_equip(app).items()}}
+
+
+class _batch:
+    """While set, judgeable() and the state words read what _prefetch read for these findings, not one at a time."""
+
+    def __init__(self, app, fs: list[dict], now: float):
+        self.pre = _prefetch(app, fs, now)
+
+    def __enter__(self):
+        self.tok = _PRE.set(self.pre)
+        return self.pre
+
+    def __exit__(self, *exc):
+        _PRE.reset(self.tok)
+
+
+def _data_of(app, f: dict, now: float) -> None:
+    """#474: a data item's points as they are now. A "Sensor flatlined" finding (a copy of that rule as shipped,
+    switched on: point_status.stuck_rules) gets "stuck": its points stuck now, as point_status.stuck says it (the
+    one answer). Every data item with a rule of its own gets "stale_now": whether any of its points stopped
+    reporting, so it is called "Not reporting" only when one did (a copy of the flatline test a person edited is
+    an ordinary alarm: a point that reports is never "Not reporting")."""
+    from baler.single import point_status, unit_health
+
+    pre = _PRE.get()
+    if pre is not None and pre.get("now") == now:
+        mine = pre["rules"].get(f["rule_id"], [])
+        if "stuck" not in pre:
+            pre["stuck"] = point_status.stuck(app)
+        st = pre["stuck"]
+    else:
+        mine = [r for r in unit_health.rules(app, now) if r.key == f["rule_id"]]
+        st = None
+    f["silent_rule"] = any(r.pack_rule == point_status.RULE for r in mine)  # "Sensor not reporting": what it says
+    pts = _snap_points(app, f["id"])
+    if any(point_status.is_flat_check(r) and not r.off for r in mine):
+        st = point_status.stuck(app) if st is None else st
+        f["stuck"] = [{**st[u], "point": u} for u in pts if u in st]
+        if pre is not None and "not_stuck" not in pre:
+            pre["not_stuck"] = point_status.not_stuck(app)
+        nots = pre["not_stuck"] if pre is not None else point_status.not_stuck(app)
+        f["not_stuck"] = [nots[u] for u in pts if u in nots] if pts and all(u in nots for u in pts) else []
+    if f.get("occurring"):
+        limit = now - settings(app)["not_reporting_minutes"] * 60
+        if pre is not None and f["id"] in pre["snap"]:
+            last = {u: pre["last"].get(u) for u in pts}
+        else:
+            with app.pool.connection() as conn:
+                last = {u: ms / 1000 if ms is not None else None for u, ms in conn.execute(
+                    f"SELECT uri, last_ts FROM points WHERE uri IN ({','.join('?' * len(pts))})", pts)} if pts else {}
+        f["stale_now"] = any(last.get(u) is None or last[u] < limit for u in pts)
+
+
 def public(app, f: dict, claims: dict | None, now: float | None = None, full: bool = False,
-           with_duration: bool = True, timeline: dict | None = None) -> dict:
-    """`timeline`: fault_dates' answer for it, read for a whole list at once (listing)."""
+           with_duration: bool = True, timeline: dict | None = None, not_now_facts: dict | None = None) -> dict:
+    """`timeline`: fault_dates' answer for it, read for a whole list at once (listing); `not_now_facts`: what
+    fault_dates.not_now decides from, read for the same list (#472)."""
     from baler.single import fault_dates
 
     now = now or time.time()
@@ -2475,15 +2639,48 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
     j = judgeable(app, f, now)
     # #475: its start, periods, count and hours, as every page says them (the earlier periods: its own page)
     tl = timeline or fault_dates.finding(app, f, now, full=full)
-    with app.pool.connection() as conn:
-        past = conn.execute("SELECT note FROM finding_events WHERE finding_id = ? AND action = 'created' AND "
-                            "json_valid(detail) AND json_extract(detail, '$.from_history')", (f["id"],)).fetchone()
-    # found in history (HISTORY, or a rule pack's replay: REPLAYED), in the words its "created" event says
-    f = {**f, "judgeable": j.asdict(), "from_history": (past[0] or HISTORY) if past else None}
+    pre = _PRE.get()
+    past = (pre["past"] if pre is not None and "past" in pre and f["id"] in pre["snap"]
+            else _from_history(app, [f["id"]])).get(f["id"])
+    f = _now_state(app, f, j, tl, not_now_facts, tz, past, now)
     if past:  # how far back a fault found in stored history can be: one that cleared longer ago is not read
         f["history_days"] = settings(app)["new_since_days"]
     late = _on_after_fix(app, f)
     f["history_after_fix"] = late[2] if late else None
+    out = {**f, "ref": f"F-{f['number']}", "site_ref": f"{site_short(app, f['site'])} F-{f['number']}".strip(),
+           "state_word": state_word(f, now), "state_name": WORDS[f["state"]],
+           "start": tl["start"], "start_known": tl["start_known"], "start_words": tl["words"],
+           "sentence": sentence(f, tz, now), "tz": tz, "snoozed": bool(f["snooze_until"] and f["snooze_until"] > now),
+           "overdue": bool(f["due_at"] and f["due_at"] < now and f["state"] in OPEN),
+           "first_seen_local": local(f["first_seen"], tz), "last_seen_local": local(f["last_seen"], tz),
+           "due_local": local(f["due_at"], tz), "snooze_local": local(f["snooze_until"], tz),
+           "can_verify": f["state"] == "fixed" and j.ok and (f.get("check_state") or {}).get("status") in
+           ("ready", "manual")}
+    return _public_rest(app, f, claims, now, full, with_duration, out, tl, tz)
+
+
+def _from_history(app, fids: list[int]) -> dict[int, str]:
+    """{finding id: the words its "created" event says it was found with in stored history} (HISTORY, or a rule
+    pack's replay: REPLAYED); a finding not found in history is not in it."""
+    out: dict[int, str] = {}
+    with app.pool.connection() as conn:
+        for i in range(0, len(fids), 500):
+            part = fids[i:i + 500]
+            for fid, note in conn.execute(
+                    f"SELECT finding_id, note FROM finding_events WHERE finding_id IN ({','.join('?' * len(part))}) "
+                    "AND action = 'created' AND json_valid(detail) AND json_extract(detail, '$.from_history')", part):
+                out[fid] = note or HISTORY
+    return out
+
+
+def _now_state(app, f: dict, j, tl: dict, not_now_facts: dict | None, tz: str, past: str | None,
+               now: float) -> dict:
+    """The finding with what its state word is decided from (state_word): judgeable()'s answer, found in history,
+    its clear check as the data says it now, which of the four "not now" it is (#472) and, for a data item, its
+    stuck points (#474). One function: public() and states() (a page that says only the state) both take it."""
+    from baler.single import fault_dates
+
+    f = {**f, "judgeable": j.asdict(), "from_history": past}
     if f["state"] == "fixed" and j.persists:  # the fault still on since the fix: the clock is not running
         f["check_state"] = {**(f.get("check_state") or {}), "status": "still_on", "days_clear": 0,
                             "reason": j.persists}
@@ -2497,15 +2694,61 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
         f["check_state"] = {**f["check_state"], "status": "waiting", "days_clear": 0,
                             "reason": "its data is back: the clear-period clock restarts from 0 at the next check"}
     f["timeline"] = {k: v for k, v in tl.items() if k not in ("tz", "periods")}
-    out = {**f, "ref": f"F-{f['number']}", "site_ref": f"{site_short(app, f['site'])} F-{f['number']}".strip(),
-           "state_word": state_word(f, now), "state_name": WORDS[f["state"]],
-           "start": tl["start"], "start_known": tl["start_known"], "start_words": tl["words"],
-           "sentence": sentence(f, tz, now), "tz": tz, "snoozed": bool(f["snooze_until"] and f["snooze_until"] > now),
-           "overdue": bool(f["due_at"] and f["due_at"] < now and f["state"] in OPEN),
-           "first_seen_local": local(f["first_seen"], tz), "last_seen_local": local(f["last_seen"], tz),
-           "due_local": local(f["due_at"], tz), "snooze_local": local(f["snooze_until"], tz),
-           "can_verify": f["state"] == "fixed" and j.ok and (f.get("check_state") or {}).get("status") in
-           ("ready", "manual")}
+    # #472: a fault not on now is one of four things (stopped, unit off, cannot be checked, rule changed), decided
+    # once (fault_dates.not_now) and said in those words everywhere its now_words and state word go
+    if not_now_facts is None:
+        not_now_facts = fault_dates.not_now_facts(app, [f], now, {f["id"]: tl})
+    nn = fault_dates.not_now(f, f["judgeable"], tl, not_now_facts, tz)
+    f["not_now"] = nn
+    f["tz"] = tz
+    if f["kind"] == "data" and f.get("rule_id") and f["rule_id"] != NOT_REPORTING:
+        _data_of(app, f, now)
+    if nn and not j.persists:
+        f["judgeable"] = {**f["judgeable"], "now_words": nn["words"][:1].lower() + nn["words"][1:]}
+    return f
+
+
+def states(app, fids: list[int], now: float | None = None) -> dict[int, dict]:
+    """{id: {id, number, site, state_word, not_now, judgeable}} for these findings: what a page that says only a
+    finding's state beside something else says (#472: the Alarms list), in the same words its own page says
+    (state_word over _now_state, as public() does), read for all of them in a few queries: their rows, their
+    ends (fault_dates.timelines without hours), not_now_facts, found-in-history and what judgeable() reads
+    (_prefetch): the number of queries does not grow with the number of findings (#472 review H4). Each answer
+    also has "ref", "site_ref" and "end" (fault_dates' end of its latest period): all fault history's rows need."""
+    from baler.single import fault_dates
+
+    now = now or time.time()
+    fids = sorted(set(fids))
+    if not fids:
+        return {}
+    rows = []
+    with app.pool.connection() as conn:
+        for i in range(0, len(fids), 500):
+            part = fids[i:i + 500]
+            rows += conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE id IN ({','.join('?' * len(part))})",
+                                 part).fetchall()
+    fs = [_row(r) for r in rows]
+    out = {}
+    shorts = {s: site_short(app, s) for s in {f["site"] for f in fs}}
+    with _batch(app, fs, now):
+        tls = fault_dates.timelines(app, fs, now, hours=False)
+        facts = fault_dates.not_now_facts(app, fs, now, tls)
+        past = _from_history(app, fids)
+        for f in fs:
+            tz = site_tz(app, f["site"] or None)
+            g = _now_state(app, f, judgeable(app, f, now), tls[f["id"]], facts, tz, past.get(f["id"]), now)
+            out[f["id"]] = {"id": f["id"], "number": f["number"], "site": f["site"], "ref": f"F-{f['number']}",
+                            "site_ref": f"{shorts[f['site']]} F-{f['number']}".strip(),
+                            "state_word": state_word(g, now), "not_now": g["not_now"], "judgeable": g["judgeable"],
+                            "end": fault_dates._end(f, tls[f["id"]]), "occurring": f["occurring"]}
+    return out
+
+
+def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with_duration: bool, out: dict,
+                 tl: dict, tz: str) -> dict:
+    """public()'s cost, measure and, with `full`, its own page's snapshots, periods, chart and history."""
+    from baler.single import fault_dates
+
     # the cost and judgement of its window: its creation's, or (#396) the newest one stored when a period found in
     # stored history moved its first seen earlier or showed one it holds longer
     with app.pool.connection() as conn:  # only the two fields, not the samples
@@ -2639,8 +2882,11 @@ def listing(app, sc, site: str | None = None, state: str = "open", now: float | 
     from baler.single import fault_dates
 
     fs = [f for f in (_row(r) for r in rows) if visible(sc, f)]
-    tls = fault_dates.timelines(app, fs, now)  # every finding's start, count and hours in a few queries (#475)
-    return [public(app, f, None, now, timeline=tls.get(f["id"])) for f in fs]
+    with _batch(app, fs, now) as pre:  # what judgeable() and the state words read, for all of them (H4)
+        tls = fault_dates.timelines(app, fs, now)  # every finding's start, count and hours in a few queries (#475)
+        facts = fault_dates.not_now_facts(app, fs, now, tls)  # and what "not now" means for each (#472), likewise
+        pre["past"] = _from_history(app, [f["id"] for f in fs])
+        return [public(app, f, None, now, timeline=tls.get(f["id"]), not_now_facts=facts) for f in fs]
 
 
 # ------------------------------------------------------------------ routes

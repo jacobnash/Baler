@@ -1803,8 +1803,11 @@
     const end = r.hisEnd && r.hisEnd.val ? BalerChart.parse(r.hisEnd.val) : NaN;
     const age = (() => { const x = (Date.now() - end) / 1000; return isNaN(x) ? "" : x < 90 ? `${Math.round(x)} s ago` : x < 5400 ? `${Math.round(x / 60)} min ago` : x < 172800 ? `${(x / 3600).toFixed(1)} h ago` : `${Math.round(x / 86400)} days ago`; })();
     el.hidden = !st;
-    el.className = "small" + (st === "stale" ? " warn point-stale" : st === "unknown" ? " muted" : "");
-    el.textContent = st === "stale" ? `⚠ Not reporting: ${err.replace(/^not reporting/, "no reading")} (${age})`
+    // #474: reporting, but stuck at one value (baler.single.point_status.stuck): its value can't be trusted
+    const isStuck = st === "fault" && /^stuck\b/.test(err);
+    el.className = "small" + (st === "stale" ? " warn point-stale" : isStuck ? " warn point-stuck" : st === "unknown" ? " muted" : "");
+    el.textContent = isStuck ? `⚠ ${err[0].toUpperCase()}${err.slice(1)}: reporting, but its value can't be trusted · last reading ${age}`
+      : st === "stale" ? `⚠ Not reporting: ${err.replace(/^not reporting/, "no reading")} (${age})`
       : st === "unknown" ? `Reporting not checked: ${err.replace(/^no reporting check: /, "")}${age ? ` (${age})` : ""}`
       : st === "ok" ? `Reporting · last reading ${age}` : `Status: ${st}${err ? `: ${err}` : ""}`;
   }
@@ -2764,7 +2767,9 @@
         // #475: when the fault began (or only when it was found), as its finding says it; the alarm's own open after
         h("div", { class: "small muted alarm-start" }, a.start_words || `opened ${fmtEpoch(a.opened_at)}`,
           a.start_words && Math.abs((a.start || 0) - a.opened_at) >= 60 ? ` · alarm opened ${fmtEpoch(a.opened_at)}` : "",
-          a.cleared_at ? ` · cleared ${fmtEpoch(a.cleared_at)}` : " · open"),
+          // #472: what the finding holding it says of it now (alarms.held_states); one no finding holds: when it
+          // stopped, in the site's clock
+          a.cleared_at ? ` · ${a.ended_words || `stopped ${fmtEpoch(a.cleared_at)}`}` : " · open"),
         a.muted ? h("div", { class: "small muted-note mute-note" }, `muted by ${a.muted.who} until ${fmtEpoch(a.muted.until)}: ${a.muted.reason}`) : null),
       ack,  // first: the alarm's own action; mute after it
       !a.cleared_at && canAck ? h("button", { type: "button", class: "mute", onclick: () => muteAlarm(a) }, a.muted ? "Renew mute" : "Mute") : null);
@@ -2991,6 +2996,10 @@
           title: r.evidence.kind === "oscillation" ? "the trend, its spectrum and the period, size and span in words"
                                                    : "the starts and stops, and the runs and rests in words",
           onclick: () => showEvidence(r, f) }, "evidence")] : null), h("td", {}, r.equip_dis, r.open ? h("span", { class: "muted" }, " (open)") : null,
+          // #472: a fault not on now, as its finding says it (stopped, unit off, cannot be checked, rule changed);
+          // one no finding holds: when it stopped, in the site's clock
+          !r.open && r.finding && r.finding.not_now ? h("span", { class: "muted fault-not-now", "data-state": r.finding.not_now.state }, ` (${r.finding.state_word})`)
+            : !r.open && r.ended_words ? h("span", { class: "muted fault-ended" }, ` (${r.ended_words})`) : null,
           r.backfilled ? h("span", { class: "muted", title: "from the rule replayed over stored history" }, " (backfilled)") : null,
           // QA B9: an override on it changed; until the next pass judges it again this is from the old value
           r.rejudging ? h("span", { class: "muted rejudging", title: r.rejudging }, " (being judged again)") : null,

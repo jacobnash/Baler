@@ -900,6 +900,23 @@ def needs(key: str) -> tuple[tuple[str, ...], list[str]]:
 _SIB_ANY = re.compile(r"sib\('([^']+)'\)")
 
 
+def sibs_read(code: str | None) -> list[str]:
+    """Every filter a rule's code reads beside its target with sib(), with a fallback or not (#474: a point it
+    reads is a point its result depends on)."""
+    return sorted(set(_SIB_ANY.findall(code or "")))
+
+
+def as_shipped(key: str | None, code: str | None) -> bool:
+    """Whether a rule's code is still the pack rule `key`'s own test: the pack's code now, or one of its earlier
+    forms (`was`). A person's edit to the code makes it another test; a setting changed through the pack's own
+    parameters (its tuning overrides) leaves the code as it is, so it still counts (#474: a point is stuck only on
+    the evidence of "Sensor flatlined" as shipped)."""
+    spec = RULES.get(key or "")
+    if not spec or code is None:
+        return False
+    return code.strip() in {c.strip() for c in (spec["code"], *spec.get("was", []))}
+
+
 def can_run(flt: str, code: str | None, point_markers: list, has_target: bool | None = None) -> dict:
     """THE one answer (#466) to "can this rule run on a unit with these points": Tagging (tagbase.runnable), Today
     and Alarms (unit_health) ask it. `flt` the rule's target filter, `code` its code, `point_markers` a set of

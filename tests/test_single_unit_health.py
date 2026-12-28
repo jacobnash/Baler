@@ -570,6 +570,11 @@ def _scenario(name, tmp_path, monkeypatch):
                              [(uri(f"alpha.{e}.hv"), NOW - 60) for e in UNITS])
     elif name == "other_source":
         monkeypatch.setattr(fm, "NOT_JUDGED", [lambda app, site, now: [{"equip": equip("e1"), "reason": "a gap"}]])
+    elif name == "sensor_stuck":  # #474: every point a check reads is stuck at one value (point_status.stuck)
+        from baler.single import unit_health
+
+        stuck = {u: {"dis": u.rsplit("/", 1)[-1], "words": "Stuck at 1 since x"} for u in fx.reporting(a, NOW)["map"]}
+        monkeypatch.setattr(unit_health, "stuck_points", lambda app, now: stuck)
     elif name in ("finding_not_judged", "rule_switched_off", "rule_deleted"):
         if name != "finding_not_judged":  # a stored open fault, then its rule switched off or deleted
             with a.pool.connection() as conn:
@@ -586,7 +591,7 @@ def _scenario(name, tmp_path, monkeypatch):
 SCENARIOS = ("rule_failed", "target_unchecked", "filter_unreadable", "switched_off_after_failure", "rule_never_ran",
              "rule_stale", "catching_up", "not_reporting", "no_trended_points", "no_rule_checks", "finding_not_judged",
              "time_not_judged", "other_source", "rule_switched_off", "rule_deleted", "points_missing",
-             "rule_could_not_judge")
+             "rule_could_not_judge", "sensor_stuck")
 
 
 def test_every_reason_code_is_in_reasons_and_reasons_has_none_unused(tmp_path, monkeypatch):

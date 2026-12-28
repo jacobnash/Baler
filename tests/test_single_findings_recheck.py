@@ -60,7 +60,8 @@ def _says_it(app, fid):  # noqa: F811 - fixtures
     if unit["state"] != "not_reporting":  # and Today keeps its own not-reporting line beside the finding
         bad.append(f"the unit's own line: {unit}")
     p = fx.public(app, fx.load(app, fid), ADMIN, NOW)
-    if "not judged" not in p["state_word"].lower() or "fault now" in p["state_word"].lower():
+    sw = p["state_word"].lower()  # #472: a fault not on now whose check can't run says "Cannot be checked now"
+    if ("not judged" not in sw and not sw.startswith("cannot be checked now: ")) or "fault now" in sw:
         bad.append(f"state word {p['state_word']!r}")
     assert not bad, bad
 

@@ -438,15 +438,16 @@ def test_what_is_happening_now_ranks_above_what_is_not_whatever_its_class(app, k
     on = fs[("r-hc", EQ["alpha.ahu1"])]
     if kind == "rule":
         c1, c2 = fs[("c-1", EQ["alpha.ahu2"])], fs[("c-2", EQ["alpha.ahu1"])]
-        words = "Fault, not now"
+        # #472: when each ended
+        words = [f"Stopped {fx.local(NOW - 8 * H, c1['tz'])}", f"Stopped {fx.local(NOW - 6 * H, c2['tz'])}"]
     else:
         c1 = _manual(app, "alpha.ahu2", "too warm by the window", "comfort", since=NOW - 9 * H)
         c2 = _manual(app, "alpha.ahu2", "draught at the door", "comfort", since=NOW - 7 * H)
-        words = "Open (new)"
+        words = ["Open (new)"] * 2
     assert on["class"] not in ("safety", "comfort") and not c1["occurring"] and not c2["occurring"]
     m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
     assert [x["id"] for x in m["top"]] == [on["id"], c1["id"], c2["id"]], [(x["ref"], x["chip"]) for x in m["top"]]
-    assert [x["state_word"] for x in m["top"]] == ["Fault now", words, words]
+    assert [x["state_word"] for x in m["top"]] == ["Fault now", *words]
     assert [x["chip"] for x in m["top"]][1:] == ["COMFORT"] * 2
     assert m["top_of"]["left_out"] == NONE_LEFT
     # the sentence the page prints is the order it sorts by, word for word (fm.RANKED); CAP is its "five"
@@ -516,16 +517,21 @@ def test_the_page_says_in_one_line_what_the_cap_left_out(tmp_path):
     assert all(f"{k}:" in got.group(0) or f'"{k}"' in got.group(0) for k in fm.GROUP), "a group the page cannot say"
     if not shutil.which("node"):
         pytest.skip("needs node to run the page's function")
-    cases = [{"left_out": {"now": 1, "by_hand": 2, "not_judged": 0, "not_now": 3}},
-             {"left_out": {"now": 0, "by_hand": 0, "not_judged": 1, "not_now": 0}},
-             {"left_out": {"now": 2, "by_hand": 1, "not_judged": 4, "not_now": 5}},
-             {"left_out": {"now": 0, "by_hand": 0, "not_judged": 0, "not_now": 0}}, {}]
+    cases = [{"left_out": {"now": 1, "by_hand": 2, "not_judged": 0, "not_now": 3},
+              "left_out_not_now": {"stopped": 1, "rule_changed": 2}},
+             {"left_out": {"now": 0, "by_hand": 0, "not_judged": 1, "not_now": 0}, "left_out_not_now": {}},
+             {"left_out": {"now": 2, "by_hand": 1, "not_judged": 4, "not_now": 5},
+              "left_out_not_now": {"stopped": 1, "unit_off": 1, "cannot_check": 1, "rule_changed": 2}},
+             {"left_out": {"now": 0, "by_hand": 0, "not_judged": 0, "not_now": 0}}, {},
+             {"left_out": {"now": 0, "by_hand": 0, "not_judged": 0, "not_now": 2}}]  # no split: said, never dropped
     src = tmp_path / "not_shown.js"
     src.write_text(got.group(0) + f"console.log(JSON.stringify({json.dumps(cases)}.map(notShown)));\n")
     out = subprocess.run(["node", str(src)], capture_output=True, text=True, check=True).stdout
-    assert json.loads(out) == ["Not shown: 1 happening now, 2 raised by hand, 3 not happening now. ",
+    # #472: each state not on now by its own short word, never one phrase for all four
+    assert json.loads(out) == ["Not shown: 1 happening now, 2 raised by hand, 1 stopped, 2 rule changed. ",
                                "Not shown: 1 not judged. ",
-                               "Not shown: 2 happening now, 1 raised by hand, 4 not judged, 5 not happening now. ", "", ""]
+                               ("Not shown: 2 happening now, 1 raised by hand, 4 not judged, 1 stopped, 1 unit off, "
+                                "1 can't check, 2 rule changed. "), "", "", "Not shown: 2 not on now. "]
 
 
 def test_attention_answers_for_any_finding_and_what_it_cannot_read_is_not_judged():
@@ -606,7 +612,9 @@ def test_a_safety_finding_not_happening_now_still_outranks_a_comfort_one_that_is
                  NOW, {"r-hc": "safety", "r-two": "comfort"})
     assert len(fs) == 2
     m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW, record=False)
-    assert [(x["chip"], x["state_word"]) for x in m["top"]] == [("SAFETY", "Fault, not now"), ("COMFORT", "Fault now")]
+    hc = next(f for f in fs.values() if f["rule_id"] == "r-hc")  # #472: it stopped, and says when
+    assert [(x["chip"], x["state_word"]) for x in m["top"]] == [("SAFETY", f"Stopped {fx.local(NOW - 4 * H, hc['tz'])}"),
+                                                                ("COMFORT", "Fault now")]
     assert m["action_now"] == [] and m["top_of"]["safety"] == 1
 
 
@@ -734,7 +742,8 @@ def test_since_last_shift_names_each_finding_in_one_group_and_keeps_a_real_clear
     assert [x["id"] for x in marks["new"]] == [new["id"]], marks
     assert [x["id"] for x in marks["cleared"]] == [old["id"]], marks
     row = marks["new"][0]  # the real clear is still said, on the one row
-    assert row["state_word"] == "Fault, not now" and row["cleared_local"] == new["last_seen_local"], row
+    assert row["state_word"] == f"Stopped {fx.local(NOW - 2 * H, new['tz'])}", row  # #472: when it ended
+    assert row["cleared_local"] == new["last_seen_local"], row
 
 
 def test_a_zone_off_setpoint_while_occupied_is_shown_with_the_unit_serving_it(app):  # noqa: F811 - fixtures

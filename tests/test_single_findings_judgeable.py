@@ -395,6 +395,8 @@ NAMES_FINDINGS = {
     ("site_settings", "<module>"): "settings sections",
     ("api_text", "<module>"): "the API reference's descriptions: words for a reader, no statement",
     ("findings", "mark_held"): "reads", ("findings", "site_short"): "a docstring",
+    ("findings", "states"): "reads (#472)", ("alarms", "held_states"): "reads (#472): a signature, and which finding "
+    "holds each cleared alarm",
     ("findings", "<module>"): "HISTORY: the words a finding found in history carries (no statement)",
     ("site_settings", "_check"): "settings validation", ("findings", "_check_fixed"): "a state writer (above)",
     ("findings", "_cost"): "reads", ("findings", "_create"): "a state writer (above)",

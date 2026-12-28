@@ -116,7 +116,8 @@ def test_a_fresh_install_shows_the_fault_its_history_holds_as_a_finding_found_in
     f = _one(_settle(app))
     assert f["subject"] == AHU and f["from_history"] == fx.REPLAYED
     assert not f["occurring"] and f["state"] == "new"
-    assert f["state_word"] == f"Fault, not now ({fx.REPLAYED})"
+    # #472: when it ended (its timeline's end, in the site's clock)
+    assert f["state_word"] == f"Stopped {fx.local(f['timeline']['end'], f['tz'])} ({fx.REPLAYED})", f["state_word"]
     assert f["occurrences"] == 1 and f["first_seen"] < f["last_seen"] <= R0 - 6 * H + 900
     page = fx.public(app, fx.load(app, f["id"]), ADMIN, time.time(), full=True)
     assert page["history"][0]["note"] == fx.REPLAYED and page["from_history"] == fx.REPLAYED

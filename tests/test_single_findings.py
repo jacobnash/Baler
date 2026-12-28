@@ -676,18 +676,20 @@ def test_an_open_finding_whose_data_stopped_never_reads_not_happening_now(app):
     later = NOW + 6 * H
     fx.sync(app, later)
     s = _surfaces(app, fid, later)
-    assert s["word"].startswith("Not judged since"), s["word"]
-    assert "not judged since" in s["sentence"] and "not happening now" not in s["sentence"], s["sentence"]
-    assert "not judged since" in s["email"] and "not happening now" not in s["email"], s["email"]
-    assert "Not judged" in s["page"] and "Not happening right now" not in s["page"]
-    assert s["export"].startswith("Not judged since"), s["export"]
+    # #472: "cannot be checked now", with judgeable()'s reason, on every surface: never "not happening now"
+    said = "cannot be checked now: 1 of 1 of its points not reporting since"
+    assert s["word"].startswith(said[:1].upper() + said[1:]), s["word"]
+    assert said in s["sentence"] and "not happening now" not in s["sentence"], s["sentence"]
+    assert said in s["email"] and "not happening now" not in s["email"], s["email"]
+    assert "Cannot be checked now" in s["page"] and "Not happening right now" not in s["page"]
+    assert s["export"] == s["word"], s["export"]
     assert "not judged now" in s["provisional"], s["provisional"]
-    # the same finding with its data still coming in: the fault is judged off, and says so
+    # the same finding with its data still coming in: the fault is judged off, and says when it stopped
     for p in ("alpha.ahu1.dat", "alpha.ahu1.datsp", "alpha.ahu1.hv", "alpha.ahu1.cv"):
         write(app, p, NOW, later + 60)
     s = _surfaces(app, fid, later)
-    assert s["word"] == "Fault, not now", s["word"]
-    assert "not happening now" in s["email"] and "not judged now" not in s["provisional"]
+    assert s["word"] == f"Stopped {fx.local(NOW + 1 * H, fx.site_tz(app, fx.load(app, fid)['site']))}", s["word"]
+    assert "stopped " in s["email"] and "not judged now" not in s["provisional"]
 
 
 def test_a_findings_id_cannot_be_changed_or_used_to_replace_another(app, tmp_path):
@@ -852,9 +854,11 @@ def test_a_fixed_finding_whose_data_stopped_never_says_not_happening_now(app):
     later = NOW + 6 * H
     fx.sync(app, later)
     f = fx.public(app, fx.load(app, fid), None, later)
-    assert "not happening now" not in f["sentence"] and "not judged since" in f["sentence"], f["sentence"]
+    # #472: its sentence says the fault cannot be checked now, with judgeable()'s reason
+    assert "not happening now" not in f["sentence"] and "cannot be checked now: 1 of 1 of its points not reporting " \
+        "since" in f["sentence"], f["sentence"]
     page = fh.page(app, {"name": "Pat", "expires_at": later + D}, fx.load(app, fid), "t")
-    assert "Not happening right now" not in page and "Not judged since" in page
+    assert "Not happening right now" not in page and "Cannot be checked now: 1 of 1 of its points" in page
     assert "Not judged: not judged" not in page
 
 

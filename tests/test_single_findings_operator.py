@@ -245,7 +245,11 @@ def test_a_fault_a_finding_holds_names_it_in_fault_history_and_raising_needs_a_c
     assert mark is not None, "findings.mark_held() does not exist"
     mark(app, rows)
     by = {r["equip"].rsplit(":", 1)[-1]: r.get("finding") for r in rows}
-    assert by == {"alpha.ahu1": {"id": held["id"], "ref": "F-1", "site_ref": "Alpha F-1"}, "alpha.ahu2": None}, by
+    keys = ("id", "ref", "site_ref")
+    assert {k: {x: v[x] for x in keys} if v else v for k, v in by.items()} == {
+        "alpha.ahu1": {"id": held["id"], "ref": "F-1", "site_ref": "Alpha F-1"}, "alpha.ahu2": None}, by
+    # #472: with the finding's own state words beside it, as the finding says them
+    assert by["alpha.ahu1"]["state_word"] == fx.public(app, fx.load(app, held["id"]), None)["state_word"], by
     assert len(fx.listing(app, _everything(), state="all", now=NOW)) == 1  # nothing raised by looking
 
 

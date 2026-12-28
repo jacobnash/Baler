@@ -96,8 +96,13 @@
   // does not show is never silently missing (#387).
   function notShown(t) {
     const left = t.left_out || {};
-    const words = { now: "happening now", by_hand: "raised by hand", not_judged: "not judged", not_now: "not happening now" };
-    const parts = Object.keys(words).filter((k) => left[k] > 0).map((k) => `${left[k]} ${words[k]}`);
+    const words = { now: "happening now", by_hand: "raised by hand", not_judged: "not judged" };
+    // #472: a fault not on now is one of four things, each said by its own short word (fault_dates.not_now)
+    const notNow = { stopped: "stopped", unit_off: "unit off", cannot_check: "can't check", rule_changed: "rule changed" };
+    const byState = t.left_out_not_now;
+    const parts = Object.keys(words).filter((k) => left[k] > 0).map((k) => `${left[k]} ${words[k]}`)
+      .concat(byState ? Object.keys(notNow).filter((k) => byState[k] > 0).map((k) => `${byState[k]} ${notNow[k]}`)
+        : left["not_now"] > 0 ? [`${left["not_now"]} not on now`] : []);  // a reply without the split: never dropped
     return parts.length ? `Not shown: ${parts.join(", ")}. ` : "";
   }
 
@@ -295,7 +300,10 @@
       h("p", {}, h("b", {}, f.state_word), " · ", f.sentence, f.snoozed ? ` · snoozed until ${f.snooze_local}` : ""),
       // #396: found in stored history, and whether it is happening now
       f.from_history ? h("p", { class: "small muted", id: "finding-from-history" },
-        `${f.from_history[0].toUpperCase()}${f.from_history.slice(1)} (stored history goes back at most ${f.history_days} days); ${f.occurring ? "happening now" : "not happening now"}.`) : null,
+        `${f.from_history[0].toUpperCase()}${f.from_history.slice(1)} (stored history goes back at most ${f.history_days} days); ${(f.judgeable && f.judgeable.now_words) || (f.occurring ? "happening now" : "not on now")}.`) : null,
+      // #472: a fault not on now that is not simply "stopped" still says when it last ended
+      f.not_now && f.not_now.state !== "stopped" && f.not_now.end_local ? h("p", { class: "small muted", id: "finding-ended" },
+        `The fault last ended ${f.not_now.end_local}.`) : null,
       // #396: stored history found later shows the fault went on after it was marked fixed (never reopens it)
       f.history_after_fix ? h("p", { class: "warn", id: "finding-after-fix" },
         `${f.history_after_fix[0].toUpperCase()}${f.history_after_fix.slice(1)}: the clear-period clock counts only from where that period ended.`) : null,

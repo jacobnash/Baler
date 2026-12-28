@@ -381,8 +381,15 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
     rest = [x for x in ranked if x[1]["class"] != "safety"]
     top = [_item(f, chip, now, cutoff) for (_k, chip), f in safety + rest[:CAP]]
     left_out = dict.fromkeys(GROUP, 0)  # what the cap holds back, by attention(): never silently missing
+    not_now_out: dict[str, int] = {}  # #472: the "not now" ones held back, by which of the four they are
     for _kc, f in rest[CAP:]:
-        left_out[attention(f)] += 1
+        # #472 review M1: counted as each item says itself: one fault_dates.not_now places (a rule switched off,
+        # a check that can't run now) by its state, never as "not judged" beside an item that says "Rule switched off"
+        group = "not_now" if f.get("not_now") else attention(f)
+        left_out[group] += 1
+        if group == "not_now":
+            st = (f.get("not_now") or {}).get("state") or "stopped"
+            not_now_out[st] = not_now_out.get(st, 0) + 1
     came_back = []
     for f in live:
         cs = f.get("check_state") or {}
@@ -439,6 +446,7 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
         "notes": notes, "action_now": action_now, "zones": zones,
         "overrides": _overrides(app, uri, rep, cutoff, now, tz), "top": top,
         "top_of": {"shown": len(top), "of": pool_n, "safety": len(safety), "cap": CAP, "left_out": left_out,
+                   "left_out_not_now": not_now_out,
                    "rule": RANKED},
         "came_back": came_back, "cant_vouch": cant, "not_judged_by": not_judged_by,
         "not_checked_by": not_checked_by, "data_items": data_items, "totals": totals, "units": units,

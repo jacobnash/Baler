@@ -684,7 +684,7 @@ def register(app) -> None:
             _mark_muted(app, got.get("rows") or [])
             from baler.single import findings
 
-            findings.mark_held(app, got.get("rows") or [])
+            findings.mark_held(app, got.get("rows") or [], got.get("end_ts"))  # #472: the finding's words, the end
             from baler.single import fault_validity
 
             # the stored flag: a fault judged on stale (or undecided) inputs is said so, not a building fault

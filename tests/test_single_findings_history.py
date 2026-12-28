@@ -118,7 +118,8 @@ def test_findings_arriving_take_the_recent_cleared_valid_faults_with_their_real_
         # its true end state: the fault cleared then, so a recently cleared finding, never one open now
         assert (f["first_seen"], f["last_seen"], f["occurring"], f["occurrences"]) == (first, last, False, n)
         assert f["from_history"] == fx.HISTORY == "found in history when findings started"
-        assert f["state_word"] == f"Fault, not now ({fx.HISTORY})" and "Fault now" not in f["state_word"]
+        # #472: it stopped, and says when (its end, in the site's clock)
+        assert f["state_word"] == f"Stopped {f['last_seen_local']} ({fx.HISTORY})" and "Fault now" not in f["state_word"]
         created = fx.history(app, f["id"])[0]
         assert (created["action"], created["note"], created["detail"]["from_history"]) == ("created", fx.HISTORY, True)
         page = fx.public(app, fx.load(app, f["id"]), ADMIN, NOW, full=True)

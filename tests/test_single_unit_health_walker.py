@@ -30,7 +30,7 @@ PW = "correct-horse-9"
 WALKER = "Walker Sentinel Flatline"
 SENTINELS = (WALKER, RULE["name"])
 # what calls a unit (or a point) judged and clean: no surface may say it of the fixture
-CLEAN = ("Healthy", "not happening now", "Fault, not now")
+CLEAN = ("Healthy", "not happening now", "Fault, not now", "Stopped 20", "stopped 20")  # #472: "Stopped <time>"
 HEALTH_KEYS = ("state", "words", "state_word", "now_words", "sentence", "curStatus", "curErr", "reason")
 
 

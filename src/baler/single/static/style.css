@@ -338,6 +338,8 @@ ol.mv-list { counter-reset: mv; }
 @media (max-width: 760px) {
   .mv-note-form { flex-direction: column; align-items: stretch; }
   #findings-table td:nth-child(3), #findings-table th:nth-child(3), #findings-table td:nth-child(5), #findings-table th:nth-child(5) { display: none; }
+  /* #472: a finding's title and its state in its own words wrap on a phone, inside the screen */
+  #findings-table td:nth-child(2), #findings-table td.finding-state { white-space: normal; overflow-wrap: anywhere; }
 }
 .faults tr.picked td { background: #fff4e5; }  /* the fault a finding linked to (#470) */
 

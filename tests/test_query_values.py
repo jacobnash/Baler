@@ -137,6 +137,10 @@ REVIEWED = {
         ("timeseries.py", "' AND ' + _GOOD if good_only else ''"), ("timeseries.py", "order"),
         ("timeseries.py", "bucket_sql"), ("timeseries.py", "_FOLD_SQL[fold]"), ("timeseries.py", "_EPOCH_SQL if epoch else 'bucket'"),
         ("timeseries.py", "direction"), ("single/calc_periods.py", "q"),
+        # #474: `q` is ",".join("?" * n), the placeholders for an IN list whose values are parameters
+        ("single/point_status.py", "q"),
+        # #472: the same, in fault_dates.not_now_facts (a list's rules and calcs)
+        ("single/fault_dates.py", "q"),
         # review M5 (after sn-duefix): calc_periods' `stray` is a WHERE built from fixed fragments and `?`
         ("single/calc_periods.py", "stray"),
         # fault_validity.stamp's `where`: each caller passes fixed text with `?` (calc_periods, findings, the

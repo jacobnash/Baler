@@ -81,6 +81,8 @@ REASONS = (
                                    # one, is missing (rule_packs.can_run, #466)
     "rule_could_not_judge",        # a rule for its kind ran, and its last word on the unit's points was "not judged"
                                    # (data too coarse, no run status: rule_judgement, #466)
+    "sensor_stuck",                # a rule for its kind ran, and a point it reads on the unit is stuck at one
+                                   # value (point_status.stuck, #474): reporting, but its result can't be trusted
 )
 
 # A reason's cause in a few words, by code, for a sentence about many (the export's cover, a dashboard tile): what
@@ -94,7 +96,7 @@ CAUSE = {
     "finding_not_judged": "its data can't be judged", "time_not_judged": "a rule could not judge some of its time",
     "other_source": "another check failed", "rule_switched_off": "its rule is switched off",
     "rule_deleted": "its rule was deleted", "points_missing": "points a rule needs are missing",
-    "rule_could_not_judge": "a rule could not judge its data",
+    "rule_could_not_judge": "a rule could not judge its data", "sensor_stuck": "a sensor it reads is stuck",
 }
 RULE_CODES = ("rule_failed", "target_unchecked", "filter_unreadable", "switched_off_after_failure", "rule_never_ran",
               "rule_stale", "catching_up", "rule_switched_off", "rule_deleted")
@@ -600,28 +602,39 @@ def missed(app, uris, now: float, tz: str = "UTC", key: str | None = None, check
     return out
 
 
-def _unit_uris(app, subject: str) -> set[str]:
+def _unit_uris(app, subject: str, eq: dict | None = None) -> set[str]:
+    """The unit and its points; `eq` ({equip: its points}, read once for a list) spares a pass over every point."""
     from baler.single import findings as fx
 
+    if eq is not None:
+        return {subject} | set(eq.get(subject, ()))
     return {subject} | {u for u, (e, _s) in fx._point_map(app).items() if e == subject}
 
 
-def finding_missed(app, f: dict, now: float) -> tuple[str, float | None, str] | None:
+def finding_missed(app, f: dict, now: float, pre: dict | None = None) -> tuple[str, float | None, str] | None:
     """(why, since, code) when a rule finding's own rule could not check its unit (any of its points) as of now; None
     when it did. judgeable() asks: a finding whose rule didn't judge it now is not judged, whatever its state or
-    any action on it, and a stored open fault on it is "not judged since ...", never "Fault now"."""
+    any action on it, and a stored open fault on it is "not judged since ...", never "Fault now". A data item
+    (#474 review H3) asks only whether its rule is there and on: one switched off or deleted checks nothing, so
+    its open alarms say nothing of its points now. `pre`: what findings.judgeable read once for a whole list
+    ({"rules": {key: [Rule]}, "eq": {equip: its points}, "tz": {site: zone}}), so a list costs no query per finding."""
     from baler.single import findings as fx
 
-    if f.get("kind") != "rule" or not f.get("rule_id"):
+    if f.get("kind") not in ("rule", "data") or not f.get("rule_id") or f["rule_id"] == fx.NOT_REPORTING:
         return None
-    tz, uris, got = fx.site_tz(app, f.get("site") or None), _unit_uris(app, f["subject"]), []
-    mine = [r for r in rules(app, now) if r.key == f["rule_id"]]
+    site = f.get("site") or None
+    tz = pre["tz"][site] if pre and site in pre["tz"] else fx.site_tz(app, site)
+    mine = (pre["rules"].get(f["rule_id"], []) if pre else [r for r in rules(app, now) if r.key == f["rule_id"]])
+    got: list = []
     if not mine:  # its rule is gone: nothing judges it now (a stored open fault is never "Fault now" for it)
         return (f"{f.get('title') or f['rule_id']}: deleted", f.get("last_seen"), "rule_deleted")
     if all(r.off for r in mine):  # switched off by a person: nothing judges it now
         at = max((r.last_ran for r in mine if r.last_ran is not None and r.last_ran <= now + 60),
                  default=None) or f.get("last_seen")
         return f"{mine[0].name}: switched off", at, "rule_switched_off"
+    if f["kind"] == "data":
+        return None
+    uris = _unit_uris(app, f["subject"], pre["eq"] if pre else None)
     for r in mine:
         m = r.missed(uris)
         if m:
@@ -684,7 +697,8 @@ def last_words(app) -> dict[tuple[str, str], tuple]:
         return {}
 
 
-def checks_of(rec, uris: set, points, checks: list[Rule], markers: dict, words: dict) -> list[dict]:
+def checks_of(rec, uris: set, points, checks: list[Rule], markers: dict, words: dict,
+              stuck: dict | None = None) -> list[dict]:
     """THE one answer (#466) to "which rules judge this unit, and which of them can run on it now": every rule
     about equipment of the unit's kind (Rule.kinds: rule_packs.kinds, a property of the rule; a rule with no kind,
     such as the sensor health pack, is about points and never makes a unit judged), each with its state:
@@ -693,12 +707,14 @@ def checks_of(rec, uris: set, points, checks: list[Rule], markers: dict, words: 
         not_run         it applies and did not check it: code points_missing (rule_packs.can_run: a point it looks
                         at or reads beside it is missing), rule_could_not_judge (it ran and its last word on every
                         point of the unit it looks at was "not judged": data too coarse, no run status), or a
-                        failure (RULE_CODES: Rule.missed, #403)
+                        failure (RULE_CODES: Rule.missed, #403), or sensor_stuck (#474: it ran, and a point it
+                        reads on the unit is stuck at one value, point_status.stuck: "sensor stuck: <point>";
+                        its result on a value that can't be trusted is no check)
         not_applicable  an optional component the unit has no point for (a cooling-only VAV's reheat valve)
         off             switched off by a person: it does not apply (units() names it where its targets are)
 
     [{"rule", "key", "state", "code", "why"}]. `rec` the unit's record, `uris` it and its points, `points` its
-    his points, `markers` _his_markers, `words` last_words."""
+    his points, `markers` _his_markers, `words` last_words, `stuck` point_status.stuck (uri: what it says)."""
     from baler.single import rule_packs
 
     out = []
@@ -727,7 +743,26 @@ def checks_of(rec, uris: set, points, checks: list[Rule], markers: dict, words: 
             out.append({**item, "state": "not_run", "code": "rule_could_not_judge",
                         "why": said[0][1] or "an input unknown", "detail": said[0][2]})
             continue
+        held = sorted(p for p in _reads(c, hit, points, markers) if p in stuck) if stuck and uris & stuck.keys() \
+            else []
+        if held:
+            out.append({**item, "state": "not_run", "code": "sensor_stuck",
+                        "why": "sensor stuck: " + ", ".join(stuck[p].get("dis") or p for p in held)})
+            continue
         out.append({**item, "state": "ran", "code": None, "why": None})
+    return out
+
+
+def _reads(c: Rule, hit: set | None, points, markers: dict) -> set:
+    """Every point of the unit a check reads (#474 review H1): its targets, and each point its code reads beside
+    them with sib() (rule_packs.sibs_read: a mixed air check reading the return air, a coil check its valve), as
+    the rule engine finds a sibling (the same unit's point whose markers match the filter)."""
+    from baler.single import rule_packs
+    from baler.single.tagbase import matches
+
+    out = set(hit or ())
+    for f in rule_packs.sibs_read(c.code):
+        out |= {p for p in points if matches(set(markers.get(p, ())), f)}
     return out
 
 
@@ -761,6 +796,17 @@ def _of(checks: list[dict]) -> tuple[int, int, list[dict]]:
     return ran, of, [x for x in checks if x["state"] == "not_run" and x["code"] not in RULE_CODES]
 
 
+def stuck_points(app, now: float) -> dict:
+    """point_status.stuck as of `now` (#474: the one answer to "is this sensor stuck"); unreadable: none, said."""
+    from baler.single import point_status
+
+    try:
+        return point_status.stuck(app, now)
+    except Exception:  # a unit's other checks still say what they can
+        log.warning("unit_health: stuck sensors not readable", exc_info=True)
+        return {}
+
+
 def estate(app, now: float) -> dict:
     """The whole-estate inputs of units(), read once for a request that asks about many sites (GET /faults, a
     dashboard's caveat): every site's findings, the reporting census, the rules, the points' markers and each
@@ -775,7 +821,7 @@ def estate(app, now: float) -> dict:
         log.warning("unit_health: rule_judgement not readable", exc_info=True)
         said = []
     return {"findings": fx.listing(app, EVERYTHING, None, "all", now, closed_since=now), "rep": fx.reporting(app, now),
-            "checks": rules(app, now), "markers": _his_markers(app), "judgement": said,
+            "checks": rules(app, now), "markers": _his_markers(app), "judgement": said, "stuck": stuck_points(app, now),
             "words": {(j["rule_id"], j["point_uri"]): (j["judged"], j["reason"], j["detail"]) for j in said}}
 
 
@@ -798,6 +844,7 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str, 
             pts.setdefault(e, []).append(u)
     checks = ctx["checks"] if ctx else rules(app, now)
     markers, words = (ctx["markers"], ctx["words"]) if ctx else (_his_markers(app), last_words(app))
+    stuck = ctx["stuck"] if ctx and "stuck" in ctx else stuck_points(app, now)
     nj: dict[str, list[dict]] = {}
     site_wide: list[dict] = []  # one that names no unit (a source that raised): every unit of the site
     for x in fm.not_judged(app, site, now):  # the other sources of "not judged" (a rule's time not judged, ...)
@@ -821,7 +868,7 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str, 
         miss = missed(app, uris, now, tz, checks=checks)  # the rules that could not check it now (#403), any state
         last = max((rep["last"].get(u) or 0 for u in mine), default=0) or None
         hand = by_hand.get(e, [])
-        cov = checks_of(r, uris, mine, checks, markers, words)
+        cov = checks_of(r, uris, mine, checks, markers, words, stuck)
         ran, of, short = _of(cov)
         off = sorted({c.name for c in checks if c.off and c.targets and c.targets & uris})
         reasons: list[dict] = []

@@ -31,8 +31,12 @@ over another week.
 
 from __future__ import annotations
 
+import logging
+
 from baler.single import connector_alarms as _ca
 from baler.single import fault_validity as _fv
+
+log = logging.getLogger(__name__)
 
 MARGIN_MIN_S = 3 * 3600.0  # a chart shows at least this much either side of the period
 MARGIN_SHARE = 0.25  # or a quarter of the period's length, whichever is longer
@@ -292,13 +296,30 @@ def alarm_starts(app, ids: list[int]) -> dict[int, tuple[float, bool]]:
                     f"SELECT alarm_id, finding_id, coalesce(folded_into, alarm_id) FROM finding_occurrences WHERE "
                     f"alarm_id IN ({','.join('?' * len(part))}) ORDER BY finding_id", part):
                 held.setdefault(aid, (fid, root))
-        groups: dict = {}
-        for aid, (fid, root) in held.items():
-            if (fid, root) not in groups:
-                occ = _occ_rows(conn, fid, root)
-                groups[(fid, root)] = _group_start(conn, occ, None) if occ else None
-            if groups[(fid, root)]:
-                out[aid] = groups[(fid, root)]
+        # each holding finding's occurrences and their alarms' rows, read for all of them at once (the same rows
+        # _occ_rows and _group_start read one period at a time: #472 review H4, the Alarms page's cost)
+        fids = sorted({fid for fid, _root in held.values()})
+        by_key: dict[tuple, list] = {}  # (finding, alarm id) and (finding, folded into): _occ_rows' two matches
+        for i in range(0, len(fids), 500):
+            part = fids[i:i + 500]
+            for o in conn.execute(_OCC + f" IN ({','.join('?' * len(part))})", part):
+                by_key.setdefault((o[10], "a", o[0]), []).append(o)
+                if o[4] is not None and o[4] != o[0]:
+                    by_key.setdefault((o[10], "f", o[4]), []).append(o)
+        occs = {k: by_key.get((k[0], "a", k[1]), []) + by_key.get((k[0], "f", k[1]), []) for k in set(held.values())}
+        # the alarm rows _group_start reads: each period's own row where it opened at the period's start
+        firsts = {k: min(o[2] for o in occ) for k, occ in occs.items() if occ}
+        need = sorted({o[6] for k, occ in occs.items() if occ for o in occ
+                       if o[6] is not None and o[7] == o[2] == firsts[k]})
+        rows_by_id: dict = {}
+        for i in range(0, len(need), 500):
+            part = need[i:i + 500]
+            rows_by_id.update((r[0], r) for r in conn.execute(
+                f"SELECT {ROW} FROM alarms a WHERE a.id IN ({','.join('?' * len(part))})", part))
+        groups = {k: _group_start(conn, occ, None, rows_by_id) if occ else None for k, occ in occs.items()}
+        for aid, k in held.items():
+            if groups[k]:
+                out[aid] = groups[k]
         rest = [i for i in ids if i not in out]
         rows = []
         for i in range(0, len(rest), 500):
@@ -443,9 +464,11 @@ def _plain_answer(app, f: dict, tz: str) -> dict:
             "start": f["first_seen"], "start_known": True, "words": words(f["first_seen"], True, tz), "latest": None}
 
 
-def timelines(app, fs: list[dict], now: float, full: bool = False) -> dict[int, dict]:
+def timelines(app, fs: list[dict], now: float, full: bool = False, hours: bool = True) -> dict[int, dict]:
     """{finding id: its answer} for many findings in a fixed number of queries (a list, Today): finding(), but the
-    earlier periods (the finding's own page says them) only with `full`."""
+    earlier periods (the finding's own page says them) only with `full`. hours False: whether it is on and when it
+    last ended only (the same end as the full answer, from the same rows; no periods, start words or hours): what
+    another page's row says beside a fault (#472: the Alarms list), never what a finding's own page says."""
     from baler.single import findings as fx
 
     out: dict[int, dict] = {}
@@ -463,6 +486,24 @@ def timelines(app, fs: list[dict], now: float, full: bool = False) -> dict[int, 
     fids = [f["id"] for f, _tz in todo]
     occ: dict[int, list] = {}
     with app.pool.connection() as conn:
+        if not hours:  # whether it is on and when it last ended only: the end _periods() and _timeline() give, from
+            # the same rows (an occurrence's own end, else its alarm's clearing, else when it opened), summed up by
+            # the database: one row per finding
+            got = {}
+            for i in range(0, len(fids), 500):
+                part = fids[i:i + 500]
+                for fid, on, end in conn.execute(
+                        "SELECT o.finding_id, max(o.ended IS NULL AND a.id IS NOT NULL AND a.cleared_at IS NULL), "
+                        "max(CASE WHEN o.ended IS NOT NULL THEN o.ended WHEN a.id IS NOT NULL THEN a.cleared_at ELSE "
+                        "o.opened_at END) FROM finding_occurrences o LEFT JOIN alarms a ON a.id = o.alarm_id WHERE "
+                        f"o.finding_id IN ({','.join('?' * len(part))}) GROUP BY o.finding_id", part):
+                    got[fid] = (bool(on), None if on else end)
+            for f, tz in todo:
+                on, end = got.get(f["id"], (bool(f.get("occurring")), None if f.get("occurring") else f.get("last_seen")))
+                out[f["id"]] = {"tz": tz, "periods": [], "earlier": None, "hours": None, "latest": None,
+                                "count": f.get("occurrences") or 0, "on": on, "end": end, "start": f["first_seen"],
+                                "start_known": False, "words": None}
+            return out
         for i in range(0, len(fids), 500):
             part = fids[i:i + 500]
             for o in conn.execute(_OCC + f" IN ({','.join('?' * len(part))})", part):
@@ -517,6 +558,31 @@ def timelines(app, fs: list[dict], now: float, full: bool = False) -> dict[int, 
     return out
 
 
+def alarm_ends(app, keys) -> dict[tuple, float | None]:
+    """{(rule id, unit uri): when its fault last ended} for faults no finding holds (fault history's rows, #472
+    review M3): the end _periods() gives a finding's period, read from the same alarms: the latest an alarm of
+    the rule on one of the unit's points cleared; None while one is still open. One query for all."""
+    keys = set(keys)
+    if not keys:
+        return {}
+    eq = _by_equip(app)
+    rids = sorted({k[0] for k in keys})
+    got: dict[tuple, tuple] = {}
+    with app.pool.connection() as conn:
+        for i in range(0, len(rids), 400):
+            part = rids[i:i + 400]
+            for rid, uri, cleared, still in conn.execute(
+                    "SELECT rule_id, point_uri, max(cleared_at), sum(cleared_at IS NULL) FROM alarms INDEXED BY "
+                    f"alarms_rule WHERE rule_id IN ({','.join('?' * len(part))}) GROUP BY rule_id, point_uri", part):
+                got[(rid, uri)] = (cleared, still)
+    out = {}
+    for rid, e in keys:
+        mine = [got[(rid, u)] for u in {e, *eq.get(e, ())} if (rid, u) in got]
+        out[(rid, e)] = None if not mine or any(s for _c, s in mine) else max(
+            (c for c, _s in mine if c is not None), default=None)
+    return out
+
+
 def finding(app, f: dict, now: float, full: bool = True) -> dict:
     """A finding's start, end, periods, count and hours, and the periods of the same fault before it: what every
     page says of it. start_known False: only when it was found is known ("found"). Its hours, and the earlier
@@ -526,6 +592,322 @@ def finding(app, f: dict, now: float, full: bool = True) -> dict:
     if _plain(f):
         return _plain_answer(app, f, fx.site_tz(app, f.get("site") or None))
     return timelines(app, [f], now, full)[f["id"]]
+
+
+# ------------------------------------------------------------------ a fault not on now (#472)
+#
+# "Not happening now" said four different things: the fault stopped; the unit is off and the fault was on the last
+# time it ran; the check cannot be judged now; the rule was changed after the fault was last seen. not_now() tells
+# them apart, from stored facts read for a whole list at once (not_now_facts), and every page says its words.
+
+STOPPED, UNIT_OFF, CANNOT_CHECK, RULE_CHANGED = "stopped", "unit_off", "cannot_check", "rule_changed"
+NOT_NOW_STATES = (RULE_CHANGED, CANNOT_CHECK, UNIT_OFF, STOPPED)  # in precedence order
+# a calc's audit actions that change what it finds, or whether it runs (calcs.audit_calc)
+CALC_CHANGES = ("accept", "accept-override", "rollback", "switched-off", "disabled", "delete")
+UNIT_OFF_SLACK_S = 900.0  # a unit "on" this long after the fault ended ran without it: the fault stopped
+# alarms no Baler rule raised (a controller's own, bacnet_alarms.RULE_ID; a connection down,
+# connector_alarms.RULE_PREFIX; commissioning's mirror, mirror.RULE_PREFIX): never "rule changed" or "deleted"
+NOT_OUR_RULES = ("bacnet:alarm",)
+NOT_OUR_PREFIXES = ("connector:", "cx:")
+_STATUS: dict = {}  # {"k": ((store, generation), {equip uri: its run status point uri})}
+
+
+def _off_word(v) -> float | None:
+    """A run status reading as 1 (on), 0 (off) or None (unknown or neither), its common words read as the rules read
+    them (running() is on at exactly 1)."""
+    if isinstance(v, bool):
+        return 1.0 if v else 0.0
+    if isinstance(v, (int, float)):
+        return 1.0 if v == 1 else 0.0 if v == 0 else None
+    if isinstance(v, str):
+        w = v.strip().lower()
+        return 1.0 if w in ("on", "true", "run", "running", "start", "started", "active", "yes", "enabled", "1") \
+            else 0.0 if w in ("off", "false", "stop", "stopped", "inactive", "no", "idle", "disabled", "0") else None
+    return None
+
+
+def _last_on(conn, uri: str, after: float, now: float) -> float | None:
+    """When a run status point last read on (1, as running() reads it) between `after` and now (s), or None. Read
+    back from now a day at a time, doubling: a unit that ran today costs one day's read, never the whole span."""
+    import numpy as np
+
+    from baler.single import history
+
+    b, span = now, 86400.0
+    while b > after:
+        a = max(after, b - span)
+        t, v = history.read_arrays(conn, uri, int(a * 1000), int(b * 1000) + 1)
+        if len(t):
+            if isinstance(v, np.ndarray):
+                on = v if v.dtype == np.bool_ else (v == 1.0)
+            else:
+                on = np.array([_off_word(x) == 1.0 for x in v], bool)
+            idx = np.nonzero(on)[0]
+            if len(idx):
+                return int(t[idx[-1]]) / 1000
+        b, span = a, span * 2
+    return None
+
+
+def _helper_filters(name: str) -> tuple:
+    """A tuple of filters the rules' frame helpers define (alarms.FRAME_HELPERS: FAN_STATUS, RUN_STATUS), read from
+    that one text, so a unit is called off by the same points running() reads."""
+    import ast
+    import re
+
+    from baler.single import alarms
+
+    m = re.search(rf"^{name} = (\(.*?\))\n(?=\S)", alarms.FRAME_HELPERS, re.MULTILINE | re.DOTALL)
+    return tuple(ast.literal_eval(m.group(1))) if m else ()
+
+
+def run_status(app) -> dict[str, str]:
+    """{equip uri: its run status point}: its own supply fan's (FAN_STATUS, most specific first), else its own run
+    status (RUN_STATUS), else its air handler's (airRef, else ahuRef) fan status: the points the rules' running()
+    reads (alarms.FRAME_HELPERS). Cached until the graph changes. An equip with none: nothing tells it is off."""
+    from baler.single import findings as fx
+
+    key = (id(app.store), app.store.generation)
+    got = _STATUS.get("k")
+    if got and got[0] == key:
+        return got[1]
+    own: dict[str, str] = {}
+    fans: dict[str, str] = {}
+    try:
+        fan, run = _helper_filters("FAN_STATUS"), _helper_filters("RUN_STATUS")
+        for flts, into in ((fan, fans), (fan + run, own)):
+            for flt in flts:
+                for r in app.backend.read_filter(f"({flt}) and his", None):
+                    e = fx._ref_uri(r.get("equipRef"))
+                    if e:
+                        into.setdefault(e, fx._ref_uri(r.get("id")) or "")
+        for tag in ("ahuRef", "airRef"):  # airRef last: it wins where both are set
+            for r in app.backend.read_filter(f"equip and {tag}", None):
+                e, a = fx._ref_uri(r.get("id")), fx._ref_uri(r.get(tag))
+                if e and a and e not in own and a in fans:
+                    own[e] = fans[a]
+    except Exception:  # unreadable: nothing tells a unit is off (never guessed)
+        log.warning("fault_dates: run status points not readable", exc_info=True)
+        own = {}
+    out = {e: p for e, p in own.items() if p}
+    _STATUS["k"] = (key, out)
+    return out
+
+
+def not_now_facts(app, fs: list[dict], now: float, tls: dict | None = None) -> dict:
+    """What not_now() decides from, for many findings in a fixed number of queries (a list, Today, the export):
+    each finding's rule (whether it exists, is on, when what it finds last changed and when it last ran), the
+    points its periods are on and when its sync last saw them, each such rule's last word "not judged" on those
+    points (rule_judgement), and, for a unit whose run status reads off now, whether it has been off since its
+    fault ended (one read of that status point since then, per unit). `tls`: fault_dates.timelines' answers."""
+    from baler.single import findings as fx
+
+    fs = [f for f in fs if f.get("id") and f.get("rule_id") and (
+        (f.get("kind") == "rule" and not f.get("occurring")) or  # a data item: whether its rule is on (#474 H3)
+        (f.get("kind") == "data" and f["rule_id"] != fx.NOT_REPORTING))]
+    out: dict = {"rules": {}, "seen": {}, "unjudged": {}, "off": {}}
+    if not fs:
+        return out
+    fids = [f["id"] for f in fs]
+    rids = sorted({f["rule_id"] for f in fs})
+    with app.pool.connection() as conn:
+        rows = {}
+        for i in range(0, len(rids), 400):
+            part = rids[i:i + 400]
+            for r in conn.execute(
+                    "SELECT id, enabled, calc_id, max(coalesce(code_edited_at, 0), coalesce(pack_upgraded_at, 0), "
+                    f"coalesce(verdict_at, 0)), last_run_at FROM rules WHERE id IN ({','.join('?' * len(part))})", part):
+                rows[r[0]] = r
+        calc_of = {rid: (rows[rid][2] if rid in rows else int(rid[5:]) if rid.startswith("calc:") and
+                         rid[5:].isdigit() else None) for rid in rids}
+        cids = sorted({c for c in calc_of.values() if c is not None})
+        calcs, audit = {}, {}
+        if cids:
+            q = ",".join("?" * len(cids))
+            calcs = {c: (en, ran) for c, en, ran in conn.execute(
+                f"SELECT id, enabled, last_run_at FROM calcs WHERE id IN ({q})", cids)}
+            for c, act, ts in conn.execute(
+                    f"SELECT calc_id, action, max(ts) FROM calc_audit WHERE calc_id IN ({q}) AND action IN "
+                    f"({','.join('?' * len(CALC_CHANGES))}) GROUP BY calc_id, action", (*cids, *CALC_CHANGES)):
+                if ts is not None and ts > audit.get(c, (None, 0))[1]:
+                    audit[c] = (act, ts)
+        for rid in rids:
+            cid, r = calc_of[rid], rows.get(rid)
+            if cid is not None:  # a periods calc (a rule moved to one is the calc): its on/off, its audit
+                got = calcs.get(cid)
+                act, ts = audit.get(cid, (None, None))
+                ch = max(x for x in (ts, r[3] if r else None, 0) if x is not None) or None
+                out["rules"][rid] = {"exists": got is not None, "on": bool(got and got[0]), "changed": ch,
+                                     "how": "rolled back" if act == "rollback" else "changed",
+                                     "ran": got[1] if got else None}
+            elif r is not None:
+                out["rules"][rid] = {"exists": True, "on": bool(r[1]), "changed": r[3] or None, "how": "changed",
+                                     "ran": r[4]}
+            elif rid in NOT_OUR_RULES or rid.startswith(NOT_OUR_PREFIXES):
+                continue  # a controller's, a connection's or a mirrored alarm: no Baler rule to change (state 3/1)
+            else:
+                out["rules"][rid] = {"exists": False, "on": False, "changed": None, "how": "deleted", "ran": None}
+        for i in range(0, len(fids), 500):
+            part = fids[i:i + 500]
+            for fid, uri, seen in conn.execute(
+                    "SELECT finding_id, point_uri, max(seen_at) FROM finding_occurrences WHERE finding_id IN "
+                    f"({','.join('?' * len(part))}) GROUP BY finding_id, point_uri", part):
+                pts, last = out["seen"].get(fid, (set(), 0))
+                pts.add(uri)
+                out["seen"][fid] = (pts, max(last, seen or 0))
+        for i in range(0, len(rids), 400):
+            part = rids[i:i + 400]
+            for rid, uri, why in conn.execute(
+                    "SELECT rule_id, point_uri, reason FROM rule_judgement WHERE judged = 0 AND rule_id IN "
+                    f"({','.join('?' * len(part))})", part):
+                out["unjudged"][(rid, uri)] = why or "an input unknown"
+        # a unit off now: its run status point's latest reading off, and current (not_reporting_minutes)
+        status = run_status(app)
+        cand = {}
+        for f in fs:
+            p = status.get(f.get("subject") or "")
+            if p:
+                cand.setdefault(p, []).append(f)
+        if cand:
+            limit = now - fx.settings(app)["not_reporting_minutes"] * 60
+            ps = sorted(cand)
+            last = {}
+            for i in range(0, len(ps), 500):
+                part = ps[i:i + 500]
+                for uri, ts, kind, v, s in conn.execute(
+                        "SELECT uri, last_ts, last_kind, last_v, last_s FROM points WHERE uri IN "
+                        f"({','.join('?' * len(part))})", part):
+                    last[uri] = (ts / 1000 if ts is not None else None, _off_word(s if s is not None else v))
+            for p, mine in cand.items():
+                ts, word = last.get(p, (None, None))
+                if ts is None or ts < limit or word != 0.0:
+                    continue  # not known to be off now: never guessed
+                # one a rule change or its rule's "not judged" decides first is never read for (not_now precedence)
+                mine = [f for f in mine if not _changed(f, out, _end(f, (tls or {}).get(f["id"])))
+                        and not _unjudged(f, out)]
+                ends = [e for e in (_end(f, (tls or {}).get(f["id"])) for f in mine) if e is not None]
+                if not ends:
+                    continue
+                on = _last_on(conn, p, min(ends) + UNIT_OFF_SLACK_S, now)
+                for f in mine:
+                    out["off"][f["id"]] = {"point": p, "last_on": on}
+    return out
+
+
+def _end(f: dict, tl: dict | None) -> float | None:
+    """When the fault last ended: its timeline's end, else the finding's last seen."""
+    return (tl or {}).get("end") or f.get("last_seen")
+
+
+def _changed(f: dict, facts: dict, end: float | None) -> dict | None:
+    """Its rule, when it is deleted, switched off, or changed after the fault was last seen (its end, or when the
+    findings sync last saw one of its periods, whichever is later): not_now's state 4. None otherwise."""
+    rule = facts.get("rules", {}).get(f["rule_id"])
+    if rule is None:
+        return None
+    _pts, seen = facts.get("seen", {}).get(f["id"], (set(), 0))
+    if not rule["exists"] or not rule["on"] or (rule["changed"] and rule["changed"] > max(end or 0, seen or 0)):
+        return rule
+    return None
+
+
+def _unjudged(f: dict, facts: dict) -> str | None:
+    """Its rule's last word "not judged" on one of the points its periods are on (rule_judgement), if any."""
+    pts, _seen = facts.get("seen", {}).get(f["id"], (set(), 0))
+    return next((facts["unjudged"][(f["rule_id"], u)] for u in sorted(pts) if (f["rule_id"], u) in
+                 facts.get("unjudged", {})), None)
+
+
+def _cannot(words: str) -> str:
+    """judgeable()'s not-judged words as "Cannot be checked now: <reason>" (the same reason text)."""
+    import re
+
+    w = (words or "not judged").strip()
+    m = re.match(r"not judged since (.+?) \((.+)\)$", w)
+    if m:
+        return f"Cannot be checked now: {m.group(2)} since {m.group(1)}"
+    m = re.match(r"not judged since ([^:]+): (.+)$", w)
+    if m:
+        return f"Cannot be checked now: {m.group(2)} (since {m.group(1)})"
+    m = re.match(r"not judged (from .+? to .+?): (.+)$", w)
+    if m:
+        return f"Cannot be checked now: {m.group(2)} ({m.group(1)})"
+    rest = w[len("not judged"):].lstrip(": ") if w.startswith("not judged") else w
+    return f"Cannot be checked now: {rest or 'not judged'}"
+
+
+def not_now(f: dict, j: dict | None, tl: dict | None, facts: dict, tz: str) -> dict | None:
+    """THE one answer to "what does it mean that this fault is not on now" (#472), for a rule finding whose fault
+    is not occurring; None for any other (a fault on now, one raised by hand), except a data item (a sensor
+    health rule's) whose rule is switched off or deleted: state 4 whether or not its alarms are still open (#474
+    review H3: with its rule off nobody checks its points, so it is never "Not reporting" or "Stuck" from them).
+    One of four states, each with its own words:
+
+    1. stopped: "Stopped <time>", the time the fault ended (fault_dates' end, in the site's clock);
+    2. unit_off: its unit's run status reads off now, and has not read on since the fault ended, so the fault was
+       on the last time it ran: "Unit is off; fault was on the last time it ran (<time>)". Only when the unit's
+       fan or run status point says so (run_status: its own, or its AHU's fan through airRef/ahuRef); a rule's
+       guard is never read for it. With no such point, never guessed (1 or 3 instead);
+    3. cannot_check: the check cannot be judged now: judgeable() says not judged (its points stopped, its rule
+       could not check its unit, its clear check is late), or its rule's last word on its points is "not judged"
+       (rule_judgement: "data too coarse", "no run status"), as Alarms says it: "Cannot be checked now: <reason>";
+    4. rule_changed: its rule was edited, rolled back, switched off or deleted after the fault was last seen (its
+       fault's end, or when the findings sync last saw it, whichever is later): "Rule changed <time>; not
+       re-checked since" (or "checked since, fault not seen"), "Rule rolled back <time>; ...", "Rule switched
+       off; not checked since <time>", "Rule deleted; no longer checked".
+
+    PRECEDENCE when more than one holds: 4, then 3, then 2, then 1 (a changed rule says nothing about the fault as
+    it was; a check that cannot run now says nothing about the unit; a unit off says why the fault is not seen).
+    `j`: judgeable()'s answer as public() puts it; `tl`: the finding's timeline; `facts`: not_now_facts() for a
+    list holding it."""
+    from baler.single import findings as fx
+
+    if f.get("kind") == "data" and f.get("id") and f.get("rule_id") and f["rule_id"] != fx.NOT_REPORTING:
+        # a data item (#474 review H3): only state 4, and only its rule switched off or deleted, open alarms or
+        # not: nobody checks its points, so neither "Not reporting" nor "Stuck" may be said of them
+        rule = facts.get("rules", {}).get(f["rule_id"])
+        if rule is None or (rule["exists"] and rule["on"]):
+            return None
+        end = _end(f, tl) if not f.get("occurring") else None
+        out = {"end": end, "end_local": fx.local(end, tz)}
+        return _rule_changed(out, rule, tz)
+    if not f.get("id") or f.get("kind") != "rule" or not f.get("rule_id") or f.get("occurring"):
+        return None
+    if j and j.get("on"):
+        return None
+    end = _end(f, tl)
+    out = {"end": end, "end_local": fx.local(end, tz)}
+    rule = _changed(f, facts, end)
+    if rule is not None:  # 4: the rule changed
+        return _rule_changed(out, rule, tz)
+    if j is not None and not j.get("ok"):  # 3: cannot be checked now, in judgeable()'s reason text
+        return {**out, "state": CANNOT_CHECK, "words": _cannot(j.get("words") or "not judged"),
+                "reason": j.get("reason")}
+    why = _unjudged(f, facts)  # 3: its rule's last word on its points, as Alarms says it
+    if why:
+        return {**out, "state": CANNOT_CHECK, "words": f"Cannot be checked now: {why}", "reason": why}
+    off = facts.get("off", {}).get(f["id"])
+    if off and end is not None and (off["last_on"] is None or off["last_on"] <= end + UNIT_OFF_SLACK_S):
+        return {**out, "state": UNIT_OFF, "point": off["point"],
+                "words": f"Unit is off; fault was on the last time it ran ({fx.local(end, tz)})"}
+    return {**out, "state": STOPPED, "words": f"Stopped {out['end_local']}" if end is not None else "Stopped"}
+
+
+def _rule_changed(out: dict, rule: dict, tz: str) -> dict:
+    """not_now's state 4 in its words: deleted, switched off, rolled back or changed."""
+    from baler.single import findings as fx
+
+    if not rule["exists"]:
+        return {**out, "state": RULE_CHANGED, "how": "deleted", "at": None, "words": "Rule deleted; no longer checked"}
+    if not rule["on"]:
+        ran = fx.local(rule["ran"], tz) if rule["ran"] else None
+        return {**out, "state": RULE_CHANGED, "how": "switched off", "at": rule["ran"],
+                "words": f"Rule switched off; not checked since {ran}" if ran else
+                "Rule switched off; not checked since"}
+    again = rule["ran"] is not None and rule["ran"] > rule["changed"]
+    return {**out, "state": RULE_CHANGED, "how": rule["how"], "at": rule["changed"],
+            "words": f"Rule {rule['how']} {fx.local(rule['changed'], tz)}; " + (
+                "checked since, fault not seen" if again else "not re-checked since")}
 
 
 # ------------------------------------------------------------------ the chart's window

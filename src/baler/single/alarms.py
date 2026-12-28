@@ -1840,8 +1840,57 @@ def evaluate_all(app, now: float | None = None) -> dict:
     return out
 
 
-def list_alarms(app, state: str = "open", scope=None) -> list[dict]:
-    """`scope`: a site-limited caller's (baler.single.access.SiteScope): only alarms on what its sites hold."""
+HELD_TTL = 30.0  # seconds a page's held_states answer is reused while nothing it reads changed
+_HELD: dict = {}
+
+
+def held_states(app, aids: list[int], now: float | None = None) -> dict[int, dict]:
+    """{alarm id: {id, ref, site_ref, state_word, not_now}} for the cleared alarms a finding holds (#472): what that
+    finding says of its fault now, in its own words (findings.states: state_word as public() says it, so the
+    Alarms row and the finding never disagree), for a whole page of rows in a few queries. Reused for HELD_TTL
+    while which findings there are and which are on, their events, the rules' definitions and switches, the calcs'
+    audit and the rules' last words are unchanged (a page refresh within it reads no finding again; what only time
+    changes, a rule's run going stale, shows within HELD_TTL); `now` given: read afresh."""
+    from baler.single import findings as fx
+
+    aids = sorted(set(aids))
+    if not aids:
+        return {}
+    with app.pool.connection() as conn:
+        sig = conn.execute(
+            "SELECT (SELECT max(id) FROM finding_events), (SELECT count(*) || ':' || coalesce(sum(occurring), 0) "
+            "FROM findings), (SELECT group_concat(id || ':' || enabled || ':' || coalesce(calc_id, '') || ':' || "
+            "coalesce(code_edited_at, '') || ':' || coalesce(pack_upgraded_at, '') || ':' || coalesce(verdict_at, ''), "
+            "'|') FROM rules), (SELECT max(id) FROM calc_audit), (SELECT count(*) || ':' || coalesce(sum(enabled), 0) "
+            "FROM calcs), (SELECT count(*) || ':' || coalesce(sum(judged), 0) FROM rule_judgement)").fetchone()
+        key = (id(app.pool), tuple(aids))
+        got = _HELD.get(key)
+        mono = time.monotonic()
+        if now is None and got and mono - got[0] < HELD_TTL and got[1] == sig:
+            return got[2]
+        pairs = []
+        for i in range(0, len(aids), 500):
+            part = aids[i:i + 500]
+            # CROSS JOIN: one pass over the occurrences, then each one's finding by its key (no index on alarm_id;
+            # findings first would probe every finding against every id of the page)
+            pairs += conn.execute(
+                "SELECT o.alarm_id, f.id, f.number, f.site FROM finding_occurrences o CROSS JOIN findings f ON f.id = "
+                f"o.finding_id WHERE f.kind != 'manual' AND o.alarm_id IN ({','.join('?' * len(part))})", part).fetchall()
+    pub = fx.states(app, [p[1] for p in pairs], now)  # each finding's state, as its own page words it
+    out = {}
+    for aid, fid, n, _site in pairs:
+        p = pub.get(fid) or {}  # its ref and site ref as states() says them (one site name per site, not per row)
+        out[aid] = {"id": fid, "ref": p.get("ref") or f"F-{n}", "site_ref": p.get("site_ref") or f"F-{n}",
+                    "state_word": p.get("state_word"), "not_now": p.get("not_now")}
+    if len(_HELD) > 64:
+        _HELD.clear()
+    _HELD[key] = (mono, sig, out)
+    return out
+
+
+def list_alarms(app, state: str = "open", scope=None, now: float | None = None) -> list[dict]:
+    """`scope`: a site-limited caller's (baler.single.access.SiteScope): only alarms on what its sites hold. `now`:
+    what the findings holding cleared alarms say as of then (held_states; default the clock)."""
     from baler import haystack_api as ha
 
     # backfilled alarms (a rule replayed over history) are fault history, not alarms to act on
@@ -1880,6 +1929,28 @@ def list_alarms(app, state: str = "open", scope=None) -> list[dict]:
             zones[site] = fx.site_tz(app, site)
         return {"start": t, "start_known": ok, "start_words": _fd.words(t, ok, zones[site]), "tz": zones[site]}
     conn_names = connector_alarms.labels(app) if any(r[1].startswith(connector_alarms.RULE_PREFIX) for r in rows) else {}
+    # #472: a cleared fault says what the finding holding it says of it now (fault_dates.not_now: stopped, unit off,
+    # cannot be checked, rule changed), read for the whole page at once (held_states); one no finding holds says
+    # when it stopped, in its site's clock (the shared formatter)
+    held = held_states(app, [r[0] for r in rows if r[7] is not None], now)
+
+    def _ended(aid, cleared, uri):
+        if cleared is None:
+            return {}
+        site = (pm.get(uri) or (None, None))[1]
+        if site not in zones:
+            zones[site] = fx.site_tz(app, site)
+        stopped = f"stopped {fx.local(cleared, zones[site])}"
+        got = held.get(aid)
+        if not got or not got["not_now"]:
+            return {"ended_words": stopped, **({"finding": got} if got else {})}
+        nn = got["not_now"]
+        if nn["state"] == _fd.STOPPED:  # the finding's own words for it: "Stopped <time>" of its latest period
+            words = stopped
+        else:  # its state now, and when this alarm stopped if it is not the finding's latest period
+            same = nn.get("end") is not None and abs(nn["end"] - cleared) < 1
+            words = got["state_word"] + ("" if same else f" · this alarm {stopped}")
+        return {"ended_words": words, "finding": got}
 
     def source(rule_id):
         return "controller" if rule_id == CONTROLLER else "connector" \
@@ -1889,7 +1960,7 @@ def list_alarms(app, state: str = "open", scope=None) -> list[dict]:
              "source": source(r[1]), "point_ref": ref, "point_dis": dis.get(ref) or conn_names.get(r[3]) or ref,
              "message": r[4], "severity": r[5], "opened_at": r[6], "cleared_at": r[7], "acked_at": r[8],
              "acked_by": r[9], "continues": r[10], "cleared_why": r[11], "began": r[12] or r[6],
-             "inputs_valid": r[13], **_start(r[0], r[3])}
+             "inputs_valid": r[13], **_start(r[0], r[3]), **_ended(r[0], r[7], r[3])}
             for r, ref in zip(rows, refs)]
 
 
