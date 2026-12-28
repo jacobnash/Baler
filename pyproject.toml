@@ -7,15 +7,15 @@ requires-python = ">=3.10"
 dependencies = [
     "rdflib>=7.6.0",
     "requests>=2.34.2",
-    "opentelemetry-api>=1.45.2",
-    "opentelemetry-sdk>=1.45.2",
-    "opentelemetry-exporter-otlp-proto-http>=1.45.2",
-    "psycopg[binary]>=3.3.8",
-    "psycopg-pool>=3.3.3",
+    "opentelemetry-api>=1.46.2",
+    "opentelemetry-sdk>=1.46.2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
+    "psycopg[binary]>=3.3.11",
+    "psycopg-pool>=3.3.4",
     "paho-mqtt>=2.2.0",
-    "pyyaml>=6.0.3",
+    "pyyaml>=6.0.5",
     "pyjwt>=2.15.1",
-    "cryptography>=50.0.2",  # source registry secrets at rest (baler.sources)
+    "cryptography>=51.0.1",  # source registry secrets at rest (baler.sources)
 ]
 
 [project.scripts]
@@ -23,12 +23,12 @@ dependencies = [
 baler-single = "baler.single.__main__:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=9.2.0", "phable>=0.1.29", "openapi-spec-validator>=0.9.0", "jsonschema>=4.26.0", "ruff>=0.17.4", "mypy>=2.4.1", "radon>=6.0.1", "pytest-cov>=7.1.0", "pyoxigraph>=0.5.13", "pytest-xdist>=3.8.0", "reportlab>=5.1.0", "moto[server]>=5.2.5"]
+dev = ["pytest>=9.2.0", "phable>=0.1.29", "openapi-spec-validator>=0.9.0", "jsonschema>=4.26.0", "ruff>=0.17.8", "mypy>=2.5.0", "radon>=6.0.1", "pytest-cov>=7.1.0", "pyoxigraph>=0.5.14", "pytest-xdist>=3.9.0", "reportlab>=5.2.0", "moto[server]>=5.2.7"]
 # Report-only test selection (.github/workflows/test-selection.yml): pytest-testmon
 # records which lines each test runs. Its own extra, not `dev`: it needs Python
 # 3.11, and the CI jobs that gate a merge do not install it.
 test-selection = ["pytest-testmon>=2.4.2"]
-llm = ["anthropic>=2.6.0", "pydantic>=2.14.3"]
+llm = ["anthropic>=2.25.0", "pydantic>=2.14.4"]
 validate = ["pyshacl>=0.40.2"]
 # Cx 3 (#39): ConStrain sequence items over history (commissioning.gl36).
 # ConStrain itself is vendored, not a dependency - it pins rdflib 6 via
@@ -38,17 +38,17 @@ cx-gl36 = ["pandas>=2.3.3"]
 # and PDF tables/text read locally (commissioning.spec_pdf): the no-model
 # path and the text OpenAI-compatible models get. The OpenAI-compatible
 # client itself is plain requests, so there is no llm-openai extra.
-cx-spec = ["openpyxl>=3.1.5", "pdfplumber>=0.11.10"]
+cx-spec = ["openpyxl>=3.1.5", "pdfplumber>=0.11.11"]
 # Building export (#193, baler.export): history as Parquet.
 export = ["pyarrow>=25.0.1"]
 # Encrypted off-site backups (#276, baler.backup_offsite): age encryption
 # (pyrage) and any S3-compatible bucket (boto3). Only scripts/backup.py,
 # restore.py and restore_drill.py use them, on the host; off by default.
-offsite = ["boto3>=1.43.125", "pyrage>=1.4.0"]
+offsite = ["boto3>=1.45.8", "pyrage>=1.4.0"]
 # Single-node Baler (python -m baler.single): the
 # graph embedded in-process (pyoxigraph), history as compressed numpy chunks in
 # SQLite, and dataframes for the Python console. Needs openhay too (haystack).
-single = ["pyoxigraph>=0.5.13", "numpy>=2.0", "pandas>=2.3.3", "psutil>=6.0"]  # psutil: the console watchdog off Linux
+single = ["pyoxigraph>=0.5.14", "numpy>=2.2.6", "pandas>=2.3.3", "psutil>=7.2.2"]  # psutil: the console watchdog off Linux
 # Single-node's embedded MQTT broker (baler.single.mqtt): live data from Windrow
 # with no broker to install. Pure Python (MIT); ~23 MB with its dependencies.
 mqtt = ["amqtt==0.12.2"]  # exact: baler.single.mqtt subclasses its private Broker methods; an upgrade must pass tests/test_single_mqtt_broker_regressions.py
