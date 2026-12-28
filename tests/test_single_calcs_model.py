@@ -95,18 +95,18 @@ def test_a_difference_of_temperatures_is_a_delta_and_converts_by_the_scale_only(
 # ------------------------------------------------------------------ the definition
 
 @pytest.mark.parametrize(("change", "says"), [
-    ({"shape": "table"}, "shape is one of series, periods, kpi"),
-    ({"expr": "dat -"}, "expr: SyntaxError"),
+    ({"shape": "table"}, "Shape is one of series, periods, kpi"),
+    ({"expr": "dat -"}, "Expression: SyntaxError"),
     ({"expr": "x = dat - sp\ny = x * 2"}, "ends by setting result"),
-    ({"inputs": {}}, "inputs: at least one"),
+    ({"inputs": {}}, "Inputs: at least one, a line each as name = filter"),
     ({"inputs": {"result": DT}}, "input 'result'"),
     ({"inputs": {"dat": {"filter": "a", "ref": "b"}}}, "give one of filter, @ref, calc"),
-    ({"shape": "kpi", "interval": "1h"}, "interval 1day"),
+    ({"shape": "kpi", "interval": "1h"}, "Interval 1day"),
     ({"params": {"band": {"type": "number", "default": 12, "min": 0, "max": 10}}}, "12 is outside 0–10"),
     ({"params": {"band": {"type": "number"}}}, "needs a default"),
     ({"params": {"dat": {"type": "number", "default": 1}}}, "both an input and a parameter"),
-    ({"precision": 9}, "precision is 0 to 6"),
-    ({"fold": "median"}, "fold is one of"),
+    ({"precision": 9}, "Decimals is 0 to 6"),
+    ({"fold": "median"}, "Fold is one of"),
 ])
 def test_a_definition_that_is_wrong_says_what(change, says):
     with pytest.raises(calcs.CalcError, match=says.replace("(", r"\(").replace(")", r"\)")):
@@ -210,7 +210,7 @@ def test_the_routes_keep_to_roles_and_a_viewer_sees_no_expression(app):
         bound = requests.post(base + "/calcs/bind", headers=a, json=SPREAD).json()
         assert (bound["targets"], bound["fits"]) == (4, 2)
         r = requests.post(base + "/calcs", headers=a, json={**SPREAD, "shape": "table"})
-        assert r.status_code == 400 and "shape is one of" in r.json()["error"]
+        assert r.status_code == 400 and "Shape is one of" in r.json()["error"]
         cid = requests.post(base + "/calcs", headers=a, json=SPREAD).json()["id"]
         assert requests.get(f"{base}/calcs/{cid}", headers=a).json()["definition"]["expr"] == "dat - sp"
         seen = requests.get(f"{base}/calcs/{cid}", headers=v).json()

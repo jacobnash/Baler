@@ -671,7 +671,7 @@ def test_history_showing_the_fault_on_after_the_fix_says_so_and_holds_the_clock_
     g = fx.load(app, f["id"])
     assert out["recurred"] == 0 and g["state"] == "fixed" and g["recurrences"] == 0 and g["occurrences"] == 1
     page = fx.public(app, g, ADMIN, t + 60, full=True)
-    assert page["history_after_fix"] == "still on for 2 hours after it was marked fixed, found in stored history"
+    assert page["history_after_fix"] == "still on for 2 hours after it was marked fixed, found in past readings"
     check = fx.clear_check(app, g, fx.reporting(app, t + 60), t + 60)
     assert check["history_after_fix"]["until"] == t - 25 * H and check["status"] != "ready"
     _quiet(app, sent)

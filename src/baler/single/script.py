@@ -408,6 +408,8 @@ class Console:
                             refused.append("?")
                         reply = {"error": "PermissionError: no data calls here (the health and safety check runs "
                                           "on a synthetic site only)"}
+                    elif TESTING.get() and _op(body) in WRITES:
+                        reply = {"error": TEST_WRITES.format(op=_op(body))}
                     else:
                         try:
                             reply = self._call(json.loads(body), claims)
@@ -753,6 +755,30 @@ STARTED_BY: contextvars.ContextVar = contextvars.ContextVar("baler_started_by", 
 ANONYMOUS = {"role": None, "anonymous": True}
 
 
+# A test of code (a rule over history, Test now, the Calculations form's Test) writes nothing (#611): inside
+# `testing()`, every data call that writes (WRITES) is refused, whatever names the code (or a saved function) has
+TESTING: contextvars.ContextVar = contextvars.ContextVar("baler_testing", default=False)
+WRITES = frozenset({"his_write", "calc_derive", "derive_point"})
+TEST_WRITES = "PermissionError: a test writes nothing ({op} refused); save it, and its runs write"
+
+
+def _op(body: bytes) -> str:
+    """A data call's op, "?" for one that can't be read (refused or failed the same as any)."""
+    try:
+        return str(json.loads(body).get("op"))
+    except Exception:  # noqa: BLE001
+        return "?"
+
+
+@contextlib.contextmanager
+def testing():
+    token = TESTING.set(True)
+    try:
+        yield
+    finally:
+        TESTING.reset(token)
+
+
 @contextlib.contextmanager
 def as_engine():
     """Runs made inside are the engine's (STARTED_BY None), whatever request this thread is answering: work the
@@ -825,9 +851,13 @@ def register(app) -> None:
         """Every name console code sees, with what it does, an example and the Axon it replaces
         (baler.single.console_ref)."""
         if require(h, app, "admin"):
+            from baler.single import code_places
             from baler.single.console_ref import REFERENCE
 
-            send_json(h, 200, REFERENCE)
+            # #504: where each name works, from the table the runtime is checked against (code_places)
+            send_json(h, 200, [{**e, "where": code_places.where(e["name"]),
+                                **({"not_there": code_places.NOT_THERE[e["name"]]} if e["name"] in code_places.NOT_THERE
+                                   else {})} for e in REFERENCE])
 
     @app.route("GET", "/script/confinement")
     def confinement(h, app, path, query, body):

@@ -164,7 +164,7 @@ COLUMNS = [
     ("Rule and version", 30), ("Thresholds and delays", 40), ("Assumptions, each with its source", 50),
     ("Data sufficiency", 36), ("Recommended correction", 48), ("Benefits", 30), ("Annual energy savings", 16),
     ("Annual cost savings", 16), ("Tariff used", 24), ("Implementation cost", 16), ("Simple payback (years)", 12),
-    ("Responsible party", 24), ("Status", 22), ("Due date", 18), ("Age (days)", 10), ("Corrected on", 18),
+    ("Responsible party", 24), ("Status", 22), ("Won't fix reason", 24), ("Due date", 18), ("Age (days)", 10), ("Corrected on", 18),
     ("Corrected by", 18), ("What was found and done", 40), ("Actual cost", 12), ("Projected savings", 14),
     ("Verification result", 30), ("Verification method", 44), ("Verified on", 18), ("Verified by", 18),
     ("After-fix chart", 16), ("Recurrences (dates)", 28), ("Estimated cost per day", 16), ("Cost formula", 50),
@@ -362,9 +362,9 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
             f"{mz['annual_energy']} {mz.get('energy_unit') or ''}".strip() if mz.get("annual_energy") is not None else NONE,
             _num(mz.get("annual_cost")), cost.get("tariff") or "no tariff", _num(mz.get("implementation_cost")),
             _num(full.get("payback_years")), full["owner_name"] or NONE, full["state_word"],
-            full["due_local"] or "no due date", round((now - full["start"]) / 86400, 1),
+            fx.wontfix_line(full, multi) or "not closed as won't fix", full["due_local"] or "no due date", round((now - full["start"]) / 86400, 1),
             fx.local(full["fixed_at"], ftz) or "not corrected", full["fixed_by"] or "not corrected",
-            " / ".join(str(x) for x in (corr.get("found"), corr.get("done")) if x) or "not corrected",
+            "; ".join(f"{label}: {text}" for label, text in fx.repair_says(corr)) or "not corrected",
             _num(corr.get("actual_cost")), _num(mz.get("annual_cost")), vres,
             ((after or {}).get("sufficiency") or {}).get("outcome") or (
                 "the fault stays clear for the clear period over enough data, including the day types it happened on"
@@ -497,9 +497,9 @@ def xlsx(m: dict) -> bytes:
             cells[after_col] = f"Charts row {r0}"
         log.row(*cells)
         for e in full["history"]:
-            hist.row(full["ref"], fx.local(e["at"], ftz), e["who"], e["action"],
+            hist.row(full["ref"], fx.local(e["at"], ftz), e["who"], e.get("what") or e["action"],
                      fx.WORDS.get(e.get("from") or "", e.get("from")), fx.WORDS.get(e.get("to") or "", e.get("to")),
-                     e.get("note"))
+                     fx.says_text(e))
         for s in [first] + ([after] if after else []):
             for ser in s.get("series") or []:
                 for t, v in zip(ser.get("t") or [], ser.get("v") or []):

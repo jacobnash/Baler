@@ -35,13 +35,18 @@
     return `daily ${m[1]} (UTC)${here && here !== `${m[1]} UTC` ? `, ${here}` : ""}`;
   }
 
-  // in-page dialogs (no native prompt/confirm/alert: they block the page and trip automation)
-  function uiDialog({ title, text, body = null, fields = [], ok = "OK", danger = false, cancel = "Cancel" }) {
+  // in-page dialogs (no native prompt/confirm/alert: they block the page and trip automation). `submit(values)`: done
+  // inside the dialog; what it throws is said in the dialog, which stays open with everything typed (#484), and what
+  // it returns is the dialog's answer. A field's `hint` is said under its label.
+  function uiDialog({ title, text, body = null, fields = [], ok = "OK", danger = false, cancel = "Cancel", submit = null }) {
     return new Promise((resolve) => {
       const d = document.getElementById("ui-dialog");
       const inputs = fields.map((f) => h("input", { name: f.name, value: f.value ?? "", placeholder: f.placeholder || "",
         readonly: !!f.readonly, class: f.mono ? "mono" : null, "data-field": f.name,
         type: f.type || null, min: f.min || null, required: !!f.required, autocomplete: f.type === "password" ? "new-password" : null }));
+      const refused = h("p", { class: "error small", id: "ui-dialog-error", role: "alert", hidden: true });
+      const values = () => Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value]));
+      let answer;
       // a password is masked, with a button to see what was typed
       const shows = (el) => h("button", { type: "button", class: "small", "data-show": el.name, "aria-pressed": "false", onclick: (ev) => {
         const on = el.type === "password";
@@ -51,14 +56,25 @@
       } }, "Show");
       const form = h("form", { method: "dialog", class: "ui-dialog" },
         title ? h("h3", {}, title) : null, text ? h("p", {}, text) : null, body,
-        fields.map((f, i) => [h("label", {}, f.label, h("br"), inputs[i]), f.type === "password" ? shows(inputs[i]) : null]).flat(),
+        fields.map((f, i) => [h("label", {}, f.label, h("br"), inputs[i], f.hint ? h("span", { class: "small muted", "data-hint": f.name }, h("br"), f.hint) : null),
+          f.type === "password" ? shows(inputs[i]) : null]).flat(),
+        refused,
         h("div", { class: "row" },
           h("button", { type: "submit", value: "ok", id: "ui-dialog-ok", class: danger ? "danger" : "primary" }, ok),
           // a dangerous yes or no opens on Cancel, so a stray Enter does nothing
           cancel ? h("button", { type: "button", id: "ui-dialog-cancel", autofocus: danger && !body && !fields.length, onclick: () => d.close("cancel") }, cancel) : null));
+      if (submit) form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const btn = form.querySelector("#ui-dialog-ok");
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try { answer = await submit(values()); d.close("ok"); }
+        catch (e) { refused.textContent = e.message; refused.hidden = false; }
+        finally { btn.disabled = false; }
+      });
       d.replaceChildren(form);
       d.returnValue = "";
-      d.onclose = () => resolve(d.returnValue === "ok" ? Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value])) : null);
+      d.onclose = () => resolve(d.returnValue !== "ok" ? null : submit ? answer : values());
       d.showModal();
       if (inputs[0]) { inputs[0].focus(); inputs[0].select(); }
     });
@@ -323,6 +339,9 @@
     document.body.classList.toggle("is-limited", Array.isArray(user.sites));  // limited to some sites (item 8)
     $$(".code-note").forEach((el) => { el.textContent = codeNote(); el.hidden = !codeNote(); });
     window.BalerInspections.badge();
+    // testing code not saved needs the grant too (#611): its button is off, saying why
+    $("#rule-history").disabled = !!codeNote();
+    $("#rule-history").title = codeNote() || "run this rule, as written, over the stored history; saves nothing";
     route();
   }
 
@@ -3232,7 +3251,8 @@
   }
   function ruleRow(r) {
     const admin = user.role === "admin";
-    return h("div", { class: "rule" },
+    const runOut = h("div", { class: "small rule-run-out", role: "status" });  // what Run now did (#502)
+    return h("div", { class: "rule", "data-rule": r.id },
       h("span", { class: `sev sev-${sevClass(r.severity)}` }, r.severity || ""),
       h("div", { class: "body" }, h("b", {}, r.name), r.enabled ? "" : h("span", { class: "muted" }, " (disabled)"),
         r.not_judged ? h("span", { class: "warn small not-judged", title: r.not_judged.message || "" },
@@ -3242,13 +3262,20 @@
         r.description ? h("div", { class: "small rule-desc" }, r.description) : null,
         // the Haystack filter is for whoever maintains the rule: there, not in the way
         r.filter ? h("details", { class: "small muted rule-filter" }, h("summary", {}, "which points"),
-          h("span", { class: "mono" }, r.filter)) : null),
+          h("span", { class: "mono" }, r.filter)) : null, runOut),
       admin ? h("button", { type: "button", onclick: () => editRule(r) }, "Edit") : null,
       admin ? h("button", { type: "button", onclick: () => testRule(r.id) }, "Test") : null,
       admin ? h("button", { type: "button", title: "evaluate now and open/clear alarms", onclick: async (ev) => {
         ev.target.disabled = true;
         changing("alarms");
-        try { await api("POST", `/rules/${encodeURIComponent(r.id)}/run`); loadAlarms(); } catch (e) { notify(e.message); }
+        runOut.replaceChildren("running…");
+        try {  // never silent: what it opened and cleared, and the units it judged and could not (#502)
+          const { data } = await api("POST", `/rules/${encodeURIComponent(r.id)}/run`);
+          const says = (data && Array.isArray(data.says) ? data.says : []).filter((x) => x != null && x !== "");
+          runOut.replaceChildren(...(says.length ? says : ["Run now: the server said nothing about what it did"])
+            .map((x, i) => h("div", { class: i ? "muted" : (data && data.ok ? "okc" : "error") }, String(x))));
+          loadAlarms();
+        } catch (e) { runOut.replaceChildren(h("span", { class: "error" }, e.message)); }
         ev.target.disabled = false;
       } }, "Run now") : null,
       admin ? h("button", { type: "button", onclick: async () => {
@@ -3457,6 +3484,15 @@
           r.backfilled ? h("span", { class: "muted", title: "from the rule replayed over stored history" }, " (backfilled)") : null,
           // QA B9: an override on it changed; until the next pass judges it again this is from the old value
           r.rejudging ? h("span", { class: "muted rejudging", title: r.rejudging }, " (being judged again)") : null,
+          // #502: found by the rule before it was changed, and not judged again since: said, with a way to judge it
+          // again (its Backfill of 30 days, the rule replayed hourly over them; it waits for the answer). The mark is
+          // for everyone; the button only for an admin, the one role the backfill route lets press it
+          r.previous_version ? [h("span", { class: "warn small previous-version", title: r.previous_version.recalculate || "" }, ` (${r.previous_version.says})`), " ",
+            user.role !== "admin" ? null : h("button", { type: "button", class: "link small recalculate", title: r.previous_version.recalculate || "", onclick: async (ev) => {
+              ev.target.disabled = true; ev.target.textContent = "recalculating…";
+              try { await api("POST", `/rules/${encodeURIComponent(r.rule_id)}/backfill`, { days: 30 }); loadFaults(); }
+              catch (e) { ev.target.disabled = false; ev.target.textContent = "Recalculate"; notify(e.message); }
+            } }, "Recalculate")] : null,
           // OP-1: the stored flag, from when it was judged: on stale (or undecided) inputs it is not a building fault
           r.inputs ? h("span", { class: "muted fault-inputs", title: r.inputs.why },
             r.inputs.building_fault ? ` (${r.inputs.not_valid} of ${r.inputs.of} judged on stale data)` : " (judged on stale data: not a building fault)") : null,
@@ -3637,37 +3673,67 @@
       if (f.cost_per_hour.value !== "") f.cost_per_hour.value = Number(f.cost_per_hour.value);
       f.lookback_min.value = ruleShape(f).lookback_min;
       ruleBase = JSON.stringify(typed(f));
-      $("#rule-form-msg").replaceChildren(h("span", { class: "okc" }, "saved"));
+      // #502: a new rule's past is not filled in by saving it; an edit's past is marked until it is judged again
+      const fresh = body.id == null, moved = !!(data && data.calc);
+      $("#rule-form-msg").replaceChildren(h("span", { class: "okc" }, "saved"), " ",
+        moved ? h("span", { class: "small", id: "rule-saved-says" }, "A new version of its calculation: its past faults are worked out again before it is accepted.")
+          : h("span", { class: "small", id: "rule-saved-says" }, fresh
+            ? "Its past faults are not filled in: fault history has what it finds from now on. "
+            : "Fault history it found before this edit is marked as from the previous version until it is judged again. ",
+          h("button", { type: "button", class: "link", id: "rule-saved-backfill", onclick: () => $("#rule-backfill").click() }, "Backfill 30 days")));
       loadRules();
     } catch (e) {
       const pending = e.status === 409 && e.data && e.data.pending;
       const tried = e.status === 400 && e.data && e.data.tried;  // its sample failed at save (A8): what was tried
-      $("#rule-form-msg").replaceChildren(h("span", { class: "error" }, e.message), " ",
+      $("#rule-form-msg").replaceChildren(...[h("span", { class: "error" }, e.message), " ",
         pending ? h("button", { type: "button", id: "rule-replace", onclick: () => saveRule(f, { ...body, replace: true }) },
           `Replace version ${pending}`) : null,
         tried ? h("button", { type: "button", id: "rule-override", onclick: async () => {
           const got = await uiDialog({ title: "Save anyway", ok: "Save, to be accepted",
-            text: `It failed on ${tried.target}, ${tried.start} to ${tried.end}: ${tried.error}. Saved anyway, it waits ` +
+            text: `It failed on ${tried.dis || tried.target}, ${tried.start} to ${tried.end}: ${tried.error}. Saved anyway, it waits ` +
                   "to be accepted, as any version. Say why the code is right (e.g. that sensor is dead).",
             fields: [{ name: "reason", label: "Reason" }] });
           if (got && got.reason.trim()) saveRule(f, { ...body, override: true, reason: got.reason.trim() });
-        } }, "Save anyway…") : null);
+        } }, "Save anyway…") : null,
+        tried && tried.page ? [" ", h("a", { href: tried.page, id: "rule-tried-explain" }, "Explain what it tried")] : null]
+        .flat().filter((x) => x != null));  // an absent part is left out, never printed as "null" (#503)
     }
   }
   // a rule over stored history: tested before saving, or its past faults stored after (POST /rules/.../backfill)
+  // a value the server may leave out or send empty: never printed as null, undefined or NaN (#471)
+  const shown = (x, d = "") => String(x == null || (typeof x === "number" && !Number.isFinite(x)) ? d : x);
+  // what a rule's run judged, by unit (rule_verdict: the test, Run now and Backfill all answer it): the units it
+  // judged and the ones it could not, with live judging's reason for each; its counts are of judged units only
+  function ruleVerdict(v, faults) {
+    if (!v || typeof v !== "object") return [];
+    const judged = Array.isArray(v.judged) ? v.judged : [], nj = Array.isArray(v.not_judged) ? v.not_judged : [];
+    const cost = faults && faults.totals && Number.isFinite(faults.totals.cost) && judged.length
+      ? h("p", { class: "small" }, `Cost over the judged units: ${priced(faults.totals.cost, faults.totals.currency)}`) : null;
+    return [
+      ...(Array.isArray(v.says) ? v.says : []).filter((s) => s != null).map((s, i) => h("p", { class: i ? "small warn rule-verdict-nj" : "small rule-verdict-head" }, shown(s))),
+      cost,
+      judged.length ? h("table", { class: "grid small", id: "rule-judged" }, h("tbody", {},
+        h("tr", {}, h("th", {}, "judged"), h("th", {}, "site"), h("th", {}, "in fault"), h("th", { class: "num" }, "hours"), h("th", {}, "")),
+        judged.slice(0, 50).map((x) => h("tr", {}, h("td", {}, shown(x.dis)), h("td", {}, shown(x.site_dis)),
+          h("td", {}, x.fault ? "yes" : "no"), h("td", { class: "num" }, Number.isFinite(x.hours) ? money(x.hours) : ""),
+          h("td", { class: "muted" }, x.part ? `not judged part of the time: ${shown(x.part)}` : ""))))) : null,
+      nj.length ? h("table", { class: "grid small", id: "rule-not-judged" }, h("tbody", {},
+        h("tr", {}, h("th", {}, "not judged"), h("th", {}, "site"), h("th", {}, "why")),
+        nj.slice(0, 50).map((x) => h("tr", {}, h("td", {}, shown(x.dis)), h("td", {}, shown(x.site_dis)),
+          h("td", {}, shown(x.why, "not judged")))))) : null,
+    ].filter(Boolean);
+  }
   function historyResult(res, what) {
     const out = $("#rule-test-out");
-    if (!res.ok) { out.replaceChildren(h("p", { class: "error small" }, res.error || "failed")); return; }
-    const f = res.faults;
-    const head = `${what}: ${res.points} points, ${res.steps.toLocaleString()} steps in ${res.seconds}s` +
-      (res.errors ? `, ${res.errors} steps failed (${res.first_error})` : "");
-    if (!f) { out.replaceChildren(h("p", { class: "small", id: "rule-history-msg" }, head)); return; }
-    out.replaceChildren(h("p", { class: "small", id: "rule-history-msg" }, head, h("br"),
-      `${f.rows.length} equip${f.rows.length === 1 ? "" : "s"} in fault, ${money(f.totals.hours)} h` +
-      (f.totals.cost != null ? `, cost ${priced(f.totals.cost, f.totals.currency)}` : "")),
-      f.rows.length ? h("table", { class: "grid small" }, h("tbody", {}, f.rows.slice(0, 20).map((r) =>
-        h("tr", {}, h("td", {}, r.equip_dis), h("td", {}, r.site_dis || ""), h("td", { class: "num" }, money(r.hours)),
-          h("td", { class: "num" }, `${r.occurrences}×`))))) : null);
+    if (!res || typeof res !== "object" || !res.ok) {
+      out.replaceChildren(h("p", { class: "error small" }, (res && typeof res === "object" && res.error != null ? shown(res.error) : "") || "failed"));
+      return;
+    }
+    const steps = Number(res.steps);
+    const head = `${what}: ${Number.isFinite(res.points) ? res.points : 0} points` + (Number.isFinite(steps) ? `, ${steps.toLocaleString()} steps` : "") +
+      (Number.isFinite(res.seconds) ? ` in ${res.seconds}s` : "") +
+      (Number(res.errors) > 0 ? `, ${shown(res.errors)} steps failed${res.first_error ? ` (${shown(res.first_error)})` : ""}` : "");
+    out.replaceChildren(h("p", { class: "small", id: "rule-history-msg" }, head), ...ruleVerdict(res.verdict, res.faults));
   }
   // how the rule runs: sent the same way by Save and by Test over last 30 days
   const ruleShape = (f) => ({ form: f.form.value, lookback_min: Math.max(1, Math.round(Number(f.lookback_min.value) || 60)) });
@@ -3687,8 +3753,7 @@
     changing("faults");
     try {
       const { data } = await api("POST", `/rules/${encodeURIComponent(id)}/backfill`, { days: 30 });
-      if (data.ok) data.seconds = `${data.seconds}`;
-      historyResult(data, data.ok ? `Backfilled ${data.stored} faults (replacing ${data.replaced})` : "Backfill");
+      historyResult(data, data && data.ok ? `Backfilled ${shown(data.stored, 0)} faults (replacing ${shown(data.replaced, 0)})` : "Backfill");
       loadFaults();
     } catch (e) { $("#rule-test-out").replaceChildren(h("p", { class: "error small" }, e.message)); }
   });
@@ -3703,10 +3768,11 @@
     out.replaceChildren(h("p", { class: "muted small" }, "testing…"));
     try {
       const { data } = await api("POST", `/rules/${encodeURIComponent(id)}/test`);
-      const m = data.matches || [];
+      const m = data && Array.isArray(data.matches) ? data.matches : [];
       out.replaceChildren(...[
-        data.error ? h("pre", { class: "error" }, data.error) : null,
-        h("p", { class: "small" }, `${data.ok ? "ok" : "failed"}: ${m.length} point(s) would alarm`),
+        data && data.error ? h("pre", { class: "error" }, String(data.error)) : null,
+        h("p", { class: "small" }, data && data.ok ? `Now: ${m.length} point${m.length === 1 ? "" : "s"} would alarm` : "failed"),
+        ...ruleVerdict(data && data.verdict),
         m.length ? h("div", { class: "tablewrap" }, h("table", { class: "grid" },
           h("tr", {}, h("th", {}, "point"), h("th", {}, "message")),
           m.slice(0, 500).map((x) => h("tr", {}, h("td", {}, x.point_dis || x.point_ref), h("td", {}, x.message || ""))))) : null,
@@ -3768,6 +3834,9 @@
     $("#ref-list").replaceChildren(...rows.map((e) => h("details", { class: "ref", "data-name": e.name },
       h("summary", {}, h("code", {}, e.call), e.axon ? h("span", { class: "axon" }, ` ← Axon ${e.axon}`) : null),
       h("div", { class: "sum" }, e.summary),
+      // #504: where it works, from the table the runtime is checked against (code_places)
+      Array.isArray(e.where) && e.where.length ? h("div", { class: "small muted ref-where" }, `Works in: ${e.where.join("; ")}.`) : null,
+      e.not_there ? h("div", { class: "small warn ref-not-there" }, e.not_there) : null,
       h("pre", { class: "mono", title: "put this example in the editor", onclick: () => { $("#code").value = e.example; $("#code").focus(); } },
         e.example),
       e.writes ? h("div", { class: "warn small" }, "This example writes data (a point and its history).") : null)));
@@ -3953,7 +4022,11 @@
   async function saveFunction() {
     const code = $("#code").value;
     const m = code.match(/^def\s+([a-z_][A-Za-z0-9_]*)\s*\(/m);
-    const got = await uiDialog({ title: "Save as function", text: "Call it from any code as fn.<name>(...). The code must define def <name>(...).",
+    // #504: where fn.<name>(...) works, from the reference (code_places, the table the runtime is checked against)
+    if (!reference) { try { reference = (await api("GET", "/script/reference")).data; } catch { /* said below without it */ } }
+    const fnRef = (reference || []).find((e) => e.name === "fn") || {};
+    const where = Array.isArray(fnRef.where) && fnRef.where.length ? ` It works in: ${fnRef.where.join("; ")}.` : "";
+    const got = await uiDialog({ title: "Save as function", text: `Call it as fn.<name>(...).${where}${fnRef.not_there ? ` ${fnRef.not_there}` : ""} The code must define def <name>(...).`,
       fields: [{ name: "name", label: "Function name", value: m ? m[1] : "", mono: true },
                { name: "doc", label: "One-line description (optional)", value: "" }], ok: "Save" });
     if (!got) return;

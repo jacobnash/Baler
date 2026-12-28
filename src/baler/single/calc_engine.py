@@ -466,6 +466,29 @@ _CALC = r"""
 import numpy as _np, pandas as _pd
 
 
+class _CalcFns:
+    "the saved functions, defined again with a computed point's own names as their globals"
+
+
+def _calc_fns():
+    # #504 (code_places): fn in a calc, as in the console. Each is defined with np, pd, held and rise_days as its
+    # globals; one whose definition itself fails here is left out. This is no confinement: what code in a calc can
+    # reach is what its expression could already
+    _f = _CalcFns()
+    for _n, _src in (globals().get("__fn_sources__") or {}).items():
+        _g = {"np": _np, "pd": _pd, "held": held, "rise_days": rise_days, "__builtins__": __builtins__}
+        try:
+            exec(compile(_src, "<function " + _n + ">", "exec"), _g)
+        except Exception:
+            continue
+        if callable(_g.get(_n)):
+            setattr(_f, _n, _g[_n])
+    return _f
+
+
+_FN = _calc_fns()
+
+
 def _energy_daily(spec, TZ):
     # a site's kWh per whole local day by the Energy page's own program (energy.TEMPLATE), over the job's span;
     # days with readings for only part of the day left out, as energy_daily() and the Energy page do
@@ -582,10 +605,10 @@ def _one(INPUTS, TZ, START, END, FROM, UNTIL=None, P=None, EXPLAIN=None):
         else:
             _frame = _frame.sort_index().ffill()
     if FOLD == "expr":
-        _ns = {**_fr, **PARAMS, **(P or {}), "np": _np, "pd": _pd, "rise_days": rise_days}
+        _ns = {**_fr, **PARAMS, **(P or {}), "np": _np, "pd": _pd, "rise_days": rise_days, "held": held, "fn": _FN}
     else:
         _ns = {**{k: _frame[k] if k in _frame else _pd.Series(dtype=float) for k in INPUTS}, **PARAMS, **(P or {}),
-               "np": _np, "pd": _pd, "rise_days": rise_days}
+               "np": _np, "pd": _pd, "rise_days": rise_days, "held": held, "fn": _FN}
     _given = set(_ns)
     if MODE == "eval":
         _r = eval(EXPR, _ns)
@@ -685,22 +708,20 @@ def _iso(ms: int) -> str:
 
 
 def _site_tz(app, target_uri: str, row: dict | None = None, sites: dict | None = None) -> str:
-    """The IANA zone of the target's site (the target itself if it is a site). From the bound row's own tz and
-    site, with `sites` ({site id: tz}, read once a run), when given; else read."""
+    """The IANA zone of the target's site (the target itself if it is a site), whatever tz tag the target carries
+    (#503: a day bucket is the site's day, as every page shows it; ranges.record_zone, the one lookup). From the
+    bound row's site, with `sites` ({site id: tz}, read once a run), when given; else read."""
     from baler import haystack_api as ha
+    from baler.single import ranges
 
-    if row is not None and sites is not None:
-        tz = row.get("tz") or sites.get(row.get("site") or "")
+    if row is not None and sites is not None and row.get("site"):
+        tz = sites.get(row["site"])
         return ha._iana(tz if isinstance(tz, str) else ha.DEFAULT_TZ)
     ref = ha.uri_to_ref(target_uri)
     rec = (app.backend.read_filter(f"id=={_hq.ref(ref)}", 1) or [None])[0]
     if rec is None:
         return ha._iana(ha.DEFAULT_TZ)
-    tz = rec.get("tz")
-    if not tz and rec.get("siteRef") is not None:
-        site = (app.backend.read_filter(f"id=={_hq.ref(rec['siteRef'].id)}", 1) or [None])[0]
-        tz = site.get("tz") if site is not None else None
-    return ha._iana(tz if isinstance(tz, str) else ha.DEFAULT_TZ)
+    return ranges.record_zone(app, rec)
 
 
 USUAL_MIN = 50          # readings a job needs to judge an input's usual interval from its own
@@ -1844,17 +1865,44 @@ def _utc(t_s: float) -> str:
     return datetime.fromtimestamp(t_s, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def _refused(cid, target: str, a_s: float, b_s: float, error: str):
-    """A refusal that says what was tried, so a person can tell their code from a dead sensor."""
-    from baler import haystack_api as ha
+def place_of(d: dict) -> str:
+    """Where a calc's code runs (code_places): a rule's form, or a computed point's."""
+    if d.get("shape") == "periods":
+        return "rule_window" if d.get("form") == "window" else "rule_frame"
+    return "series"
 
-    tried = {"target": target, "start": _utc(a_s), "end": _utc(b_s), "error": error,
+
+def own_names(d: dict) -> dict:
+    """A calc's own names, as its code sees them: its inputs (not a rule's) and its parameters."""
+    return {"inputs": [] if d.get("shape") == "periods" else list(d.get("inputs") or {}),
+            "parameters": list(d.get("params") or {})}
+
+
+def _refused(cid, target: str, a_s: float, b_s: float, error: str, app=None, d: dict | None = None):
+    """A refusal that says what was tried, so a person can tell their code from a dead sensor: in the form's words
+    (#503: the target's name, a name error's names; Save anyway, the form's button, never a request field)."""
+    import openhay as oh
+
+    from baler import haystack_api as ha
+    from baler.single import code_places
+
+    if d is not None:
+        error = code_places.name_error(place_of(d), error, own_names(d))
+    dis = target
+    if app is not None:
+        try:
+            rec = app.backend.read_ids([oh.Ref(ha.uri_to_ref(target))])[0]
+            dis = (rec or {}).get("dis") or target
+        except Exception:  # noqa: BLE001 - its id says which it was
+            dis = target
+    tried = {"target": target, "dis": dis, "start": _utc(a_s), "end": _utc(b_s), "error": error,
              "explain": (f"/calcs/{cid}/explain?target={ha.uri_to_ref(target)}&at={int(b_s * 1000) - 1}" if cid
                          else None)}
-    return calcs.SampleFailed(f"tried on {target}, {tried['start']} to {tried['end']}: {error}"
-                              + (f" (Explain: {tried['explain']})" if cid else "")
-                              + '. If the code is right and the data is wrong, save with "override": true and a reason: '
-                              "it waits to be accepted, as any version", tried)
+    tried["page"] = "#calcs/explain?calc=" + tried["explain"][len("/calcs/"):].replace("/explain?", "&") \
+        if tried["explain"] else None  # the same Explain, as a link on the page
+    return calcs.SampleFailed(f"tried on {dis}, {tried['start']} to {tried['end']}: {error}. If the code is right "
+                              "and the data is wrong, press Save anyway and give a reason: it waits to be accepted, "
+                              "as any version", tried)
 
 
 def dry_run(app, d: dict, cid: int | None = None) -> dict | None:
@@ -1883,12 +1931,12 @@ def dry_run(app, d: dict, cid: int | None = None) -> dict | None:
             res = alarms.replay(app, calc_periods.rule_of(cid or 0, d), a, b, step_s=calc_periods.step_of(d),
                                 only=[row[0]], params=calc_periods.defaults(d), wall_s=DRY_CALL_S)
             if not res.get("ok"):
-                raise _refused(cid, row[0], a, b, over_limit(res) or str(res.get("error")))
+                raise _refused(cid, row[0], a, b, over_limit(res) or str(res.get("error")), app, d)
             absent = sum(int(x[4]) for x in res.get("not_judged") or [] if x[0] == "absent" and len(x) > 4)
             judged = (res.get("steps") or 0) - absent  # steps with a reading in reach
             if res.get("errors") and res["errors"] >= judged:
                 raise _refused(cid, row[0], a, b, f"every one of its {res['errors']} steps with data failed: "
-                                                  f"{res.get('first_error')}")
+                                                  f"{res.get('first_error')}", app, d)
             return {"target": row[0], "start": _utc(a), "end": _utc(b), "steps": res.get("steps"),
                     "errors": res.get("errors"), "seconds": round(time.time() - t0, 3)}
         best = None  # of the targets whose inputs all have data, the one with the newest reading
@@ -1912,11 +1960,86 @@ def dry_run(app, d: dict, cid: int | None = None) -> dict | None:
         t0 = time.time()
         got = compute_many(app, d, [_job(app, d, r, tz, a, b)])[0]
         if "error" in got:
-            raise _refused(cid, r["target"], a / 1000, b / 1000, got["error"])
+            raise _refused(cid, r["target"], a / 1000, b / 1000, got["error"], app, d)
         return {"target": r["target"], "start": _utc(a / 1000), "end": _utc(b / 1000), "values": len(got["t"]),
                 "seconds": round(time.time() - t0, 3)}
     finally:
         _CALL.limit = None
+
+
+TEST_CALL_S = float(os.environ.get("BALER_CALC_TEST_CALL_S", "60"))  # a rule's test over its period, at most
+
+
+def _zone_of_points(app, uris: list[str]) -> str:
+    """The zone a test's period is said in: its points' sites' when they share one, else the install's."""
+    from baler.single import findings as fx
+    from baler.single import ranges
+
+    pm = fx._point_map(app)
+    sites = sorted({s for s in ((pm.get(u) or (None, None))[1] for u in uris) if s})
+    zones = {fx.site_tz(app, s) for s in sites[:200]}
+    if len(zones) == 1:
+        return zones.pop()
+    return ranges.shared(zones) or fx.site_tz(app, None)
+
+
+def rule_test(app, d: dict, cid: int | None, days: float) -> dict:
+    """A rule-shaped (periods) calc over the chosen `days` up to now, on every point it reads, judged as the engine
+    judges it (calc_periods._judge: its step, lookback, parameters and each site's overrides), stored nowhere; with
+    what it judged by unit (rule_verdict: the same answer the Alarms rule test gives) and what it covered (#471,
+    #503). Over its time limit (TEST_CALL_S) it is tried again on the last day only, and says so."""
+    from baler.single import alarms, calc_params, calc_periods, rule_verdict
+    from baler.single.findings import local
+
+    rule = calc_periods.rule_of(cid or 0, d)
+    uris = calc_periods.points(app, d)
+    pv = calc_params.values(app, cid, d) if cid else {}
+    step = calc_periods.step_of(d)
+    end = time.time()
+    tz = _zone_of_points(app, uris)
+    asked = days
+    t0 = time.time()
+    _CALL.limit = (TEST_CALL_S, "BALER_CALC_TEST_CALL_S")
+    try:
+        while True:
+            start = end - days * 86400
+            res = calc_periods._judge(app, rule, start, end, step, calc_periods._groups(d, uris, pv), uris,
+                                      partial=True)
+            # _judge has already put a time limit in words (over_limit's "went over its limit"): either is one
+            stopped = not res.get("ok") and (over_limit(res) or OVER_LIMIT in str(res.get("error") or ""))
+            if res.get("ok") or not stopped or days <= 1:
+                break
+            days = 1.0  # the chosen period is more than the test's limit: the last day, said so below
+    finally:
+        _CALL.limit = None
+    if not res.get("ok") and stopped:  # the setting's name for the log; for a person, the test's time limit
+        import logging
+
+        logging.getLogger(__name__).warning("calc test over its limit: %s", over_limit(res) or res.get("error"))
+        res = {**res, "error": f"stopped: it went over the test's time limit of {TEST_CALL_S:g} s"}
+    cover = {"start": local(start, tz), "end": local(end, tz), "tz": tz, "days": days, "asked_days": asked,
+             "units": None, "points": len(uris), "steps": int((end - start) // step), "step_min": step // 60,
+             "seconds": round(time.time() - t0, 2)}
+    if not res.get("ok"):
+        from baler.single import code_places
+
+        return {"ok": False, "shape": "periods", "covered": cover,
+                "error": res["error"] if stopped else code_places.name_error(place_of(d), res.get("error"),
+                                                                             own_names(d))}
+    v = rule_verdict.verdict(app, rule, res, start, end)
+    got, v = alarms.history_verdict(app, rule, res["intervals"], v, start, end)
+    cover["units"] = v["units"]
+    short = days < asked
+    cover["says"] = (f"Covered {cover['start']} to {cover['end']} ({days:g} day{'' if days == 1 else 's'}), "
+                     f"{v['units']} unit{'' if v['units'] == 1 else 's'} ({len(uris)} point"
+                     f"{'' if len(uris) == 1 else 's'}), {cover['steps']:,} steps of {step // 60} min, in "
+                     f"{cover['seconds']:g} s")
+    if short:
+        cover["short"] = (f"Only the last day: the {asked:g} days chosen went over the test's limit of "
+                          f"{TEST_CALL_S:g} s. To see the rest, switch the rule on: its engine judges its "
+                          "whole history in the background, a part at a time")
+    return {"ok": True, "shape": "periods", "covered": cover, "verdict": v, "faults": got,
+            "says": " · ".join([cover["says"], *v["says"]])}
 
 
 def test_run(app, d: dict, cid: int | None = None, target: str | None = None, days: float = 1) -> dict:
@@ -1927,23 +2050,18 @@ def test_run(app, d: dict, cid: int | None = None, target: str | None = None, da
     from baler import haystack_api as ha
     from baler.single.findings import local
 
-    days = max(1 / 24, min(7.0, float(days)))
+    # a rule: up to 30 days, as the Alarms test (#503); a computed point's preview, a week
+    days = max(1 / 24, min(float(calcs.TEST_DAYS.get(d["shape"], 7)), float(days)))
     bound = calcs.bind(app, d, cid)
     rows = [r for r in bound["bound"] if not r["problems"]]
     left_out = [{"target": r["target"], "dis": r.get("dis"), "why": r["problems"]} for r in bound["bound"] if r["problems"]]
     if d["shape"] == "periods":
-        try:
-            got = dry_run(app, d, cid)
-        except calcs.SampleFailed as exc:
-            return {"ok": False, "shape": "periods", "error": str(exc), "tried": exc.tried}
-        return {"ok": True, "shape": "periods", "targets": bound["targets"], "sample": got,
-                "says": "no point has data to try it on" if got is None else
-                f"{got['steps']} steps judged on {got['target']}, {got['errors'] or 0} raised"}
+        return {**rule_test(app, d, cid, days), "targets": bound["targets"]}
     if target:
         want = ha.ref_to_uri(target.lstrip("@")) if not target.startswith("urn:") else target
         rows = [r for r in rows if r["target"] == want]
         if not rows:
-            raise calcs.CalcError(f"{target} is not one of the calc's targets (or is left out: see left_out)")
+            raise calcs.CalcError(f"{target} is not one of the calc's targets (or is left out: see Left out)")
     best = None
     with app.pool.connection() as conn:
         for r in rows[:500]:
@@ -1954,7 +2072,7 @@ def test_run(app, d: dict, cid: int | None = None, target: str | None = None, da
                 best = (r, last)
     if best is None:
         return {"ok": False, "targets": bound["targets"], "left_out": left_out[:50],
-                "error": "no target has data in its inputs yet" if rows else "no target fits: see left_out"}
+                "error": "no target has data in its inputs yet" if rows else "no target fits its Targets and Inputs: see Left out"}
     r, end = best
     unit, problem = output_unit(d, r)
     if problem:
@@ -1973,7 +2091,14 @@ def test_run(app, d: dict, cid: int | None = None, target: str | None = None, da
            "bound": {n: (x.get("point") or x.get("points")) for n, x in r["inputs"].items()},
            "seconds": round(time.time() - t0, 3)}
     if "error" in got:
-        return {**out, "ok": False, "error": got["error"]}
+        from baler.single import code_places
+
+        if OVER_LIMIT in str(got["error"]) or str(got["error"]).startswith("TimeoutError"):  # the setting: the log's
+            import logging
+
+            logging.getLogger(__name__).warning("calc test over its limit: %s", got["error"])
+            return {**out, "ok": False, "error": f"stopped: it went over the test's time limit of {DRY_CALL_S:g} s"}
+        return {**out, "ok": False, "error": code_places.name_error(place_of(d), got["error"], own_names(d))}
     return {**out, "ok": True, "t": [int(x) for x in got["t"]], "v": [None if x is None or math.isnan(float(x)) else float(x) for x in got["v"]],
             "values": len(got["t"])}
 

@@ -380,7 +380,7 @@ def test_the_top_list_is_five_safety_never_capped_ranked_with_the_reason(app):  
     assert top[0]["equip_dis"] == "AHU-1" and top[0]["chip"].endswith(("/day, past week", "/day, past week est"))
     assert top[0]["state_word"] == "Fault now" and {x["chip"] for x in top[1:]} == {"no tariff"}
     assert m["top_of"]["left_out"] == {"now": 0, "by_hand": 2, "not_judged": 0, "not_now": 0}
-    assert "safety first" in m["top_of"]["rule"]
+    assert "safety findings first" in m["top_of"]["rule"]  # #389: in plain words
     # a safety finding not happening now ranks first in the list, above the cap
     from baler.single import site_settings
 
@@ -454,11 +454,11 @@ def test_what_is_happening_now_ranks_above_what_is_not_whatever_its_class(app, k
     assert m["top_of"]["left_out"] == NONE_LEFT
     # the sentence the page prints is the order it sorts by, word for word (fm.RANKED); CAP is its "five"
     assert fm.CAP == 5 and m["top_of"]["cap"] == 5
-    assert m["top_of"]["rule"] == fm.RANKED == (
-        "safety first, never capped (a safety row here is not judged or not happening now, in that order, then "
-        "oldest first: the others are in Action now); then at most five of the rest: a fault happening now, then a "
-        "finding raised by hand that is still open, then not judged (its rule cannot judge it now), then not "
-        "happening now; within each: comfort likely, then cost per day (costed before not costed), then oldest first")
+    assert m["top_of"]["rule"] == fm.RANKED == (  # #389: in plain words, the same order
+        "safety findings first, all of them (those here cannot be judged now or are not on now, in that order, oldest "
+        "first; the others are under Action now); then up to five more: faults on now, then findings raised by hand "
+        "and still open, then findings that cannot be judged now, then faults not on now; within each: comfort "
+        "first, then the highest cost a day (one with a cost before one without), then the oldest")
     assert list(fm.GROUP) == ["now", "by_hand", "not_judged", "not_now"] and list(fm.GROUP.values()) == [0, 1, 2, 3]
 
 
@@ -906,7 +906,7 @@ def test_a_link_stops_when_the_finding_is_sent_again_or_closed_and_a_head_is_not
     second = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
                            json={"name": "Bob B", "email": "bob@b.example"}).json()
     assert requests.get(base + first["path"]).status_code == 410 and requests.get(base + second["path"]).status_code == 200
-    fx.act(app, alpha["id"], "wontfix", {"reason": "duplicate"}, OPERATOR)
+    fx.act(app, alpha["id"], "wontfix", {"reason": "accepted by owner"}, OPERATOR)  # #406: duplicate names another
     assert requests.get(base + second["path"]).status_code == 410
     assert [x["revoked_by"] for x in fh.links(app, alpha["id"])] == ["operator@example.com", OPERATOR["who"]]
 

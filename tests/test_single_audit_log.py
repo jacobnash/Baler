@@ -71,9 +71,12 @@ def test_a_record_change_kept_as_plain_words_is_read_and_sent_on(srv):  # noqa: 
         assert r.status_code == 200 and "brought up to the pack" in r.text, path
     assert call(base, admin, "PATCH", "/settings", {"syslog": {"host": "127.0.0.1", "port": s.getsockname()[1], "protocol": "tcp"}}).status_code == 200
     assert audit_log.tick(app) == 4 and audit_log.tick(app) == 0 and app.syslog_status["error"] is None
+    for _ in range(100):  # the listener's thread reads each connection to its end: wait for it, however busy the machine
+        if b'"about": "after"' in b"".join(got):
+            break
+        time.sleep(0.05)
     s.shutdown(socket.SHUT_RDWR)
     s.close()
-    time.sleep(0.1)
     sent = b"".join(got)
     assert b"brought up to the pack" in sent and b'"about": "after"' in sent
 

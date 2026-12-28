@@ -112,7 +112,7 @@ ROUTES = {
     "POST /rules/*/test": "Judge the points now and answer with the result; no alarm changes. Admins only.",
     "POST /rules/*/run": "Judge the points now, opening and clearing alarms. Admins only.",
     "POST /rules/*/backfill": "{days} or {start, end}: run the rule over past history and keep the faults it finds. Admins only.",
-    "POST /rules/history-test": "{filter, code, days}: try an unsaved rule over past history; nothing is kept. Admins only.",
+    "POST /rules/history-test": "{filter, code, days}: try an unsaved rule over past history; nothing is kept. Admins who may save code.",
     "POST /rules/to-calcs": "Turn rules into calculations that keep their fault periods. Admins who may save code.",
     "GET /analysis/oscillation": "Whether a point hunts (swings steadily) over a period, with each episode in words, the trend "
                                  "and its spectrum.",
@@ -158,7 +158,10 @@ ROUTES = {
                 "or it opens there too.",
     "POST /f/*/ack": "The person with the link has seen the finding: a new one is acknowledged. Open where the page is.",
     "POST /f/*/fixed": "{done, found?}: the repair, reported from that page, as a form or JSON. Open where the page is.",
-    "GET /findings/*/links": "The links made for a finding: to whom and when, never the links themselves. Operators and admins.",
+    "GET /findings/*/links": "The links made for a finding: to whom, when and what each one's email did, never the links "
+                             "themselves. Operators and admins.",
+    "GET /findings/*/links/*/message": "One working link's address and the text sent with it, to copy again. Operators and "
+                                       "admins of its site.",
     "POST /findings/*/links/*/revoke": "Stop a link working. Operators and admins.",
     "POST /findings/*/send": "{name, email, due?, note?}: assign the finding and email its link to that person. Operators and admins.",
     "GET /morning": "A site's Today page as data.",

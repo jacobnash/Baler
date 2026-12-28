@@ -661,7 +661,7 @@ EXEMPT = {
     ("POST", "/script/run"): "its code's data calls: test_every_script_data_call_refuses_a_command_marker",
     ("POST", "/calcs"): "a calc's output record: calc_engine.ensure_output's own tags (computed, calcId, kpi)",
     **{("POST", t): "a calc's output record: calc_engine.ensure_output's own tags" for t in (
-        "/calcs/(bind|test)", "/calcs/{n}/(check|params|judge-again|switch)", "/calcs/deleted/{n}/restore",
+        "/calcs/bind", "/calcs/test", "/calcs/{n}/(check|params|judge-again|switch)", "/calcs/deleted/{n}/restore",
         "/calcs/{n}/versions/{n}/(accept|reject|rollback)", "/rules/to-calcs", "/rules/history-test",
         "/rules/{id}/(test|run|backfill)")},
     ("DELETE", "/records"): "takes records away",

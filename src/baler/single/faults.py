@@ -93,6 +93,9 @@ def history(app, rng: str = "pastWeek", sites: list | None = None, equips: list 
     out = summarize(app, rows, start, end, rules_and_calcs(app), sites, equips, spans, waiting=rejudging(app),
                     backfill_notes=True)
     out["judgement"] = judgement(app, out["rows"], sites, equips, scope)
+    from baler.single import rule_verdict
+
+    out["rows"] = rule_verdict.previous_version(app, rows, out["rows"])  # #502: a rule edited since, said so
     for s in out["by_site"]:  # a site's equipment that couldn't be judged, beside its faults
         j = out["judgement"]["by_site"].get(s["site"]) or {}
         # #466: the site's units by state, as Today counts them; judged_clean is its healthy count

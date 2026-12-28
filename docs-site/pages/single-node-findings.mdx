@@ -18,11 +18,11 @@ Baler keeps one finding for each piece of equipment and each rule, for as long a
 Findings come from the alarm list once a minute. A rule of your own replayed over stored history doesn't
 open findings, but a person can raise one from any fault in fault history (`POST /findings {rule_id, equip}`).
 Rule pack rules are the exception. When a pack is switched on, its rules are replayed over the stored history,
-and the faults that replay finds that cleared in the last 30 days become findings marked "found in stored
-history when its rule pack was switched on". The same happens when a new site's history is checked, or when
+and the faults that replay finds that cleared in the last 30 days become findings marked "found in past
+readings when its checks were switched on". The same happens when a new site's history is checked, or when
 you replay a pack rule by hand. Reading that history never sends a notification (a fault still happening
 notifies through its live alarm, as any live fault does), and the morning view never lists these findings as
-new: it lists them on their own line, "Found in stored history, not new". The Findings page says how many of
+new: it lists them on their own line, "Found in past readings, not new". The Findings page says how many of
 its findings were found in stored history. If a fault found in history is still happening, it is one finding:
 it's marked found in history and its state says "Fault now", however long the switch-on took (a live fault
 the rule opens more than 15 minutes after the switch-on finished, say after the server was stopped, is a new
@@ -149,7 +149,7 @@ The **Today** tab shows one site on one screen, readable on a phone. From the to
    - **Not happening now**: a fault that has cleared.
 
    Within each group: comfort likely (a comfort finding, or one on a unit serving a zone off
-   setpoint), then cost per day (costed before not costed), then oldest first. A safety row in this
+   setpoint), then the highest cost a day (one with a cost before one without), then oldest first. A safety row in this
    list is not judged or not happening now, in that order, then oldest first: a safety finding that
    is happening now, or was raised by hand, is in Action now. Each row has a chip that says why it
    ranks there. The list says how many of how many it shows. When the cap leaves findings out, a line
@@ -158,7 +158,8 @@ The **Today** tab shows one site on one screen, readable on a phone. From the to
    the same counts (`now`, `by_hand`, `not_judged`, `not_now`).
 7. **Came back, waiting, overdue.** Recurred, ready to confirm, overdue, and fixed findings waiting for
    data.
-8. **Can't vouch for.** Units not reporting or not judged, with the reason, and the data items.
+8. **Not checked.** Units not reporting or not judged, with the reason. They are never counted as healthy
+   or as faults. Data and connection problems are the System line at the top.
 9. **All units.** Fault, healthy, not judged, not reporting and out of service. They add up to the
    number of units. Not judged and not reporting are never counted as healthy. A unit no enabled
    fault rule checks is "Not judged: no rule checks it". Data-health rules (stale, flat, out of range)

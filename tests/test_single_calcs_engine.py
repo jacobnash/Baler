@@ -579,7 +579,7 @@ def test_an_all_input_gives_every_matching_point_and_a_late_reading_on_any_recom
 
 
 def test_an_all_or_energy_input_needs_the_expression_to_fold_it(app):
-    with pytest.raises(calcs.CalcError, match="fold expr"):
+    with pytest.raises(calcs.CalcError, match="Fold expr"):
         calcs.save(app, {**COMFORT, "fold": "mean"}, WHO)
 
 

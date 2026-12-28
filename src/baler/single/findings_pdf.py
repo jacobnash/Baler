@@ -418,7 +418,8 @@ def _finding(doc: Doc, r: dict, draw: bool) -> int:
         for e in full["history"]:
             frm, to = fx.WORDS.get(e.get("from") or "", e.get("from")), fx.WORDS.get(e.get("to") or "", e.get("to"))
             change = f" ({frm} to {to})" if frm and to and frm != to else ""
-            doc.para(f"{e['at_local']}  {e['who']}: {e['action']}{change}{': ' + e['note'] if e.get('note') else ''}",
+            note = fx.says_text(e)
+            doc.para(f"{e['at_local']}  {e['who']}: {e.get('what') or e['action']}{change}{': ' + note if note else ''}",
                      7.5, gap=0.5)
     return drawn
 

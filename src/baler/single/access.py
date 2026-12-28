@@ -285,6 +285,7 @@ ROUTES = {
     ("POST", "/findings/{n}/(ack|assign|fixed|verify|wontfix|reopen|snooze|unsnooze|recompute)"): SCOPED,
     ("POST", "/findings/{n}/send"): SCOPED,
     ("GET", "/findings/{n}/links"): SCOPED,
+    ("GET", "/findings/{n}/links/{n}/message"): SCOPED,  # #479: a working link shown again
     ("POST", "/findings/{n}/links/{n}/revoke"): SCOPED,
     ("GET", "/findings/export.xlsx"): SCOPED,
     ("GET", "/findings/export.pdf"): SCOPED,
@@ -312,7 +313,7 @@ ROUTES = {
     ("GET", "/jobs/{id}/runs"): REFUSED_KIND,
     # calcs: the definitions are shared, their targets, outputs and explanations are per site
     ("GET", "/calcs"): SCOPED,
-    ("GET", "/calcs/(untracked|storage|deleted|audit|capacity)"): SCOPED,
+    ("GET", "/calcs/(untracked|storage|deleted|audit|capacity|hints)"): SCOPED,
     ("GET", "/calcs/{n}"): SCOPED,
     ("GET", "/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs)"): SCOPED,
     ("GET", "/calcs/{n}/versions/{n}"): SCOPED,

@@ -160,6 +160,65 @@ def test_days_stored_on_the_meters_tagged_clock_are_computed_again_once(tmp_path
         fresh.close()
 
 
+def _old_days(app, cid, monkeypatch):
+    """The calc computed by the code before #614 (days cut on the meter's tagged UTC clock)."""
+    from baler.single import energy
+
+    with monkeypatch.context() as m:
+        m.setattr(energy, "TEMPLATE", energy.TEMPLATE.replace("tz = ZONES.get(sid)", "tz = None"))
+        _tick(app, NOW)
+    old = _stamps(app, cid)
+    assert old and all("T20:00" in t for t in old), old
+
+
+def test_a_daily_energy_calc_deleted_before_the_upgrade_and_restored_after_is_computed_again(tmp_path, monkeypatch):
+    """#619: deleted before the step at start (which sees only live calcs) and restored after it, its old spans came
+    back with it, so its old UTC days stayed and new site days were put after them. Restored, it is computed again
+    in full, on the site's days only, as a calc computed fresh."""
+    from baler.single import energy
+
+    app, cid = _app(tmp_path / "old", tagged="UTC")
+    fresh, fresh_id = _app(tmp_path / "fresh")
+    try:
+        for a in (app, fresh):
+            _hourly(a, D0 - timedelta(hours=3), NOW + timedelta(days=1))
+        _old_days(app, cid, monkeypatch)
+        assert calcs.delete(app, cid, "admin@example.com", force=True, reason="tidying")
+        with app.pool.connection() as conn:
+            conn.execute("DELETE FROM meta WHERE k = 'energy_site_days'")  # a file from before the step
+        energy.recompute_days(app)  # the upgrade: the deleted calc is not live, so not seen
+        calcs.restore(app, cid, "admin@example.com", "wanted after all")
+        with app.pool.connection() as conn:
+            assert conn.execute("SELECT count(*) FROM calc_spans WHERE calc_id = ?", (cid,)).fetchone()[0] == 0
+        later = NOW + timedelta(days=1)
+        for a in (app, fresh):
+            _tick(a, later)
+        got = _stamps(app, cid)
+        assert got == _stamps(fresh, fresh_id) and all("T00:00" in t for t in got), got
+    finally:
+        app.close()
+        fresh.close()
+
+
+def test_an_edit_of_a_switched_off_daily_energy_calc_after_the_upgrade_waits_to_be_accepted(tmp_path, monkeypatch):
+    """#619: the step at start clears a daily-energy calc's spans to compute it again; switched off, it is not
+    computed before it is edited, and an edit then went live at once, as for a calc that never stored a value."""
+    from baler.single import energy
+
+    app, cid = _app(tmp_path / "old", tagged="UTC")
+    try:
+        _hourly(app, D0 - timedelta(hours=3), NOW)
+        _old_days(app, cid, monkeypatch)
+        with app.pool.connection() as conn:
+            conn.execute("UPDATE calcs SET enabled = 0 WHERE id = ?", (cid,))
+            conn.execute("DELETE FROM meta WHERE k = 'energy_site_days'")
+        energy.recompute_days(app)
+        out = calcs.save(app, {**calcs.get(app, cid)["definition"], "id": cid, "expr": "e * 1.0"}, "admin@example.com")
+        assert out["state"] == "pending", out
+    finally:
+        app.close()
+
+
 def test_daily_energy_in_a_zone_whose_clock_changes_at_midnight(tmp_path):
     """8 Mar 2026 has no 00:00 in Havana: energy_daily() in a script raised; the day starts at 01:00."""
     app, _cid = _app(tmp_path, tz="Havana", tagged="UTC")

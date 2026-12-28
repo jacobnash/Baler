@@ -30,8 +30,10 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   check((await resp).status() === 400, "the edit is refused: its sample failed");
   await p.waitForSelector("#rule-override", { timeout: T });
   const msg = await p.textContent("#rule-form-msg");
-  check(msg.includes("tried on urn:point:") && msg.includes("UTC") && msg.includes("ZeroDivisionError")
-        && msg.includes("/explain?target="), `it says the target, span, error and Explain: "${msg.slice(0, 160)}…"`);
+  // #503: the target by its name, the form's own words (no request field), and Explain as a link
+  check(msg.includes("tried on ") && !msg.includes("tried on urn:") && msg.includes("UTC") && msg.includes("ZeroDivisionError")
+        && msg.includes("press Save anyway") && !msg.includes('"override"'), `it says the target, span and error in the form's words: "${msg.slice(0, 160)}…"`);
+  check(((await p.getAttribute("#rule-tried-explain", "href")) || "").startsWith("#calcs/explain?calc="), "and links to Explain");
   await p.click("#rule-override");
   await p.waitForSelector("#ui-dialog [data-field=reason]", { timeout: T });
   if (SHOTS) await p.screenshot({ path: `${SHOTS}/rule-sample-override.png` });

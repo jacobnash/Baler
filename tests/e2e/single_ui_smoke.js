@@ -288,16 +288,17 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
 
     // 12. the same rule over stored history: tested over 30 days before saving anything, then backfilled
     await p.click("#rule-history");
-    await p.waitForFunction(() => /in fault/.test((document.querySelector("#rule-history-msg") || {}).textContent || ""),
+    // its verdict is by unit (#471, rule_verdict): "Judged n of m units: in fault k of n judged, ..." under the run's line
+    await p.waitForFunction(() => /in fault \d+ of \d+ judged/.test((document.querySelector("#rule-test-out .rule-verdict-head") || {}).textContent || ""),
       null, { timeout: T });
-    const tested = await p.textContent("#rule-history-msg");
+    const tested = await p.textContent("#rule-test-out");
     await p.click("#rule-backfill");
     await p.waitForFunction(() => /Backfilled \d+ faults/.test((document.querySelector("#rule-history-msg") || {}).textContent || ""),
       null, { timeout: T });
     await p.waitForFunction(() => /\(backfilled\)/.test(document.querySelector("#faults-list").textContent), null, { timeout: T });
     const alarmCount = await p.$$eval(".alarm", (l) => l.length);
     if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-backfill.png", fullPage: true });
-    check(/1 equip in fault/.test(tested) && alarmCount === 1,
+    check(/in fault 1 of \d+ judged/.test(tested) && alarmCount === 1,
       `a rule tested over 30 days of history (${tested.replace(/\s+/g, " ").trim()}), then backfilled into fault history, not the alarm list`);
 
     // 13. energy: a default tariff added, the portfolio's kWh and cost per site, a baseline compared
