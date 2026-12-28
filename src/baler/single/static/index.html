@@ -360,6 +360,22 @@
     </div>
     <div id="bl-out"></div>
     <div class="chart" id="bl-chart" hidden></div>
+    <h3>Every site against its baseline</h3>
+    <p class="muted small">The same comparison for every site chosen at the top (all when none is), over the period and baseline above. The site furthest over
+      its baseline, as a percentage, comes first. A result that isn't reliable is listed with why, not ranked. Click a site for its inputs and checks.</p>
+    <div class="row wrap"><button type="button" id="ba-run">Compare every chosen site</button> <span id="ba-msg" class="small muted" role="status"></span></div>
+    <div id="ba-out"></div>
+    <form id="bu-form" class="card" hidden>
+      <p class="small"><b>Yearly budget</b>: kWh, money (in the currency of the site's tariff) or both. Leave both empty to remove it.</p>
+      <div class="row wrap">
+        <label>Site <select id="bu-site"></select></label>
+        <label>Year <input type="number" name="year" min="2000" max="2100" step="1" required></label>
+        <label>kWh <input type="number" name="kwh" min="0" step="any"></label>
+        <label>Cost <input type="number" name="cost" min="0" step="any"></label>
+        <button type="submit">Save budget</button>
+      </div>
+      <p id="bu-msg" class="small muted" role="status"></p>
+    </form>
     <form id="lim-form" class="card" hidden>
       <p class="small"><b>Limits for <span id="lim-site"></span></b>: when this site's programme requires others. Say where they are from; don't paste the document's text.</p>
       <div class="row wrap">
@@ -388,6 +404,27 @@
         <label class="grow">Label <input name="label" placeholder="March break"></label>
         <button type="submit" class="primary">Add</button>
       </div>
+    </form>
+
+    <h3>Did the buildings shut down?</h3>
+    <p class="muted small">For a closure in the calendar: whether each building chosen at the top went down as it did in its earlier closures, what it cost if it didn't,
+      and what kept running.</p>
+    <div class="row wrap"><label>Closure <select id="sd-pick"></select></label> <button type="button" id="sd-run">Check</button>
+      <span id="sd-msg" class="small muted" role="status"></span></div>
+    <div id="sd-out"></div>
+
+    <h3>Days the building was open</h3>
+    <p class="muted small">A deep saving can look like a closure to a meter. When an admin records that the building was open and occupied,
+      its baseline stops asking and shows the result, with who confirmed it. For the site chosen above.</p>
+    <div id="open-list"></div>
+    <form id="open-form" class="card" hidden>
+      <div class="row wrap">
+        <label>From <input type="date" name="from" required></label>
+        <label>To <input type="date" name="to"></label>
+        <label class="grow">How you know <input name="note" maxlength="500" required placeholder="open as usual; new night setback from 1 March"></label>
+        <button type="submit">Record as open</button>
+      </div>
+      <p id="open-msg" class="small muted" role="status"></p>
     </form>
 
     <h2 class="sub">Tariffs</h2>
@@ -454,6 +491,17 @@
         installed on their side. "Complete to" is how far every point's history is held: a source that was
         unreachable is caught up from there on its next good run.</p>
       <div id="source-list"></div>
+      <form id="source-form" autocomplete="off"></form>
+    </section>
+    <section id="history-load-card" class="card admin-only">
+      <h2 class="sub">History from a file</h2>
+      <p class="muted small">Readings kept by the system being replaced, exported as CSV, for points that are here already: a
+        column of times and one for each point, or the columns ts, point and value. The preview says what matched. A
+        reading already held is never changed. On set-up with historical data: LBNL, A Primer on Organizational Use of
+        EMIS, 2nd ed. (2021).</p>
+      <form id="history-load-form" autocomplete="off"></form>
+      <div id="history-load-out"></div>
+      <div id="history-loads"></div>
     </section>
     <section id="field-sources-card" class="card editor-only">
       <h2 class="sub">Field connections</h2>
@@ -476,6 +524,19 @@
     <section id="discover-card" class="card admin-only" hidden></section>
     <section id="learn-card" class="card admin-only" hidden></section>
     <section id="conn-card" class="card"></section>
+    <section id="load-card" class="card" hidden></section>
+    <section id="points-list-card" class="card">
+      <h2 class="sub">Points list</h2>
+      <p class="muted small">The points a building will have, from a CSV, made before any controller is connected. Columns:
+        equip, point, function (sensor, cmd, sp or synthetic), kind (Number, Bool or Str), unit (none where a number has
+        none), and where known object (AI3 or analog-input,3) and tags. Those are what Project Haystack asks of a
+        point (its documentation, docHaystack, Points). When a controller is found above, "Objects" offers to match its objects to
+        them.</p>
+      <form id="points-list-form" class="editor-only" autocomplete="off"></form>
+      <div id="points-list-out"></div>
+      <div id="points-list-waiting"></div>
+    </section>
+    <section id="sites-state-card" class="card" hidden></section>
     <section id="modbus-card" class="card" hidden></section>
     <section id="conn-audit" class="card" hidden></section>
     <section id="niagara-card" class="card">
@@ -871,6 +932,7 @@
 <script src="chart.js"></script>
 <script src="app.js"></script>
 <script src="tagging.js"></script>
+<script src="connectors.js"></script>
 <script src="calcs.js"></script>
 <script src="tagging-ops.js"></script>
 <script src="tagging-suggest.js"></script>

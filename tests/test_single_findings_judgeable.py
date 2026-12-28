@@ -413,6 +413,7 @@ NAMES_FINDINGS = {
     ("findings", "register.patch_one"): "a route: edit()", ("findings", "register.post_act"): "a route: act()",
     ("findings", "register.post_new"): "a route: raise_finding()",
     ("committee", "data"): "reads: counts of what was fixed and is open", ("committee", "render"): "a link (/ui/#findings)",
+    ("shutdown", "_faults_through"): "reads: which findings were happening through a closure (#561)", ("shutdown", "check"): "calls it",
     ("exports", "<module>"): "words in the export's README", ("exports", "write_all"): "reads: the whole log as CSV",
     ("findings_export", "file_name"): "a file name", ("findings_export", "model"): "reads",
     ("findings_export", "one_at_a_time"): "a message", ("findings_export", "provisional"): "words",
@@ -586,7 +587,7 @@ def _paths(template: str, ids: list[str]) -> list[str]:
 # can't see what they would show, so each is listed with why. A new one fails until it answers or is listed.
 NO_ANSWER = {
     **{k: "needs parameters of its own (points, a range, a site's data): 400" for k in (
-        "/energy/baseline", "/ingest/history", "/kpis", "/kpis/peak",
+        "/energy/baseline", "/energy/compare", "/energy/shutdown", "/reports/savings", "/ingest/history", "/kpis", "/kpis/peak",
         "/evidence", "/evidence/report", "/export/readings.csv", "/records/search", "/schedules", "/writes")},
     **{k: "a calc's: the fixture has none (404)" for k in (
         "/calcs/{n}", "/calcs/{n}/versions", "/calcs/{n}/diff", "/calcs/{n}/params", "/calcs/{n}/params/audit",

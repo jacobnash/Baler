@@ -383,3 +383,49 @@ def test_a_limited_persons_own_costs_are_the_same_as_an_admins(live):
         assert [t["name"] for t in got] == ["Riverside own"]
     finally:
         energy.assign(app, s1, before["id"] if before and not before["default"] else None)
+
+
+def test_a_savings_report_can_be_worked_out_again_from_itself(live, monkeypatch):
+    """#547: only the CSV report is read here: the model fitted again on its baseline days, the expected use from its
+    coefficients and each day's weather, the saving, its uncertainty and its money."""
+    import csv
+    import io
+    import re
+
+    import numpy as np
+
+    _, base, hdr, s1 = live
+    flat = requests.post(base + "/energy/tariffs", headers=hdr(), json={"name": "Report", "energy_rate": 0.2}).json()
+    requests.post(base + "/energy/sites", headers=hdr(), json={"site": s1, "tariff_id": flat["id"]})
+    q = {"site": s1, "baseline": _rng(START, MID), "range": _rng(MID, END), "format": "csv"}
+    try:
+        got = requests.get(base + "/reports/savings", headers=hdr("viewer@example.com"), params=q)
+        monkeypatch.setenv("BALER_HIDE_TARIFF_RATES", "1")
+        hidden = requests.get(base + "/reports/savings", headers=hdr(), params=q).text
+    finally:
+        requests.delete(base + f"/energy/tariffs/{flat['id']}", headers=hdr())
+    assert got.headers["Content-Disposition"].endswith('.csv"')
+    assert "0.2 USD per kWh" in got.text and "0.2 USD per kWh" not in hidden and "rates are hidden" in hidden
+    parts, name = {}, None
+    rows = list(csv.reader(io.StringIO(got.text.lstrip("\ufeff"))))
+    for prev, row in zip([[]] + rows, rows):
+        if not prev and row:
+            name = row[0]
+            parts[name] = []
+        elif row:
+            parts[name].append(row)
+    find = lambda k: next(v for n, v in parts.items() if n.startswith(k))
+    co = {r[0]: float(r[1]) for r in find("How the figure")[-2:]}
+    assert list(co) == ["intercept", "per HDD"]
+    train = [r for r in find("Each day of the baseline") if re.match(r"\d{4}-", r[0])]
+    days = [r for r in find("Each day of the report") if re.match(r"\d{4}-", r[0])]
+    assert len(train) == len(days) == 14
+    X = np.array([[1, float(r[2])] for r in train])
+    y = np.array([float(r[3]) for r in train])
+    assert np.linalg.lstsq(X, y, rcond=None)[0] == pytest.approx(list(co.values()), rel=1e-3)
+    expected = [co["intercept"] + co["per HDD"] * float(r[2]) for r in days]
+    assert expected == pytest.approx([float(r[3]) for r in days], abs=0.11)
+    saved = sum(expected) - sum(float(r[4]) for r in days)
+    said = " ".join(" ".join(r) for r in find("Result")).replace(",", "")
+    assert float(re.search(r"Saved ([\d.]+) kWh", said)[1]) == pytest.approx(saved, abs=2)
+    assert float(re.search(r"Saved: ([\d.]+) USD", said)[1]) == pytest.approx(saved * 0.2, abs=0.4)
