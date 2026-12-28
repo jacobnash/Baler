@@ -51,13 +51,17 @@ Steps marked **sudo** need root. The rest run as any user.
    so they are root-only. The marker dir `/var/lib/baler` already exists and is root-owned: the deploy writes
    `/var/lib/baler/deployed-commit` there.
 5. **No sudo** Create a dedicated test account in the app (Admin, or a viewer account that can open Today and
-   Findings). Do not reuse a person's account.
+   Findings). Do not reuse a person's account. The password an admin sets for it must be replaced at the first
+   sign-in: sign in to the app once as the test account, choose its own password, and put that one in
+   the file below. Until then `verify.sh` signs in but is refused (403) at Today and Findings. The same
+   goes after an admin resets the password, and when it expires, if password expiry is turned on under
+   Users, Sign-in rules. `verify.sh` signs in with an email and password; it can't use an API key.
 6. **sudo** The credentials file for verify, owned by the runner user, mode 600, outside any checkout:
    ```
    sudo -u github-runner sh -c 'umask 077; cat > /home/github-runner/.config/baler/single-verify.env' <<'ENV'
    BALER_TEST_URL=https://timberdoodle.nash.engineering
    BALER_TEST_EMAIL=<the test account's email>
-   BALER_TEST_PASSWORD=<its password>
+   BALER_TEST_PASSWORD=<the password it chose for itself, not the one an admin set>
    ENV
    ```
    (`/home/github-runner/.config/baler` exists from the earlier setup; if not,

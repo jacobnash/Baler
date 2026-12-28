@@ -2,7 +2,8 @@
 Per-site access (item 8a, part 2): a viewer or operator may be limited to some sites.
 
 A user's sites are graph Site records (`users.sites`, a JSON list of their URIs; NULL means every site,
-as before this existed, and an empty list means none). A request never says "every site" by leaving the list
+as before this existed, and an empty list means none; an admin or a device may have a list from when they were
+limited: it is not read until they are a viewer or operator again). A request never says "every site" by leaving the list
 empty or null: it sends EVERY_SITE (#593). What a site holds is what it reaches in the graph the way a Haystack `siteRef`
 does (hisquery.SITE_MEMBER: hasPart, hasPoint, and what a member feeds), so records imported from
 Haystack, mapped from Windrow and computed by calcs (an output hangs off its target by hasPoint) all
@@ -159,7 +160,8 @@ class NotFound(LookupError):
 
 def narrow_sites(sc, requested: list | None) -> list | None:
     """The site refs a request may cover: what it asked for (None: every site) within the caller's sites. A site
-    outside them is NotFound, as an unknown one is. Never empty for a limited caller (users.sites never is)."""
+    outside them is NotFound, as an unknown one is. Never empty for a limited caller: one with no site (an empty
+    or unreadable users.sites) is NotFound too."""
     if not limited(sc):
         return requested
     if not sc.site_refs:  # fail closed: a limited caller with no sites reaches nothing, never every site

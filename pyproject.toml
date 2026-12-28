@@ -77,7 +77,7 @@ where = ["src"]
 # A wheel carries the UI and the data files a checkout keeps at the repo root
 # (baler/_data holds symlinks to them; baler._paths.data_path finds either).
 [tool.setuptools.package-data]
-baler = ["_data/*", "_data/**/*", "single/static/*"]
+baler = ["_data/*", "_data/**/*", "single/static/*", "single/common_passwords.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

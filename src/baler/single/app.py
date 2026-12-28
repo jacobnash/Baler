@@ -42,8 +42,10 @@ from urllib.parse import parse_qs, urlsplit
 from baler import haystack_api as ha
 from baler import hisquery
 from baler.http_handler_base import PAGING_HEADERS, maybe_gzip
+from baler.scope import claims_from_header
 from baler.single import access
 from baler.single.accounts import (
+    BACKGROUND,
     MUST_CHANGE_ALLOWED,
     LastAdmin,
     SingleAccounts,
@@ -450,6 +452,7 @@ def caller(handler, app: App) -> dict | None:
     browser UI sends the token as a Bearer header too (no cookies: no CSRF)."""
     claims = app.accounts.claims(handler.headers.get("Authorization"))
     if claims is not None:
+        app.accounts.touch(claims, handler)
         from baler.single import write_guard
 
         write_guard.named(claims)  # who this request's writes are for (the graph's write rules)
@@ -471,11 +474,14 @@ def require(handler, app: App, role: str | None = None) -> dict | None:
             too_many(handler, wait)
             return None
         app.accounts.note_bad_token(handler)
-        send_json(handler, 401, {"error": "log in first"})
+        idle = app.accounts.idle_lapse(claims_from_header(handler.headers.get("Authorization")))
+        send_json(handler, 401, {"error": f"signed out after {idle} minutes without use: log in again", "idle_minutes": idle}
+                  if idle else {"error": "log in first"})
         return None
     if claims.get("must_change") and urlsplit(handler.path).path not in MUST_CHANGE_ALLOWED:
         send_json(handler, 403, {"error": "choose a new password first (POST /auth/password): "
-                                          "this one was set by an admin for one use", "must_change": True})
+                                          "this one was set by an admin for one use, or has expired",
+                                 "must_change": True})
         return None
     from baler.single import script
 
@@ -635,7 +641,7 @@ def _core_routes(app: App) -> None:
             send_json(h, 200, {"apiKey": key.get("name"), "role": claims.get("role"), **_reach(app, claims)})
         elif claims:
             me = _public(app.accounts.get_user(claims["sub"]) or {})
-            send_json(h, 200, {**me, **_reach(app, claims)})
+            send_json(h, 200, {**me, "must_change": bool(claims.get("must_change")), **_reach(app, claims)})
 
     @app.route("POST", "/auth/logout")
     def logout(h, app, path, query, body):
@@ -654,11 +660,17 @@ def _core_routes(app: App) -> None:
 
     @app.route("POST", "/auth/users")
     def add_user(h, app, path, query, body):
-        """{email, role, password?, display_name?, sites?}. `sites` as in PATCH; left out: every site. Without a password the server makes a one-time one, shown in
-        this answer only: its user signs in with it and must choose their own before anything else."""
+        """{email, role, password?, display_name?, sites?, instance?}; any other key is refused. `sites` as in
+        PATCH; left out: every site. Without a password the server makes a one-time one, shown in this answer
+        only. With either, the user signs in with it and must choose their own before anything else."""
         claims = require(h, app, "admin")
         if claims:
             req = json_body(h)
+            unknown = set(req) - {"email", "role", "password", "display_name", "sites", "instance"}
+            if unknown:  # a misspelt `sites` would otherwise give every site
+                send_json(h, 400, {"error": f"can't set {', '.join(sorted(unknown))}; can set email, role, password, "
+                                            "display_name, sites, instance"})
+                return
             given = req.get("password")
             one_time = given is None or given == ""
             password = _one_time_password() if one_time else given
@@ -669,7 +681,7 @@ def _core_routes(app: App) -> None:
                         raise ValueError("instance: only for a device account named <name>@<site>")
                     app.command_keys._check(str(req["email"]).rpartition("@")[2], instance)
                 user = app.accounts.create_user(req.get("email", ""), password, req.get("role", "viewer"),
-                                                req.get("display_name"), must_change=one_time,
+                                                req.get("display_name"), must_change=True,
                                                 sites=access.check_sites(app, req.get("sites", access.EVERY_SITE)))
             except (ValueError, TypeError) as exc:
                 send_json(h, 400, {"error": str(exc)})
@@ -687,8 +699,9 @@ def _core_routes(app: App) -> None:
     @app.route("PATCH", "/auth/users/", "/auth/users/{id}")
     def change_user(h, app, path, query, body):
         """{role?, disabled?, display_name?, sites?, code?}: all or nothing. `sites`: the site ids a viewer or
-        operator is limited to, or "all" for every site (null and [] are refused). `code`: an admin may also save code (calc expressions, rule
-        code, saved functions, jobs). Ends the user's earlier sessions. Never leaves the install without
+        operator is limited to, or "all" for every site (null and [] are refused). An admin or device made
+        a viewer or operator needs `sites` in the same request, unless a limit from before is still stored: that
+        one applies again. `code`: an admin may also save code (calc expressions, rule code, saved functions, jobs). Ends the user's earlier sessions. Never leaves the install without
         an enabled admin (409)."""
         claims = require(h, app, "admin")
         if not claims:
@@ -721,7 +734,8 @@ def _core_routes(app: App) -> None:
     @app.route("POST", "/auth/users/", "/auth/users/{id}/password")
     def reset_password(h, app, path, query, body):
         """{password?}: set the user's password to the one given, or (none given) to a one-time one shown in
-        this answer only, which its user must replace at their next sign-in. Ends the user's sessions."""
+        this answer only. Its user must replace either at their next sign-in, unless it is the admin's own
+        account. Ends the user's sessions."""
         claims = require(h, app, "admin")
         if not claims:
             return
@@ -731,15 +745,16 @@ def _core_routes(app: App) -> None:
         password = _one_time_password() if one_time else given
         uid = path.rstrip("/").split("/")[-2]
         try:
-            found = app.accounts.set_password(uid, password, must_change=one_time)
+            found = app.accounts.set_password(uid, password, must_change=one_time or uid != claims["sub"])
         except (ValueError, TypeError) as exc:
             send_json(h, 400, {"error": str(exc)})
             return
         if not found:
             send_json(h, 404, {"error": "no such user"})
             return
-        _audit(h, app, claims, "password reset", (app.accounts.get_user(uid) or {}).get("email", uid), None,
-               {"one_time_password": one_time})
+        user = app.accounts.get_user(uid) or {}
+        _audit(h, app, claims, "password reset", user.get("email", uid), None,
+               {"one_time_password": one_time, "must_change": user.get("must_change")})
         send_json(h, 200, {"ok": True, **({"one_time_password": password} if one_time else {})})
 
     @app.route("DELETE", "/auth/users/", "/auth/users/{id}")
@@ -790,6 +805,26 @@ def _core_routes(app: App) -> None:
         token, user = app.accounts.issue_session(app.accounts.get_user(claims["sub"]))
         app.accounts.throttle.audit("password changed", user["email"], client_ip(h), "own password")
         send_json(h, 200, {"token": token, "user": _public(user)})
+
+    @app.route("GET", "/auth/sessions")
+    def sessions(h, app, path, query, body):
+        """The open sessions (admins): whose, since when, last used, from where. `current`: the one asking."""
+        claims = require(h, app, "admin")
+        if claims:
+            send_json(h, 200, [{**s, "current": s["id"] == claims.get("jti")} for s in app.accounts.sessions()])
+
+    @app.route("DELETE", "/auth/sessions/", "/auth/sessions/{id}")
+    def end_session(h, app, path, query, body):
+        """End one session now (admins). Its user can sign in again."""
+        claims = require(h, app, "admin")
+        if not claims:
+            return
+        was = app.accounts.end_session(path.rsplit("/", 1)[-1])
+        if was is None:
+            send_json(h, 404, {"error": "no such open session"})
+            return
+        _audit(h, app, claims, "session ended", was["email"], {"signed_in_from": was["ip"]}, None)
+        send_json(h, 200, {"ok": True})
 
     # API keys for unattended clients: the scale profile's auth_api routes, under /auth
     @app.route("GET", "/auth/api-keys")
@@ -993,7 +1028,7 @@ def _audit(h, app: App, claims: dict, event: str, target: str | None, before=Non
 
 
 def _one_time_password() -> str:
-    return secrets.token_urlsafe(15)  # 20 characters, 120 bits
+    return secrets.token_urlsafe(15) + "-aA1"  # 120 bits, and every kind of character a setting may ask for
 
 
 _HEAVY = threading.BoundedSemaphore(int(os.environ["BALER_HEAVY_READS"])) \
@@ -1131,7 +1166,7 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
             self.send_header("Allow", ", ".join(allowed))  # QA regression 9: a 204 that said nothing
             if self._cors_origin():
                 self.send_header("Access-Control-Allow-Methods", ", ".join(allowed))
-                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept")
+                self.send_header("Access-Control-Allow-Headers", f"Content-Type, Authorization, Accept, {BACKGROUND}")
                 self.send_header("Access-Control-Max-Age", "600")
             self.send_header("Content-Length", "0")
             self.end_headers()

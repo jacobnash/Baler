@@ -19,14 +19,17 @@ import math
 import os
 import re
 import secrets
+import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import jwt as pyjwt
 
 from baler import auth
 from baler.scope import _BEARER, EVERYTHING, claims_from_header
+from baler.single import passwords
 from baler.single.throttle import KEEP, Throttle
 
 ORG_ID = "single"
@@ -78,6 +81,11 @@ UNLIMITED_ROLES = ("admin", "device")  # admins see every site; a device's reach
 RANK = {"viewer": 0, "operator": 1, "admin": 2}
 # what a session whose password must be changed first may still do (a one-time password, set by an admin)
 MUST_CHANGE_ALLOWED = ("/auth/password", "/auth/me", "/auth/logout")
+# a request the browser made by itself (a poll, with nobody at the page for a minute) carries this header. It is
+# answered, but is not use: the idle limit runs on. A request without it counts, so a script's or a Haystack client's do
+BACKGROUND = "X-Baler-Background"
+LOST_WRITE_MS = 200  # how long a write made while answering a read waits for another writer (_brief_write)
+TOUCH_S = 60  # a session's last use is written at most this often: it may end up to a minute early, never late
 
 
 class LastAdmin(ValueError):
@@ -203,13 +211,12 @@ class SingleAccounts:
                     must_change: bool = False, sites: list | None = None) -> dict:
         """`sites`: site URIs (checked by the caller, access.check_sites) a viewer or operator is limited to.
         The code grant starts off, except for an install's first admin (the one who sets the install up, by
-        /auth/setup or `create-admin`): there is no one else to give it."""
+        /auth/setup or `create-admin`): there is no one else to give it. `must_change`: as set_password's."""
         if role not in ROLES:
             raise ValueError(f"role must be one of {', '.join(ROLES)}")
         if sites is not None and role in UNLIMITED_ROLES:
             raise ValueError(f"an {role} account isn't limited to sites" if role == "admin"
                              else "a device account isn't limited to sites here: its MQTT name says its site")
-        auth.check_new_password(password)
         if not isinstance(email, str):
             raise TypeError("email must be an email address")
         email = auth.normalize_email(email)
@@ -219,16 +226,37 @@ class SingleAccounts:
             raise ValueError("a device account is named <name>@<site>, the site as in its MQTT topics "
                              "(fbf/<site>/...): letters, digits, '.', '_' and '-'")
         display_name = auth.check_display_name(display_name)
+        self._check_password(password, email, display_name, role)
         uid = str(uuid.uuid4())
         with self.pool.connection() as conn:
             try:
-                conn.execute(f"INSERT INTO users ({_COLS}) VALUES (?,?,?,?,?,?,?,0,?,?,"
-                             " CASE WHEN ? = 'admin' AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin') THEN 1 ELSE 0 END)",
+                conn.execute(f"INSERT INTO users ({_COLS}, password_at) VALUES (?,?,?,?,?,?,?,0,?,?,"
+                             " CASE WHEN ? = 'admin' AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin') THEN 1 ELSE 0 END,"
+                             " ?)",
                              (uid, ORG_ID, email, auth.hash_password(password), role, display_name, time.time(),
-                              int(bool(must_change)), None if sites is None else json.dumps(sorted(sites)), role))
+                              int(bool(must_change) and role != DEVICE), None if sites is None else json.dumps(sorted(sites)), role,
+                              time.time()))
             except Exception as exc:  # sqlite3.IntegrityError: email taken
                 raise ValueError(f"{email} already has an account") from exc
         return self.get_user(uid)
+
+    def _sign_in_rules(self) -> dict:
+        from baler.single import site_settings
+
+        return site_settings.get(self, "sign_in")
+
+    def _check_password(self, password, email: str, name: str | None, role: str) -> None:
+        """The one check of every password set here (baler.single.passwords). A device's is made by a machine: the
+        kinds of character an admin asks of people are not asked of it."""
+        passwords.check(password, email, name, 1 if role == DEVICE else self._sign_in_rules()["password_kinds"])
+
+    def _password_expired(self, user_id: str) -> bool:
+        days = self._sign_in_rules()["password_days"]
+        if not days:
+            return False
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT COALESCE(password_at, created_at) FROM users WHERE id = ?", (user_id,)).fetchone()
+        return row is not None and row[0] < time.time() - days * 86400
 
     def get_user(self, user_id: str) -> dict | None:
         with self.pool.connection() as conn:
@@ -255,6 +283,7 @@ class SingleAccounts:
         provider through login_external). None for a disabled or device account."""
         if user is None or user["disabled"] or user["role"] == DEVICE:
             return None
+        user = {**user, "must_change": user["must_change"] or self._password_expired(user["id"])}
         return auth.issue_session_token(user, []), user
 
     def login_external(self, email: str, ip: str | None, how: str) -> tuple[str, dict] | None:
@@ -295,10 +324,77 @@ class SingleAccounts:
         scheme = header.split(" ", 1)[0].upper()
         if scheme in ("HELLO", "SCRAM"):
             return True
-        if self.claims(header) is not None:
+        claims = self.claims(header)
+        if claims is not None:
+            self.touch(claims, handler)
             return True
         self.note_bad_token(handler)
         return False
+
+    # --- sessions: idle ones end, and an admin can end any (#597)
+    @contextmanager
+    def _brief_write(self):
+        """The connection, for a write made while answering a read: it waits LOST_WRITE_MS for another writer, not
+        the usual 30 s, and one that can't be made is dropped, so it neither fails nor holds up the request."""
+        with self.pool.connection() as conn:
+            was = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+            conn.execute(f"PRAGMA busy_timeout={LOST_WRITE_MS}")
+            try:
+                yield conn
+            except sqlite3.Error as exc:
+                print(f"sessions: not recorded this time: {exc}", flush=True)
+            finally:
+                conn.execute(f"PRAGMA busy_timeout={was}")
+
+    def touch(self, claims: dict, handler) -> None:
+        """This session was used now, from here. Not for an API key. A request marked BACKGROUND is not use: it only
+        puts a session not listed yet in the list, as last used when it signed in. One lost (_brief_write) is made
+        by the next request."""
+        jti, now = claims.get("jti"), time.time()
+        if claims.get("kind") == "api_key" or not jti:
+            return
+        started, background = float(claims.get("iat") or now), bool(handler.headers.get(BACKGROUND))
+        with self._brief_write() as conn:
+            row = conn.execute("SELECT seen FROM sessions WHERE jti = ?", (jti,)).fetchone()
+            if row is not None and (background or now - row[0] < TOUCH_S):
+                return
+            conn.execute("INSERT INTO sessions (jti, user_id, started, seen, ip, expires_at) VALUES (?,?,?,?,?,?)"
+                         " ON CONFLICT (jti) DO UPDATE SET seen = max(seen, excluded.seen), ip = excluded.ip",
+                         (jti, claims.get("sub"), started, started if background else now, client_ip(handler),
+                          claims.get("exp")))
+            conn.execute("DELETE FROM sessions WHERE expires_at < ?", (int(now),))
+
+    def idle_lapse(self, claims: dict | None) -> int | None:
+        """The idle limit in minutes, when this session has gone unused for longer; else None. A session with no
+        recorded use is measured from its sign-in."""
+        if not claims or claims.get("kind") == "api_key":
+            return None
+        limit = self._sign_in_rules()["idle_minutes_viewer" if claims.get("role") == "viewer" else "idle_minutes"]
+        if not limit:
+            return None
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT seen FROM sessions WHERE jti = ?", (claims.get("jti"),)).fetchone()
+        seen = row[0] if row else float(claims.get("iat") or 0)
+        return limit if time.time() - seen > limit * 60 else None
+
+    def sessions(self) -> list[dict]:
+        """The sessions that still work, the last used first."""
+        with self.pool.connection() as conn:
+            rows = conn.execute("SELECT s.jti, u.email, u.role, s.started, s.seen, s.ip FROM sessions s"
+                                " JOIN users u ON u.id = s.user_id WHERE s.expires_at > ? AND u.disabled = 0"
+                                " AND s.started >= u.tokens_after AND s.jti NOT IN (SELECT jti FROM revoked_tokens)"
+                                " ORDER BY s.seen DESC", (int(time.time()),)).fetchall()
+        got = [dict(zip(("id", "email", "role", "started", "seen", "ip"), r)) for r in rows]
+        return [s for s in got if self.idle_lapse({"role": s["role"], "jti": s["id"]}) is None]
+
+    def end_session(self, session_id: str) -> dict | None:
+        """End one session now. Returns what it was, or None when no open session has that id."""
+        got = next((s for s in self.sessions() if s["id"] == session_id), None)
+        if got is not None:
+            with self.pool.connection() as conn:
+                exp = conn.execute("SELECT expires_at FROM sessions WHERE jti = ?", (session_id,)).fetchone()
+            self.revoke({"jti": session_id, "exp": exp[0] if exp else None})
+        return got
 
     # --- QA A2: failed sign-ins and keys slow down (baler.single.throttle)
     def hold(self, handler, email: str | None = None) -> float:
@@ -345,8 +441,9 @@ class SingleAccounts:
 
     def lookup(self, email: str):
         user = self.get_user_by_email(email)
-        # a one-time password is replaced in the UI first: a Haystack client couldn't
-        if user is None or user["disabled"] or user["role"] == DEVICE or user["must_change"]:
+        # a one-time or expired password is replaced in the UI first: a Haystack client couldn't
+        if (user is None or user["disabled"] or user["role"] == DEVICE or user["must_change"]
+                or self._password_expired(user["id"])):
             return None, None
         user["needs_second_factor"] = False
         return user, []
@@ -369,11 +466,15 @@ class SingleAccounts:
                                 (claims.get("sub"),)).fetchone()
             if user is None or user[1] or user[0] != claims.get("role") or float(claims.get("iat") or 0) < user[2]:
                 return True
-            if user[3]:  # a one-time password: this session may only replace it (MUST_CHANGE_ALLOWED)
+            if user[3] or self._password_expired(claims["sub"]):  # it may only replace it (MUST_CHANGE_ALLOWED)
                 claims["must_change"] = True
-            if not jti:
+            if jti and conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone() is not None:
+                return True
+            if self.idle_lapse(claims) is None:
                 return False
-            return conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone() is not None
+            with self._brief_write():  # ended for good: a longer limit set later doesn't bring it back
+                self.revoke(claims)
+            return True
 
     # --- changes that end a user's sessions: the admin routes (/auth/users/<id>), the CLI and tests use these.
     # Each one moves tokens_after, so every session issued before it is refused at its next request (revoked).
@@ -394,6 +495,13 @@ class SingleAccounts:
                                   (row["id"],)).fetchone()[0]
             if others == 0:
                 raise LastAdmin(f"{row['email']} is the last enabled admin: make another user an admin first")
+
+    @staticmethod
+    def _sites_known(row: dict, role: str) -> None:
+        """Refuse a change to viewer or operator that would give every site unsaid: an admin or a device with no
+        stored site list. One with a list, from when they were limited, gets that limit back (#606)."""
+        if row["role"] in UNLIMITED_ROLES and role not in UNLIMITED_ROLES and row["sites"] is None:
+            raise ValueError(f"say which sites {row['email']} may reach as {role}: send sites with the role")
 
     def update_user(self, user_id: str, changes: dict) -> tuple[dict, dict] | None:
         """Change a user's role, disabled flag or display name (the admin route's PATCH): all or nothing,
@@ -417,8 +525,11 @@ class SingleAccounts:
                 if clean.get("sites") is not None:
                     raise ValueError("an admin isn't limited to sites" if role == "admin"
                                      else "a device account isn't limited to sites here: its MQTT name says its site")
-                if row["sites"] is not None:
-                    clean["sites"] = None  # promoted to admin: every site
+                # a stored list stays, unread while they are an admin or a device: changed back, they are as limited
+            elif "sites" not in clean:
+                self._sites_known(row, role)
+            if row["role"] == DEVICE and role != DEVICE:
+                clean["must_change"] = True  # an admin set it, for a machine: a person signing in chooses their own
             if clean.get("code") and role != "admin":
                 raise ValueError("the code grant is for admins: make them an admin first")
             if role != "admin" and row["code"]:
@@ -456,7 +567,7 @@ class SingleAccounts:
         if "sites" in changes:  # URIs already checked against the graph by the route (access.check_sites)
             s = changes["sites"]
             if s is not None and not (isinstance(s, list) and all(isinstance(x, str) for x in s)):
-                raise ValueError("sites must be a list of site ids, or null for every site")
+                raise ValueError("sites must be a list of site ids")
             clean["sites"] = s
         return clean
 
@@ -471,15 +582,22 @@ class SingleAccounts:
                 return False
             self._last_admin_check(conn, row, row["role"] if role is None else role,
                                    row["disabled"] if disabled is None else disabled)
+            if role is not None:
+                self._sites_known(row, role)
+                if row["role"] == DEVICE and role != DEVICE:
+                    sql += ", must_change = 1"  # as update_user's
             conn.execute(f"UPDATE users SET {sql}, tokens_after = ? WHERE id = ?", (*args, self._stamp(), user_id))
             return True
 
     def set_password(self, user_id: str, password: str, must_change: bool = False) -> bool:
-        """A new password. `must_change`: a one-time password an admin hands over, which its user must replace
-        (POST /auth/password) before the session it opens can do anything else."""
-        auth.check_new_password(password)
-        return self._change_user(user_id, "password_hash = ?, must_change = ?",
-                                 (auth.hash_password(password), int(bool(must_change))))
+        """A new password. `must_change`: one an admin made or typed for someone else, which its user must replace
+        (POST /auth/password) before the session it opens can do anything else. Never a device's: it opens none."""
+        user = self.get_user(user_id)
+        if user is None:
+            return False
+        self._check_password(password, user["email"], user["display_name"], user["role"])
+        return self._change_user(user_id, "password_hash = ?, must_change = ?, password_at = ?",
+                                 (auth.hash_password(password), int(bool(must_change) and user["role"] != DEVICE), time.time()))
 
     def change_own_password(self, user_id: str, current: str, new: str) -> bool:
         """The user's own change: the current password, then the new one (which ends the user's other sessions,

@@ -15,7 +15,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const p = await b.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
   const errs = [];
   p.on("pageerror", (e) => errs.push("pageerror " + e));
-  p.on("console", (m) => { if (m.type() === "error" && !/status of 40[34]/.test(m.text())) errs.push(m.text()); });
+  p.on("console", (m) => { if (m.type() === "error" && !/status of 40[0134]/.test(m.text())) errs.push(m.text()); });
   p.on("dialog", (d) => { errs.push(`native ${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
   const shot = async (name) => { if (SHOTS) await p.screenshot({ path: `${SHOTS}/users-${name}.png`, fullPage: true }); };
   async function signIn(email, pw, landing = "#view-today:not([hidden])") {
@@ -43,6 +43,17 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.fill("#user-form [name=email]", "scoped@example.com");
   await p.selectOption("#user-form [name=role]", "viewer");
   await p.waitForSelector("#user-form [name=site] option:has-text('Alpha Campus')", { state: "attached", timeout: T });
+  const site = p.locator("#user-form [name=site]"), siteSays = () => site.evaluate((x) => x.validationMessage);
+  check(await site.inputValue() === "" && /choose/.test(await site.locator("option:checked").textContent()),
+        "a new viewer's site starts unchosen, not on every site");
+  await p.click("#user-add");
+  if (SHOTS) await p.waitForTimeout(600);  // the browser fades its message in
+  await shot("0-site-not-chosen");
+  check(/Choose a site, or every site/.test(await siteSays()) && !(await p.locator('tr[data-user="scoped@example.com"]').count()),
+        "adding a viewer with no site chosen is refused, and says why");
+  await p.selectOption("#user-form [name=role]", "device");
+  check(await site.isDisabled() && (await siteSays()) === "", "a device account isn't asked for a site");
+  await p.selectOption("#user-form [name=role]", "viewer");
   await p.selectOption("#user-form [name=site]", { label: "Alpha Campus" });
   await p.click("#user-add");
   await p.waitForSelector("#ui-dialog input[data-once]", { timeout: T });
@@ -99,12 +110,15 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("#ui-dialog-ok");
   await p.waitForSelector("#ui-dialog-ok:has-text('Give every site')", { timeout: T });
   await shot("6-every-site-confirm");
+  check(await p.evaluate(() => document.activeElement.id) === "ui-dialog-cancel", "a dangerous confirmation opens on Cancel");
   await p.click("#ui-dialog-cancel");
   check((await said()).includes("Alpha Campus"), "not confirmed: still Alpha only");
   await row.locator("[data-act=sites]").click();
   await every.check();
   await p.click("#ui-dialog-ok");
-  await p.click("#ui-dialog-ok:has-text('Give every site')");
+  await p.waitForSelector("#ui-dialog-ok:has-text('Give every site')", { timeout: T });
+  await p.keyboard.press("Shift+Tab");  // by keyboard alone: back one to the action, and Enter
+  await p.keyboard.press("Enter");
   await p.waitForSelector('#users-table [data-sites-of="scoped@example.com"]:has-text("every site")', { timeout: T });
   check(true, "confirmed: every site");
   await row.locator("[data-act=sites]").click();
@@ -113,6 +127,107 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("#ui-dialog-ok");
   await p.waitForSelector('#users-table [data-sites-of="scoped@example.com"]:has-text("Alpha Campus")', { timeout: T });
   check(!(await said()).includes("every site"), "limited to Alpha again");
+
+  // made admin and then viewer again: limited as before. An admin with no limit stored: which sites is asked (#606)
+  const roleOf = (email) => p.locator(`#users-table [data-role-of="${email}"]`);
+  const patched = () => p.waitForResponse((r) => r.request().method() === "PATCH" && r.url().includes("/auth/users/"));
+  let sent = patched();
+  await roleOf("scoped@example.com").selectOption("admin");
+  await sent;
+  await p.waitForSelector('#users-table [data-sites-of="scoped@example.com"]:has-text("every site (admin)")', { timeout: T });
+  check((await said()).includes("as viewer or operator: Alpha Campus"), "an admin's row says the limit they would go back to");
+  await shot("8-admin-with-a-limit-stored");
+  sent = patched();
+  await roleOf("scoped@example.com").selectOption("viewer");
+  check((await (await sent).json()).sites.length === 1, "made viewer again: limited to the same site");
+  await p.waitForFunction(() => !document.querySelector('[data-sites-of="scoped@example.com"]').textContent.includes("every site"), null, { timeout: T });
+  await roleOf("second@example.com").selectOption("viewer");
+  await p.waitForSelector("#ui-dialog[open] h3:has-text('second@example.com as viewer')", { timeout: T });
+  check(!(await every.isChecked()) && !(await alpha.isChecked()), "an unlimited admin made viewer: the sites are asked, none ticked");
+  await shot("9-role-change-asks-sites");
+  await p.click("#ui-dialog-cancel");
+  await p.waitForFunction(() => document.querySelector('[data-role-of="second@example.com"]').value === "admin", null, { timeout: T });
+  check(true, "cancelled: still an admin");
+  await roleOf("second@example.com").selectOption("viewer");
+  await alpha.check();
+  sent = patched();
+  await p.click("#ui-dialog-ok");
+  const second = await (await sent).json();
+  check(second.role === "viewer" && second.sites.length === 1, "chosen: a viewer of that site");
+  await p.waitForSelector('#users-table [data-sites-of="second@example.com"]:has-text("Alpha Campus")', { timeout: T });
+
+  // the list of sites changes, or can't be read, while the page is open
+  const SITE_READ = "**/api/read?filter=site";
+  const zuluOnly = { rows: [{ id: { _kind: "ref", val: "haystack:site:zulu" }, dis: "Zulu Campus" }] };
+  await p.route(SITE_READ, (r) => r.fulfill({ json: zuluOnly }));
+  await row.locator("[data-act=sites]").click();
+  await p.waitForSelector("#ui-dialog[open]", { timeout: T });
+  const kept = p.locator("#ui-dialog input[value='urn:equip:haystack:site:alpha']");
+  check(await kept.isChecked() && /no longer in the list/.test(await kept.locator("..").textContent()),
+        "a stored site missing from the list is still a ticked row, by its id");
+  await shot("6b-stored-site-missing");
+  await p.click("#ui-dialog-cancel");
+  await p.unroute(SITE_READ);
+  await p.route(SITE_READ, (r) => r.fulfill({ status: 403, json: { error: "not now" } }));
+  await row.locator("[data-act=sites]").click();
+  await p.waitForSelector("#toast:has-text('could not be loaded')", { timeout: T });
+  check(!(await p.isVisible("#ui-dialog[open]")), "no list of sites: the dialog says so and does not open");
+  await p.click("a[data-tab=points]");
+  await p.click("a[data-tab=users]");
+  await p.waitForSelector("#user-msg:has-text('could not be loaded')", { timeout: T });
+  await p.fill("#user-form [name=email]", "nolist@example.com");
+  await p.click("#user-add");
+  check(/could not be loaded/.test(await siteSays()), "no list of sites: the form says so and does not add a viewer");
+  await shot("6c-site-list-failed");
+  await p.unroute(SITE_READ);
+  check(!(await p.evaluate(async () => (await fetch("/auth/users", { headers: { Authorization: "Bearer " + localStorage.getItem("baler.token") } })).text())).includes("nolist@"),
+        "and no such account was made");
+
+  // the sign-in rules: what always applies in words, and what an admin can add (#595)
+  const rules = await p.locator("#sign-in-always").textContent();
+  check(/commonly used/.test(rules) && /first part of their email/.test(rules), "the Users page says what a password must be");
+  check(/5 wrong passwords in a row/.test(rules) && /must wait/.test(rules), "and how repeated sign-in attempts are held");
+  check((await p.innerText("#password-days-note")).includes("applies at once to every account whose password is older than the limit, counted from when the account was created"),
+    "the expiry setting says whom it applies to at once");
+  await p.selectOption("#sign-in-rules [name=password_kinds]", "3");
+  await p.click("#sign-in-save");
+  await p.waitForSelector("#toast:has-text('Sign-in rules saved')", { timeout: T });
+  await p.click("a[data-tab=points]");
+  await p.waitForSelector("#view-points:not([hidden])", { timeout: T });
+  await p.evaluate(() => { document.querySelector("#sign-in-rules").password_kinds.value = "1"; });  // so the 3 is the server's
+  await p.click("a[data-tab=users]");
+  await p.waitForFunction(() => document.querySelector("#sign-in-rules").password_kinds.value === "3", null, { timeout: T });
+  await p.waitForSelector("#users-table", { timeout: T });
+  check(true, "a stricter rule is kept");
+  await shot("10-sign-in-rules");
+  await row.locator("[data-act=password]").click();
+  const pwBox = p.locator("#ui-dialog [name=password]"), show = p.locator("#ui-dialog [data-show=password]");
+  await pwBox.fill("Sunshine-2024");
+  check(await pwBox.getAttribute("type") === "password", "the new password is masked as it is typed");
+  await shot("11-reset-masked");
+  await show.click();
+  check(await pwBox.getAttribute("type") === "text" && (await show.textContent()) === "Hide" && await show.getAttribute("aria-pressed") === "true",
+        "a button shows it");
+  await shot("12-reset-shown");
+  await show.click();
+  check(await pwBox.getAttribute("type") === "password", "and hides it again");
+  await p.click("#ui-dialog-ok");
+  await p.waitForSelector("#toast:has-text('commonly used')", { timeout: T });
+  check(!(await p.textContent("#toast")).includes("Sunshine-2024"), "a weak password is refused with the reason, not repeated");
+  await row.locator("[data-act=password]").click();
+  const typed = "Aa1-" + crypto.randomBytes(12).toString("base64url"), own = "Bb2-" + crypto.randomBytes(12).toString("base64url");
+  await pwBox.fill(typed);
+  await p.click("#ui-dialog-ok");
+  await p.waitForSelector("#toast:has-text('must choose their own')", { timeout: T });
+  await signIn("scoped@example.com", typed, "#view-password:not([hidden])");
+  check(!(await p.isVisible("#tabs")), "a password an admin typed must be replaced before anything else");
+  await shot("13-must-choose-own");
+  await p.fill("#password-form [name=current]", typed);
+  await p.fill("#password-form [name=new]", own);
+  await p.fill("#password-form [name=confirm]", own);
+  await p.click("#password-submit");
+  await p.waitForSelector("#view-today:not([hidden])", { timeout: T });
+  check(await p.isVisible("#tabs"), "then the pages open");
 
   // 4. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API
   await signIn("viewer@example.com", PASS);
@@ -125,6 +240,57 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     Authorization: "Bearer " + localStorage.getItem("baler.token") } })).status);
   check(code === 403, "the server refuses a viewer /auth/users (403)");
   await shot("7-viewer-no-users");
+
+  // 5. nobody at the page: its own refreshes don't keep an admin signed in, and it goes back to the sign-in form (#597).
+  // The page's clock is moved on here; the server's sessions are aged by the test (LAPSE)
+  await p.close();
+  const q = await b.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
+  q.on("pageerror", (e) => errs.push("pageerror " + e));
+  await q.clock.install();
+  const asked = [];
+  q.on("request", (r) => { if (/^\/(alarms|auth\/me)/.test(new URL(r.url()).pathname)) asked.push([new URL(r.url()).pathname, r.headers()["x-baler-background"]]); });
+  await q.goto(BASE + "/ui/#users", { timeout: T });
+  await q.fill("#login-form [name=email]", "admin@example.com");
+  await q.fill("#login-form [name=password]", PASS);
+  await q.click("#login-submit");
+  await q.waitForSelector("#sessions-table tr[data-session-of='admin@example.com']:has-text('this one')", { timeout: T });
+  check(await q.locator("#sessions-table tr[data-session-of='viewer@example.com']").count() >= 1, "the open sessions are listed, whose and from where");
+  check(await q.inputValue("#sign-in-rules [name=idle_minutes]") === "30" && await q.inputValue("#sign-in-rules [name=idle_minutes_viewer]") === "0",
+        "30 minutes without use signs an admin out; a viewer, never");
+  if (SHOTS) await q.screenshot({ path: `${SHOTS}/users-14-idle-and-sessions.png`, fullPage: true });
+  const theirs = q.locator("#sessions-table tr[data-session-of='viewer@example.com']"), had = await theirs.count();
+  await theirs.first().locator("[data-act=end-session]").click();
+  await q.click("#ui-dialog-ok:has-text('End session')");
+  await q.waitForFunction((n) => document.querySelectorAll("#sessions-table tr[data-session-of='viewer@example.com']").length === n - 1, had, { timeout: T });
+  check(true, "an admin ends one of them");
+  await q.click("a[data-tab=alarms]");
+  await q.waitForSelector("#view-alarms:not([hidden])", { timeout: T });
+  check(asked.length > 0 && asked.every(([, bg]) => !bg), "what a person asks for counts as use");
+  asked.length = 0;
+  await q.mouse.move(300, 300);
+  await q.clock.runFor(30000);
+  await q.waitForTimeout(300);
+  check(asked.length > 0 && asked.every(([, bg]) => !bg), "so does a refresh while someone is moving the mouse or typing");
+  await q.clock.runFor(45000);
+  await q.waitForTimeout(300);
+  asked.length = 0;
+  await q.clock.runFor(60000);
+  await q.waitForTimeout(300);
+  check(asked.some(([u]) => u === "/alarms") && asked.some(([u]) => u === "/auth/me") && asked.every(([, bg]) => bg === "1"),
+        "with nobody there, the page's own refreshes say so");
+  check(await q.isVisible("#view-alarms"), "and it is still signed in");
+  require("fs").writeFileSync(process.env.LAPSE, "");
+  while (require("fs").existsSync(process.env.LAPSE)) await q.waitForTimeout(50);
+  await q.clock.runFor(61000);
+  await q.waitForSelector("#view-login:not([hidden]) #login-lapsed:has-text('signed out after 30 minutes without use')", { timeout: T });
+  check(!(await q.isVisible("#tabs")) && !(await q.isVisible("#view-alarms")), "an hour unused: the page goes back to the sign-in form, and says why");
+  check(!(await q.locator("#user-list, #session-list").allTextContents()).join("").includes("@"), "with nothing of the Users page left behind it");
+  if (SHOTS) await q.screenshot({ path: `${SHOTS}/users-15-signed-out-idle.png`, fullPage: true });
+  await q.fill("#login-form [name=email]", "admin@example.com");
+  await q.fill("#login-form [name=password]", PASS);
+  await q.click("#login-submit");
+  await q.waitForSelector("#view-alarms:not([hidden])", { timeout: T });
+  check(await q.isVisible("#tabs"), "signing in again goes back to the page they were on");
 
   check(errs.length === 0, "no page errors: " + errs.join(" | "));
   await b.close();

@@ -52,17 +52,29 @@ def test_an_admin_limits_a_user_to_one_site_in_the_browser(tmp_path):
     import_records(app.store, [oh.from_hayson(r) for r in json.loads(json.dumps(RECS))], "site")
     app.accounts.create_user("admin@example.com", PW, "admin")
     app.accounts.create_user("viewer@example.com", PW, "viewer")
+    app.accounts.create_user("second@example.com", PW, "admin")
     srv = _serve(app)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    lapse, over = tmp_path / "lapse", threading.Event()
+
+    def hours_pass():  # the script makes this file when every session should have gone an hour unused
+        while not over.wait(0.1):
+            if lapse.exists():
+                with app.pool.connection() as conn:
+                    conn.execute("UPDATE sessions SET seen = seen - 3600")
+                lapse.unlink()
+
+    threading.Thread(target=hours_pass, daemon=True).start()
     try:
-        env = {**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}", "PASS": PW,
+        env = {**os.environ, "BASE": f"http://127.0.0.1:{srv.server_address[1]}", "PASS": PW, "LAPSE": str(lapse),
                "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
         r = subprocess.run(["node", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 22, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 55, r.stdout
         scoped = app.accounts.get_user_by_email("scoped@example.com")
         assert scoped["sites"] == ["urn:equip:haystack:site:alpha"] and not scoped["must_change"]
     finally:
+        over.set()
         srv.shutdown()
         srv.server_close()
         app.close()

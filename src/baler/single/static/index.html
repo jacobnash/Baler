@@ -37,6 +37,7 @@
     <form id="login-form" class="card narrow" autocomplete="on">
       <h1 id="login-title">Log in</h1>
       <p id="login-hint" class="muted"></p>
+      <p id="login-lapsed" role="status" hidden></p>
       <label>Email <input name="email" type="email" autocomplete="username" required></label>
       <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
       <label id="confirm-row" hidden>Confirm password <input name="confirm" type="password" autocomplete="new-password"></label>
@@ -615,6 +616,23 @@
       <span id="user-msg" class="small error"></span>
     </form>
     <div id="user-list"></div>
+    <form id="sign-in-rules" class="card">
+      <h2 class="sub">Sign-in rules</h2>
+      <div id="sign-in-always" class="small"></div>
+      <p><label>A new password must mix at least
+          <select name="password_kinds"><option value="1">no particular kinds</option><option value="2">2 kinds</option><option value="3">3 kinds</option><option value="4">all 4 kinds</option></select>
+          of lower case, upper case, numbers and symbols</label></p>
+      <p><label>Passwords expire after <input name="password_days" type="number" min="0" max="3650" step="1" required> days (0: never)</label><br>
+        <span id="password-days-note" class="small">Turning this on applies at once to every account whose password is older than the limit, counted from when the account was created if its password was never changed. Those people must choose a new password before they can do anything else.</span></p>
+      <p><label>Sign out admins and operators after <input name="idle_minutes" type="number" min="0" max="720" step="1" required> minutes without use (0: never, else 5 or more)</label></p>
+      <p><label>Sign out viewers after <input name="idle_minutes_viewer" type="number" min="0" max="720" step="1" required> minutes without use (0: never, so that a wall display with a viewer account of its own stays on)</label></p>
+      <button type="submit" id="sign-in-save">Save rules</button>
+      <span id="sign-in-msg" class="small error"></span>
+    </form>
+    <div class="card">
+      <h2 class="sub">Open sessions</h2>
+      <div id="session-list"></div>
+    </div>
     <details class="card" id="user-audit-box">
       <summary>Audit: sign-ins and changes</summary>
       <h2 class="sub">Changes to users, sites and API keys</h2>
@@ -628,8 +646,8 @@
   <section id="view-password" class="view" hidden>
     <form id="password-form" class="card narrow">
       <h1>Choose your password</h1>
-      <p class="muted small">An admin set a one-time password for you. Choose your own (at least 12 characters) to go on.</p>
-      <label>One-time password <input name="current" type="password" required autocomplete="current-password"></label>
+      <p class="muted small">The password you signed in with was set by an admin, or has expired. Choose your own to go on: at least 12 characters, not a commonly used one, and without your name or email address in it.</p>
+      <label>Password you signed in with <input name="current" type="password" required autocomplete="current-password"></label>
       <label>New password <input name="new" type="password" required minlength="12" autocomplete="new-password"></label>
       <label>New password again <input name="confirm" type="password" required minlength="12" autocomplete="new-password"></label>
       <button type="submit" class="primary" id="password-submit">Set password</button>

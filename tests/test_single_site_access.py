@@ -464,8 +464,9 @@ def test_a_scope_change_ends_sessions_and_narrows_the_users_keys_at_once(two):
     audit = next(c for c in call(env, "admin", "GET", "/auth/changes").json() if c["target"] == "mover@example.com")
     assert audit["event"] == "sites changed" and audit["actor"] == "admin@example.com"
     assert audit["before"] == {"sites": sorted([SITE["alpha"], SITE["zulu"]])} and audit["after"] == {"sites": [SITE["alpha"]]}
-    # promoted to admin: every site, and the stored list is gone
-    assert call(env, "admin", "PATCH", f"/auth/users/{uid}", {"role": "admin"}).json()["sites"] is None
+    # promoted to admin: every site
+    assert call(env, "admin", "PATCH", f"/auth/users/{uid}", {"role": "admin"}).status_code == 200
+    assert call(env, "mover key", "GET", "/auth/me").json()["sites"] is None
     # a key can't have more than its user's role, and stops when the user is disabled or deleted
     assert call(env, "admin", "PATCH", f"/auth/users/{uid}", {"role": "viewer"}).status_code == 200
     assert call(env, "admin", "POST", "/auth/api-keys", {"name": "x", "role": "operator", "user": uid}).status_code == 400
@@ -502,6 +503,47 @@ def test_taking_a_users_last_site_away_never_gives_every_site(two):
     assert not [c for c in call(env, "admin", "GET", "/auth/changes").json() if c["target"] == "last@example.com"]
 
 
+def test_adding_a_user_refuses_a_key_it_does_not_know(two):
+    """A misspelt `sites` was dropped, and the account got every site."""
+    env, app = two, two["app"]
+    for key in ("site", "Sites", "site_ids", "code"):
+        r = call(env, "admin", "POST", "/auth/users", {"email": "typo@example.com", "role": "viewer", key: [SITE["alpha"]]})
+        assert r.status_code == 400 and f"can't set {key}" in r.json()["error"], (key, r.text)
+        assert app.accounts.get_user_by_email("typo@example.com") is None
+
+
+def test_adding_a_user_without_sites_still_gives_every_site(two):
+    """What API clients written before #593 send. The page always sends sites for a viewer or operator."""
+    env = two
+    r = call(env, "admin", "POST", "/auth/users", {"email": "nosites@example.com", "role": "viewer"})
+    assert r.status_code == 201 and r.json()["sites"] is None, r.text
+
+
+def test_only_the_exact_word_says_every_site(two):
+    env, app = two, two["app"]
+    uid = app.accounts.create_user("exact@example.com", PW, "viewer", sites=[SITE["alpha"]])["id"]
+    for sites in ("ALL", "", [""], [None], ["all"]):
+        assert call(env, "admin", "PATCH", f"/auth/users/{uid}", {"sites": sites}).status_code == 400, sites
+        r = call(env, "admin", "POST", "/auth/users", {"email": "exact2@example.com", "role": "viewer", "sites": sites})
+        assert r.status_code == 400 and app.accounts.get_user_by_email("exact2@example.com") is None, sites
+    assert app.accounts.get_user(uid)["sites"] == [SITE["alpha"]]
+
+
+@pytest.mark.parametrize("stored", ["not json", "[", '"all"', "null", "{}"])
+def test_stored_sites_that_cannot_be_read_are_no_site(two, stored):
+    from baler.single import access
+
+    env, app = two, two["app"]
+    user = app.accounts.get_user_by_email("garbled@example.com") or app.accounts.create_user(
+        "garbled@example.com", PW, "viewer", sites=[SITE["alpha"]])
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE users SET sites = ? WHERE id = ?", (stored, user["id"]))
+    assert app.accounts.get_user(user["id"])["sites"] == []
+    assert access.caller_sites(app, {"sub": user["id"], "role": "viewer"}) == ()
+    r = call(env, _signed_in(env, "garbled@example.com"), "GET", "/api/read?filter=site")
+    assert "alpha" not in r.text.lower() and "zulu" not in r.text.lower()
+
+
 def test_every_site_is_an_explicit_choice_and_audited(two):
     env, app = two, two["app"]
     uid = app.accounts.create_user("widen@example.com", PW, "viewer", sites=[SITE["alpha"]])["id"]
@@ -511,6 +553,46 @@ def test_every_site_is_an_explicit_choice_and_audited(two):
     assert (audit["event"], audit["actor"]) == ("sites changed", "admin@example.com")
     assert audit["before"] == {"sites": [SITE["alpha"]]} and audit["after"] == {"sites": None}
     assert "zulu" in call(env, _signed_in(env, "widen@example.com"), "GET", "/api/read?filter=site").text.lower()
+
+
+@pytest.mark.parametrize("between", ["admin", "device"])
+def test_a_limited_person_made_something_else_and_back_is_as_limited(two, between):
+    """#606: the role change cleared the list, and the change back gave every site."""
+    env, app = two, two["app"]
+    who = f"back-{between}@example.com"
+    uid = app.accounts.create_user(who, PW, "viewer", sites=[SITE["alpha"]])["id"]
+    key = call(env, "admin", "POST", "/auth/api-keys", {"name": who, "role": "viewer", "user": uid}).json()["key"]
+    env["tok"][who + " key"] = key
+    assert call(env, "admin", "PATCH", f"/auth/users/{uid}", {"role": between}).status_code == 200
+    if between == "admin":  # the stored list does not limit an admin, by session, key or Haystack
+        _signed_in(env, who)
+        for caller in (who, who + " key"):
+            assert call(env, caller, "GET", "/auth/me").json()["sites"] is None
+            assert "zulu" in call(env, caller, "GET", "/api/read?filter=site").text.lower()
+            assert "zulu" in call(env, caller, "GET", "/faults").text.lower()
+    r = call(env, "admin", "PATCH", f"/auth/users/{uid}", {"role": "operator"})
+    assert r.status_code == 200 and r.json()["sites"] == [SITE["alpha"]], r.text
+    _signed_in(env, who)
+    assert call(env, who, "GET", "/auth/me").json()["sites"] == [SITE["alpha"]]
+    for caller in (who, who + " key"):
+        assert "zulu" not in call(env, caller, "GET", "/api/read?filter=site").text.lower()
+
+
+@pytest.mark.parametrize("was", ["admin", "device"])
+def test_an_unlimited_account_made_viewer_or_operator_must_be_given_sites(two, was):
+    env, app = two, two["app"]
+    for i, role in enumerate(("viewer", "operator")):
+        uid = app.accounts.create_user(f"{was}{i}@example.com", PW, was)["id"]
+        r = call(env, "admin", "PATCH", f"/auth/users/{uid}", {"role": role})
+        assert r.status_code == 400 and "which sites" in r.json()["error"], r.text
+        with pytest.raises(ValueError, match="which sites"):
+            app.accounts.set_role(uid, role)
+        assert app.accounts.get_user(uid)["role"] == was
+        for sites, stored in (([SITE["alpha"]], [SITE["alpha"]]), ("all", None)):
+            r = call(env, "admin", "PATCH", f"/auth/users/{uid}", {"role": role, "sites": sites})
+            assert r.status_code == 200 and (r.json()["role"], r.json()["sites"]) == (role, stored), r.text
+    # a viewer made operator keeps what they have, every site included
+    assert call(env, "admin", "PATCH", f"/auth/users/{uid}", {"role": "viewer"}).json()["sites"] is None
 
 
 def test_an_account_stored_with_every_site_keeps_it(two):

@@ -34,6 +34,53 @@ gets a plain 401, and shows the sign-in form.
 Every failure, every refusal and every sign-in is recorded, with the account, the client's address
 and how (UI or Haystack). Admins can read the newest entries at `GET /auth/audit`. The newest 10,000 are kept.
 
+## Passwords
+
+A new password must:
+
+- have 12 to 256 characters, at least 5 of them different;
+- not be a run (`1234`, `qwerty`) or one part repeated;
+- not be a commonly used password, with or without numbers or symbols around it;
+- not contain the person's name or the first part of their email address.
+
+An admin can ask for more on the Users page, under Sign-in rules:
+
+- **Kinds of character** (`password_kinds`, 1 to 4, default 1): how many of lower case, upper case,
+  numbers and symbols a new password must mix. A `device` account's password isn't held to this.
+- **Expiry** (`password_days`, default 0, never): how old a password may get. Turning it on applies at
+  once to every account whose password is older than the limit, counted from when the account was
+  created if its password was never changed.
+
+A password already in use isn't checked against the rules. It keeps working until it is changed or
+expires.
+
+A password an admin set for someone else, for a new account or a reset, must be replaced at the first
+sign-in. So must an expired one, and the password of a `device` account that is given another role.
+Until then the UI shows only the form to choose a new one, the API answers `403` with
+`"must_change": true`, and Haystack sign-in fails as it does for a wrong password. A script that signs
+in with a password stops working at that point, so give it an API key instead.
+
+## Sessions that go unused
+
+A sign-in lasts 12 hours at most. It ends earlier when nobody uses it:
+
+| Role | Signed out after | Setting |
+|---|---|---|
+| Admin, operator | 30 minutes without use | `idle_minutes` |
+| Viewer | never, so that a wall display stays on | `idle_minutes_viewer` |
+
+An admin changes both on the Users page, under Sign-in rules: 0 for never, or 5 to 720 minutes. A page
+that is left open refreshes itself, and those refreshes don't count as use. A request from a script or
+a Haystack client does. Once a request has been refused because the session went unused, that session
+stays ended, even if the limit is raised later. API keys never end for lack of use.
+
+## Open sessions
+
+The Users page lists the open sessions to admins: who, from which address, since when and when last
+used. A session appears with its first request after signing in. An admin can end any of them, and it
+is refused from its next request on. The same is at `GET /auth/sessions` and
+`DELETE /auth/sessions/{id}`. Ending one is recorded in the changes list, with who did it.
+
 ## Behind a reverse proxy: `BALER_TRUSTED_PROXIES`
 
 Behind a proxy, every connection comes from the proxy. Without this setting, all clients share one

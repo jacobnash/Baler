@@ -338,6 +338,8 @@ ACCESS = {
     ("GET", "/tls"): "admin",
     ("GET", "/auth/audit"): "admin",
     ("GET", "/auth/changes"): "admin",
+    ("GET", "/auth/sessions"): "admin",
+    ("DELETE", "/auth/sessions/{id}"): "admin",
     ("GET", "/auth/me"): "viewer",
     ("GET", "/auth/users"): "admin",
     ("POST", "/auth/users"): "admin",
