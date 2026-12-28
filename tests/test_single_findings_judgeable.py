@@ -423,6 +423,7 @@ NAMES_FINDINGS = {
     ("findings_pdf", "register.get_logo"): "a route", ("findings_pdf", "register.put_logo"): "a route",
     ("findings_pdf", "render"): "words",
     ("person_access", "<module>"): "reads: the finding a person's repair links open (#555)",
+    ("security_page", "destinations"): "words (#553)", ("security_page", "storage"): "words",
     ("system_page", "<module>"): "words (#554)", ("system_page", "retention"): "words",
     ("unit_health", "estate"): "reads (every site's findings, once a request, #466)",
     ("unit_health", "site_units"): "reads (estate()'s findings)",

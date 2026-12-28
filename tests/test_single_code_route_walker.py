@@ -72,6 +72,8 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('POST', '/system/update-check'): (),
     ('GET', '/auth/users/{id}/access'): (),
     ('POST', '/auth/users/{id}/end-access'): (),
+    ('GET', '/security'): (),
+    ('GET', '/security.csv'): (),
     ('GET', '/auth/sessions'): (),
     ('DELETE', '/auth/sessions/{id}'): (),
     ('GET', '/auth/me'): (),

@@ -134,6 +134,7 @@ class App:
             rule_library,
             rule_packs,
             script,
+            security_page,
             site_calendar,
             site_settings,
             sources,
@@ -147,7 +148,7 @@ class App:
 
         for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, jobs, notify, weather, sources, site_calendar,
                     energy, kpis, mutes, dashboards,
-                    writes, connectors, fieldconn, audit_log, person_access, system_page, tagwork, tagsuggest, ui, api_docs):
+                    writes, connectors, fieldconn, audit_log, person_access, system_page, security_page, tagwork, tagsuggest, ui, api_docs):
             mod.register(self)
         from baler.single import write_guard
 
@@ -1394,6 +1395,10 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
         def shutdown(self):
             super().shutdown()
             self.server_close()
+
+        def server_activate(self):
+            super().server_activate()
+            app.http_address = self.server_address  # what the Security and network page says is served
 
     workers = int(os.environ.get("BALER_WORKERS") or 0)
     if workers > 0:

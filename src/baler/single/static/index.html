@@ -31,6 +31,7 @@
       <a href="#users" data-tab="users" id="tab-users" class="admin-only">Users</a>
       <a href="#audit" data-tab="audit" class="admin-only">Audit</a>
       <a href="#system" data-tab="system" class="admin-only">System</a>
+      <a href="#security" data-tab="security" class="admin-only">Security</a>
       <a href="#console" data-tab="console" class="admin-only">Console</a>
     </div>
   </nav>
@@ -765,6 +766,14 @@
       </ol>
       <p class="small">DATA is the data folder shown above. A backup has no password of its own: it holds every account and key, so keep it where only administrators can read it.</p>
     </details>
+  </section>
+
+  <!-- Security and network (admins): what a firewall request or an assessor asks for -->
+  <section id="view-security" class="view" hidden>
+    <h1>Security and network</h1>
+    <p class="muted small">Each control and its value now, what is listening and connected, every place this server can call out to, and where data is stored.
+      <button type="button" id="security-csv">Download CSV</button></p>
+    <div id="security-body"></div>
   </section>
 
   <!-- your own password: from the name in the header (#account), or a one-time one, replaced before anything else -->

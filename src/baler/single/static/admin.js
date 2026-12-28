@@ -1,4 +1,4 @@
-// The admins' pages over the whole server: the audit, and the system. Built with h() only: nothing a user typed, or the server
+// The admins' pages over the whole server: the audit, the system, and security and network. Built with h() only: nothing a user typed, or the server
 // sent, goes into innerHTML.
 (function () {
   "use strict";
@@ -105,5 +105,27 @@
       card("How long data is kept", grid("system-retention", ["Data", "Kept"], s.retention.map((x) => [x.what, x.kept]))));
   }
 
-  window.BalerAdmin = { audit, system };
+  // ------------------------------------------------------------ security and network (#553)
+  async function security() {
+    const ok = latest("security"), box = $("#security-body");
+    $("#security-csv").onclick = () => download("/security.csv", "security-and-network.csv");
+    let s;
+    try { s = (await api("GET", "/security")).data; } catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error small" }, e.message)); return; }
+    if (!ok()) return;
+    const onOff = (x) => (x ? "on" : "off"), now = { true: "listening", false: "not listening" };
+    box.replaceChildren(
+      card("Remote access", line(false, s.remote_access)),
+      card("Controls", grid("security-controls", ["Control", "Value"], s.controls.map((c) => [c.name, c.value]))),
+      card("Ports", grid("security-ports", ["Port", "Direction", "Protocol", "Number", "Address", "Set to", "Now", "For"],
+        s.ports.map((p) => [p.name, p.direction, p.protocol, p.port, p.address, onOff(p.on), now[p.now] || "not known here", p.for]))),
+      card("Destinations this server can call out to", grid("security-out", ["Destination", "Host", "Port", "Set to", "For", "Sends"],
+        s.destinations.map((d) => [d.name, d.host || "not set", d.port, onOff(d.on), d.for, d.sends]))),
+      card("Listening and connected now", s.live === null ? line(false, "This system does not say.") : grid("security-live", ["State", "Direction", "Protocol", "Address", "Port", "How many"],
+        s.live.map((x) => [x.state, x.direction || "in", x.protocol, x.remote || x.address, x.port || x.remote_port, x.count])),
+      h("p", { class: "muted small" }, "Seen from inside this server: a container or a proxy in front of it can publish other ports.")),
+      card("Where data is stored", grid("security-storage", ["Data", "Where", "Note"], s.storage.map((x) => [x.what, x.where, x.note]))),
+      card("Compared with", ...s.basis.map((b) => line(false, h("b", {}, b.name), ` ${b.says}`))));
+  }
+
+  window.BalerAdmin = { audit, system, security };
 })();

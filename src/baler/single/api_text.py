@@ -29,6 +29,7 @@ AREAS = {
     "rule_library": "Ready-made rules to add and then change like any other.",
     "rule_packs": "Ready-made rules grouped by equipment type, switched on together and run over the history already stored.",
     "script": "The Python console and its saved functions.",
+    "security_page": "Each security control and its value, every port and destination, and where data is stored.",
     "site_calendar": "Each site's calendar: the holidays and closed days that energy baselines, tariffs and rules allow for.",
     "site_settings": "Settings that apply to the whole server. Each change is recorded.",
     "sources": "Other Haystack servers whose records and history are copied here on a schedule.",
@@ -75,6 +76,9 @@ ROUTES = {
     "POST /auth/users/*/end-access": "End everything that person holds in one step: the account is disabled, its sessions end, its API "
                                      "keys are revoked and its repair links withdrawn. Refused for the last admin and for the last "
                                      "admin who may save code. Recorded. Admins only.",
+    "GET /security": "Each security control with its value, every port with its direction, what is listening and connected now, every "
+                     "destination this server can call out to, and where data is stored. No secret is in it. Admins only.",
+    "GET /security.csv": "The same as a CSV file. Admins only.",
     # readings
     "POST /ingest/ingest": "The same as POST /ingest.",
     "GET /ingest/history": "A point's readings, [{ts, value}], from start up to end, all in epoch seconds. If a calculated "
