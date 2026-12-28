@@ -345,6 +345,36 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const gone2 = await tab2.waitForFunction(() => !Object.keys(sessionStorage).some((k) => k.startsWith("baler.draft.")), null, { timeout: 10000 }).then(() => true, () => false);
   check(before2 === 1 && gone2, "in the browser's other tabs too");
   await tab2.close();
+
+  // #613: the Console's history is its account's own, and goes when they log out or someone else signs in
+  const kept = () => p.evaluate(() => Object.keys(localStorage).filter((k) => JSON.stringify(localStorage[k]).includes("6 * 7")).length);
+  const ran = () => p.$$eval("#history option", (l) => l.map((o) => o.value).filter(Boolean));
+  const ask = async () => {
+    await p.click("a[data-tab=console]");
+    await p.fill("#code", "6 * 7");
+    await p.click("#run");
+    await p.waitForFunction(() => document.querySelector("#out").textContent.includes("42"), null, { timeout: T });
+  };
+  await p.evaluate(() => localStorage.setItem("baler.console.history", '["6 * 7"]'));  // as saved before, whose is not known
+  await signIn("admin@example.com", PASS, "#logout:not([hidden])");
+  check(await kept() === 0, "a Console history saved with no account's name is removed at sign-in");
+  await ask();
+  await p.reload();
+  await p.click("a[data-tab=console]");
+  await p.waitForSelector("#history option:nth-child(2)", { state: "attached", timeout: T });
+  check((await ran()).join() === "6 * 7" && await kept() === 1, "the Console's history is there for the same person after a reload");
+  await ask();
+  await p.click("#logout");
+  await p.waitForSelector("#view-login:not([hidden])", { timeout: T });
+  check(await kept() === 0 && (await ran()).length === 0 && await p.inputValue("#code") === "" && !(await p.textContent("#out")), "Log out removes it, and what was typed and shown");
+  await signIn("admin@example.com", PASS, "#logout:not([hidden])");
+  await ask();
+  await ended();
+  check(await kept() === 1, "a session ended elsewhere keeps it for the same person");
+  await signIn("plain@example.com", PASS, "#logout:not([hidden])");
+  await p.click("a[data-tab=console]");
+  await p.waitForSelector("#console-body:not([hidden])", { timeout: T });
+  check(await kept() === 0 && (await ran()).length === 0, "another account signing in finds no history");
   }
 
   // 4. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API

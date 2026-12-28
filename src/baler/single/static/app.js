@@ -6,7 +6,7 @@
   "use strict";
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-  const TOKEN = "baler.token", HIST = "baler.console.history";
+  const TOKEN = "baler.token";
   let user = null;
 
   function esc(s) {
@@ -215,6 +215,7 @@
     lapsed = "";
     signedOut();
     forgetDrafts();  // and what was typed while the server answered
+    $("#code").value = "";
     location.hash = "";
   });
   window.addEventListener("storage", (ev) => { if (ev.key === "baler.forget") forgetDrafts(); });
@@ -227,7 +228,8 @@
     // nothing of the last user's edit tools, nor of the Users view (who exists, which sites, the audit), stays
     const d = document.getElementById("ui-dialog");
     if (d.open) d.close("cancel");
-    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list"]) $(`#${id}`).replaceChildren();
+    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list", "history", "out"]) $(`#${id}`).replaceChildren();
+    lastResult = null;
     $("#key-value").value = "";  // a key just made is shown to who made it, not to who signs in next
     $("#key-new").hidden = true;
     $("#rule-form").reset(); $("#rule-form").id.value = ""; $("#rule-form-msg").textContent = "";
@@ -275,10 +277,12 @@
   }
   const drafts = (kind) => { try { return Object.keys(sessionStorage).filter((k) => k.startsWith(`baler.draft.${user.id}.${kind}`))
     .map((k) => k.slice(`baler.draft.${user.id}.`.length)).sort(); } catch { return []; } };
-  // it can hold code, which not every account is shown: all of them go, but those of the account `keep`
+  // it can hold code, which not every account is shown: all of them go, but those of the account `keep`. So does the
+  // Console's history, kept beyond the tab (#613); the one saved before then names no account, so it goes too
   function forgetDrafts(keep) {
     try {
-      for (const k of Object.keys(sessionStorage)) if (k.startsWith("baler.draft.") && !(keep && k.startsWith(`baler.draft.${keep}.`))) sessionStorage.removeItem(k);
+      for (const s of [sessionStorage, localStorage]) for (const k of Object.keys(s))
+        if (/^baler\.(draft\.|console\.history$)/.test(k) && !(keep && k.startsWith(`baler.draft.${keep}.`))) s.removeItem(k);
     } catch { /* no storage here */ }
   }
   const typed = (f) => Object.fromEntries([...f.elements].filter((x) => x.name).map((x) => [x.name, x.type === "checkbox" ? x.checked : x.value]));
@@ -3336,15 +3340,17 @@
       ta.setRangeText("    ", s, e, "end");
     }
   }
-  function history() { try { return JSON.parse(localStorage.getItem(HIST)) || []; } catch { return []; } }
+  const histKey = () => `baler.draft.${user.id}.console.history`;  // forgetDrafts clears it
+  function history() { try { return JSON.parse(localStorage.getItem(histKey())) || []; } catch { return []; } }
   function fillHistory() {
     const sel = $("#history");
     sel.replaceChildren(h("option", { value: "" }, "History…"),
       ...history().map((c) => h("option", { value: c }, c.replace(/\s+/g, " ").slice(0, 70))));
   }
   function remember(code) {
+    if (!user || !localStorage.getItem(TOKEN)) return;  // logged out meanwhile, here or in another tab
     const list = [code, ...history().filter((c) => c !== code)].slice(0, 50);
-    localStorage.setItem(HIST, JSON.stringify(list));
+    localStorage.setItem(histKey(), JSON.stringify(list));
     fillHistory();
   }
   async function fromAxon() {
