@@ -27,7 +27,7 @@ import uuid
 from baler import haystack_api as ha
 from baler import hisquery as _hq  # record ids into filters: _hq.ref
 from baler import record_edit
-from baler.single import write_guard
+from baler.single import ranges, write_guard
 
 BULK_MAX = 10000
 _LOCKS = threading.Lock()
@@ -517,6 +517,10 @@ def register(app) -> None:
         with app.pool.connection() as conn:
             rows = conn.execute("SELECT ts, action, user_sub, detail FROM record_edits WHERE entity_uri = ? "
                                 "ORDER BY ts DESC LIMIT 100", (uri,)).fetchall()
+        import openhay as oh
+
+        rec = (app.backend.read_ids([oh.Ref(ha.uri_to_ref(uri))]) or [None])[0] if rows else None
+        tz = ranges.record_zone(app, rec) if rows else None
         out = []
         for ts, action, sub, detail in rows:
             d = json.loads(detail or "{}")
@@ -527,7 +531,7 @@ def register(app) -> None:
                 except Exception:  # noqa: BLE001, S110 - the name is a nicety
                     pass
             # who made each change: not to a viewer (as /tagging/changes and /tagging/export)
-            out.append({"ts": ts, "action": action, "detail": d,
+            out.append({"ts": ts, "action": action, "detail": d, "tz": tz,
                         **({} if claims.get("role") == "viewer" else {"by": by})})
         send_json(h, 200, out)
 

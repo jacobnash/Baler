@@ -23,7 +23,13 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("a[data-tab=energy]");
   await p.waitForFunction(() => /^pastMonth \(/.test(document.querySelector("#en-msg").textContent), null, { timeout: T });
   await p.selectOption("#bl-site", { label: "Riverside Hospital" });
-  await p.fill("#bl-period", process.env.BASELINE);
+  const [from, to] = process.env.BASELINE.split("..");
+  // #497: dates come from pickers, and start as the year before the period
+  const start = await p.$$eval("#bl-from, #bl-to", (l) => l.map((x) => [x.type, x.value]));
+  check(start.every(([type, v]) => type === "date" && /^\d{4}-\d\d-\d\d$/.test(v)) && start[0][1] < start[1][1],
+    `the baseline is two date pickers, filled in (${start.map((x) => x[1]).join(" to ")})`);
+  await p.fill("#bl-from", from);
+  await p.fill("#bl-to", to);
   await p.click("#bl-run");
   await p.waitForSelector("#bl-uncertainty", { timeout: T });
   await p.click("#bl-uncertainty summary");
@@ -48,6 +54,18 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const row = await p.$eval("#bl-checks tr.fails", (tr) => tr.textContent);
   check(row.startsWith("no sign of an unrecorded closure") && row.endsWith("fails"), "the checks table shows the closure check failing");
   check((await p.textContent("#bl-calendar")).startsWith("Site calendar not used"), "the result says no calendar was used");
+  check(/kWh, [\d.]+ %, less than expected; uncertainty/.test(await p.textContent("#bl-out")) && !(await p.$("#bl-overlap")),
+    "the difference is said in words: less than expected; periods apart say nothing of an overlap");
+  // #497: a baseline of the low days, inside the period: more use in words, never a minus, and the overlap said
+  await p.fill("#bl-from", process.env.LOW_FROM);
+  await p.fill("#bl-to", process.env.LOW_TO);
+  await p.click("#bl-run");
+  await p.waitForSelector("#bl-overlap", { timeout: T });
+  if (SHOTS) await p.screenshot({ path: `${SHOTS}/baseline-more-and-overlap.png`, fullPage: true });
+  const more = await p.textContent("#bl-out");
+  check(/expected \([\d,.]+ kWh, [\d.]+ %, more than expected/.test(more) && !/-\d[\d,.]* (kWh|%)/.test(more.split("Model:")[0]),
+    "more use is said as more, with no minus");
+  check(/^The baseline and this period share \d+ days \(/.test(await p.textContent("#bl-overlap")), "overlapping periods are flagged");
   if (errs.length) throw new Error(errs.join("\n"));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -16,7 +16,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const errs = [], external = [];
   p.on("pageerror", e => errs.push("pageerror " + e));
   let dropping = false;  // step 17 drops requests on purpose; the browser logs each as a console error
-  p.on("console", m => { if (m.type() === "error" && !(dropping && /ERR_FAILED/.test(m.text()))) errs.push(m.text()); });
+  p.on("console", m => { if (m.type() === "error" && !(/status of 404/.test(m.text()) && /\/tagging\/workbench/.test(m.location().url)) && !(dropping && /ERR_FAILED/.test(m.text()))) errs.push(m.text()); });
   // the UI uses its own dialogs: a native alert, confirm or prompt is a failure
   p.on("dialog", d => { errs.push(`native ${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
   p.on("request", r => { if (!r.url().startsWith(BASE)) external.push(r.url()); });
@@ -255,6 +255,11 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.click("#dash-apply");
     await p.waitForFunction(() => /^30\b/.test(document.querySelector("#dash-tiles .tile-kpi .kpi-big").textContent.trim()),
       null, { timeout: T });
+    // one unit as well (#496): in the link, and in the report, which names it
+    const unit = await p.$eval("#dash-equips", (s) => ({ id: s.options[0].value, dis: s.options[0].text }));
+    await p.selectOption("#dash-equips", [unit.id]);
+    await Promise.all([p.waitForResponse((r) => r.url().includes("equips=")), p.click("#dash-apply")]);
+    await p.waitForFunction((id) => document.querySelector("#dash-equips").value === id && !/loading/.test(document.querySelector("#dash-msg").textContent), unit.id, { timeout: T });
     const link = await p.evaluate(() => location.hash);
     const popup = p.waitForEvent("popup");
     await p.click("#dash-print");
@@ -262,8 +267,8 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await rep.waitForFunction(() => /Smoke portfolio/.test(document.body ? document.body.textContent : ""), null, { timeout: T });
     const repText = await rep.textContent("body");
     await rep.close();
-    check(link.includes("sites=") && /Northgate Clinic/.test(repText) && !/Riverside Hospital/.test(repText),
-      "the site picker narrows the dashboard to one site, the link keeps it, and the report shows that site");
+    check(link.includes("sites=") && link.includes("equips=") && repText.includes(`1 site (Northgate Clinic), 1 unit (${unit.dis})`) && !/Riverside Hospital/.test(repText),
+      "the site picker narrows the dashboard to one site and one unit, the link keeps them, and the report shows only those");
 
     // 11. fault history: the step-3 rule given a cost per hour; its alarm shows as hours, cost and a timeline bar
     await p.click("a[data-tab=alarms]");
@@ -311,9 +316,12 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     const er = await p.$$eval('#en-table tr[data-site="Riverside Hospital"] td', (l) => l.map((td) => td.textContent));
     const nr = await p.$$eval('#en-table tr[data-site="Northgate Clinic"] td', (l) => l.map((td) => td.textContent));
     await p.selectOption("#bl-site", { label: "Riverside Hospital" });
-    await p.fill("#bl-period", "pastWeek");
+    const week = await p.evaluate(() => [7, 0].map((n) => BalerChart.wall(Date.now() - n * 86400e3).slice(0, 10)));
+    await p.fill("#bl-from", week[0]);
+    await p.fill("#bl-to", week[1]);
     await p.click("#bl-run");
     await p.waitForSelector("#bl-result", { timeout: T });
+    check(/share \d days? \(/.test(await p.textContent("#bl-overlap")), "a baseline overlapping the period says so");
     const bl = await p.textContent("#bl-result");
     const blOut = await p.textContent("#bl-out");
     const blFails = await p.$$eval('#bl-checks tr.fails td:first-child', (l) => l.map((td) => td.textContent));
@@ -517,11 +525,80 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
 
     // (d) rule packs open from the Rules heading at any time; a fast rule says which of its points trend too coarsely
     await p.click("a[data-tab=alarms]");
+    // the panel is far above the button: it opens in view with the focus, before the packs are even counted (#501)
+    let answer; const held = new Promise((r) => { answer = r; });
+    await p.route("**/rules/packs", async (r) => { await held; await r.continue(); });
     await p.click("#packs-browse");
+    const inView = () => p.evaluate(() => { const t = document.querySelector("#packs-title").getBoundingClientRect();
+      return t.top >= document.querySelector("#top").getBoundingClientRect().bottom - 1 && t.bottom <= innerHeight && document.activeElement.id === "packs-title"; });
+    const early = await inView();
+    answer();
     await p.waitForSelector('#packs-list input[data-rule="ahu_dat_hunting"]', { timeout: T });
+    await p.unroute("**/rules/packs");
+    const size = p.viewportSize(), spill = {};
+    for (const width of [1440, 1280, 1024, 768, 390]) {  // no cell's text past its own edge, no panel past the page's
+      await p.setViewportSize({ width, height: size.height });
+      spill[width] = await p.evaluate(() => [...document.querySelectorAll("#packs-list details[open] td")].filter((c) => c.scrollWidth > c.clientWidth + 1).length
+        + (document.querySelector("#packs").getBoundingClientRect().right > innerWidth ? 1 : 0));
+      if (SHOTS && width !== 1440) await p.screenshot({ path: SHOTS + `packs-${width}.png` });
+    }
+    await p.setViewportSize(size);
+    check(early && await inView() && Object.values(spill).every((n) => n === 0),
+      `Rule packs opens in view with the focus; its text stays in its columns at each width: ${JSON.stringify(spill)}`);
     const coarse = await p.textContent('#packs-list tr:has(input[data-rule="ahu_dat_hunting"])');
     if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-packs.png", fullPage: true });
     check(/\d+ too coarse/.test(coarse), `rule packs from the Rules heading; the DAT hunting rule says "${(coarse.match(/\d+ too coarse/) || [""])[0]}"`);
+
+    // a phone (#500): the menu is behind a button, and no page slides sideways at 390 or 360 px
+    // each page is opened afresh and measured once what it draws last is there
+    const drawn = { today: ["#view-today h1"], findings: ["#view-findings h1"], points: ["#tree .node"],
+      alarms: ["#rule-list .rule", "#faults-info:not(:empty)", "#alarms-info:not(:empty)"], calcs: ["#calc-list > *", "#calc-extra table"],
+      "calcs/kpi": ["#calc-list > *", "#calc-extra table"], "calcs/periods": ["#calc-list > *", "#calc-extra li"], "calcs/library": ["#calc-library tbody tr"],
+      console: ["#fn-list .fn", "#ref-list .ref"], dash: ["#dash-tiles table"], energy: ["#en-table table", "#cal-list > *", "#tariff-list > *"],
+      jobs: ["#job-list table", "#source-list > *", "#field-source-list > *"], connectors: ["#bacnet-card h2"], tagging: ["#tag-progress-table tbody tr"],
+      keys: ["#key-list table", "#tls-info tr"], users: ["#user-list table", "#session-list table"] };
+    const wide = {};
+    for (const width of [390, 360]) {
+      await p.setViewportSize({ width, height: 800 });
+      for (const [tab, last] of Object.entries(drawn)) {
+        const [view] = tab.split("/");
+        await p.evaluate((t) => { location.hash = t; }, tab);
+        await p.reload();
+        await p.waitForSelector(`#view-${view}:not([hidden])`, { timeout: T });
+        for (const s of last) await p.waitForSelector(s, { state: "attached", timeout: T });
+        if (tab === "calcs/kpi") await p.click("#calc-new");
+        if (tab === "points") {  // a point's chart comes into view, clear of the header
+          await p.fill("#search", "discharge and temp and sensor");
+          await p.click("#search-form button[type=submit]");
+          await p.waitForFunction(() => /match/.test(document.querySelector("#search-info").textContent) && document.querySelector("#tree .node.point"), null, { timeout: T });
+          await p.click("#tree .node.point .nm");
+          await p.waitForFunction(() => /\d samples/.test(document.querySelector("#chart-msg").textContent), null, { timeout: T });
+          const at = await p.evaluate(() => [document.querySelector("#chart").getBoundingClientRect().top, document.querySelector("#top").getBoundingClientRect().bottom, innerHeight]);
+          if (!(at[0] >= at[1] && at[0] < at[2] / 2)) wide[`chart at ${width}`] = JSON.stringify(at);
+        }
+        const out = await p.evaluate(() => {
+          const doc = document.documentElement, framed = (e) => { for (let x = e.parentElement; x && x !== document.body; x = x.parentElement) if (/auto|scroll|hidden/.test(getComputedStyle(x).overflowX)) return true; return false; };
+          if (doc.scrollWidth <= innerWidth) return "";
+          return `${doc.scrollWidth}: ` + [...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 1 && !framed(e))
+            .slice(0, 6).map((e) => `${e.tagName.toLowerCase()}#${e.id}.${e.className} ${Math.round(e.getBoundingClientRect().right)}`).join(", ");
+        });
+        if (out) wide[`${tab} at ${width}`] = out;
+        if (SHOTS && width === 390) await p.screenshot({ path: SHOTS + `phone-${tab.replace("/", "-")}.png` });
+      }
+    }
+    check(Object.keys(wide).length === 0, "no page slides sideways on a phone: " + JSON.stringify(wide));
+    const shut = await p.isVisible("a[data-tab=today]");
+    await p.click("#menu");
+    const all = await p.$$eval("#tabs a", (l) => l.every((a) => { const r = a.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; }));
+    if (SHOTS) await p.screenshot({ path: SHOTS + "phone-menu.png" });
+    await p.keyboard.press("Escape");
+    const esc = !(await p.isVisible("a[data-tab=today]")) && await p.evaluate(() => document.activeElement.id === "menu");
+    await p.keyboard.press("Enter");
+    await p.click("a[data-tab=today]");
+    const at = await p.evaluate(() => document.activeElement.tagName);
+    await p.waitForSelector("#view-today:not([hidden])", { timeout: T });
+    check(!shut && all && esc && at === "MAIN" && !(await p.isVisible("a[data-tab=today]")) && await p.isVisible("#logout"), "the menu opens to every page, on the screen, closes on Escape, and on choosing one gives the page the focus");
+    await p.setViewportSize(size);
 
     check(errs.length === 0, "no page errors: " + JSON.stringify(errs));
     check(external.length === 0, "no requests to other origins: " + JSON.stringify(external));

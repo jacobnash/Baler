@@ -185,8 +185,8 @@ def text(app, f: dict, link_url: str | None, sender: str, expires: float | None,
     now_word = j["now_words"]  # a fault still on since the fix: its one PERSISTS sentence
     lines = [f"{f['equip_dis']} - {f['location'] or 'location not recorded'}",
              _problem(app, f),
-             (f"Since {fx.local(f['first_seen'], tz)}; {now_word}"
-             f" ({f['occurrences']} time{'s' if f['occurrences'] != 1 else ''})."),
+             (f"{f['start_words'][0].upper()}{f['start_words'][1:]}; {now_word}"
+             f" ({f['timeline']['count']} time{'s' if f['timeline']['count'] != 1 else ''})."),
              *([f"Data: {f['judged']} (the evidence this finding was raised on)"]
                if f.get("judged") and f["judged"] != "judged" else []),
              f"What to check first: {f['action'] or 'no first check recorded yet: ask the sender'}",
@@ -198,14 +198,22 @@ def text(app, f: dict, link_url: str | None, sender: str, expires: float | None,
     return "\n".join(lines)
 
 
-def _html_email(app, f: dict, body: str, snap: dict | None) -> str:
+def live_label(snap: dict) -> str:
+    """#470: what a chart drawn now (fx.live_chart) is called wherever it is shown or sent: when it was drawn, and
+    that it is not the frozen evidence."""
+    return f"Chart {snap['says']}."
+
+
+def _html_email(app, f: dict, body: str, snap: dict | None, frozen: bool = True) -> str:
     from baler.single import findings_chart
 
     paras = "".join(f"<p>{escape(x)}</p>" for x in body.split("\n"))
     chart = ""
     if snap:
-        chart = ('<p><img src="cid:chart" alt="evidence chart" width="560" height="180"></p><p style="font-size:12px;'
-                 'color:#555">' + "<br>".join(escape(x) for x in findings_chart.legend(snap)) + "</p>")
+        said = [] if frozen else [live_label(snap)]  # a chart drawn now says so, in its caption and its alt text
+        alt = "evidence chart" if frozen else live_label(snap)
+        chart = (f'<p><img src="cid:chart" alt="{escape(alt)}" width="560" height="180"></p><p style="font-size:12px;'
+                 'color:#555">' + "<br>".join(escape(x) for x in said + findings_chart.legend(snap)) + "</p>")
     return f"<html><body style=\"font-family:sans-serif\">{paras}{chart}</body></html>"
 
 
@@ -231,8 +239,7 @@ def send(app, fid: int, req: dict, actor: dict, base: str, now: float | None = N
     f = fx.load(app, fid)
     if f["state"] not in fx.OPEN:
         raise fx.FindingError(f"a {fx.WORDS[f['state']].lower()} finding isn't sent", 409)
-    snaps = fx.snapshots(app, fid)
-    snap = snaps[-1] if snaps else None
+    snap, frozen = fx.chart_for(app, f, now or time.time())  # #470: the most recent fault period
     png = findings_chart.png(snap) if snap and snap.get("series") else None  # before any change: it can't fail after
     f = fx.act(app, fid, "assign", {"owner_name": name, "owner_email": email, "due": req.get("due"),
                                     "note": req.get("note"), "how": "sent by email and link"}, actor, now=now)
@@ -240,6 +247,10 @@ def send(app, fid: int, req: dict, actor: dict, base: str, now: float | None = N
     token, link = issue(app, fid, name, email, actor["who"], now)
     url = f"{base}/f/{token}"
     body = text(app, f, url, actor["who"], link["expires_at"], now)
+    if png and not frozen:  # the plain-text part says what the attached chart is, as the page and caption do
+        body += "\n" + live_label(snap)
+    elif snap and snap.get("no_readings"):
+        body += f"\nNo chart: {snap['no_readings']}."
     note = fx._text(req, "note", 1000)
     if note:
         body = f"{note}\n\n{body}"
@@ -249,7 +260,7 @@ def send(app, fid: int, req: dict, actor: dict, base: str, now: float | None = N
             tz = fx.site_tz(app, f["site"] or None)
             subject = f"{f['equip_dis']}: {_problem(app, f)[:80]} (due {fx.local(f['due_at'], tz) or 'not set'})"
             mailer.send([email], subject.replace("\n", " ").replace("\r", " "), body,
-                        html=_html_email(app, f, body, snap if png else None), images=[("chart", png)] if png else None)
+                        html=_html_email(app, f, body, snap if png else None, frozen), images=[("chart", png)] if png else None)
             emailed = True
         except mailer.MailError as exc:
             error = str(exc)
@@ -340,8 +351,7 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
     from baler.single import findings_chart
 
     tz = fx.site_tz(app, f["site"] or None)
-    snaps = fx.snapshots(app, f["id"])
-    snap = next((s for s in reversed(snaps) if s["kind"] in ("creation", "recurrence")), snaps[0] if snaps else None)
+    snap, frozen_ = fx.chart_for(app, f, time.time())  # #470: the frozen chart, or the fault period drawn now
     if "state_word" not in f:
         f = fx.public(app, f, None)
     j = f["judgeable"]  # judgeable(), through public()
@@ -349,14 +359,18 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
     now_word = "" if j.get("persists") else escape(w[0].upper() + w[1:] + ".")  # PERSISTS: the fixed card says it
     parts = [f"<p class=\"muted\">Sent to {escape(link['name'])}</p>", f"<h1>{escape(f['equip_dis'] or '')}</h1>",
              f"<p class=\"muted\">{escape(f['location'] or '')}</p>", f"<p>{escape(_problem(app, f))}</p>",
-             f"<p>Since {escape(fx.local(f['first_seen'], tz) or '')}. <span class=\"now\">{now_word}</span></p>"]
+             f"<p>{escape(f['start_words'][0].upper() + f['start_words'][1:])}. <span class=\"now\">{now_word}</span></p>"]
     if f.get("judged") and f["judged"] != "judged":
         parts.append(f"<p class=\"muted\">Data: {escape(f['judged'])} (the evidence this finding was raised on)</p>")
     if f["action"]:
         parts.append(f"<div class=\"card\"><b>Check first:</b> {escape(f['action'])}</div>")
-    if snap:
+    if snap and snap.get("no_readings"):  # nothing stored left for the period: said, never an empty chart
+        parts.append(f"<div class=\"card\"><p class=\"muted\">{escape(snap['no_readings'][0].upper() + snap['no_readings'][1:])}"
+                     ".</p></div>")
+    elif snap:
+        said = [] if frozen_ else [live_label(snap)]  # #470: drawn now from the stored readings, never frozen
         parts.append("<div class=\"card\">" + findings_chart.svg(snap, 640, 220) + "<p class=\"muted\" style=\"font-size:"
-                     "12px\">" + "<br>".join(escape(x) for x in findings_chart.legend(snap)) + "</p></div>")
+                     "12px\">" + "<br>".join(escape(x) for x in said + findings_chart.legend(snap)) + "</p></div>")
     if done:
         parts.append(f"<div class=\"card\"><b>{escape(done)}</b></div>")
     if f["state"] in fx.OPEN:

@@ -356,7 +356,7 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
             f"{mz['annual_energy']} {mz.get('energy_unit') or ''}".strip() if mz.get("annual_energy") is not None else NONE,
             _num(mz.get("annual_cost")), cost.get("tariff") or "no tariff", _num(mz.get("implementation_cost")),
             _num(full.get("payback_years")), full["owner_name"] or NONE, full["state_word"],
-            full["due_local"] or "no due date", round((now - full["first_seen"]) / 86400, 1),
+            full["due_local"] or "no due date", round((now - full["start"]) / 86400, 1),
             fx.local(full["fixed_at"], ftz) or "not corrected", full["fixed_by"] or "not corrected",
             " / ".join(str(x) for x in (corr.get("found"), corr.get("done")) if x) or "not corrected",
             _num(corr.get("actual_cost")), _num(mz.get("annual_cost")), vres,
@@ -387,12 +387,12 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
                                f["judgeable"]["since_local"] or "no readings stored",
                                f["judgeable"].get("code") or "finding_not_judged"))
         if (f.get("judged") or "").startswith("not judged"):
-            not_judged.append((dis.get(f["site"], ""), f"{f['ref']} {f['title']}", f["judged"], f["first_seen_local"],
+            not_judged.append((dis.get(f["site"], ""), f"{f['ref']} {f['title']}", f["judged"], f["start_words"],
                                "finding_not_judged"))
     with app.pool.connection() as conn:
         rules_sig = hashlib.sha256("".join(sorted(f"{i}:{c}" for i, c in conn.execute(
             "SELECT id, code FROM rules WHERE enabled = 1"))).encode()).hexdigest()[:12]
-    period = (f"{min(fx.local(f['first_seen'], tz) for f in listed)} to {fx.local(now, tz)}" if listed else "no findings")
+    period = (f"{fx.local(min(f['start'] for f in listed), tz)} to {fx.local(now, tz)}" if listed else "no findings")
     cover = [("Site", ", ".join(s["dis"] for s in chosen) or "no sites"), ("Period", period),
              ("Findings", f"{len(rows)} ({state})"), ("Time zone", f"{tz} (each finding's times are in its site's zone)"),
              ("Currency", ", ".join(sorted(currencies)) or "no costs"),

@@ -122,6 +122,27 @@ def test_the_switch_has_a_history_of_its_own_and_the_write_audit_leaves_the_mute
     assert [(a["action"], a["dis"]) for a in read(via="mute")] == [("mute", "AHU-1 Zone Setpoint")]
 
 
+def test_each_row_of_the_write_audit_is_on_the_clock_of_the_site_it_is_about(site):  # noqa: F811
+    from baler import record_edit
+
+    app, base, hdr, _ = site
+    unit = "urn:equip:fbf/site-b/rtu-1"
+    for key, tz, conn, equip in (("harbor", "Los_Angeles", "site-a", "ahu-2"), ("pier", "Chicago", "site-b", "rtu-1"), ("elm", "Denver", "site-a", "ahu-3")):
+        record_edit.create_record(app.store, "site", f"urn:site:test/{key}", {"dis": key, "tags": {"tz": tz}})
+        record_edit.create_record(app.store, "equip", f"urn:equip:fbf/{conn}/{equip}", {"dis": equip, "tags": {
+            "windrowSite": conn, "windrowInstance": "w1"}}, f"urn:site:test/{key}")
+    by = {"who": "admin@example.com", "key": "user:test"}
+    app.writes.set_site("site-b", by, "signed off", enabled=True)
+    for target in (unit, "urn:equip:fbf/site-a/ahu-2 schedule,1", "urn:equip:fbf/site-a/gone"):
+        app.writes.audit("op@example.com", "schedule", target)
+    got = {a["target"]: a["tz"] for a in requests.get(base + "/writes/audit", headers=hdr(), params={"via": "write"}).json()}
+    assert got[unit] == got["site:site-b"] == "America/Chicago"
+    assert got["urn:equip:fbf/site-a/ahu-2 schedule,1"] == "America/Los_Angeles"
+    assert got["site:site-a"] is None  # its connector reaches two sites with clocks of their own: the reader's
+    serves = requests.get(base + "/writes", headers=hdr(), params={"point": _ref(SP)}).json()["site"]["serves"]
+    assert {s["dis"]: s["tz"] for s in serves} == {"harbor": "America/Los_Angeles", "elm": "America/Denver"}
+
+
 def test_refused_writes_cannot_push_the_switchs_history_out(site):  # noqa: F811
     """A refused write keeps what its sender called the point; that text must not read as a connector's switch."""
     app, base, hdr, _ = site

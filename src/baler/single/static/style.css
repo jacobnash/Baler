@@ -35,6 +35,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--fg); line-height: 1.45; -webkit-font-smoothing: antialiased; }
+main:focus { outline: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 a { color: var(--accent); text-underline-offset: 2px; }
 a:hover { color: var(--accent-hover); }
@@ -43,6 +44,7 @@ header { display: flex; align-items: center; gap: .75rem; padding: .5rem .75rem;
 .brand { font-weight: 600; font-size: 17px; letter-spacing: -.01em; display: inline-flex; align-items: center; gap: 8px; }
 .brand::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: var(--accent); }
 header nav { display: flex; gap: .25rem; }
+#menu { display: none; }
 header nav a { padding: .3rem .6rem; border-radius: 6px; color: var(--muted); font-weight: 500; font-size: 13px; text-decoration: none; }
 header nav a:hover { color: var(--fg); background: var(--bg-hover); }
 header nav a.active { background: var(--accent); color: var(--accent-fg); }
@@ -118,6 +120,7 @@ table.grid th { background: var(--bg-subtle); position: sticky; top: 0; font-siz
 table.grid tr:not(.kpi-head):hover td { background: var(--bg-hover); }
 table.grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.grid td { white-space: nowrap; }
+#bl-checks td { white-space: normal; }  /* a check's reason wraps, not past the page */
 #user-changes-rows td:nth-child(n+6) { white-space: normal; min-width: 14em; }  /* before and after wrap */
 #key-list td:nth-child(4), #key-list td:nth-child(7) { white-space: normal; min-width: 14em; }  /* sites, and why a key isn't usable */
 table.grid.tags td { overflow-wrap: anywhere; white-space: normal; }
@@ -146,7 +149,7 @@ pre { background: var(--panel); border: 1px solid var(--border); border-radius: 
 .fn .body { flex: 1; min-width: 0; }
 .fn .doc { color: var(--muted); font-size: .85em; }
 .row select { min-width: 0; max-width: 100%; flex: 0 1 auto; }
-#range-bar { scroll-margin-top: 6rem; }
+#range-bar { scroll-margin-top: 9rem; }
 table.grid.tags td:first-child { white-space: nowrap; overflow-wrap: normal; }
 
 /* dashboards */
@@ -155,6 +158,11 @@ table.grid.tags td:first-child { white-space: nowrap; overflow-wrap: normal; }
 /* a grid item may not grow past its track: a wide table scrolls inside its own tile instead of running under
    the next tile (a chart canvas covered the Portfolio faults table) */
 .tiles > .tile { min-width: 0; overflow-x: auto; }
+/* a tile's words wrap so its last column, the cost, is in view (#498); a table still too wide scrolls under a bar
+   that is always drawn, not one that shows only while scrolling */
+.tile table.grid td { white-space: normal; overflow-wrap: break-word; }
+.tile::-webkit-scrollbar, .tile .scroll::-webkit-scrollbar { width: 10px; height: 10px; }
+.tile::-webkit-scrollbar-thumb, .tile .scroll::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 5px; }
 .tiles .tile-chart, .tiles .tile-table, .tiles .tile-faults, .tiles .tile-alarms { grid-column: span 2; }
 .tile .chart { height: 220px; }
 .kpi-big { font-size: 30px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
@@ -179,8 +187,10 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .pack table { width: 100%; table-layout: fixed; }
 .pack td:first-child { width: 2em; }
 .pack td.num { width: 5em; }
-.pack td.small { width: 30%; overflow-wrap: anywhere; }
-.pack td { white-space: normal; }
+.pack td.small { width: 30%; }
+.pack td { overflow-wrap: anywhere; }
+.pack table.grid td { white-space: normal; }
+#packs { scroll-margin-top: 9rem; } /* clear of the header, which stays at the top */
 .pack .coarse { color: var(--warn); }
 
 /* record editing */
@@ -226,6 +236,10 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
 
 /* what a role can't use isn't shown: set once, from the body's role classes, for every view */
 body:not(.is-admin) .admin-only, body:not(.is-editor) .editor-only, body.is-limited .unlimited-only { display: none !important; }
+/* and beside it, who can: "Read-only: an admin changes ..." (#495) */
+body.is-admin .not-admin, body.is-editor .not-editor { display: none !important; }
+
+.code-why { max-width: 13rem; white-space: normal; }
 
 /* tagging workbench */
 .pill { font-size: .75em; padding: .05rem .4rem; border-radius: 9px; border: 1px solid var(--border); color: var(--muted); }
@@ -322,4 +336,24 @@ ol.mv-list { counter-reset: mv; }
 @media (max-width: 760px) {
   .mv-note-form { flex-direction: column; align-items: stretch; }
   #findings-table td:nth-child(3), #findings-table th:nth-child(3), #findings-table td:nth-child(5), #findings-table th:nth-child(5) { display: none; }
+}
+.faults tr.picked td { background: #fff4e5; }  /* the fault a finding linked to (#470) */
+
+/* a phone (#500): nothing makes the page itself slide sideways. The pages are behind a Menu button; a table too wide
+   for the screen scrolls in its own frame; a field is never wider than the screen */
+@media (max-width: 760px) {
+  #menu { display: block; order: 1; }
+  #logout { order: 2; }
+  header nav { display: none; order: 3; flex-basis: 100%; flex-wrap: wrap; }
+  .menu-open nav { display: flex; }
+  header nav a { padding: .6rem .8rem; font-size: 14px; }
+  #who { display: none; order: 4; } /* one line of header: who is signed in is under the menu */
+  .menu-open #who { display: block; }
+  #range-bar { scroll-margin-top: 4rem; } /* a point picked in the list: its chart, clear of the header */
+  table.grid:not(.tags) { display: block; overflow-x: auto; }
+  .pack table.grid { display: table; }
+  input, select, textarea { max-width: 100%; min-width: 0; }
+  .grow { min-width: 0; }
+  main { overflow-wrap: break-word; } /* a checksum, a long id: it made the page wide, and a dialog centre off the screen */
+  #ui-dialog { box-sizing: border-box; width: auto; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); overflow: auto; }
 }

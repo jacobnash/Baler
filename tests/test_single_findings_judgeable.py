@@ -393,6 +393,7 @@ NAMES_FINDINGS = {
     ("access", "<module>"): "the route table's access list (paths)", ("app", "<module>"): "the app's module list",
     ("db", "<module>"): "the schema", ("db", "__init__"): "whether the findings tables are new (meta only)",
     ("site_settings", "<module>"): "settings sections",
+    ("api_text", "<module>"): "the API reference's descriptions: words for a reader, no statement",
     ("findings", "mark_held"): "reads", ("findings", "site_short"): "a docstring",
     ("findings", "<module>"): "HISTORY: the words a finding found in history carries (no statement)",
     ("site_settings", "_check"): "settings validation", ("findings", "_check_fixed"): "a state writer (above)",

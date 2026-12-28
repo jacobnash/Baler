@@ -180,12 +180,12 @@
     const logo = UI.role() === "admin" ? h("label", { class: "small muted", title: "printed on the findings-log PDF" }, "PDF logo ",
       h("input", { type: "file", id: "findings-logo", accept: "image/png", onchange: (ev) => setLogo(ev.target) })) : null;
     const table = rows.length ? h("table", { class: "grid small", id: "findings-table" },
-      h("thead", {}, h("tr", {}, ["", "Finding", "Class", "State", "Since", "Owner", "Due"].map((x) => h("th", {}, x)))),
+      h("thead", {}, h("tr", {}, ["", "Finding", "Class", "State", "When", "Owner", "Due"].map((x) => h("th", {}, x)))),
       h("tbody", {}, rows.map((f) => h("tr", { "data-finding": f.id, class: "clickable", onclick: () => go(f.id) },
         h("td", {}, sites ? f.site_ref : f.ref), h("td", {}, h("a", { href: `#findings/${f.id}` }, f.title), h("div", { class: "muted" }, f.location || "")),
         h("td", {}, f.class), h("td", { class: "finding-state", "data-state": f.state }, f.state_name,  // the stored state, then what the data says
           f.state_word !== f.state_name ? h("div", { class: "muted" }, f.state_word) : null,
-          f.snoozed ? h("div", { class: "muted snoozed" }, `snoozed until ${f.snooze_local}`) : null), h("td", {}, f.first_seen_local),
+          f.snoozed ? h("div", { class: "muted snoozed" }, `snoozed until ${f.snooze_local}`) : null), h("td", { class: "finding-start" }, f.start_words),
         h("td", {}, f.owner_name || ""), h("td", { class: f.overdue ? "warn" : "" }, f.due_local || "")))))
       : h("p", { class: "muted small" }, "No findings here.");
     // #396: a count that grew because stored history was read says so. Only what is always true: read from history
@@ -223,6 +223,8 @@
     const series = (snap.series || []).filter((s) => s.kind !== "text" && s.t && s.t.length).map((s) => ({
       name: `${s.dis} (${s.role})`, unit: s.unit || "", t: Float64Array.from(s.t), bool: s.kind === "bool", step: s.kind === "bool",
       v: Float64Array.from(s.v, (x) => (x == null ? NaN : x)) }));
+    // #470: no readings left for the period is said, never drawn as an empty chart
+    if (snap.no_readings) { el.replaceChildren(h("p", { class: "muted small no-readings" }, `${snap.no_readings[0].toUpperCase()}${snap.no_readings.slice(1)}.`)); return; }
     if (!series.length) { el.replaceChildren(h("p", { class: "muted small" }, "No samples were recorded with this finding.")); return; }
     BalerChart.draw(el, series, { start: snap.window.start * 1000, end: snap.window.end * 1000, zone: snap.tz,
       bands: (snap.faults || []).map(([a, b]) => ({ start: a * 1000, end: b * 1000, strong: true })) });
@@ -236,7 +238,8 @@
     catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error" }, e.message)); return; }
     if (!ok()) return;
     const snaps = f.snapshots || [];
-    let shown = snaps[0];
+    // #470: the newest frozen evidence that shows the most recent fault period, else the first
+    let shown = [...snaps].reverse().find((s) => s.covers_latest && s.kind !== "verification") || snaps[0];
     const chart = h("div", { class: "chart finding-chart", id: "finding-chart" });
     const about = h("div", { class: "small", id: "finding-evidence" });
     const showSnap = (s) => {
@@ -254,7 +257,22 @@
         h("p", { class: "muted mono" }, `SHA-256 ${s.checksum}`));
     };
     const snapPick = snaps.length > 1 ? h("select", { id: "finding-snap", onchange: (ev) => showSnap(snaps[+ev.target.value]) },
-      snaps.map((s, i) => h("option", { value: i }, `${s.kind}, ${s.captured_at_local}`))) : null;
+      snaps.map((s, i) => h("option", { value: i, selected: s === shown }, `${s.kind}, ${s.captured_at_local} (${s.window.start_local} to ${s.window.end_local})`))) : null;
+    // #470: evidence frozen over another window than the fault's most recent period: that period drawn now, beside
+    // it, from the stored readings (never frozen, and said so)
+    const lc = f.live_chart;
+    const liveBox = lc ? h("section", { class: "card", id: "finding-live-chart" },
+      h("h2", { class: "sub" }, `Fault period ${lc.period.words}${lc.period.end_local ? ` to ${lc.period.end_local}` : ", on now"}`),
+      h("p", { class: "warn small", id: "finding-live-says" }, `Drawn ${lc.drawn_at_local} from the stored readings, ${lc.window.start_local} to ${lc.window.end_local}: not the frozen evidence. The frozen evidence below covers another window.`),
+      h("div", { class: "chart finding-chart", id: "finding-live" })) : null;
+    // #470: every fault period it counts, each with the evidence Alarms has for it (fault history over its days)
+    const periods = (f.periods || []).length ? h("section", { class: "card", id: "finding-periods" }, h("h2", { class: "sub" }, "Fault periods"),
+      h("ul", { class: "small" }, f.periods.map((p) => h("li", { "data-period": p.start },
+        `${p.words[0].toUpperCase()}${p.words.slice(1)}${p.end_local ? ` to ${p.end_local}` : ", on now"} · ${p.hours} h`,
+        p.counted === "silent" ? " (counted silently: won't fix)" : p.counted === "none" ? " (part of another)" : "",
+        p.evidence_link ? [" · ", h("a", { href: p.evidence_link, class: "period-evidence" }, "evidence in Alarms")] : null))),
+      f.timeline && f.timeline.earlier ? h("p", { class: "small muted", id: "finding-earlier" },
+        `Before these, the same fault in fault history: ${f.timeline.earlier.words}.`) : null) : null;
     const cs = f.check_state || {};
     const judged = !!(f.judgeable && f.judgeable.ok);  // the server's judgeable(): not judged unless it says so
     // a fixed fault still on (PERSISTS) is said once, by the state word: no second line about the clock
@@ -283,6 +301,7 @@
       f.action ? h("p", { class: "card" }, h("b", {}, "Check first: "), f.action) : null,
       f.owner_name ? h("p", { class: "small" }, `With ${f.owner_name}${f.owner_email ? ` <${f.owner_email}>` : ""}${f.due_local ? `, due ${f.due_local}` : ""}${f.overdue ? " (overdue)" : ""}`) : null,
       canAct() ? actions(f) : h("p", { class: "muted small" }, "Read-only: an operator or admin can act on this finding."),
+      liveBox, periods,
       h("section", { class: "card" }, h("div", { class: "row wrap" }, h("h2", { class: "sub" }, "Frozen evidence"), snapPick), chart, about,
         // a snapshot no event of this finding produced: said, never charted as its evidence
         (f.unlinked_evidence || []).length ? h("p", { class: "warn", id: "finding-unlinked" },
@@ -290,6 +309,7 @@
       links ? h("section", { class: "card" }, h("h2", { class: "sub" }, "Links sent"), links) : null,
       h("section", { class: "card" }, h("h2", { class: "sub" }, "History"), hist)].filter(Boolean));
     if (shown) showSnap(shown); else chart.replaceChildren(h("p", { class: "muted small" }, "No snapshot."));
+    if (lc) chartOf($("#finding-live"), lc);
     if (links) loadLinks(f, links);
   }
 

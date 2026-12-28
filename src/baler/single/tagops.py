@@ -349,7 +349,7 @@ def delete_template(app, name: str) -> bool:
 
 def apply_template(app, site: str | None, t: dict) -> tuple[list[dict], dict]:
     """Every equip of the template's type on the site: each of its points takes the tags of the first row whose
-    pattern matches the point's own part of its name (its code) or its whole name."""
+    pattern matches all of its whole name, or all of its code (point_code). `compared`: some of those no row matched."""
     from baler.single.tagwork import point_ops, state
 
     t = check_template(t)
@@ -358,7 +358,7 @@ def apply_template(app, site: str | None, t: dict) -> tuple[list[dict], dict]:
     sid = next(k for k, s in snap["sites"].items() if s["uri"] == site_uri)
     raw = {g["existing"]: g.get("raw") for g in ident["equips"].values() if g.get("existing")}
     rows = [(r["match"].lower(), r["markers"]) for r in t["rows"]]
-    ops, equips, hit, miss = [], 0, 0, []
+    ops, equips, hit, miss, compared = [], 0, 0, [], []
     for eid, e in snap["equips"].items():
         if e.get("site") != sid or tagbase.existing_type(e["markers"]) != t["type"]:
             continue
@@ -371,10 +371,12 @@ def apply_template(app, site: str | None, t: dict) -> tuple[list[dict], dict]:
                        None)
             if row is None:
                 miss.append(p["name"])
+                compared.append({"name": p["name"], "code": code})
                 continue
             hit += 1
             ops += point_ops(p, row)
-    return ops, {"equips": equips, "points_matched": hit, "points_unmatched": len(miss), "unmatched": miss[:50]}
+    return ops, {"equips": equips, "points_matched": hit, "points_unmatched": len(miss), "unmatched": miss[:50],
+                 "compared": compared[:6]}
 
 
 def site_equips(app, site: str | None) -> dict:

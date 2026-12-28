@@ -108,7 +108,7 @@ def test_an_expired_password_must_be_replaced_before_anything_else(srv):  # noqa
     assert call(base, viewer, "GET", "/alarms").json()["must_change"] is True  # an open session too
     assert call(base, viewer, "GET", "/api/about").status_code == 401
     assert call(base, viewer, "GET", "/auth/me").json()["must_change"] is True
-    assert app.accounts.lookup("viewer@example.com") == (None, None)
+    assert app.accounts.lookup("viewer@example.com")[0]["must_change"] is True  # refused by ScramLogin
     assert call(base, key, "GET", "/alarms").status_code == 200  # an API key has no password
     r = login(base, "viewer@example.com")
     assert r.status_code == 200 and r.json()["user"]["must_change"] is True
@@ -133,13 +133,20 @@ def test_a_password_an_admin_types_for_someone_else_must_be_replaced(srv):  # no
             r = call(base, t, m, p, {} if m == "POST" else None)
             assert r.status_code == 403 and r.json().get("must_change") is True, (m, p)
         assert call(base, t, "GET", "/api/about").status_code == 401
-        assert app.accounts.lookup(email) == (None, None)
+        assert app.accounts.lookup(email)[0]["must_change"] is True  # refused by ScramLogin
         assert call(base, t, "POST", "/auth/password", {"current": NEW, "new": NEW}).status_code == 400  # not kept as it is
         r = call(base, t, "POST", "/auth/password", {"current": NEW, "new": PW})
         assert r.status_code == 200 and call(base, r.json()["token"], "GET", "/alarms").status_code == 200
     assert call(base, key, "GET", "/alarms").status_code == 200  # an API key is not affected
     row = next(c for c in changes(base, admin) if c["event"] == "password reset")
     assert row["target"] == "viewer@example.com" and row["after"] == {"one_time_password": False, "must_change": True}
+    # an admin who has yet to choose a password isn't told who may save code (#494): the names come after it
+    call(base, admin, "POST", "/auth/users", {"email": "new-admin@example.com", "role": "admin", "password": NEW})
+    t = tok(base, "new-admin@example.com", NEW)
+    me = call(base, t, "GET", "/auth/me")
+    assert me.json()["must_change"] is True and "code_refused" not in me.json()
+    t = call(base, t, "POST", "/auth/password", {"current": NEW, "new": PW}).json()["token"]
+    assert "admin@example.com" in call(base, t, "GET", "/auth/me").json()["code_refused"]
 
 
 def test_an_admins_own_reset_and_a_devices_password_are_not_forced(srv):  # noqa: F811

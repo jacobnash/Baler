@@ -67,6 +67,7 @@
     try { ({ data: all } = await api("GET", "/calcs")); } catch (e) { if (ok()) put($("#calc-list"), h("p", { class: "error" }, e.message)); return; }
     if (!ok()) return;
     C.calcs = all;
+    showDraft();
     if (C.view === "library") { put($("#calc-extra")); library($("#calc-list")); return; }
     const mine = all.filter((c) => c.shape === C.view);
     const problems = mine.filter((c) => !["ok", "slow"].includes(c.status.state) || c.not_trusted);
@@ -88,6 +89,17 @@
     if (C.view === "kpi") kpiMarks(extra);
     if (C.view === "series") untracked(extra);
     if (C.view === "periods") legacyRules(extra);
+  }
+  // an edit left unsaved (UI.draft): said on the page, not opened over what was asked for
+  function showDraft() {
+    const el = $("#calc-draft");
+    const mine = (admin() ? UI.drafts("calc.") : []).map((key) => ({ key, ...UI.draft(key) }))
+      .map((d) => ({ ...d, c: d.id != null ? C.calcs.find((x) => x.id === d.id) : null })).filter((d) => d.id == null || d.c);
+    el.hidden = !mine.length || !$("#calc-editor").hidden;
+    put(el, mine.map(({ key, c, shape, fields }) => h("div", { "data-draft": key },
+      `Not saved yet: ${c ? `your changes to ${c.name}` : `a new ${shape === "periods" ? "rule" : shape === "kpi" ? "KPI" : "computed point"}${fields.name ? `, ${fields.name}` : ""}`}. `,
+      h("button", { type: "button", class: "calc-draft-open", onclick: () => openEditor(c, shape) }, "Go on with it"), " ",
+      h("button", { type: "button", onclick: () => { UI.draft(key, null); showDraft(); } }, "Discard"))));
   }
   // a calc saved before the never-sum check (not run; what it stored is marked), and a library calc that differs
   // from its template (left as its owner made it)
@@ -268,7 +280,7 @@
     const d = c ? c.definition : { shape: shape || "series", name: "", targets: "", inputs: {}, expr: "", params: {} };
     const sh = d.shape;
     const head = h("div", { class: "row wrap" }, h("h2", { class: "sub grow", id: "calc-editor-title" }, c ? `${c.name} (calc ${c.id})` : `New ${sh === "kpi" ? "KPI" : sh === "periods" ? "rule" : "computed point"}`),
-      h("button", { type: "button", onclick: () => { box.hidden = true; } }, "Close"));
+      h("button", { type: "button", onclick: () => { box.hidden = true; showDraft(); } }, "Close"));
     const status = c ? h("p", { class: "calc-status-line" }, trustMarks(c), stateBadge(c.status), " ", h("span", { class: "calc-says" }, c.status.says),
       c.lag ? h("span", { class: "small muted" }, ` · ${c.lag.says}`) : null,
       admin() && c.status.state === "off" ? [" ", h("button", { type: "button", id: "calc-switch-on", onclick: () => switchOn(c) }, "Switch on")] : null) : null;
@@ -387,6 +399,7 @@
         put(msg, h("span", { class: "okc", id: "calc-saved" }, r.state === "unchanged" ? "Nothing changed: no new version."
           : r.state === "pending" ? `Saved as version ${r.version}, pending: it is computed beside the live one; accept it under Versions when its diff is right.`
             : `Saved: calc ${r.id}, version ${r.version}. It computes on the next pass.`), r.note ? h("span", { class: "muted" }, ` ${r.note}`) : null);
+        UI.draft(key, null);
         const { data: fresh } = await api("GET", `/calcs/${r.id}`);
         await load();
         openEditor(fresh);
@@ -402,7 +415,8 @@
           pend ? [" ", h("button", { type: "button", id: "calc-replace", onclick: () => save({ replace: true }) }, "Replace the pending version")] : null);
       }
     }
-    put(box, head, status, h("form", { id: "calc-form", onsubmit: (ev) => { ev.preventDefault(); save(); } },
+    const key = `calc.${c ? c.id : `new-${sh}`}`, was = UI.draft(key);  // each calc its own
+    const form = h("form", { id: "calc-form", onsubmit: (ev) => { ev.preventDefault(); save(); } },
       h("div", { class: "row wrap" }, h("label", { class: "grow" }, "Name ", f.name), h("label", {}, "Shape ", f.shape)),
       field("Description ", f.description),
       field(isRule ? "Points it reads (filter) " : "Targets: one output per match (a filter; one equip: id==@its-id) ", f.targets),
@@ -418,8 +432,18 @@
         h("button", { type: "button", id: "calc-test", onclick: test }, "Test"), h("label", {}, "over ", f.days),
         h("button", { type: "submit", class: "primary", id: "calc-save" }, c ? "Save a new version" : "Save"),
         msg),
-      out),
-    panels(c));
+      out);
+    form.addEventListener("input", () => UI.draft(key, { id: c ? c.id : null, shape: sh, version: c ? c.version : null, fields: UI.typed(form) }));
+    if (was) {
+      const w = was.fields.weight;  // a KPI to weigh by is listed only once the server has answered: it is there first
+      if (w && ![...f.weight.options].some((o) => o.value === w)) f.weight.append(h("option", { value: w }, w.replace(/^kpi:/, "")));
+      UI.retype(form, was.fields); kpiFields();
+    }
+    $("#calc-draft").hidden = true;
+    put(box, head, status, UI.codeNote() ? h("p", { class: "warn small code-note" }, UI.codeNote()) : null,
+      was ? h("p", { class: "small", id: "calc-restored" }, `Your unsaved changes are back${c && was.version !== c.version ? `; they were typed over version ${was.version}, and it is at version ${c.version} now` : ""}. `,
+        h("button", { type: "button", onclick: () => { UI.draft(key, null); openEditor(c, sh); } }, "Discard them")) : null,
+      form, panels(c));
     box.scrollIntoView({ block: "start" });
   }
   function showTest(el, r) {
@@ -596,12 +620,30 @@
       return;
     }
     const target = h("input", { name: "target", placeholder: "target id (blank: the first)", class: "mono" });
-    const now = BalerChart.wall(Date.now());
-    const at = h("input", { name: "at", type: "datetime-local", value: now, required: true });
-    const zone = BalerChart.fmtTime(Date.now(), true).slice(17);  // read on the pages' clock: the target's isn't known until the answer, which gives both
-    put(el, h("h3", {}, "Explain"), h("form", { class: "row wrap", id: "calc-explain-ask", onsubmit: (ev) => {
-      ev.preventDefault(); explain(c.id, { target: target.value.replace(/^@/, ""), at: String(BalerChart.unwall(at.value)) });
-    } }, target, h("label", {}, `${c.shape === "kpi" ? "the day of" : "at"} (${zone}) `, at), h("button", { type: "submit" }, "Explain")));
+    // read in the target's zone once the server has said which target that is, else the pages'; the box names it (#607)
+    let tz = null, asked = 0, ready;
+    const at = h("input", { name: "at", type: "datetime-local", value: BalerChart.wall(Date.now()), required: true });
+    const what = c.shape === "kpi" ? "the day of" : "at", zone = h("span", {});
+    const say = (dis) => { zone.textContent = `${what} (${BalerChart.fmtTime(Date.now(), true, tz).slice(17)}${dis ? `, ${dis}'s clock` : ""}) `; };
+    at.addEventListener("input", () => { at.dataset.typed = "1"; });
+    const findZone = async () => {
+      const n = ++asked;
+      const qs = new URLSearchParams({ zone: "1", target: target.value.replace(/^@/, "") });
+      let got = null;
+      try { ({ data: got } = await api("GET", `/calcs/${c.id}/explain?${qs}`)); } catch { /* no one target yet: the pages' zone */ }
+      if (n !== asked) return;
+      tz = got && got.tz;
+      if (!at.dataset.typed) at.value = BalerChart.wall(Date.now(), tz);  // now, on that clock; a time typed is left as typed
+      say(got && got.dis);
+    };
+    target.addEventListener("change", () => { ready = findZone(); });
+    say();
+    ready = findZone();
+    put(el, h("h3", {}, "Explain"), h("form", { class: "row wrap", id: "calc-explain-ask", onsubmit: async (ev) => {
+      ev.preventDefault();
+      await ready;  // Enter in the target box: its zone first, as the time is read in it
+      explain(c.id, { target: target.value.replace(/^@/, ""), at: String(BalerChart.unwall(at.value, tz)) });
+    } }, target, h("label", {}, zone, at), h("button", { type: "submit" }, "Explain")));
   }
   const at = (pairs, ms) => { let v = null; for (const [t, x] of pairs || []) { if (t <= ms) v = x; else break; } return v; };
   async function explain(cid, q) {

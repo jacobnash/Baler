@@ -196,6 +196,7 @@ def test_a_timed_override_is_commanded_audited_and_relinquished_when_its_time_is
     assert got["route"] == {"site": "site-a", "instance": "w1"}
     active = requests.get(base + "/writes/active", headers=hdr()).json()
     assert [(a["dis"], a["level"], a["value"]) for a in active] == [("AHU-1 Zone Setpoint", 8, 68)]
+    assert got["tz"] == active[0]["tz"]  # the clock both logs' times are shown on (#607)
 
     assert app.writes.sweep()["relinquished"] == 0  # not yet
     done = app.writes.sweep(now=out["expires_at"] + 1)

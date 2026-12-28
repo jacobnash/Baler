@@ -81,7 +81,7 @@ def test_daily_screens_in_a_browser(tmp_path):
                "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
         r = subprocess.run(["node", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 44, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 48, r.stdout
         assert [json.loads(b)["event"] for b in hooks] == ["test"]
     finally:
         hook.shutdown()
@@ -126,7 +126,7 @@ def test_each_role_is_shown_what_it_can_use(tmp_path):
         r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_roles.js"))], env=env, capture_output=True, text=True,
                            timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 12, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 16, r.stdout
         # the pages they asked for and can't open are in the audit (#599)
         rows = {(e["event"], e["who"], e["detail"].split(" (")[0]) for e in app.accounts.throttle.recent(1000)}
         for role in ("viewer", "operator"):
@@ -226,7 +226,7 @@ def test_every_time_is_in_the_sites_zone_and_says_so_whatever_the_browsers(tmp_p
         r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_time_zone.js"))], env=env, capture_output=True,
                            text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 19, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 21, r.stdout
     finally:
         srv.shutdown()
         app.close()
@@ -255,12 +255,15 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
                  _rec(f"{s}.hour", point=True, his=True, kind="Number", unit="h", temp=True, sensor=True, tz=tz,
                       equipRef=f"@{s}.ahu", siteRef="@" + s, dis=f"{s.title()} hour"),
                  _rec(f"{s}.mtr", equip=True, elec=True, meter=True, siteRef="@" + s, dis=f"{s.title()} meter"),
-                 _rec(f"{s}.kw", point=True, his=True, kind="Number", unit="kW", elec=True, power=True, sensor=True, tz=tz,
+                 _rec(f"{s}.kw", point=True, his=True, kind="Number", unit="kW", elec=True, power=True, sensor=True,
+                      tz="UTC" if s == "chicago" else tz,  # a meter point tagged with another zone than its site's
                       equipRef=f"@{s}.mtr", siteRef="@" + s, dis=f"{s.title()} kW")]
     import_records(app.store, [oh.from_hayson(r) for r in recs], "site")
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     noon = now.replace(hour=12) - timedelta(days=2)  # a day over at both sites, whatever the hour now
     local = {s: ZoneInfo(f"America/{tz}") for s, tz in zones.items()}
+    # a fault over Boston's noon that day: a finding's chart covers its fault period (#470), so 12:00 is on its axis
+    fault_at = noon.astimezone(local["boston"]).replace(hour=12).timestamp()
     with app.pool.connection() as conn:
         history.write_point_values(conn, [(uri(f"{s}.{p}"), float(t.astimezone(z).hour), t, u) for s, z in local.items()
                                           for t in (now - timedelta(minutes=15 * i) for i in range(4 * 96))
@@ -269,7 +272,9 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
                      "('r-hc', 'Runs at night', 'temp', 'his.gt(10)', 0, 'ahu_heat_cool')")
         conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, cleared_at, backfilled) "
                      "VALUES ('r-hc', ?, 'm', 'warning', ?, ?, 0)",
-                     (uri("boston.hour"), now.timestamp() - 30 * 3600, now.timestamp() - 28 * 3600))
+                     (uri("boston.hour"), fault_at - 3600, fault_at + 3600))
+        conn.execute("INSERT INTO record_edits (ts, entity_uri, action, detail) VALUES (?, ?, 'edit', '{}')",
+                     (noon.timestamp(), "urn:equip:haystack:site:boston.ahu"))
     fx.sync(app, now.timestamp())
     with app.pool.connection() as conn:
         (finding,) = conn.execute("SELECT id FROM findings").fetchone()
@@ -289,7 +294,7 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
         r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_chart_zone.js"))], env=env, capture_output=True,
                            text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 29, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 34, r.stdout
     finally:
         srv.shutdown()
         app.close()

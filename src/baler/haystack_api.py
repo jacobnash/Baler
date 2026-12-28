@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import functools
+import hmac
 import json
 import math
 import os
@@ -1763,6 +1764,9 @@ def _hello_user(header: str) -> str | None:
         return None
 
 
+MUST_CHANGE = "this password must be changed first: sign in to Baler in a browser and choose a new one"
+
+
 class ScramLogin:
     """HELLO / SCRAM against the existing users table. Handshake state lives
     in-process for two minutes; the issued authToken is a normal session JWT
@@ -1781,6 +1785,16 @@ class ScramLogin:
         salt_hex, dk_hex = stored_hash.split("$")
         return oh.ScramCredentials.from_salted_password(
             bytes.fromhex(dk_hex), bytes.fromhex(salt_hex), auth._PBKDF2_ITERATIONS)
+
+    @staticmethod
+    def decoy_credentials(email: str) -> oh.ScramCredentials:
+        """What a name that can't sign in here is answered with (#610): the shape of a real account's, a password
+        nobody has, and a salt that is that name's own every time, as a real account's is. Keyed with the signing
+        secret, so it can't be recomputed outside, and from the name as an account is looked up by it, so no
+        spelling of a name shows which kind it is. No PBKDF2 run: naming made-up accounts must not cost 600k rounds."""
+        name = f"haystack sign-in salt:{auth.normalize_email(email)}".encode()
+        salt = hmac.new(auth._jwt_secret().encode(), name, "sha256").digest()[:16]
+        return oh.ScramCredentials.from_salted_password(os.urandom(32), salt, auth._PBKDF2_ITERATIONS)
 
     def _lookup(self, email: str):
         return self.accounts.lookup(email)
@@ -1802,13 +1816,8 @@ class ScramLogin:
             except ValueError:  # bad base64url or UTF-8 (UnicodeDecodeError is a ValueError)
                 return 400, {}, None
             user, sites = self._lookup(email)
-            # Unknown users get throwaway credentials so the handshake looks
-            # identical and fails only at the proof (no user enumeration).
-            # Random bytes, not a real PBKDF2 run: an attacker spraying HELLOs
-            # for made-up usernames must not get 600k hash rounds per request.
-            creds = (self.credentials_from_hash(user["password_hash"]) if user
-                     else oh.ScramCredentials.from_salted_password(os.urandom(32), os.urandom(16),
-                                                                   auth._PBKDF2_ITERATIONS))
+            # an unknown user's handshake looks identical and fails only at the proof (no user enumeration)
+            creds = self.credentials_from_hash(user["password_hash"]) if user else self.decoy_credentials(email)
             token = oh.random_token(18)
             with self._lock:
                 self._hs[token] = {"email": email, "user": user, "sites": sites, "creds": creds,
@@ -1846,6 +1855,9 @@ class ScramLogin:
             if h["user"] is None or h["user"].get("needs_second_factor"):
                 self._failed(h["email"], ip)
                 return 403, {}, None
+            if h["user"].get("must_change"):  # said only here, past the proof: whoever reads it has the password
+                self.accounts.must_change_refused(h["email"], ip, "Haystack SCRAM")
+                return 403, {"X-Haystack-Error": MUST_CHANGE}, None
             ok = getattr(self.accounts, "login_ok", None)
             if ok is not None:
                 ok(h["email"], ip, "Haystack SCRAM")
@@ -1949,6 +1961,9 @@ def make_handler(backend: Backend, login: ScramLogin | None):
                     status, extra, _user = login.handle(scheme, params,
                                                         ip_of(self) if ip_of else self.client_address[0])
                     span.set_attribute("auth.step", scheme)
+                    if "X-Haystack-Error" in extra:  # why the right password isn't enough
+                        self._send_err(status, extra["X-Haystack-Error"])
+                        return
                     if status != 200:
                         self._send(status, b"", headers=extra)
                         return

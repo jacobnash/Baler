@@ -141,13 +141,23 @@ def fresh(tmp_path_factory):
     return shape(path)
 
 
+@pytest.fixture(scope="session")
+def fresh_app(tmp_path_factory):
+    """The schema a new install has once Baler itself has started on it (its other stores' tables too)."""
+    from baler.single.app import App
+
+    d = tmp_path_factory.mktemp("fresh-app")
+    App(d, graph_in_memory=True).close()
+    return shape(d / "baler.db")
+
+
 CASES = [pytest.param(name, data, id=f"{name}, {'with points, alarms and findings' if data else 'empty'}")
          for name in OLDER for data in (False, True)]  # an empty file too: its empty tables are rebuilt as well (#426)
 
 
 @pytest.mark.parametrize("name, data", CASES)
-def test_baler_starts_on_an_older_file_and_ends_with_a_new_installs_schema(older_src, fresh, tmp_path, monkeypatch,
-                                                                            name, data):
+def test_baler_starts_on_an_older_file_and_ends_with_a_new_installs_schema(older_src, fresh, fresh_app, tmp_path,
+                                                                            monkeypatch, name, data):
     path = tmp_path / "baler.db"
     older_file(older_src, name, path, data)
     own = columns(path)
@@ -169,4 +179,20 @@ def test_baler_starts_on_an_older_file_and_ends_with_a_new_installs_schema(older
     assert [sum(before[t].values()) for t in ("points", "alarms", "findings")] == ([4, 3, 2] if data else [0, 0, 0])
     was = (rows(path), checked(path))
     db.Pool(str(path)).close()  # started again: nothing changes
+    assert (rows(path), checked(path)) == was
+    # #475: Baler's start decides, once, whether each period stored before began where it is stored (fault_dates
+    # .fill, after every column exists); its older columns, and every frozen snapshot, are left as they were
+    from baler.single.app import App
+
+    App(tmp_path, graph_in_memory=True).close()
+    assert shape(path) == fresh_app and checked(path)[0] == "ok"
+    after = rows(path, own)
+    assert {t: before[t] - after[t] for t in before if before[t] - after[t]} == {}
+    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        assert c.execute("SELECT count(*) FROM alarms WHERE start_known IS NULL OR opened_why IS NULL").fetchone() == (0,)
+    finally:
+        c.close()
+    was = (rows(path), checked(path))
+    App(tmp_path, graph_in_memory=True).close()  # started again: nothing decided again
     assert (rows(path), checked(path)) == was

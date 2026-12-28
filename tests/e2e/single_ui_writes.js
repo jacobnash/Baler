@@ -61,10 +61,11 @@ let p;
   await p.waitForSelector("#ctl-write", { timeout: T });
   check(await p.locator("#ctl-levels").count() > 0, "an admin turned commands on for site-a");
   // #491: the card says who turned commands on and why, and leads to the one write audit
+  const onSiteClock = (text) => { const all = text.match(/\d\d:\d\d \S{3}/g) || []; return all.length > 0 && all.every((x) => /P[SD]T$/.test(x)); };
   await p.click(".ctl-switch summary");
   const flips = await p.textContent(".ctl-switch table");
-  check(flips.includes("commands turned on") && flips.includes("admin@example.com") && flips.includes("commissioning signed off"),
-    "the Command card shows when commands were turned on, by whom and why");
+  check(flips.includes("commands turned on") && flips.includes("admin@example.com") && flips.includes("commissioning signed off")
+    && onSiteClock(flips) && onSiteClock(await p.textContent("#ctl-on")), "the Command card shows when commands were turned on (on its site's clock), by whom and why: " + flips);
   await shot("switch-history");
   await p.click(".ctl-switch .to-write-audit");
   await p.waitForSelector("#view-alarms:not([hidden]) #write-audit-table", { timeout: T });
@@ -76,7 +77,8 @@ let p;
   await p.click("a[data-tab=points]");
   await open("Harbor Point Tower", "site");
   await p.waitForSelector(".ctl-switch details", { timeout: T });
-  check((await p.textContent("#ctl-panel")).includes("Commands turned on and off"), "the site's own record shows its command switch and history");
+  check((await p.textContent("#ctl-panel")).includes("Commands turned on and off") && onSiteClock(await p.textContent("#ctl-panel")),
+    "the site's own record shows its command switch and history, on its clock");
   await shot("site-switch");
   await login("op@example.com");
 

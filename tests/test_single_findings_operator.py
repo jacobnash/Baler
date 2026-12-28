@@ -330,7 +330,7 @@ def test_today_findings_and_fault_history_in_a_browser(live):
                                                    "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                        capture_output=True, text=True, timeout=240, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 23, r.stdout
+    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 26, r.stdout
     raised = [f for f in fx.listing(app, _everything(), state="all") if f["rule_id"] == "r-cold"]
     assert len(raised) == 1, raised  # one, after the confirm; none from the cancel
 

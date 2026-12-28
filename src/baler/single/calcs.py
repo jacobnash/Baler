@@ -2418,6 +2418,10 @@ def register(app) -> None:
                     out = calc_explain.explain_period(app, cid, _num(period))
                 else:
                     at = _when((query.get("at") or query.get("day") or [""])[0])
+                    if not (query.get("at") or query.get("day")) and query.get("zone"):
+                        # which zone the time will be read in, asked before one is typed (#607)
+                        send_json(h, 200, calc_explain.zone(app, cid, (query.get("target") or [""])[0] or None))
+                        return
                     if at is None:
                         send_json(h, 400, {"error": "explain?target=&at=<ISO time or epoch ms> (or period=<id>)"})
                         return

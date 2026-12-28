@@ -107,6 +107,8 @@ CREATE TABLE IF NOT EXISTS rule_judgement (
 );
 -- a point's periods (calc_quality.faults, once per target per run: a full scan before, 54 ms at 435k rows)
 CREATE INDEX IF NOT EXISTS alarms_point ON alarms (point_uri, opened_at);
+-- a rule's periods still on or cleared after a time (fault_dates.timelines: a findings list's hours, #475)
+CREATE INDEX IF NOT EXISTS alarms_rule ON alarms (rule_id, cleared_at);
 CREATE TABLE IF NOT EXISTS record_edits (
     id INTEGER PRIMARY KEY, ts REAL NOT NULL, entity_uri TEXT NOT NULL, action TEXT NOT NULL,
     user_sub TEXT, detail TEXT
@@ -405,6 +407,12 @@ def locked(exc: BaseException) -> bool:
     return isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc) or "busy" in str(exc))
 
 
+def failed(exc: BaseException, operational: bool = False) -> bool:
+    """Whether `exc` is SQLite's at all (locked, full disk, damaged file ...); `operational`: only what the database's
+    surroundings caused, as its lock or its disk. For a write that gives way whatever stopped it."""
+    return isinstance(exc, sqlite3.OperationalError if operational else sqlite3.Error)
+
+
 # #396: the rows a rule finding held before its rows said how each was counted. They add up to its counts (every
 # row was counted once, in occurrences or, once it was won't-fix, in silent), so the newest `silent` rows were the
 # silent ones, the newest of the rest its `recurrences` (a recurrence comes after a fix), the next `occurrences -
@@ -531,6 +539,18 @@ WHEN NEW.code IS NOT OLD.code AND NEW.pack_upgraded_at IS OLD.pack_upgraded_at
 BEGIN UPDATE rules SET code_edited_at = (julianday('now') - 2440587.5) * 86400.0 WHERE id = NEW.id; END
 """
 
+# #475: anything that changes what a rule finds (its code, filter, form, lookback, switching it on, moving it to or
+# from a periods calc): its next run is the first of what it is now (fault_dates.decide_live)
+RULES_VERDICT_CHANGED = """
+CREATE TRIGGER IF NOT EXISTS rules_verdict_changed AFTER UPDATE OF code, filter, form, lookback_min, enabled, calc_id
+ON rules WHEN NEW.code IS NOT OLD.code OR NEW.filter IS NOT OLD.filter OR NEW.form IS NOT OLD.form OR
+NEW.lookback_min IS NOT OLD.lookback_min OR (NEW.enabled AND NOT OLD.enabled) OR NEW.calc_id IS NOT OLD.calc_id
+BEGIN UPDATE rules SET verdict_at = (julianday('now') - 2440587.5) * 86400.0 WHERE id = NEW.id; END
+"""
+
+# the periods whose start's answer is not stored yet (fault_dates.fill, at each start and sync): found without a scan
+ALARMS_UNDECIDED = "CREATE INDEX IF NOT EXISTS alarms_undecided ON alarms (id) WHERE start_known IS NULL"
+
 # (table, column, declaration): ALTERed into a database made before the column existed
 COLUMNS_ADDED = [
     # whether a fault period's inputs were valid when it was judged (OP-1): 1 or 0, written once, and why
@@ -594,6 +614,11 @@ COLUMNS_ADDED = [
     ("calcs", "cost", "TEXT"),
     ("calcs", "wake", "INTEGER NOT NULL DEFAULT 0"),  # bumped with a change that makes the calc due (calc_due)
     ("calc_runs", "catchup", "INTEGER NOT NULL DEFAULT 0"),  # a backfill: not what the calc costs a pass
+    # #475: whether a period's opened_at is when its fault began (1: "since") or only when it was found (0:
+    # "found"), and why: decided once, when it is stored, never again (fault_dates.decide; NULL: not decided yet,
+    # read as found, decided by fault_dates.fill at the next start or by findings.sync)
+    ("alarms", "opened_why", "TEXT"),
+    ("alarms", "start_known", "INTEGER"),
     ("alarms", "calc_id", "INTEGER"),   # rules on the engine: the periods calc whose stored period this is
     ("alarms", "version", "INTEGER"),   # and the calc version that found it
     ("rules", "calc_id", "INTEGER"),    # a rule moved to a periods calc: the calc runs it, the rules loop doesn't
@@ -605,6 +630,9 @@ COLUMNS_ADDED = [
     # last changed its code (the rules_code_edited trigger): a deliberate edit back to an old form is theirs
     ("rules", "pack_upgraded_at", "REAL"),
     ("rules", "code_edited_at", "REAL"),
+    # #475: when anything that changes its verdict last changed (rules_verdict_changed): its first run after is
+    # its current code's first, which finds a fault, never sees it begin
+    ("rules", "verdict_at", "REAL"),
     # Haystack sources (sources.py): a station's own certificate accepted by an admin (SHA-256, pinned), the
     # re-read before each point's checkpoint (s; NULL: BALER_PULL_OVERLAP_S) and the daily re-check's days
     ("haystack_sources", "tls_pin", "TEXT"),
@@ -1023,6 +1051,8 @@ class Pool:
             _alarms_autoincrement(conn)
             _calc_records_autoincrement(conn)
             conn.sql.execute(RULES_CODE_EDITED)
+            conn.sql.execute(RULES_VERDICT_CHANGED)
+            conn.sql.execute(ALARMS_UNDECIDED)
 
 
     @contextmanager

@@ -315,8 +315,10 @@ def rank(f: dict, comfort_equips: set[str]) -> tuple[tuple, str]:
 def _item(f: dict, chip: str | None, now: float, cutoff: float) -> dict:
     return {"id": f["id"], "ref": f["ref"], "title": f["title"], "equip_dis": f["equip_dis"], "location": f["location"],
             "class": f["class"], "state": f["state"], "state_word": f["state_word"], "occurring": f["occurring"],
-            "chip": chip, "age": _ago(now - f["first_seen"]), "since_local": f["first_seen_local"],
-            "events": f["occurrences"], "owner": f["owner_name"], "due_local": f["due_local"], "overdue": f["overdue"],
+            # #475: since when, or only when it was found, as every page says it (fault_dates, through public())
+            "chip": chip, "age": _ago(now - f["start"]) if f["start_known"] else f"found {_ago(now - f['start'])} ago",
+            "since_local": f["start_words"], "start": f["start"], "start_known": f["start_known"],
+            "events": f["timeline"]["count"], "hours": f["timeline"]["hours"], "owner": f["owner_name"], "due_local": f["due_local"], "overdue": f["overdue"],
             # found in history (#396): recorded in the period, but never a new fault
             "new": (f["first_seen"] > cutoff or f["created_at"] > cutoff) and not f.get("from_history"),
             "check": f.get("check_state"),

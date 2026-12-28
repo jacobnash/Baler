@@ -209,8 +209,12 @@ def test_forged_tokens_and_keys_are_throttled_but_expired_ones_are_not(make):
 
 
 def _scram_attempt(base, email, pw):
+    return _scram(base, email, pw).status_code
+
+
+def _scram(base, email, pw):
     """A full Haystack SCRAM login over HTTP (the client side as in
-    test_haystack_api's); the last status."""
+    test_haystack_api's); the last answer."""
     import hashlib
     import hmac
 
@@ -221,7 +225,7 @@ def _scram_attempt(base, email, pw):
 
     r = get(f"HELLO username={oh.b64url(email.encode())}")
     if r.status_code != 401:
-        return r.status_code
+        return r
     token = oh.parse_auth_header(r.headers["WWW-Authenticate"])[1]["handshakeToken"]
     bare = f"n={email},r=abc123"
     r = get(f"SCRAM handshakeToken={token}, data={oh.b64url(f'n,,{bare}'.encode())}")
@@ -232,7 +236,26 @@ def _scram_attempt(base, email, pw):
     wp = f"c=biws,r={a['r']}"
     sig = hmac.new(hashlib.sha256(ck).digest(), f"{bare},{sf},{wp}".encode(), "sha256").digest()
     proof = base64.b64encode(bytes(x ^ y for x, y in zip(ck, sig, strict=True))).decode()
-    return get(f"SCRAM handshakeToken={token}, data={oh.b64url(f'{wp},p={proof}'.encode())}").status_code
+    return get(f"SCRAM handshakeToken={token}, data={oh.b64url(f'{wp},p={proof}'.encode())}")
+
+
+def test_haystack_says_a_password_must_be_changed_only_to_who_has_it(make):
+    """#610: past the proof, not before; a wrong one is answered as any wrong password or unknown name is."""
+    base, app, _clock = make()
+    app.accounts.set_password(app.accounts.get_user_by_email("viewer@example.com")["id"], PW, must_change=True)
+
+    def seen(r):
+        return r.status_code, r.content, {k: v for k, v in r.headers.items() if k != "Date"}
+
+    wrong = seen(_scram(base, "viewer@example.com", "nope"))
+    assert wrong == seen(_scram(base, "nobody@example.com", "nope")) == seen(_scram(base, "admin@example.com", "nope"))
+    assert wrong[0] == 403 and "X-Haystack-Error" not in wrong[2]
+    r = _scram(base, "viewer@example.com", PW)
+    assert r.status_code == 403 and "must be changed" in r.headers["X-Haystack-Error"] and "must be changed" in r.text
+    assert "Authentication-Info" not in r.headers
+    events = [e["event"] for e in app.accounts.throttle.recent(100) if e["who"] == "viewer@example.com"]
+    assert events == ["password must be changed", "wrong password"]
+    assert _scram_attempt(base, "admin@example.com", PW) == 200
 
 
 def test_haystack_scram_failures_count_and_hold_at_hello(make):

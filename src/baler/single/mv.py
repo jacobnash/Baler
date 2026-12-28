@@ -355,7 +355,7 @@ def fit(days: list[str], y, hdd=None, cdd=None, base: float | None = None, calen
             edge = []
         elif bal:
             name += ", " + ("fitted balance points" if searched else "fixed base") + \
-                " (" + ", ".join(f"{k} {v:g}°" for k, v in bal.items() if v is not None) + ")"
+                " (" + ", ".join(f"{k} {v:g}{_unit(base)}" for k, v in bal.items() if v is not None) + ")"
             span = _support(t)
             edge = [which for which in ("heat", "cool") if span and isinstance(spec.get(which), float)
                     and min(abs(spec[which] - span[0]), abs(spec[which] - span[1])) < 0.01]
@@ -423,7 +423,7 @@ def fit(days: list[str], y, hdd=None, cdd=None, base: float | None = None, calen
     # autocorrelation (a week at half use made a ±678 kWh band that the week's -460 sat inside)
     robust = _robust_band(resid, n - best["p"])
     runs = _runs(days, resid, y - resid, robust, (w[:, 0] == 0) & (w[:, 1] == 0))
-    checks.append({"check": "one load level", "value": _say_runs(runs) or "yes",
+    checks.append({"check": "one load level", "value": f"{said}, or choose a baseline without them" if (said := _say_runs(runs, calendar)) else "yes",
                    "limit": f"no {MIN_RUN} weekdays in a row far from the model", "ok": not runs})
     failed = [c for c in checks if c["ok"] is False]  # None: not judged, said so beside it, neither ok nor failed
     reason = None
@@ -463,13 +463,15 @@ def _beyond(k: float, t) -> tuple[str, int]:
 
 
 def _unit(base) -> str:
-    return "°F" if (base or 0) > 40 else "°C"
+    if base is None:  # balance points are then degrees from a base nobody gave
+        return "° from the base temperature"
+    return "°F" if base > 40 else "°C"
 
 
 def _say_edge(best: dict, base, line: dict | None = None, score=None) -> str:
     if not best.get("at_edge"):
         return ""
-    unit = _unit(base) if base is not None else "°"
+    unit = _unit(base)
     out = []
     for w in best["at_edge"]:
         side, k = best["beyond"][w]
@@ -562,19 +564,47 @@ def _runs(days, resid, expected, band: float, normal) -> list[dict]:
     return out
 
 
-def _say_runs(runs: list[dict]) -> str:
+def _spans(first: str, last: str, calendar: dict | None) -> list[tuple[_dt.date, _dt.date]]:
+    """The weekdays from first to last that aren't in the site calendar, as (from, to) spans: one, unless a
+    recorded weekday lies between, so no one is asked to mark a day they already marked (#497)."""
+    out, joined = [], False
+    d, end = _dt.date.fromisoformat(first), _dt.date.fromisoformat(last)
+    while d <= end:
+        if d.weekday() < 5:
+            if d.isoformat() in (calendar or {}):
+                joined = False
+            else:
+                out[len(out) - joined:] = [(out[-1][0] if joined else d, d)]
+                joined = True
+        d += _dt.timedelta(days=1)
+    return out
+
+
+def _say_spans(spans) -> str:
+    year = spans[-1][1].year
+    day = lambda d, last=False: f"{d:%-d %b}" + (f" {d.year}" if last or (len(spans) > 1 and d.year != year) else "")
+    said = [(f"{day(a)} to " if a != b else "") + day(b, (a, b) == spans[-1]) for a, b in spans]
+    return " and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)
+
+
+def _say_runs(runs: list[dict], calendar: dict | None = None) -> str:
+    """The runs in words. Only days that used less can be a closure to mark in the calendar (#497)."""
     def one(x):
-        a, b = (_dt.date.fromisoformat(x[k]) for k in ("from", "to"))
-        pct = f"{abs(x['difference_pct']):g} % {'less' if x['difference_pct'] < 0 else 'more'}" \
-            if x["difference_pct"] is not None else "far from"
-        return f"the {x['days']} weekdays {a:%-d %b} to {b:%-d %b %Y} used {pct} than the model expects"
-    if not runs:
-        return ""
-    top = sorted(runs, key=lambda x: -x["days"] * abs(x["difference_kwh_per_day"]))[:3]
-    more = f"; and {len(runs) - 3} more" if len(runs) > 3 else ""
-    return ("; ".join(one(x) for x in sorted(top, key=lambda x: x["from"])) + more + ", and the days around them didn't: two load levels that day type "
-            "and weather don't explain (a break, a shutdown, a holiday?). Mark them in the site calendar as closed "
-            "or holiday")
+        less = x["difference_kwh_per_day"] < 0
+        pct = "far" if x["difference_pct"] is None else f"{abs(x['difference_pct']):g} %"
+        return (f"the {x['days']} weekdays {_say_spans(_spans(x['from'], x['to'], calendar))} used {pct} "
+                f"{'less' if less else 'more'} than the model expects")
+
+    def several(rs, why):
+        top = sorted(rs, key=lambda x: -x["days"] * abs(x["difference_kwh_per_day"]))[:3]
+        more = f"; and {len(rs) - 3} more" if len(rs) > 3 else ""
+        return ("; ".join(one(x) for x in sorted(top, key=lambda x: x["from"])) + more +
+                ", and the days around them didn't: two load levels that day type and weather don't explain" + why)
+    less = [x for x in runs if x["difference_kwh_per_day"] < 0]
+    up = [x for x in runs if x["difference_kwh_per_day"] >= 0]
+    return ". Also ".join(
+        ([several(less, " (a break, a shutdown, a holiday?). Mark them in the site calendar as closed or holiday")] if less else []) +
+        ([several(up, ". Find out what used more on them")] if up else []))
 
 
 def _closure(best: dict, days: list[str], actual, expected, hdd, cdd, calendar: dict | None) -> tuple[dict, str]:
@@ -623,6 +653,10 @@ def _closure(best: dict, days: list[str], actual, expected, hdd, cdd, calendar: 
     if longest:
         d0, d1 = (f"{_dt.date.fromisoformat(days[i]):%-d %b %Y}" for i in (longest[0], longest[-1]))
         row["value"] = f"{len(longest)} ({d0} to {d1})" if len(longest) > 1 else f"1 ({d0})"
+        when = f"working days between {d0} and {d1}"
+        spans = _spans(days[longest[0]], days[longest[-1]], calendar)
+        if len(spans) > 1:  # recorded days between them aren't asked for again
+            row["value"], when = f"{len(longest)} ({_say_spans(spans)})", f"working days ({_say_spans(spans)})"
     if mild:
         row["value"] += (f"; {mild} low day{'s' if mild != 1 else ''} couldn't be judged because a weekend day would use "
                          "nearly as much")
@@ -633,7 +667,7 @@ def _closure(best: dict, days: list[str], actual, expected, hdd, cdd, calendar: 
         return {**row, "ok": True}, ""
     e, q, a = (float(np.mean(x[longest])) for x in (expected, weekend, actual))
     return {**row, "ok": False}, (
-        f"{len(longest)} working days between {d0} and {d1} were each closer to a weekend day's use than a working "
+        f"{len(longest)} {when} were each closer to a weekend day's use than a working "
         f"day's (on average {a:,.0f} kWh a day, where the baseline expects {e:,.0f} on a working day and {q:,.0f} on a "
         "weekend day)")
 
@@ -729,7 +763,7 @@ def savings(f: dict, days: list[str], actual, hdd=None, cdd=None, calendar: dict
         verdict = ("No saving shown: every report day is a closed day in the site calendar, and the baseline has "
                    "none to compare them with. Choose a baseline that holds closed days too, or another report period.")
     elif runs:
-        verdict = (f"No saving shown: {_say_runs(runs)}, or choose a report period without them.")
+        verdict = (f"No saving shown: {_say_runs(runs, calendar)}, or choose a report period without them.")
     elif extrapolating:
         what = " and ".join(x for x in (f"{colder} colder" if colder else "", f"{hotter} hotter" if hotter else "") if x)
         verdict = (f"No saving shown: {what} of the {m} report days than any baseline day; "

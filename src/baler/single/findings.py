@@ -544,25 +544,21 @@ def _store(conn, fid: int, kind: str, now: float, who, body: str, digest: str, e
     return frozen.create(conn, "finding_snapshots", fid, kind, now, who, body, digest, event_id)
 
 
-def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
-             flagged: list[str] | None = None) -> tuple[str, str]:
-    """The snapshot's body (JSON) and its SHA-256, read but not stored."""
+def _cost_window(first_seen: float, now: float) -> tuple[float, float]:
+    """The window a snapshot's cost is read over, as before #470: first seen, less a quarter of the time since (3 h at
+    least), to now, at most MAX_WINDOW. Kept for the cost (#478 is its own fix): the chart has its own window."""
+    a = first_seen - max(3 * 3600, 0.25 * max(now - first_seen, 0))
+    return max(a, now - MAX_WINDOW), now
+
+
+def chart_series(app, f: dict, flagged: list[str], a: float, b: float) -> tuple[list[dict], list[list[float]]]:
+    """The series of a finding's points over a..b and its fault periods there (shaded): the building faults only
+    (judged on valid inputs, OP-1): a part judged on stale data is never its evidence, its hours or its times (a
+    split period's stale start included)."""
     from baler import haystack_api as ha
 
-    rules = all_rules(app)
-    rule = rules.get(f["rule_id"]) if f.get("rule_id") else None
-    tz = site_tz(app, f["site"] or None)
-    flagged = flagged or (_snap_points(app, f["id"]) if f.get("id") else []) or []
-    if window is None:
-        first = f["first_seen"]
-        a = first - max(3 * 3600, 0.25 * max(now - first, 0))
-        a = max(a, now - MAX_WINDOW)
-        window = (a, now)
-    a, b = window
     pts = _evidence_points(app, f["subject"], flagged) if f["kind"] != "data" else \
         [(u, r, "flagged") for u, r in _records(app, flagged).items()][:MAX_POINTS * 3]
-    # the building faults only (judged on valid inputs, OP-1): a part judged on stale data is never its evidence, its
-    # hours or its times (a split period's stale start included)
     rows = _alarm_rows(app, f["rule_id"], flagged, a, b, valid_only=True) if f.get("rule_id") else []
     series = []
     with app.pool.connection() as conn:
@@ -573,9 +569,53 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
                            "unit": str(unit) if unit else None, "role": role, **s})
     faults_in = sorted([[max(o, a), min(c if c is not None else b, b)] for _r, _p, o, c, *_x in rows
                         if min(c if c is not None else b, b) > max(o, a)])
+    return series, faults_in
+
+
+def _no_readings(series: list[dict], a: float, b: float, tz: str) -> str | None:
+    """Said where a chart would be when none of the flagged points has a reading stored in its window."""
+    main = [x for x in series if x["role"] == "flagged"]
+    if main and any(x["n"] for x in main):
+        return None
+    names = ", ".join(x["dis"] for x in main) or "the flagged points"
+    return f"no readings of {names} are stored from {local(a, tz)} to {local(b, tz)}: no chart of this period"
+
+
+def latest_period(app, f: dict, now: float) -> dict | None:
+    """The finding's most recent fault period (fault_dates.finding): what its chart covers (#470)."""
+    from baler.single import fault_dates
+
+    if not f.get("id") or f.get("kind") in ("manual", "data") or not f.get("rule_id"):
+        return None
+    return fault_dates.finding(app, f, now, full=False)["latest"]
+
+
+def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
+             flagged: list[str] | None = None, period: dict | None = None) -> tuple[str, str]:
+    """The snapshot's body (JSON) and its SHA-256, read but not stored. Its chart covers `period` (#470: the most
+    recent fault period, fault_dates.chart_window), else the finding's latest one; `window`, when given, is both the
+    chart's and the cost's. The cost is read over its own window (_cost_window), said with it."""
+    from baler.single import fault_dates
+
+    rules = all_rules(app)
+    rule = rules.get(f["rule_id"]) if f.get("rule_id") else None
+    tz = site_tz(app, f["site"] or None)
+    flagged = flagged or (_snap_points(app, f["id"]) if f.get("id") else []) or []
+    cost_window = window or _cost_window(f["first_seen"], now)
+    if window is None:
+        period = period or latest_period(app, f, now)
+        window = fault_dates.chart_window(period["start"], period["end"], now) if period else cost_window
+    a, b = window
+    series, faults_in = chart_series(app, f, flagged, a, b)
+    ca, cb = cost_window
+    # the cost over its own window (unchanged by #470): the faults it counts are the building faults there
+    rows = _alarm_rows(app, f["rule_id"], flagged, ca, cb, valid_only=True) if f.get("rule_id") else []
     s = settings(app)
     cfg = rule_settings(app, f.get("rule_id"))
-    main = [x for x in series if x["role"] == "flagged"]
+    # the evidence's sufficiency ("Data: not judged", the export's doubtful count) is read over the window it was
+    # read over before #470, as the cost is: no figure or count changes meaning here (#478 is the window's own fix)
+    judged_on = series if (ca, cb) == (a, b) else chart_series(app, f, flagged, ca, cb)[0]
+    main = [x for x in judged_on if x["role"] == "flagged"]
     cov = min((x["coverage"] for x in main), default=0.0)
     missing, unchecked = needs_on(app, rule, f["subject"])
     if not main or all(x["n"] == 0 for x in main):
@@ -591,10 +631,11 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
     sufficiency = {"points": [{"dis": x["dis"], "present": x["n"] > 0, "interval_s": x["interval_s"],
                                "samples": x["n"], "coverage": x["coverage"],
                                "first": local(x["t"][0] / 1000, tz) if x["t"] else None,
-                               "last": local(x["t"][-1] / 1000, tz) if x["t"] else None} for x in series],
-                   "missing": missing, "not_checked": unchecked, "coverage": cov, "outcome": outcome}
+                               "last": local(x["t"][-1] / 1000, tz) if x["t"] else None} for x in judged_on],
+                   "missing": missing, "not_checked": unchecked, "coverage": cov, "outcome": outcome,
+                   **({"over": {"start_local": local(ca, tz), "end_local": local(cb, tz)}} if (ca, cb) != (a, b) else {})}
     tariff_cost = _cost(app, rule, f.get("rule_id"), f["class"], f["subject"], f["site"] or None,
-                        [r[:5] for r in rows], a, b, tz)
+                        [r[:5] for r in rows], ca, cb, tz)
     assumptions = [
         {"what": "time zone", "value": tz, "source": "the site record's tz tag, else the install's"},
         {"what": "clear period before \"verified\" is proposed",
@@ -611,6 +652,10 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
         "rule": _rule_as_judged(app, rule, f.get("rule_id"), f["subject"], f.get("site")),
         "window": {"start": a, "end": b, "start_local": local(a, tz), "end_local": local(b, tz),
                    "first_seen": local(f["first_seen"], tz), "last_seen": local(f["last_seen"], tz)},
+        **({"period": {"start": period["start"], "end": period["end"], "start_local": local(period["start"], tz),
+                       "end_local": local(period["end"], tz), "start_known": period["start_known"],
+                       "words": fault_dates.words(period["start"], period["start_known"], tz)}} if period else {}),
+        **({"no_readings": _no_readings(series, a, b, tz)} if _no_readings(series, a, b, tz) else {}),
         "series": series, "faults": faults_in, "assumptions": assumptions, "sufficiency": sufficiency,
         "cost": tariff_cost, "flagged": flagged})
     return frozen.seal(ev)
@@ -667,7 +712,8 @@ def _create(app, *, site: str, kind: str, rule_id: str | None, subject: str, tit
     HISTORY, or the words to say, REPLAYED), said on its "created" event."""
     draft = {"id": None, "site": site, "kind": kind, "rule_id": rule_id, "subject": subject, "class": cls,
              "first_seen": first_seen, "last_seen": last_seen}
-    body, digest = evidence(app, draft, "creation", now, flagged=flagged)
+    body, digest = evidence(app, draft, "creation", now, flagged=flagged,
+                            period=_period_of(app, occ, rule_id) if kind != "manual" else None)
     with app.pool.connection() as conn, conn.transaction():
         number = conn.execute("SELECT coalesce(max(number), 0) + 1 FROM findings WHERE site = ?", (site,)).fetchone()[0]
         fid = conn.execute(
@@ -690,6 +736,36 @@ def _create(app, *, site: str, kind: str, rule_id: str | None, subject: str, tit
                            **({"from_history": True} if from_history else {})}, now=now)
         _store(conn, fid, "creation", now, actor["who"], body, digest, ev)
     return fid
+
+
+def _period_of(app, occ, rule_id: str | None, held: list | None = None) -> dict | None:
+    """#470: the most recent fault period among occurrences about to be stored (occ: (alarm id, point, start,
+    began[, ended, ran to its replay's end])) and those a finding holds (_held): the one that ended last (one on
+    now first), with when it began and whether that is known (fault_dates)."""
+    from baler.single import fault_dates
+
+    if not occ and not held:
+        return None
+    ids = [o[0] for o in occ]
+    with app.pool.connection() as conn:
+        live = {i: c for i, c in conn.execute(
+            f"SELECT id, cleared_at FROM alarms WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
+        cands = []
+        for o in occ:
+            end = o[4] if len(o) > 4 else live.get(o[0], o[2])
+            cands.append((o[0], o[1], o[2], end))
+        for h in held or []:  # [alarm id, point, start, end (1e18: on), ended, to_end, folded into]
+            cands.append((h[0], h[1], h[2], None if h[3] >= 1e17 else h[3]))
+        if not cands:
+            return None
+        aid, uri, start, end = max(cands, key=lambda c: (c[3] if c[3] is not None else 1e18, c[2]))
+        row = fault_dates._row_at(conn, (rule_id,), uri, start)
+        if row is None:
+            row = conn.execute(f"SELECT {fault_dates.ROW} FROM alarms a WHERE a.id = ?", (aid,)).fetchone()
+            if row is not None and row[3] != start:
+                row = None
+        ok = bool(row) and fault_dates.known(conn, [row])[row[0]]
+    return {"start": start, "end": end, "on": end is None, "start_known": ok}
 
 
 # ------------------------------------------------------------------ keeping findings in step with the faults
@@ -867,6 +943,9 @@ def sync(app, now: float | None = None) -> dict:
     # the stored flag (fault_validity): written when a period is stored; any period still without one is written
     # here, from the readings around when it began, before anything below reads it
     fault_validity.stamp_pending(app, since, now)
+    from baler.single import fault_dates
+
+    fault_dates.fill(app)  # #475: when each began, for any period stored by a path that decided nothing (once)
     out = {"created": 0, "occurrences": 0, "recurred": 0, "proposed": 0, "failed": 0}
     # #396: the rule pack rules. The periods their replays found in the stored history (back-filled) that cleared
     # within new_since_days are faults found in history (REPLAYED), on a fresh install and an upgraded one alike.
@@ -1005,9 +1084,18 @@ def sync(app, now: float | None = None) -> dict:
                 # and came back. (A period found in history never does: _occurred.)
                 if f["state"] in ("fixed", "verified") and any(
                         len(o) < 5 and o[0] not in cont and o[3] > (f["fixed_at"] or now) for o in occ):
-                    recur_ev = evidence(app, f, "recurrence", now)
+                    # #470: the chart covers the fault that came back
+                    back = [o for o in occ if len(o) < 5 and o[0] not in cont and o[3] > (f["fixed_at"] or now)]
+                    recur_ev = evidence(app, f, "recurrence", now, period=_period_of(app, back, rule_id))
                 if moves or widen or folds:  # its window grew: the evidence and cost over it, read before the write
-                    snap = evidence(app, {**f, "first_seen": min(first, f["first_seen"])}, "history", now)
+                    held = _held(app, f["id"])
+                    for w_id, w_a, w_e, _t in widen:  # as it will hold them: wider
+                        for x in held:
+                            if x[0] == w_id:
+                                x[2] = min(x[2], w_a)
+                                x[3] = max(x[3], w_e) if w_e else x[3]
+                    snap = evidence(app, {**f, "first_seen": min(first, f["first_seen"])}, "history", now,
+                                    period=_period_of(app, occ, rule_id, held))
                 with app.pool.connection() as conn, conn.transaction():
                     what = _occurred(app, f["id"], SYSTEM, now, occ, conn, recur_ev, seen=ended, cont=cont,
                                      widen=widen, first=first, snap=snap, folds=folds)
@@ -2317,14 +2405,28 @@ def _j_of(f: dict) -> dict:
                                   "now_words": "not judged"}
 
 
+def when_words(f: dict) -> str:
+    """#475: since when (or only when it was found), how often and for how long, as every page says it: from the
+    one answer (fault_dates.finding, through public()), else the record's first seen."""
+    from baler.single import fault_dates
+
+    t = f.get("timeline")
+    if not t:
+        return f"Since {local(f['first_seen'], f.get('tz') or 'UTC')}, {fault_dates.times(f['occurrences'])}"
+    w = t["words"][0].upper() + t["words"][1:]
+    out = f"{w}, {fault_dates.times(t['count'])}"
+    return out + (f", {fault_dates.hours_text(t['hours'])}" if t.get("hours") is not None else "")
+
+
 def sentence(f: dict, tz: str, now: float) -> str:
-    """F2: what is wrong, since when, how often; trade words, never a rule code."""
-    since = local(f["first_seen"], tz)
-    times = f["occurrences"]
+    """F2: what is wrong, since when, how often; trade words, never a rule code. #475: "Found" where only when it
+    was found is known; the periods of the same fault before it, when there are any."""
+    t = f.get("timeline") or {}
+    before = f" Before that: {t['earlier']['words']}." if t.get("earlier") else ""
     j = _j_of(f)
     if j.get("persists"):  # the state word says it, once
-        return f"Since {since}, {times} time{'s' if times != 1 else ''}."
-    return f"Since {since}, {times} time{'s' if times != 1 else ''}; {j.get('now_words') or j['words']}."
+        return f"{when_words({**f, 'tz': tz})}.{before}"
+    return f"{when_words({**f, 'tz': tz})}; {j.get('now_words') or j['words']}.{before}"
 
 
 def state_word(f: dict, now: float) -> str:
@@ -2364,10 +2466,15 @@ def state_word(f: dict, now: float) -> str:
 
 
 def public(app, f: dict, claims: dict | None, now: float | None = None, full: bool = False,
-           with_duration: bool = True) -> dict:
+           with_duration: bool = True, timeline: dict | None = None) -> dict:
+    """`timeline`: fault_dates' answer for it, read for a whole list at once (listing)."""
+    from baler.single import fault_dates
+
     now = now or time.time()
     tz = site_tz(app, f["site"] or None)
     j = judgeable(app, f, now)
+    # #475: its start, periods, count and hours, as every page says them (the earlier periods: its own page)
+    tl = timeline or fault_dates.finding(app, f, now, full=full)
     with app.pool.connection() as conn:
         past = conn.execute("SELECT note FROM finding_events WHERE finding_id = ? AND action = 'created' AND "
                             "json_valid(detail) AND json_extract(detail, '$.from_history')", (f["id"],)).fetchone()
@@ -2389,8 +2496,10 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
         # judgeable() says its data is back since the hourly check stored "not judged": never "stopped" any more
         f["check_state"] = {**f["check_state"], "status": "waiting", "days_clear": 0,
                             "reason": "its data is back: the clear-period clock restarts from 0 at the next check"}
+    f["timeline"] = {k: v for k, v in tl.items() if k not in ("tz", "periods")}
     out = {**f, "ref": f"F-{f['number']}", "site_ref": f"{site_short(app, f['site'])} F-{f['number']}".strip(),
            "state_word": state_word(f, now), "state_name": WORDS[f["state"]],
+           "start": tl["start"], "start_known": tl["start_known"], "start_words": tl["words"],
            "sentence": sentence(f, tz, now), "tz": tz, "snoozed": bool(f["snooze_until"] and f["snooze_until"] > now),
            "overdue": bool(f["due_at"] and f["due_at"] < now and f["state"] in OPEN),
            "first_seen_local": local(f["first_seen"], tz), "last_seen_local": local(f["last_seen"], tz),
@@ -2416,13 +2525,67 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
         if (claims or {}).get("role") == "viewer":  # QA A4: a viewer sees what a rule looks for, not its code
             for s in snaps:
                 s["rule"] = {k: v for k, v in (s.get("rule") or {}).items() if k not in ("code", "definition")}
+        # #470: which frozen chart shows its most recent fault period; none: one drawn now beside them (never frozen)
+        for s in snaps:
+            s["covers_latest"] = fault_dates.covers(s.get("window"), tl["latest"], now)
         out["snapshots"] = snaps
+        out["periods"] = [{**p, "evidence_link": _evidence_link(app, f, p, tz)} for p in tl["periods"]]
+        ev = [s for s in snaps if s["kind"] in CHART_OF["Evidence"]]
+        out["live_chart"] = live_chart(app, f, tl["latest"], now) if tl["latest"] and not any(
+            s["covers_latest"] for s in ev) else None
         out["unlinked_evidence"] = [{k: x[k] for k in ("id", "kind", "at", "who", "checksum", "unlinked", "intact")}
                                     for x in snapshots(app, f["id"], with_series=False, unlinked=True)]
         out["history"] = [{**e, "at_local": local(e["at"], tz)} for e in history(app, f["id"])]
         if with_duration:
             out["duration"] = duration(app, f, now)
     return out
+
+
+def live_chart(app, f: dict, period: dict, now: float) -> dict:
+    """#470: a chart of a fault period drawn NOW from the stored readings, beside evidence frozen over another
+    window: never frozen, never stored, no checksum, and said so (drawn_at). The same points and shading as a
+    snapshot's chart; where none of the flagged points has a reading left for the period, the words and no chart."""
+    from baler.single import fault_dates
+
+    tz = site_tz(app, f["site"] or None)
+    a, b = fault_dates.chart_window(period["start"], period["end"], now)
+    series, faults_in = chart_series(app, f, _snap_points(app, f["id"]), a, b)
+    gone = _no_readings(series, a, b, tz)
+    return _finite({
+        "drawn_at": now, "drawn_at_local": local(now, tz), "frozen": False, "tz": tz,
+        "says": f"drawn {local(now, tz)} from the stored readings: not the frozen evidence",
+        "window": {"start": a, "end": b, "start_local": local(a, tz), "end_local": local(b, tz)},
+        "period": {**{k: period[k] for k in ("start", "end", "start_known")}, "start_local": local(period["start"], tz),
+                   "end_local": local(period["end"], tz), "words": fault_dates.words(period["start"],
+                                                                                    period["start_known"], tz)},
+        "series": [] if gone else series, "faults": faults_in, **({"no_readings": gone} if gone else {})})
+
+
+def chart_for(app, f: dict, now: float) -> tuple[dict | None, bool]:
+    """The chart a person outside is shown (the repair page, the email): the newest frozen creation or recurrence
+    snapshot when it shows the most recent fault period, else one drawn now over that period (#470: frozen False,
+    said so). (None, True): nothing to draw."""
+    from baler.single import fault_dates
+
+    snaps = snapshots(app, f["id"])
+    snap = next((s for s in reversed(snaps) if s["kind"] in ("creation", "recurrence")), snaps[0] if snaps else None)
+    latest = latest_period(app, f, now)
+    if latest is None or (snap and fault_dates.covers(snap.get("window"), latest, now)):
+        return snap, True
+    return live_chart(app, f, latest, now), False
+
+
+def _evidence_link(app, f: dict, p: dict, tz: str) -> str | None:
+    """The Alarms page's fault history over a period's days, with its evidence opened (#alarms/evidence)."""
+    from urllib.parse import urlencode
+
+    rule = all_rules(app).get(f.get("rule_id") or "") or {}
+    if not rule.get("name"):
+        return None
+    a = datetime.fromtimestamp(p["start"], ZoneInfo(tz)).date()
+    b = datetime.fromtimestamp(p["end"] if p["end"] is not None else time.time(), ZoneInfo(tz)).date()
+    return "#alarms/evidence?" + urlencode({"rule": rule["name"], "equip": f.get("equip_dis") or "",
+                                            "range": f"{a.isoformat()}..{b.isoformat()}"})
 
 
 def duration(app, f: dict, now: float) -> dict:
@@ -2473,7 +2636,11 @@ def listing(app, sc, site: str | None = None, state: str = "open", now: float | 
     with app.pool.connection() as conn:
         rows = conn.execute(f"SELECT {', '.join(COLS)} FROM findings {'WHERE ' + ' AND '.join(where) if where else ''} "
                             "ORDER BY site, number LIMIT ? OFFSET ?", args).fetchall()
-    return [public(app, f, None, now) for f in (_row(r) for r in rows) if visible(sc, f)]
+    from baler.single import fault_dates
+
+    fs = [f for f in (_row(r) for r in rows) if visible(sc, f)]
+    tls = fault_dates.timelines(app, fs, now)  # every finding's start, count and hours in a few queries (#475)
+    return [public(app, f, None, now, timeline=tls.get(f["id"])) for f in fs]
 
 
 # ------------------------------------------------------------------ routes

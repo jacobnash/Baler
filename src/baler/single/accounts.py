@@ -19,7 +19,6 @@ import math
 import os
 import re
 import secrets
-import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
@@ -29,7 +28,7 @@ import jwt as pyjwt
 
 from baler import auth
 from baler.scope import _BEARER, EVERYTHING, claims_from_header
-from baler.single import passwords
+from baler.single import db, passwords
 from baler.single.throttle import KEEP, WHO, Throttle
 
 ORG_ID = "single"
@@ -384,7 +383,9 @@ class SingleAccounts:
         with self.throttle.writing(LOST_WRITE_MS) as conn:
             try:
                 yield conn
-            except sqlite3.Error as exc:
+            except Exception as exc:
+                if not db.failed(exc):
+                    raise
                 print(f"sessions: not recorded this time: {exc}", flush=True)
 
     def touch(self, claims: dict, handler) -> None:
@@ -488,12 +489,18 @@ class SingleAccounts:
         self.throttle.succeeded(email, ip)
         self.throttle.audit("signed in", email, ip, how)
 
+    def must_change_refused(self, email: str, ip: str | None, how: str) -> None:
+        """The right password, but one to be replaced first: not a failed guess, and not a sign-in."""
+        self.throttle.succeeded(email, ip)
+        self.throttle.audit_repeats("password must be changed", email, ip, how, quick=True)
+
     def lookup(self, email: str):
         user = self.get_user_by_email(email)
-        # a one-time or expired password is replaced in the UI first: a Haystack client couldn't
-        if (user is None or user["disabled"] or user["role"] == DEVICE or user["must_change"]
-                or self._password_expired(user["id"])):
+        if user is None or user["disabled"] or user["role"] == DEVICE:
             return None, None
+        # a one-time or expired password is replaced in the UI first: a Haystack client couldn't. ScramLogin gives
+        # this user no session, and says why once the password is proved
+        user["must_change"] = user["must_change"] or self._password_expired(user["id"])
         user["needs_second_factor"] = False
         return user, []
 
@@ -772,6 +779,12 @@ class SingleAccounts:
         with self.pool.connection() as conn:
             got = conn.execute("SELECT user_id FROM api_keys WHERE id = ? AND revoked_at IS NULL", (uid,)).fetchone()
         return got[0] if got else None
+
+    def code_givers(self) -> list[str]:
+        """Who can let an admin save code: the enabled admins who may save it themselves, by email."""
+        with self.pool.connection() as conn:
+            return [r[0] for r in conn.execute("SELECT email FROM users WHERE role = 'admin' AND code = 1 AND disabled = 0"
+                                               " ORDER BY email")]
 
     def may_save_code(self, claims: dict | None) -> bool:
         """Saving calc expressions, rule code, saved functions and jobs: an admin with the code grant. An API key

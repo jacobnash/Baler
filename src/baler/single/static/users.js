@@ -47,6 +47,9 @@
     try { ({ data: users } = await api("GET", "/auth/users")); } catch (e) { if (ok()) list.replaceChildren(h("p", { class: "error small" }, e.message)); return; }
     if (!ok()) return;
     const me = (UI.me && UI.me()) || {};
+    // only an admin who may save code can allow it for another; anyone's can be taken away (the server's rule)
+    const givers = users.filter((u) => u.role === "admin" && u.code && !u.disabled).map((u) => u.email);
+    const mayGive = givers.includes(me.email);
     const rows = users.map((u) => h("tr", { "data-user": u.email },
       h("td", {}, u.email, u.id === me.id ? h("span", { class: "muted small" }, " (you)") : null),
       h("td", {}, u.display_name || ""),
@@ -55,8 +58,9 @@
       h("td", { class: "small", "data-sites-of": u.email }, sitesText(u),
         limitable(u) ? [" ", h("button", { type: "button", class: "link small", "data-act": "sites", onclick: () => pickSites(u) }, "change")] : null),
       h("td", { class: "small" }, u.role === "admin" ? h("label", { title: "may save calc expressions, rule code, saved functions and jobs" },
-        h("input", { type: "checkbox", "data-code-of": u.email, checked: !!u.code,
-          onchange: (ev) => grantCode(u, ev.target) }), " may save code") : ""),
+        h("input", { type: "checkbox", "data-code-of": u.email, checked: !!u.code, disabled: !u.code && !mayGive,
+          onchange: (ev) => grantCode(u, ev.target) }), " may save code",
+        !u.code && !mayGive ? h("div", { class: "muted code-why" }, `You can't allow this: only an admin who may save code can (${givers.join(", ") || "no account here now"}).`) : null) : ""),
       h("td", { class: "small" }, when(u.created_at)),
       h("td", { class: "row" },
         h("button", { type: "button", "data-act": "toggle", onclick: () => change(u, { disabled: !u.disabled }) }, u.disabled ? "Enable" : "Disable"),

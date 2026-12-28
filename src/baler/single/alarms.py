@@ -40,6 +40,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from baler import hisquery as _hq  # record ids into filters: _hq.ref
+from baler.single import fault_dates as _fd
 from baler.single import fault_validity
 from baler.single import (
     health_safety as _hs,  # clinical, lab and collection spaces: no energy advice
@@ -1556,6 +1557,8 @@ def _backfill_calc(app, rule: dict, start: float, end: float, site: str | None) 
 
 
 REPLAY_END = "replay end: still on where its replay stopped (not a clear)"  # cleared_why (backfill)
+# opened_why (backfill, #475): on at its replay's first step, so it began then or before: "found", never "since"
+REPLAY_START = _fd.REPLAY_START
 REPLAY_PAST = "replay end: still on where a replay asked to stop in the past stopped (not a clear; no later fault " \
               "joined to it)"  # cleared_why (backfill)
 
@@ -1629,8 +1632,17 @@ def backfill(app, rule: dict, start: float, end: float, step_s: int = 3600, site
         # one still on where the replay stopped: its end is the replay's, not a clear. A replay up to the present:
         # findings joins it to the live fault that goes on from it, however long the switch-on took (#396), and
         # this says when it finished. One that stopped in the past joins nothing: it ends there, and says so
+        # one on where the replay began: it began then or before (#475: found then, not since then)
+        first = min((a for _p, a, _b, _m in res["intervals"]), default=None)
         for i in range(0, len(ids), 500):
             part = ids[i:i + 500]
+            if first is not None and first < start + step_s:
+                conn.execute(f"UPDATE alarms SET opened_why = ?, start_known = 0 WHERE opened_at < ? AND "
+                             f"start_known IS NULL AND id IN ({','.join('?' * len(part))})",
+                             (REPLAY_START, start + step_s, *part))
+            # the rest: began where stored, unless where its point's readings begin; decided now, once
+            _fd.decide(app, conn, f"a.id IN ({','.join('?' * len(part))}) OR a.continues IN "
+                                  f"({','.join('?' * len(part))})", (*part, *part))
             conn.execute(f"UPDATE alarms SET cleared_why = ? WHERE cleared_at >= ? AND cleared_why IS NULL AND (id IN "
                          f"({','.join('?' * len(part))}) OR continues IN ({','.join('?' * len(part))}))",
                          (REPLAY_END if present else REPLAY_PAST, end - 1, *part, *part))
@@ -1721,6 +1733,8 @@ def apply(app, rule: dict, matches: dict, now: float | None = None, judged: dict
     from baler import haystack_api as ha
 
     now = now or time.time()
+    with app.pool.connection() as conn:  # what this rule's runs had said before this one (#475: its starts)
+        before = _fd.prior(conn, rule["id"])
     if judged is not None:
         record_judgement(app, rule, judged, now)
     opened = cleared = 0
@@ -1742,6 +1756,8 @@ def apply(app, rule: dict, matches: dict, now: float | None = None, judged: dict
                     conn.execute("UPDATE alarms SET cleared_at = ? WHERE id = ?", (now, aid))
                     cleared += 1
             fault_validity.stamp_ids(app, ids)  # judged now: whether its inputs were valid, written once
+            # when each began: "since" only after clean runs of the rule as it is now (#475), written once
+            _fd.decide_live(conn, [(i, u) for i, u in zip(ids, [u for u in want if u not in open_rows])], before, now)
             # one opened on stale data still matching now its inputs are valid: split here (not a clear)
             fault_validity.split_live(app, conn, rule, {u: a for u, a in open_rows.items() if u in want}, now)
     return {"opened": opened, "cleared": cleared}
@@ -1778,8 +1794,9 @@ def controller_alarm(app, topic: str, event: dict, ts=None) -> str | None:
             return "cleared"
         msg, sev = _controller_message(event), ba.severity(event)
         if row is None:
-            got = conn.execute("INSERT OR IGNORE INTO alarms (rule_id, point_uri, message, severity, opened_at) "
-                               "VALUES (?,?,?,?,?) RETURNING id", (ba.RULE_ID, uri, msg, sev, when)).fetchone()
+            got = conn.execute("INSERT OR IGNORE INTO alarms (rule_id, point_uri, message, severity, opened_at, "
+                               "start_known, opened_why) VALUES (?,?,?,?,?,1,?) RETURNING id",
+                               (ba.RULE_ID, uri, msg, sev, when, _fd.CONTROLLER)).fetchone()
             fault_validity.stamp_ids(app, [got[0]] if got else [])
             return "opened"
         conn.execute("UPDATE alarms SET message = ?, severity = ? WHERE id = ?", (msg, sev, row[0]))
@@ -1848,6 +1865,20 @@ def list_alarms(app, state: str = "open", scope=None) -> list[dict]:
     from baler.single import connector_alarms, mutes
 
     muted = mutes.active(app)
+    # #475: when each fault began (or only when it was found), as its finding and every other page say it, in its
+    # site's zone (fault_dates, findings.local)
+    from baler.single import findings as fx
+
+    starts = _fd.alarm_starts(app, [r[0] for r in rows])
+    pm = fx._point_map(app) if rows else {}
+    zones: dict = {}
+
+    def _start(aid, uri):
+        t, ok = starts.get(aid, (None, False))
+        site = (pm.get(uri) or (None, None))[1]
+        if site not in zones:
+            zones[site] = fx.site_tz(app, site)
+        return {"start": t, "start_known": ok, "start_words": _fd.words(t, ok, zones[site]), "tz": zones[site]}
     conn_names = connector_alarms.labels(app) if any(r[1].startswith(connector_alarms.RULE_PREFIX) for r in rows) else {}
 
     def source(rule_id):
@@ -1858,7 +1889,7 @@ def list_alarms(app, state: str = "open", scope=None) -> list[dict]:
              "source": source(r[1]), "point_ref": ref, "point_dis": dis.get(ref) or conn_names.get(r[3]) or ref,
              "message": r[4], "severity": r[5], "opened_at": r[6], "cleared_at": r[7], "acked_at": r[8],
              "acked_by": r[9], "continues": r[10], "cleared_why": r[11], "began": r[12] or r[6],
-             "inputs_valid": r[13]}
+             "inputs_valid": r[13], **_start(r[0], r[3])}
             for r, ref in zip(rows, refs)]
 
 

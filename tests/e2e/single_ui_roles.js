@@ -19,7 +19,8 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const p = await b.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
   const errs = [];
   p.on("pageerror", (e) => errs.push("pageerror " + e));
-  p.on("console", (m) => { if (m.type() === "error" && !(/status of 403/.test(m.text()) && CLOSED.test(m.location().url))) errs.push(m.text()); });
+  // Tagging asks for suggestions, which are off on this server: a 404 the page hides that card on
+  p.on("console", (m) => { if (m.type() === "error" && !(/status of 404/.test(m.text()) && /\/tagging\/workbench/.test(m.location().url)) && !(/status of 403/.test(m.text()) && CLOSED.test(m.location().url))) errs.push(m.text()); });
   p.on("dialog", (d) => { errs.push(`native ${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
   const vis = (sel) => p.isVisible(sel);
   async function login(email) {
@@ -39,8 +40,17 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   }
   const landed = {}, shotLanding = {};
   // what one role is shown, tab by tab
+  // the notes that say who can do what this role can't, on the page shown
+  const notes = () => p.$$eval("section.view:not([hidden]) .not-admin, section.view:not([hidden]) .not-editor",
+    (l) => l.filter((x) => x.offsetParent).map((x) => x.textContent.trim()));
   async function shown() {
-    const out = {};
+    const out = {}, said = out.said = {};
+    for (const tab of ["points", "alarms", "calcs", "dash", "energy", "jobs", "connectors", "tagging"]) {
+      if (!(await vis(`a[data-tab=${tab}]`))) continue;
+      await p.click(`a[data-tab=${tab}]`);
+      await p.waitForSelector(`#view-${tab}:not([hidden])`);
+      said[tab] = await notes();
+    }
     await p.click("a[data-tab=points]");
     await p.waitForSelector("#tree > ul > li");
     await p.click("#tree > ul > li:first-child > .node");
@@ -50,6 +60,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     out.newSite = await vis("#rec-new-site");
     out.editTags = await vis("#rec-edit");
     out.addEquip = await vis("#rec-add-equip");
+    out.whoDeletes = /An admin deletes/.test(await p.textContent("#rec-tools"));
     await p.click("a[data-tab=alarms]");
     await p.waitForTimeout(600);
     out.ruleForm = await vis("#rule-form");
@@ -70,13 +81,15 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   }
   try {
     const want = {
-      admin: { consoleTab: true, keysTab: true, newSite: true, editTags: true, addEquip: true, ruleForm: true, ruleEdit: true,
+      admin: { consoleTab: true, keysTab: true, newSite: true, editTags: true, addEquip: true, whoDeletes: false, ruleForm: true, ruleEdit: true,
                rulePacks: true, notify: true, dashNew: true, jobForm: true, consoleRoute: true },
-      viewer: { consoleTab: false, keysTab: false, newSite: false, editTags: false, addEquip: false, ruleForm: false, ruleEdit: false,
+      viewer: { consoleTab: false, keysTab: false, newSite: false, editTags: false, addEquip: false, whoDeletes: false, ruleForm: false, ruleEdit: false,
                 rulePacks: false, notify: false, dashNew: false, jobForm: false, consoleRoute: false },
-      operator: { consoleTab: false, keysTab: false, newSite: true, editTags: true, addEquip: true, ruleForm: false, ruleEdit: false,
+      operator: { consoleTab: false, keysTab: false, newSite: true, editTags: true, addEquip: true, whoDeletes: true, ruleForm: false, ruleEdit: false,
                   rulePacks: false, notify: false, dashNew: true, jobForm: false, consoleRoute: false },
     };
+    const adminOnly = ["alarms", "calcs", "energy", "jobs"], editorOnly = ["points", "dash", "tagging"];
+    const silent = { admin: [], operator: [...adminOnly, "connectors"], viewer: [...adminOnly, ...editorOnly] };  // tabs with a note
     await p.goto(BASE + "/");
     for (const role of ["admin", "viewer", "operator"]) {
       await login(`${role}@example.com`);
@@ -84,7 +97,16 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
       const wrong = Object.keys(want[role]).filter((k) => got[k] !== want[role][k]);
       check(!wrong.length && got.ruleFilterRaw === 0,
         `${role} is shown what it can use: ${wrong.length ? "WRONG " + wrong.map((k) => `${k}=${got[k]}`).join(", ") : Object.entries(got).filter(([, v]) => v === true).map(([k]) => k).join(", ") || "read-only views"}`);
-      if (SHOTS) await p.screenshot({ path: SHOTS + `roles-${role}.png` });
+      const noted = Object.keys(got.said).filter((t) => got.said[t].length).sort();
+      check(noted.join() === [...silent[role]].sort().join()
+        && Object.values(got.said).flat().every((x) => /^Read-only: an (operator or )?admin /.test(x)),
+        `${role} is told who can do what is not shown, on: ${noted.join(", ") || "no page (all is shown)"}`);
+      if (SHOTS) {
+        await p.click("a[data-tab=calcs]"); await p.click('a[data-cview="library"]'); await p.waitForTimeout(400);
+        await p.screenshot({ path: SHOTS + `roles-${role}-library.png` });
+        await p.click("a[data-tab=alarms]"); await p.waitForTimeout(400);
+        await p.screenshot({ path: SHOTS + `roles-${role}.png`, fullPage: true });
+      }
       const l = landed[role], writer = role !== "viewer";
       check(l.hash === "" && l.noteForm === writer && (writer || l.buttons.length === 0),
         `${role} lands on Today${writer ? ", with the shift note form" : ", read-only (no note form, no buttons)"}: ${JSON.stringify(l)}`);
@@ -104,6 +126,27 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await login("viewer@example.com");
     await p.evaluate((id) => { location.hash = "dash/" + id; }, DASH);
     await p.waitForSelector(".tile-faults .evidence-link", { timeout: T });
+    // #498: at 1440 pixels no tile cuts its table off, with long names and costs in two currencies
+    await p.setViewportSize({ width: 1440, height: 900 });
+    await p.route("**/dashboards/*/data*", async (route) => {
+      const res = await route.fetch(), v = await res.json(), faults = v.tiles[0].data;
+      const long = "Riverside Regional Hospital and Medical Centre, North Campus";
+      faults.rows = [{ ...faults.rows[0], rule: "Heating and cooling at the same time in one air handler", equip_dis: "Air handling unit 12, operating theatres",
+        site_dis: long, cost: 1234567.89, currency: "CAD", evidence: null }, { ...faults.rows[0], site_dis: long, evidence: null, cost: 5, cost_counted_elsewhere: true,
+        cost_shared_with: ["Outside air damper hunting"], cost_shared_hours: 12 }, ...faults.rows];
+      v.tiles.push({ type: "energy", title: "Energy", data: { kind: "energy", totals: { kwh: 98765432, cost: null, cost_by_currency: { CAD: { cost: 1 }, USD: { cost: 2 } } },
+        sites: ["CAD", "USD"].map((currency) => ({ dis: long, kwh: 12345678.9, cost: 1234567.89, currency, doubtful: true })) } },
+      { type: "table", title: "Table", data: { kind: "table", columns: ["dis", "siteRef", "equipRef", "note"], rows: [[long, long, long, long]] } });
+      await route.fulfill({ response: res, json: v });
+    });
+    await p.evaluate(() => document.querySelector("#dash-apply").click());
+    await p.waitForSelector(".tile-energy table", { timeout: T });
+    const cut = await p.$$eval("#dash-tiles .tile", (l) => l.flatMap((t) => [...t.querySelectorAll("td")]
+      .filter((c) => c.getBoundingClientRect().right > t.getBoundingClientRect().right + 1).map((c) => `${t.className}: ${c.textContent}`)));
+    if (SHOTS) await p.screenshot({ path: SHOTS + "dashboard-1440.png", fullPage: true });
+    check(!cut.length && /1,234,567.89 CAD/.test(await p.textContent(".tile-faults")), `at 1440 pixels every column of every tile is in view: ${JSON.stringify(cut)}`);
+    await p.unroute("**/dashboards/*/data*");
+    await p.setViewportSize({ width: 1280, height: 860 });
     await p.click(".tile-faults .evidence-link >> nth=0");
     await p.waitForSelector("#view-alarms:not([hidden])", { timeout: T });
     await p.waitForSelector("#evidence-verdict", { timeout: T });

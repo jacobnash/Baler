@@ -83,6 +83,32 @@
     return `times in ${!short && /GMT[+-]/.test(names) ? `${fmtIn(z).zone} (${names})` : names}`;
   }
 
+  // The one zone these zones share, else null: the same by their rules from 2000 to 2037, not by their names
+  // (US/Eastern is America/New_York), as the server compares them (ranges.shared) (#607)
+  const clocks = new Map();
+  function clockOf(z) {
+    if (!clocks.has(z)) {
+      const at = (t) => { const p = parts(t, z); return `${Date.parse(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}Z`) - t} ${p.timeZoneName}`; };
+      const out = [];
+      let now = "";
+      for (let t = Date.UTC(2000, 0, 1), was = t; t < Date.UTC(2038, 0, 1); was = t, t += 7 * DAY) {
+        if (at(t) === now) continue;
+        let lo = was, hi = t;
+        while (hi - lo > MIN) { const mid = lo + Math.floor((hi - lo) / 2 / MIN) * MIN; if (at(mid) === now) lo = mid; else hi = mid; }
+        now = at(t);
+        out.push(`${hi} ${now}`);
+      }
+      clocks.set(z, out.join());
+    }
+    return clocks.get(z);
+  }
+  function sharedZone(zones) {
+    const names = [...new Set(zones)].sort();
+    if (!names.length || names.some((z) => !z)) return null;
+    // a zone this browser has no rules for reads as the pages' own: only its name can tell it apart
+    return names.length === 1 || (names.every((z) => fmtIn(z).zone === z) && names.every((z) => clockOf(z) === clockOf(names[0]))) ? names[0] : null;
+  }
+
   // Index of the sample nearest t (binary search).
   function nearest(t, x) {
     let lo = 0, hi = t.length - 1;
@@ -334,5 +360,5 @@
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   }
 
-  window.BalerChart = { draw, downsample, nearest, fmtTime, fmtNum, COLORS, setZone, wall, unwall, parse };
+  window.BalerChart = { draw, downsample, nearest, fmtTime, fmtNum, COLORS, setZone, sharedZone, wall, unwall, parse };
 })();

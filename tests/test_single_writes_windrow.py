@@ -303,8 +303,8 @@ def test_commands_and_schedules_in_a_browser(live):
     # the connector's equipment is on two of the customer's sites: its switch affects both (#493)
     from baler import record_edit
 
-    for key, dis in (("harbor", "Harbor Point Tower"), ("pier", "Pier 9")):
-        record_edit.create_record(app.store, "site", f"urn:site:test/{key}", {"dis": dis, "tags": {"tz": "New_York"}})
+    for key, dis, tz in (("harbor", "Harbor Point Tower", "Los_Angeles"), ("pier", "Pier 9", "New_York")):
+        record_edit.create_record(app.store, "site", f"urn:site:test/{key}", {"dis": dis, "tags": {"tz": tz}})
     record_edit.create_record(app.store, "equip", "urn:equip:fbf/site-a/ahu-2", {"dis": "AHU-2", "tags": {
         "windrowSite": "site-a", "windrowInstance": "w1"}}, "urn:site:test/pier")
     r = requests.post(base + "/connectors/map", headers=hdr(), json={"equip": _ref(EQUIP), "site": "@urn:site:test/harbor"})

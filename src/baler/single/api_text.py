@@ -1,0 +1,236 @@
+"""What the API reference (baler.single.api_docs) says of each area, and of each route whose module's own documentation
+says nothing a customer can use. A module's documentation is written for whoever changes the code; this is written for
+whoever calls the server. A route is keyed as api_docs._key spells it: its method, and its path with each id a *."""
+
+AREAS = {
+    "alarms": "Rules, and the alarms they open. A rule is a filter that finds points and a little Python that judges them.",
+    "analysis": "Hunting and short cycling at one point: the verdict and the trend behind it.",
+    "api_docs": "This reference.",
+    "app": "Signing in, users, API keys, sessions, the server's health, and readings sent in or read back.",
+    "calc_library": "Ready-made calculations to add and then change like any other.",
+    "calcs": "Calculations: points and KPIs worked out from other points, kept up to date, with every change recorded.",
+    "connectors": "BACnet and Modbus devices, reached through Windrow, the connector this server runs.",
+    "dashboards": "Dashboards, and the reports made from them.",
+    "edit": "Creating, changing and deleting sites, equipment and points, by hand or from a template.",
+    "energy": "Energy use, tariffs, cost and weather-adjusted baselines, for one site or all of them.",
+    "faults": "Fault history: when each rule found a fault, on which equipment.",
+    "fieldconn": "Connections that are read on a schedule: SQL, OPC UA, SNMP and oBIX.",
+    "findings": "Findings: a fault being followed up, with an owner, a due date, a state and a history. Numbered per site.",
+    "findings_export": "The findings log as a spreadsheet.",
+    "findings_handoff": "Sending a finding to someone who has no account, as a link.",
+    "findings_morning": "The Today page: what changed at a site since the last shift, and the notes left for the next one.",
+    "findings_pdf": "The findings log as a PDF, with each finding's charts, and the logo printed on it.",
+    "jobs": "Jobs: console code run on a schedule. The last 50 runs of each are kept.",
+    "kpis": "KPIs over a period, by site and for all sites, against their goals.",
+    "mutes": "Muting a fault for a while, with the reason.",
+    "notify": "Who is told about alarms, by webhook or email, and after how long.",
+    "rule_library": "Ready-made rules to add and then change like any other.",
+    "rule_packs": "Ready-made rules grouped by equipment type, switched on together and run over the history already stored.",
+    "script": "The Python console and its saved functions.",
+    "site_calendar": "Each site's calendar: the holidays and closed days that energy baselines, tariffs and rules allow for.",
+    "site_settings": "Settings that apply to the whole server. Each change is recorded.",
+    "sources": "Other Haystack servers whose records and history are copied here on a schedule.",
+    "tagsuggest": "Tagging suggestions (experimental): what Baler proposes for a site, with its reasons.",
+    "tagwork": "Tagging points and equipment. Every change can be previewed first and undone after.",
+    "ui": "The web pages.",
+    "weather": "Hourly outdoor temperature and humidity for each site that has coordinates, from Open-Meteo.",
+    "writes": "Commands to points and controllers' schedules. Each is checked first and recorded.",
+}
+
+ROUTES = {
+    "GET /docs/api.json": "This reference as JSON: [{area, summary, routes: [{method, path, text, described}]}]. No sign-in needed.",
+    "GET /auth/changes": "Who changed which user, API key, site limit or permission to save code, from where, before and after; "
+                         "newest first. ?limit= up to 1000, 200 unless given. Admins only.",
+    "GET /docs/api": "This page: every route the server answers, by area. No sign-in needed.",
+    # signing in, users and keys
+    "GET /health": "Whether the server is running, its version, and counts of users, points and readings. No sign-in needed.",
+    "GET /auth/setup": "{needsSetup}: true until the first admin is created. No sign-in needed.",
+    "POST /auth/login": "{email, password}: sign in. The answer carries the token to send with every other request. After "
+                        "several wrong passwords the next try has to wait.",
+    "POST /auth/logout": "End this session. An API key is revoked by an admin instead.",
+    "GET /auth/me": "Who is asking: the account or API key, its role and the sites it reaches.",
+    "GET /auth/users": "Every account, with its role and sites. Admins only.",
+    "DELETE /auth/users/*": "Delete an account. Admins only; the last admin can't be deleted.",
+    "GET /auth/api-keys": "Every API key: its name, role, sites and expiry, never the key itself. Admins only.",
+    "DELETE /auth/api-keys/*": "Revoke an API key at once. Admins only.",
+    "GET /tls": "The server's HTTPS certificate: whom it names, its fingerprint and when it expires, with a warning from 30 "
+                "days before. {\"https\": false} when the server has none. Admins only.",
+    # readings
+    "POST /ingest/ingest": "The same as POST /ingest.",
+    "GET /ingest/history": "A point's readings, [{ts, value}], from start up to end, all in epoch seconds. If a calculated "
+                           "point's figures aren't trusted, the X-Baler-Not-Trusted header says why.",
+    "DELETE /ingest/history": "Delete one stored reading: ?point=&ts=&reason=. Admins only. Who deleted it, its value and the "
+                              "reason are recorded (GET /auth/changes).",
+    # rules and alarms
+    "GET /alarms": "The alarms: open ones, or all of them.",
+    "POST /alarms/*/ack": "Acknowledge an alarm. Operators and admins.",
+    "GET /rules": "Every rule.",
+    "POST /rules": "{name, filter, code, severity, enabled, cost_per_hour, id?}: create a rule, or change the one with that "
+                   "id. Admins who may save code.",
+    "DELETE /rules/*": "Delete a rule. Admins only.",
+    "POST /rules/*/test": "Judge the points now and answer with the result; no alarm changes. Admins only.",
+    "POST /rules/*/run": "Judge the points now, opening and clearing alarms. Admins only.",
+    "POST /rules/*/backfill": "{days} or {start, end}: run the rule over past history and keep the faults it finds. Admins only.",
+    "POST /rules/history-test": "{filter, code, days}: try an unsaved rule over past history; nothing is kept. Admins only.",
+    "POST /rules/to-calcs": "Turn rules into calculations that keep their fault periods. Admins who may save code.",
+    "GET /analysis/oscillation": "Whether a point hunts (swings steadily) over a period, with each episode in words, the trend "
+                                 "and its spectrum.",
+    "GET /analysis/cycling": "Whether equipment starts and stops too often over a period. min_on and min_off are the shortest "
+                             "acceptable runs and stops, in seconds; per_hour is the most starts in an hour.",
+    "GET /faults": "The faults found over a period, by rule and equipment, for the sites or equipment named.",
+    "POST /calcs": "Create a calculation, or a new version of one ({id, ...}). Admins who may save code.",
+    "POST /calcs/deleted/*/restore": "Bring back a deleted calculation. Admins who may save code.",
+    "POST /calcs/*/versions/*/accept": "Make a waiting version the current one. One with steps not judged needs override and a "
+                                       "reason. Admins who may save code.",
+    "POST /calcs/*/versions/*/reject": "Drop a waiting version. Admins who may save code.",
+    "POST /calcs/*/versions/*/rollback": "Bring back an old version: it is worked out again and waits to be accepted. Admins who may "
+                                         "save code.",
+    "POST /calcs/*/check": "{target}: work out one target in full, to see how far back the calculation reaches. Admins only.",
+    "POST /calcs/*/switch": "{on: true or false, reason}: turn a calculation on or off. Admins only.",
+    "GET /kpis/peak": "The highest demand of all the sites together: their demand added up at each moment.",
+    # findings and the Today page
+    "POST /findings": "{rule_id, equip} to raise a finding from a fault, or {equip, title, ...} to raise one by hand. "
+                      "Operators and admins.",
+    "GET /findings/*": "One finding, with its evidence and history.",
+    "GET /findings": "The findings at the sites you reach.",
+    "PATCH /findings/*": "Change any of class, owner_name, owner_email, owner_phone, due, action, measure and work_order. "
+                         "Operators and admins.",
+    "POST /findings/*/ack": "Acknowledge a new finding. Operators and admins.",
+    "POST /findings/*/assign": "{owner_name, owner_email or owner_phone, due?}: give the finding an owner. Operators and admins.",
+    "POST /findings/*/fixed": "{done, found?, by?, cause?, actual_cost?}: report the repair. Baler then watches whether the fault "
+                              "stays clear. Operators and admins.",
+    "POST /findings/*/verify": "Confirm the repair, once the data shows the fault stayed clear. Operators and admins.",
+    "POST /findings/*/wontfix": "{reason}: close the finding without a repair. A health and safety finding needs an admin.",
+    "POST /findings/*/reopen": "{note}: reopen a finding that was closed without a repair, saying why. Operators and admins.",
+    "POST /findings/*/snooze": "{until}: set the finding aside until a date, a year away at most. Never a health and safety "
+                               "finding. Operators and admins.",
+    "POST /findings/*/unsnooze": "End a snooze early. Operators and admins.",
+    "POST /findings/*/recompute": "Add a new dated copy of the evidence beside the first one, once an hour at most. Operators "
+                                  "and admins.",
+    "GET /findings/export.xlsx": "The findings log as a spreadsheet, for the sites you reach.",
+    "GET /findings/export.pdf": "The findings log as a PDF, for the sites you reach.",
+    "GET /findings/logo": "The logo printed on the PDF.",
+    "POST /findings/logo": "{png: base64}: set the logo printed on the PDF. A PNG of at most 300 KB and 600 pixels. Admins only.",
+    "DELETE /findings/logo": "Remove the logo printed on the PDF. Admins only.",
+    "GET /f/*": "The page a finding's link opens, for someone with no account. It works on the building's network only. Opening it "
+                "acknowledges a new finding.",
+    "POST /f/*/fixed": "{done, found?}: the repair, reported from that page, as a form or JSON. The building's network only.",
+    "GET /findings/*/links": "The links made for a finding: to whom and when, never the links themselves. Operators and admins.",
+    "POST /findings/*/links/*/revoke": "Stop a link working. Operators and admins.",
+    "POST /findings/*/send": "{name, email, due?, note?}: assign the finding and email its link to that person. Operators and admins.",
+    "GET /morning": "A site's Today page as data.",
+    "GET /morning/notes": "A site's shift notes, dismissed ones too.",
+    "POST /morning/notes": "{site, text}: leave a note for the next shift. Operators and admins.",
+    "POST /morning/notes/*/dismiss": "Take a shift note off the Today page. Operators and admins.",
+    "POST /periods/*/mute": "{reason, until}: mute a fault until a time (ISO, or epoch milliseconds). Operators and admins.",
+    # dashboards, energy, calendar, weather
+    "GET /dashboards": "Every dashboard.",
+    "POST /dashboards": "{name, scope, range, tiles, report_schedule, report_to, id?}: create a dashboard, or change the one with "
+                        "that id. Operators and admins.",
+    "GET /dashboards/*": "One dashboard, as it is set up.",
+    "DELETE /dashboards/*": "Delete a dashboard. Operators and admins.",
+    "GET /dashboards/_/choices": "The sites and equipment a dashboard can show.",
+    "GET /dashboards/_/kpis": "The KPIs a dashboard can show.",
+    "GET /energy/tariffs": "Every tariff you may see.",
+    "POST /energy/tariffs": "Create a tariff, or change the one with that id. Admins only.",
+    "DELETE /energy/tariffs/*": "Delete a tariff. Admins only.",
+    "POST /energy/sites": "{site, tariff_id}: choose a site's tariff; null for none. Admins only.",
+    "GET /energy/baseline": "A site's use over a period against what its baseline period and the weather predict.",
+    "GET /calendar": "The calendar entries, for one site (?site=) or all you reach.",
+    "POST /calendar": "{site, from, to?, kind: closed or holiday, label?}, or a list of them: add entries. Dates are "
+                      "YYYY-MM-DD, both included. Admins only.",
+    "DELETE /calendar/*": "Delete a calendar entry. Admins only.",
+    "POST /weather/sites": "{site, lat, lon, units: metric or imperial}: set where a site's weather is read for. Admins only.",
+    "DELETE /weather/sites/*": "Stop reading weather for a site. Admins only.",
+    "POST /weather/sync": "{site?, start?}: read the weather now. Admins only.",
+    # jobs, console, notifications, settings, sources
+    "GET /jobs": "Every job, with its last run.",
+    "POST /jobs": "{name, code, schedule, enabled, id?}: create a job, or change the one with that id. Admins who may save code.",
+    "DELETE /jobs/*": "Delete a job. Admins only.",
+    "POST /jobs/*/run": "Run a job now. Admins only.",
+    "GET /jobs/*/runs": "A job's last runs: when, how long and the result.",
+    "POST /script/run": "{code, format: full or summary}: run Python against the live data and answer with the result. Admins only.",
+    "POST /script/axon": "{axon} -> {python, status: converted, partial or failed, unmapped, error}: the same expression in Python; "
+                         "unmapped names the functions left to convert by hand. Nothing is run. Admins only.",
+    "GET /script/confinement": "Which limits on what saved code can do are active here, and why any is not. Admins only.",
+    "GET /script/functions": "The saved functions.",
+    "POST /script/functions": "{name, code, doc}: save a function for the console, jobs and rules. Admins who may save code.",
+    "DELETE /script/functions/*": "Delete a saved function. Admins only.",
+    "GET /notify/targets": "Who is told about alarms. Admins only.",
+    "POST /notify/targets": "{name, kind: webhook or email, target, min_severity, delay_min, on_clear, enabled, id?}: add someone to "
+                            "tell, or change the one with that id. Admins only.",
+    "DELETE /notify/targets/*": "Stop telling this one. Admins only.",
+    "POST /notify/targets/*/test": "Send a test message. Admins only.",
+    "GET /notify/log": "The messages sent, and any that failed. Admins only.",
+    "PATCH /settings": "{key: value, ..., reason?}: change settings. Admins only; each change is recorded.",
+    "GET /sources": "Every source, with its last run; never its password. Admins only.",
+    "POST /sources": "{name, url, username, password, point_filter?, equip_filter?, since?, schedule?, enabled?, overlap_s?, "
+                     "recheck_days?}: add a source, or change the one of that name. Admins only.",
+    "DELETE /sources/*": "Remove a source. Admins only.",
+    "POST /sources/*/run": "Read a source now. Admins only.",
+    # connectors
+    "POST /connectors/bacnet": "{enabled, address, site, foreign, ttl, network}: turn BACnet and Modbus on or off, and choose the "
+                               "network interface. Admins only.",
+    "POST /connectors/sources": "{id?, kind, name, settings, secrets?, schedule?, enabled?}: add a connection, or change the one with "
+                                "that id. Admins only.",
+    "DELETE /connectors/sources/*": "Remove a connection. Admins only.",
+    "GET /connectors/bacnet/api/status": "Windrow's state: its connections, devices and last error. Operators and admins.",
+    "GET /connectors/bacnet/api/bacnet/network": "The BACnet network Windrow is on. Operators and admins.",
+    "GET /connectors/bacnet/api/announced": "The devices that announced themselves. Operators and admins.",
+    "GET /connectors/bacnet/api/devices": "The known devices, with the status of each. Operators and admins.",
+    "PATCH /connectors/bacnet/api/devices/*": "Change a device's status. Admins only.",
+    "POST /connectors/bacnet/api/discover": "Look for BACnet devices. Admins only.",
+    "POST /connectors/bacnet/api/discover/routers": "Look for BACnet routers and the networks behind them. Admins only.",
+    "POST /connectors/bacnet/api/learn": "Read which points a BACnet device has. Admins only.",
+    "POST /connectors/bacnet/api/schedules": "Read a BACnet device's schedules. Admins only.",
+    "GET /connectors/bacnet/api/jobs": "The searches and reads running in the background. Operators and admins.",
+    "POST /connectors/bacnet/api/jobs": "Start a search or read in the background. Admins only.",
+    "GET /connectors/bacnet/api/jobs/*": "One background search or read, and its result. Operators and admins.",
+    "GET /connectors/bacnet/api/connections": "The BACnet connections. Operators and admins.",
+    "POST /connectors/bacnet/api/connections": "Add a BACnet connection. Admins only.",
+    "PATCH /connectors/bacnet/api/connections/*": "Change a BACnet connection. Admins only.",
+    "DELETE /connectors/bacnet/api/connections/*": "Remove a BACnet connection. Admins only.",
+    "PATCH /connectors/bacnet/api/connections/*/credential": "Change the credential a BACnet connection uses. Admins only.",
+    "GET /connectors/bacnet/api/connections/*/alarms": "The alarms the device itself holds. Operators and admins.",
+    "GET /connectors/bacnet/api/connections/*/schedules": "The device's own schedules. Operators and admins.",
+    "GET /connectors/bacnet/api/modbus/connections": "The Modbus connections. Operators and admins.",
+    "POST /connectors/bacnet/api/modbus/connections": "Add a Modbus connection. Admins only.",
+    "PATCH /connectors/bacnet/api/modbus/connections/*": "Change a Modbus connection. Admins only.",
+    "DELETE /connectors/bacnet/api/modbus/connections/*": "Remove a Modbus connection. Admins only.",
+    "PATCH /connectors/bacnet/api/modbus/connections/*/credential": "Change the credential a Modbus connection uses. Admins only.",
+    "POST /connectors/bacnet/api/modbus/discover": "Look for Modbus devices. Admins only.",
+    "POST /connectors/bacnet/api/modbus/test-read": "Read a Modbus register once, to check its settings. Admins only.",
+    **{f"{m} /connectors/bacnet/api/write": "Always refused. Send commands with POST /writes, which checks and records them."
+       for m in ("POST", "PATCH", "DELETE")},
+    # records, tagging, pages, commands
+    "DELETE /records/templates/*": "Delete a saved equipment template. Operators and admins.",
+    "GET /tagging/saved-templates": "The saved tagging templates: for a type of equipment, which point names get which tags.",
+    "POST /tagging/saved-templates": "{name, type, rows: [{match, markers}]}: save one; {name, delete: true}: delete it. Operators "
+                                     "and admins.",
+    "POST /tagging/move": "{site, match, equip, dry_run}: put the points whose names match on a piece of equipment. equip "
+                          "is its id, or \"none\" to take them off theirs; or leave it out and have the pattern name it: in "
+                          "\"<equip> Zone Temp\", <equip> captures the equipment's name. Operators and admins.",
+    "GET /tagging/workbench": "What Baler proposes for a site: equipment, links, point tags and corrections, each with its "
+                              "reasons, and questions where it isn't sure.",
+    "GET /tagging/csv": "The site's equipment and points as a CSV table to edit.",
+    "GET /tagging/export": "One session's changes as a file, to apply to another copy of the model.",
+    "POST /tagging/reapply": "{doc, dry_run}: apply the changes in such a file. dry_run only says what they would do. Operators "
+                             "and admins.",
+    "POST /tagging/preview": "{ops}: what a set of changes would do. Nothing is changed.",
+    "GET /ui": "The web pages, and the files they are made of. No sign-in needed; the data on them does need it.",
+    "GET /ui/.*": "The web pages, and the files they are made of. No sign-in needed; the data on them does need it.",
+    "POST /writes": "{point, value, level: 8 unless given, minutes?, reason}: command a point. Operators and admins.",
+    "POST /writes/default": "{point, value, reason, confirm?}: set the value a point falls back to when nothing commands it. "
+                            "Admins only.",
+    "GET /writes": "What Baler commands at a point, level by level, how it reaches the controller, and the past commands.",
+    "POST /writes/sites": "{site, enabled?, high_levels?, life_safety?, operator_min?, operator_max?, reason}: change a site's command "
+                          "settings. Admins only.",
+    "POST /schedules": "{equip, object, weekly?, exceptions?, default?, minutes?, reason}: write a controller's schedule. Operators "
+                       "and admins.",
+    "GET /writes/sites": "Each site's command settings: whether commands are on, the range operators may use, and the "
+                         "life-safety limits.",
+    "GET /writes/keys": "Which connectors have a key for signing commands, never the keys. Admins only.",
+    "POST /writes/keys": "{site, instance}: make a new signing key for that connector, shown in this answer only. The old one stops "
+                         "at once. Admins only.",
+    "POST /writes/keys/revoke": "{site, instance}: remove that connector's signing key. Baler then sends it no commands. Admins only.",
+}
