@@ -306,6 +306,13 @@
       ...(sitesWhy ? [] : [{ uri: "all", dis: "every site" }, ...SITES]).map((s) => h("option", { value: s.uri }, s.dis)));
     $("#user-msg").textContent = sitesWhy;
     checkSite();
+    $("#export-form").site.replaceChildren(...[{ id: "", dis: "every site" }, ...SITES].map((s) => h("option", { value: s.id }, s.dis)));
+    $("#export-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      $("#export-msg").textContent = "making the file; a long history takes a while…";
+      try { await UI.download(`/export/all.zip?${new URLSearchParams({ site: ev.target.site.value })}`); $("#export-msg").textContent = "downloaded"; }
+      catch (e) { $("#export-msg").textContent = e.message; }
+    };
     const box = $("#user-audit-box");
     if (!box.dataset.wired) { box.dataset.wired = "1"; box.addEventListener("toggle", () => { if (box.open) loadAudit(); }); $("#user-signins-event").addEventListener("change", loadAudit); }
     load();

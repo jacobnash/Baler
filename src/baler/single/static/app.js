@@ -75,6 +75,27 @@
     setTimeout(() => el.remove(), 8000);
   }
 
+  // ------------------------------------------------------------ files (#537)
+  function saveFile(name, blob) {
+    const a = h("a", { href: URL.createObjectURL(blob), download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  // rows the page already holds, as a CSV file. A text a spreadsheet would run as a formula gets a quote first, as the
+  // server's files do (exports.text)
+  function csvCell(v) {
+    let s = v == null || Number.isNaN(v) ? "" : String(v);
+    if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  }
+  const saveCsv = (name, rows) => saveFile(name, new Blob(["\ufeff" + rows.map((r) => r.map(csvCell).join(",") + "\r\n").join("")], { type: "text/csv" }));
+  // a file the server makes, with the sign-in a plain link can't carry
+  async function download(path) {
+    const res = await fetch(path, { headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN)}` } });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+    saveFile((/filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "") || [])[1] || "baler-export", await res.blob());
+  }
+
   // ------------------------------------------------------------ API
   class ApiError extends Error {
     constructor(status, msg) { super(msg); this.status = status; }
@@ -860,6 +881,8 @@
     }
     // the site's clock, whatever tz tag its meter's points carry (#607)
     const siteTz = (r) => ((e.resolved.sites || {})[r.site] || {}).tz || r.tz;
+    EN.shown = { e, siteTz };
+    $("#en-files").hidden = false;
     const cur = e.totals.currency && e.totals.currency !== "mixed" ? ` (${e.totals.currency})` : "";
     const areaUnits = [...new Set(e.sites.map((r) => r.kwh_per_area_unit).filter(Boolean))];
     const perArea = e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
@@ -928,6 +951,20 @@
     $("#en-legend").replaceChildren(...series.map((x) => h("span", {}, h("span", { class: "sw", style: `background:${x.color}` }), `${x.name} (kWh/day)`)));
   }
   $("#en-show").addEventListener("click", showEnergy);
+  $("#en-csv").addEventListener("click", () => {
+    const { e, siteTz } = EN.shown;
+    saveCsv(`energy-sites-${e.resolved.first}-to-${e.resolved.last}.csv`, [["Site", "First day", "Last day", "Time zone", "Energy (kWh)", "Peak (kW)", "Peak interval ends", "Cost",
+      "Energy cost", "Demand cost", "Fixed cost", "Currency", "Energy per area", "Per-area unit", "Heating degree days", "Cooling degree days", "Degree-day unit", "Tariff", "Partial days", "Note"],
+    ...e.sites.map((r) => { const d = (e.resolved.sites || {})[r.site] || e.resolved; return [r.dis, d.first, d.last, siteTz(r), r.kwh, r.peak_kw, r.peak_at, r.cost,
+      r.cost_energy, r.cost_demand, r.cost_fixed, r.currency, r.kwh_per_area, r.kwh_per_area_unit, r.hdd, r.cdd, r.degree_day_unit, r.tariff, Object.keys(r.partial_days || {}).length,
+      [r.doubtful ? `doubtful: ${r.doubtful_reason}` : "", r.cost_note, r.dd_not_judged ? `degree days not judged: ${r.dd_not_judged}` : ""].filter(Boolean).join("; ")]; })]);
+  });
+  $("#en-csv-days").addEventListener("click", () => {
+    const { e, siteTz } = EN.shown;
+    saveCsv(`energy-days-${e.resolved.first}-to-${e.resolved.last}.csv`, [["Site", "Day (site's clock)", "Time zone", "Energy (kWh)", "Hours with readings", "Note"],
+      ...e.sites.flatMap((r) => Object.keys(r.daily).sort().map((d) => { const part = (r.partial_days || {})[d], bad = ((r.energy_check || {}).doubtful_days || {})[d];
+        return [r.dis, d, siteTz(r), r.daily[d], part ? part.hours : "", [part ? "partial day" : "", bad ? "doubtful" : ""].filter(Boolean).join("; ")]; }))]);
+  });
   // QA B9: the ± worked out in the open, with its source, so it can be checked by hand
   function uncertaintyWorking(u, total) {
     const f = (x, d = 0) => Number(x).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
@@ -992,7 +1029,10 @@
         "the site's base temperature. CV(RMSE) is how far off the model typically is on one day, and NMBE how far off it is over the whole period, " +
         "each as a percentage of the average use. R² is how much of the day-to-day change the model explains (1 is all of it)."),
       h("p", { class: "muted small" }, "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
-      ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []));
+      ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []),
+      h("button", { type: "button", id: "bl-csv", onclick: () => saveCsv(`baseline-${b.dis.replace(/[^A-Za-z0-9]+/g, "-")}.csv`, [
+        ["Site", "Day (site's clock)", "Time zone", "Actual (kWh)", "Expected (kWh)", "Expected, low (kWh)", "Expected, high (kWh)", "Baseline", "Result"],
+        ...r.daily.map((d) => [b.dis, d.day, r.tz || b.tz, d.actual, d.expected, d.low, d.high, `${from} to ${to}`, r.verdict])]) }, "Download this result (CSV)"));
     const lf = $("#lim-form");  // for the site just compared, whatever the picker says by now
     lf.hidden = user.role !== "admin"; lf.dataset.site = b.site; $("#lim-site").textContent = b.dis; $("#lim-msg").textContent = "";
     lf.cv.value = b.limits.cv_rmse_pct; lf.nmbe.value = b.limits.nmbe_pct; lf.source.value = b.limits.source || ""; lf.reason.value = "";
@@ -2630,6 +2670,14 @@
     }
   }
 
+  $("#points-csv").addEventListener("click", async () => {
+    const recs = new Map(P.checked);
+    if (P.current) recs.set(refVal(P.current.id), P.current);
+    if (!recs.size) { notify("Pick a point first."); return; }
+    try { await download(`/export/readings.csv?${pointsQuery(recs)}`); } catch (e) { notify(e.message); }
+  });
+  const pointsQuery = (recs) => new URLSearchParams([...[...recs.keys()].map((id) => ["point", id]), ["range", rangeSpec().param]]);
+
   // ------------------------------------------------------------ alarms
   let alarmTimer = null, alarmsInit = false;
   function stopAlarmTimer() { if (alarmTimer) { clearInterval(alarmTimer); alarmTimer = null; } }
@@ -3482,7 +3530,10 @@
     if (r.kind === "table") {
       if (r.chartable && $("#chart-toggle").checked) parts.push(resultChart(r));
       parts.push(h("div", { class: "small muted" }, `${(r.summary && r.summary.rows) ?? r.rows.length} rows × ${r.columns.length} columns${r.truncated ? ` (first ${r.rows.length} returned)` : ""}`));
-      parts.push(resultGrid(r));
+      parts.push(resultGrid(r), h("button", { type: "button", id: "result-csv", onclick: () => saveCsv("console-result.csv", [
+        [r.index_name || (r.chartable ? "Time" : ""), ...(r.tz ? ["Time zone"] : []), ...r.columns.map((c, j) => (r.units && r.units[j] ? `${c} (${r.units[j]})` : c))],
+        ...r.rows.map((row, i) => [r.index ? r.index[i] : i, ...(r.tz ? [r.tz] : []), ...row.map((v) => (v && typeof v === "object" ? JSON.stringify(v) : v))])]) },
+      `Download ${r.truncated ? `these ${r.rows.length} rows` : "this table"} (CSV)`));
     } else if (r.kind === "value") {
       parts.push(h("pre", {}, typeof r.value === "string" ? r.value : JSON.stringify(r.value, null, 2)));
     } else if (r.kind === "summary" && r.summary) {
@@ -3576,7 +3627,7 @@
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
-  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, fmtIso, plural,
+  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural,
     role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
   start();
 })();

@@ -91,6 +91,7 @@
         <div id="chart-legend" class="legend"></div>
         <div id="chart" class="chart"></div>
         <div id="chart-msg" class="muted small"></div>
+        <div class="row wrap"><button type="button" id="points-csv" title="every reading of the points on the chart, over the same days, with units and time zone">Download readings (CSV)</button></div>
         <details id="overrides" class="card" hidden><summary id="overrides-sum"></summary><table id="overrides-list" class="grid"></table></details>
         <h2 id="point-title" class="sub"></h2>
       <p id="point-status" class="small" hidden></p>
@@ -333,6 +334,8 @@
     <div id="en-table"></div>
     <div class="chart" id="en-chart"></div>
     <div id="en-legend" class="legend small"></div>
+    <div class="row wrap" id="en-files" hidden><button type="button" id="en-csv">Download sites (CSV)</button>
+      <button type="button" id="en-csv-days">Download daily kWh (CSV)</button></div>
     <h2 class="sub">KPIs</h2>
     <div id="en-kpis"></div>
 
@@ -700,6 +703,15 @@
       <p id="repair-links-note" class="small"></p>
       <button type="submit" id="repair-links-save">Save</button>
       <span id="repair-links-msg" class="small error"></span>
+    </form>
+    <form id="export-form" class="card">
+      <h2 class="sub">Export data</h2>
+      <p class="small">One zip file in open formats: the model, meters, readings, calendar, findings and notes. Every site also has the
+        rules, calculations, dashboards and settings. README.txt in it lists what is not included, such as accounts and connections.
+        Try it before go-live, as LBNL's Primer on Organizational Use of EMIS (2nd ed., 2021) asks of history export.</p>
+      <label>Sites <select name="site"></select></label>
+      <button type="submit">Download</button>
+      <span id="export-msg" class="small" role="status"></span>
     </form>
     <div class="card">
       <h2 class="sub">Open sessions</h2>

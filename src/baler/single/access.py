@@ -321,6 +321,7 @@ ROUTES = {
     ("GET", "/calendar"): SCOPED,
     ("GET", "/energy"): SCOPED,
     ("GET", "/energy/(tariffs|baseline)"): SCOPED,
+    ("GET", "/export/readings.csv"): SCOPED,
     ("GET", "/kpis"): SCOPED,
     ("GET", "/kpis/peak"): SCOPED,
     # dashboards and reports

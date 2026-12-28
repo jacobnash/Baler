@@ -201,6 +201,8 @@ ACCESS = {
     ("GET", "/analysis/oscillation"): "viewer",
     ("GET", "/analysis/cycling"): "viewer",
     ("GET", "/faults"): "viewer",
+    ("GET", "/export/readings.csv"): "viewer",
+    ("GET", "/export/all.zip"): "admin",
     ("GET", "/calcs/library"): "viewer",
     ("POST", "/calcs/library/{id}"): "admin",
     ("GET", "/rules/library"): "viewer",

@@ -122,6 +122,8 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('GET', '/ingest/history'): (),
     ('GET', '/jobs'): (),
     ('GET', '/jobs/{id}/runs'): (),
+    ('GET', '/export/readings.csv'): (),
+    ('GET', '/export/all.zip'): (),
     ('GET', '/kpis'): BOTH,  # an energy KPI checks its sites' metered energy with the energy program (trust-fix f)
     ('GET', '/kpis/peak'): BOTH,  # energy.coincident
     ('GET', '/notify/log'): (),

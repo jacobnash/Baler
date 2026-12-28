@@ -118,6 +118,7 @@ class App:
             dashboards,
             edit,
             energy,
+            exports,
             faults,
             fieldconn,
             findings,
@@ -143,7 +144,7 @@ class App:
         )
 
         for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, jobs, notify, weather, sources, site_calendar,
-                    energy, kpis, mutes, dashboards,
+                    energy, exports, kpis, mutes, dashboards,
                     writes, connectors, fieldconn, tagwork, tagsuggest, ui, api_docs):
             mod.register(self)
         from baler.single import write_guard

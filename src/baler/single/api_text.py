@@ -13,6 +13,7 @@ AREAS = {
     "dashboards": "Dashboards, and the reports made from them.",
     "edit": "Creating, changing and deleting sites, equipment and points, by hand or from a template.",
     "energy": "Energy use, tariffs, cost and weather-adjusted baselines, for one site or all of them.",
+    "exports": "Downloads in open formats: readings as CSV, and one site or everything as a zip file.",
     "faults": "Fault history: when each rule found a fault, on which equipment.",
     "fieldconn": "Connections that are read on a schedule: SQL, OPC UA, SNMP and oBIX.",
     "findings": "Findings: a fault being followed up, with an owner, a due date, a state and a history. Numbered per site.",
