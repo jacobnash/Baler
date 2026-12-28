@@ -26,14 +26,15 @@ from baler.single import tagvocab as tv
 # damage: 3 = rules, calcs and KPIs can't see it; 2 = some can't, or they read it wrong; 1 = cosmetic / info
 SEVERITY = {"untagged": 3, "no_equip": 3, "equip_untyped": 3, "equip_no_site": 3, "no_function": 3, "unit_conflict": 3,
             "h3_form": 2, "unknown_kind": 2, "unit_missing": 2, "kind_wrong": 2, "duplicate": 2, "no_airref": 1,
-            "not_haystack": 1, "dead": 2, "stuck": 2}
+            "not_haystack": 1, "dead": 2, "stuck": 2, "two_functions": 2, "meter_total": 1}
 WORDS = {"untagged": "no tags: nothing can find it", "no_equip": "not on any equipment", "equip_untyped": "equipment of no known kind",
          "equip_no_site": "equipment on no site", "no_function": "not marked sensor, command or setpoint",
          "unit_conflict": "unit doesn't fit what it measures", "h3_form": "Haystack 3 or vendor tag form",
          "unknown_kind": "tags make no known kind of point", "unit_missing": "no unit",
          "kind_wrong": "value type doesn't fit", "duplicate": "the same object twice", "no_airref":
              "no air handler linked", "not_haystack": "tag Haystack 4 doesn't define", "dead": "no recent data",
-         "stuck": "value stuck"}
+         "stuck": "value stuck", "two_functions": "more than one of sensor, cmd, sp and synthetic",
+         "meter_total": "a meter's energy not marked as a total"}
 
 # Haystack 3 and vendor spellings -> Haystack 4 markers (water context handled in h4_form)
 H3_MAP = {"temperature": ["temp"], "setpoint": ["sp"], "command": ["cmd"], "humid": ["humidity"],
@@ -138,7 +139,7 @@ def validate(app, snap: dict | None = None, ident: dict | None = None, site: str
     for eid, e in eqs.items():
         ms = set(e["markers"])
         t = tagbase.existing_type(ms)
-        if not t:
+        if not t and "weatherStation" not in ms:  # a kind of its own, that Baler makes itself (weather.py)
             g = ident["equips"].get("e:" + eid, {})
             sug = (g.get("type") or {}).get("type") if (g.get("type") or {}).get("confidence", 0) >= show_at \
                 else None  # unsure: no one-click answer (the workbench asks)
@@ -172,7 +173,11 @@ def validate(app, snap: dict | None = None, ident: dict | None = None, site: str
                     "remove": sorted(ms - h4)}]
             add(pid, "point", "h3_form", "; ".join(why), ms, h4, fix)
             ms = h4
-        if ms and not ms & tv.FUNCTION:
+        if len(ms & tv.ONE_OF) > 1:
+            add(pid, "point", "two_functions", " and ".join(sorted(ms & tv.ONE_OF)))
+        if {"elec", "energy"} <= ms and "total" not in ms and "meter" in (eqs.get(p.get("equip")) or {}).get("markers", ()):
+            add(pid, "point", "meter_total", "a register that counts up is a total; energy per interval is not")
+        if ms and not ms & tv.ONE_OF:
             fixed = ms | ({f for f in sm & tv.FUNCTION} or {"sensor"})
             fix = [{"op": "tags", "id": p["uri"], "set": {f: True for f in fixed - ms}}] if sm & tv.FUNCTION else None
             add(pid, "point", "no_function", f"suggested: {(sug or {}).get('words') or 'sensor'}"
@@ -183,7 +188,7 @@ def validate(app, snap: dict | None = None, ident: dict | None = None, site: str
                 if ident.get("show_at") is not None else "no suggestion",
                 ms, sm or ms, fix)
         elif " ".join(sorted(ms & (_DEFINING | tv.SECTION | {"air", "water", "elec", "chilled", "hot", "condenser"})))\
-                not in pick and not any(set(e.split()) <= ms for e in pick if len(e.split()) >= 3):
+                not in pick and "weather" not in ms and not any(set(e.split()) <= ms for e in pick if len(e.split()) >= 3):
             add(pid, "point", "unknown_kind", "these tags make no kind of point Haystack 4 or the packs describe")
         q = tv._quantity_dim(ms)
         dim = tv.DIM.get(p["unit"]) if p.get("unit") else None

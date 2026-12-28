@@ -362,6 +362,30 @@ def test_the_validator_ranks_by_damage_and_says_what_cannot_see_a_record(app):
     assert vav["severity"] == 1
 
 
+def test_the_validator_finds_two_functions_and_an_unmarked_meter_total_and_leaves_weather_alone(app):
+    """#428: a point both cmd and sensor, and a meter's energy without total, are problems; the weather station and
+    points Baler makes itself are not; a CSV that would put both on one point is refused in its preview."""
+    from baler.single import tagtable, weather
+
+    weather._ensure_station(app, "urn:site:haystack:site:s1", "S1")
+    both = {"op": "tags", "id": U("s1.ahu1.dat"), "set": {"cmd": True}}
+    tagchanges.apply(app, [both, {"op": "tags", "id": U("s1.kwh"), "set": {"sensor": True}}], WHO, recompute=False)
+    v = tagcheck.validate(app)
+    by = {p["code"]: p for p in v["problems"]}
+    assert by["two_functions"]["uri"] == U("s1.ahu1.dat") and by["two_functions"]["detail"] == "cmd and sensor"
+    assert by["meter_total"]["uri"] == U("s1.kwh")
+    assert not [p for p in v["problems"] if "weather" in p["uri"] and p["code"] in ("equip_untyped", "unknown_kind")]
+    tagchanges.apply(app, [{"op": "tags", "id": U("s1.kwh"), "set": {"total": True}}], WHO, recompute=False)
+    assert "meter_total" not in tagcheck.validate(app)["counts"]
+
+    site = next(iter(tagbase.snapshot(app, with_stats=False)["sites"]))
+    text = tagtable.export_csv(app, site)
+    assert "air sensor temp zone" in text
+    _ops, info = tagtable.import_csv(app, site, text.replace("air sensor temp zone", "air cmd sensor temp zone"))
+    assert _ops == [] and [p["reason"] for p in info["problems"]] == [
+        "cmd and sensor on one point: pick one of sensor, cmd, sp, synthetic"]
+
+
 def test_a_fix_keeps_the_original_beside_it(app):
     p = U("s1.ahu1.dat")
     tagchanges.apply(app, [{"op": "tags", "id": p, "set": {"unit": "°C", "srcUnit": "°F"}}], WHO, recompute=False)
