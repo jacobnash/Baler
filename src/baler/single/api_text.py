@@ -6,6 +6,7 @@ AREAS = {
     "alarms": "Rules, and the alarms they open. A rule is a filter that finds points and a little Python that judges them.",
     "analysis": "Hunting and short cycling at one point: the verdict and the trend behind it.",
     "api_docs": "This reference.",
+    "audit_log": "The audit: who did what, in one place, as a download, and sent to a log server.",
     "app": "Signing in, users, API keys, sessions, the server's health, and readings sent in or read back.",
     "calc_library": "Ready-made calculations to add and then change like any other.",
     "calcs": "Calculations: points and KPIs worked out from other points, kept up to date, with every change recorded.",
@@ -56,6 +57,13 @@ ROUTES = {
     "DELETE /auth/api-keys/*": "Revoke an API key at once. Admins only.",
     "GET /tls": "The server's HTTPS certificate: whom it names, its fingerprint and when it expires, with a warning from 30 "
                 "days before. {\"https\": false} when the server has none. Admins only.",
+    "GET /audit": "Who did what, newest first: sign-ins, accounts and keys, settings, records, commands, mutes, connectors and "
+                  "calculations. ?kind= one of those (the answer lists them), ?who= part of a name, ?from= and ?to= dates, "
+                  "?limit= up to 1000. Admins only.",
+    "GET /audit.csv": "The same as a CSV file, with the same filters. Admins only.",
+    "GET /audit/forwarding": "The log server new audit entries are sent to, and when the last was sent or failed. Set it with "
+                             "PATCH /settings, {\"syslog\": {host, port, protocol}}. Admins only.",
+    "POST /audit/forwarding/test": "Send one test message to the log server now. Admins only.",
     # readings
     "POST /ingest/ingest": "The same as POST /ingest.",
     "GET /ingest/history": "A point's readings, [{ts, value}], from start up to end, all in epoch seconds. If a calculated "

@@ -125,6 +125,7 @@ table.grid th { background: var(--bg-subtle); position: sticky; top: 0; font-siz
 table.grid tr:not(.kpi-head):hover td { background: var(--bg-hover); }
 table.grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.grid td { white-space: nowrap; }
+table.grid.wrap-cells td { white-space: normal; overflow-wrap: anywhere; }
 .alarms-on { white-space: normal; }  /* the warning wraps inside the card */
 #bl-checks td { white-space: normal; }  /* a check's reason wraps, not past the page */
 #user-changes-rows td:nth-child(n+6) { white-space: normal; min-width: 14em; }  /* before and after wrap */

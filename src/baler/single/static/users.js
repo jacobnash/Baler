@@ -275,7 +275,7 @@
   // a before or after, in words: ids, timestamps and the email (the "Of" column) left out
   const NOISE = new Set(["id", "org_id", "created_at", "created_by", "email", "user_id"]);
   const shown = (v) => (v == null ? "" : Object.entries(v).filter(([k]) => !NOISE.has(k))
-    .map(([k, x]) => `${k}: ${Array.isArray(x) ? x.map(siteName).join(", ") || "none" : x === null ? (k === "sites" ? "every site" : "none") : x}`).join("; "));
+    .map(([k, x]) => `${k}: ${Array.isArray(x) ? x.map(siteName).join(", ") || "none" : x === null ? (k === "sites" ? "every site" : "none") : /_at$/.test(k) && typeof x === "number" ? when(x) : x}`).join("; "));
   async function loadAudit() {
     const ok = latest("audit");
     const event = $("#user-signins-event").value;  // one kind only: a flood of another can't crowd it out

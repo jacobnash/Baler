@@ -112,6 +112,7 @@ class App:
             alarms,
             analysis,
             api_docs,
+            audit_log,
             calc_library,
             calcs,
             connectors,
@@ -144,7 +145,7 @@ class App:
 
         for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, jobs, notify, weather, sources, site_calendar,
                     energy, kpis, mutes, dashboards,
-                    writes, connectors, fieldconn, tagwork, tagsuggest, ui, api_docs):
+                    writes, connectors, fieldconn, audit_log, tagwork, tagsuggest, ui, api_docs):
             mod.register(self)
         from baler.single import write_guard
 
@@ -277,9 +278,10 @@ class App:
 
         threading.Thread(target=write_guard.machine_target("engine", stage_loop), name="calcs-stage", daemon=True).start()
         threading.Thread(target=write_guard.machine_target("engine", jobs_loop), name="jobs", daemon=True).start()
-        from baler.single import notify, weather
+        from baler.single import audit_log, notify, weather
 
         notify.start(self)
+        audit_log.start(self)
         weather.start(self)
         from baler.single import rule_packs
 

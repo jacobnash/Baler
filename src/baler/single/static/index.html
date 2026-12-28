@@ -29,6 +29,7 @@
       <a href="#tagging" data-tab="tagging">Tagging</a>
       <a href="#keys" data-tab="keys" id="tab-keys" class="admin-only">API keys</a>
       <a href="#users" data-tab="users" id="tab-users" class="admin-only">Users</a>
+      <a href="#audit" data-tab="audit" class="admin-only">Audit</a>
       <a href="#console" data-tab="console" class="admin-only">Console</a>
     </div>
   </nav>
@@ -721,6 +722,34 @@
     </details>
   </section>
 
+  <!-- Audit (admins): every history of who did what, in one place -->
+  <section id="view-audit" class="view" hidden>
+    <h1>Audit</h1>
+    <p class="muted small">Who did what: sign-ins, users and keys, settings, records, commands, mutes, connectors and calculations.</p>
+    <form id="audit-form" class="card row wrap">
+      <label>Kind <select name="kind"><option value="">everything</option></select></label>
+      <label>Person <input name="who" maxlength="254" autocomplete="off" placeholder="part of an email or key name"></label>
+      <label>From <input name="from" type="date"></label>
+      <label>To <input name="to" type="date"></label>
+      <button type="submit" class="primary">Show</button>
+      <button type="button" id="audit-csv">Download CSV</button>
+    </form>
+    <div id="audit-list"></div>
+    <form id="syslog-form" class="card">
+      <h2 class="sub">Send to a log server (syslog)</h2>
+      <p class="muted small">Each new entry is sent as it is made, as plain text: use it only on a network you trust.</p>
+      <div class="row wrap">
+        <label>Address <input name="host" maxlength="253" autocomplete="off" placeholder="empty: off"></label>
+        <label>Port <input name="port" type="number" min="1" max="65535" required></label>
+        <label>Protocol <select name="protocol"><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
+        <button type="submit">Save</button>
+        <button type="button" id="syslog-test">Send a test</button>
+      </div>
+      <p id="syslog-state" class="small"></p>
+      <span id="syslog-msg" class="small error"></span>
+    </form>
+  </section>
+
   <!-- your own password: from the name in the header (#account), or a one-time one, replaced before anything else -->
   <section id="view-password" class="view" hidden>
     <form id="password-form" class="card narrow">
@@ -779,6 +808,7 @@
 <script src="tagging-ops.js"></script>
 <script src="tagging-suggest.js"></script>
 <script src="users.js"></script>
+<script src="admin.js"></script>
 <script src="findings.js"></script>
 </body>
 </html>
