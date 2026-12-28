@@ -254,6 +254,9 @@ ACCESS = {
     ("GET", "/contacts"): "viewer",
     ("POST", "/contacts"): "operator",
     ("DELETE", "/contacts/{n}"): "operator",
+    ("GET", "/site-groups"): "viewer",
+    ("POST", "/site-groups"): "viewer",
+    ("DELETE", "/site-groups/{n}"): "viewer",
     ("GET", "/records/templates"): "viewer",
     ("POST", "/records/templates"): "operator",
     ("DELETE", "/records/templates/{id}"): "operator",
@@ -477,6 +480,7 @@ def test_every_route_answers_each_role_as_the_table_says(everyone):
 DELETE_BY_OPERATOR = {
     ("DELETE", "/calendar/{n}"): "a closed day on a site they reach, in the administration audit with what it was (#560)",
     ("DELETE", "/contacts/{n}"): "who to call at a site they reach, in the administration audit (#565)",
+    ("DELETE", "/site-groups/{n}"): "a saved choice of sites, removed by whoever made it, or an admin (#559)",
     ("DELETE", "/dashboards/{id}"): "a dashboard is a saved view of the data, deleted by the people who keep it",
     ("DELETE", "/records/templates/{id}"): "a template is a saved shape for making records, not a record",
 }

@@ -1,4 +1,4 @@
-"""What belongs to a building: who to call (#565), a copy of it (#573). Each with a person limited to one site."""
+"""What belongs to a building: who to call (#565), a copy of it (#573), saved groups and types (#559). Each with a person limited to one site."""
 
 from __future__ import annotations
 
@@ -75,6 +75,23 @@ def test_contacts_are_for_people_who_reach_the_building(env):
     audit = call(env, "admin", "GET", "/auth/changes").text
     assert "contact changed" in audit and "new person" not in audit and "555 0100" not in audit
     assert call(env, "operator", "DELETE", f"/contacts/{a['id']}").status_code == 200
+
+
+def test_a_group_shows_each_person_their_own_sites(env):
+    both = {"name": "All of ours", "sites": [REF["alpha"], REF["zulu"]], "shared": True}
+    assert call(env, "operator", "POST", "/site-groups", both).status_code == 404
+    assert call(env, "viewer", "POST", "/site-groups", {**both, "sites": [REF["alpha"]]}).status_code == 403  # sharing
+    made = call(env, "admin", "POST", "/site-groups", both).json()
+    assert len(made["sites"]) == 2
+    call(env, "admin", "POST", "/site-groups", {"name": "Labs only", "sites": [REF["zulu"]], "shared": True})
+    got = call(env, "viewer", "GET", "/site-groups").json()
+    assert [(g["name"], g["sites"], g["can_change"]) for g in got] == [("All of ours", [REF["alpha"].lstrip("@")], False)]
+    assert call(env, "operator", "DELETE", f"/site-groups/{made['id']}").status_code == 404
+    mine = call(env, "viewer", "POST", "/site-groups", {"name": "Mine", "sites": [REF["alpha"]]}).json()
+    assert "Mine" not in call(env, "admin", "GET", "/site-groups").text
+    assert call(env, "viewer", "DELETE", f"/site-groups/{mine['id']}").status_code == 200
+    types = {s["dis"]: s["type"] for s in call(env, "viewer", "GET", "/dashboards/_/choices").json()["sites"]}
+    assert types == {"Alpha Store": "Retail Store"}
 
 
 def test_a_copy_carries_the_units_and_nothing_of_the_old_sites_own(env):

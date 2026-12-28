@@ -1,4 +1,5 @@
-// What belongs to a building: who to call (baler.single.contacts), a copy of it (site_copy). Built with h() only: nothing typed or stored goes into innerHTML.
+// What belongs to a building: who to call (baler.single.contacts), a copy of it (site_copy), and saved groups of
+// buildings (site_groups). Built with h() only: nothing typed or stored goes into innerHTML.
 (function () {
   "use strict";
   const UI = window.BalerUI;
@@ -69,11 +70,58 @@
     panel.replaceChildren(card);
   }
 
+  // beside a page's list of sites: a saved group, or every building of one type, chosen as one
+  let types = {};
+  async function groups(sel, sites) {
+    types = Object.fromEntries(sites.map((s) => [s.id, s.type]));
+    const id = `${sel.id}-group`;
+    let pick = document.getElementById(id);
+    if (!pick) {
+      pick = h("select", { id, "data-groups": "" });
+      pick.addEventListener("change", () => { const ids = JSON.parse(pick.value || "[]"); for (const o of sel.options) o.selected = ids.includes(o.value); });
+      sel.closest("label").before(h("label", {}, "Group ", pick), h("button", { type: "button", class: "small", id: `${id}-save`, title: "keep the sites chosen here as a group", onclick: () => keep(sel, sites) }, "Save as a group"),
+        h("button", { type: "button", class: "small", id: `${id}-remove`, onclick: () => remove(sel, sites) }, "Remove group"));
+    }
+    let list = [];
+    try { list = (await api("GET", "/site-groups")).data; } catch (e) { if (e.status !== 401) notify(e.message); }
+    const byType = new Map();
+    for (const s of sites) if (s.type) byType.set(s.type, [...(byType.get(s.type) || []), s.id]);
+    const was = pick.selectedOptions[0]?.dataset.group;
+    pick.replaceChildren(h("option", { value: "[]" }, "none"),
+      list.length ? h("optgroup", { label: "Saved" }, list.map((g) => h("option", { value: JSON.stringify(g.sites), "data-group": g.id, "data-own": g.can_change, selected: String(g.id) === was },
+        `${g.name} (${g.sites.length})${g.shared ? ", shared" : ""}`))) : "",
+      byType.size ? h("optgroup", { label: "By building type" }, [...byType].sort().map(([t, ids]) => h("option", { value: JSON.stringify(ids) }, `${t} (${ids.length})`))) : "");
+  }
+  async function keep(sel, sites) {
+    const ids = [...sel.selectedOptions].map((o) => o.value).filter(Boolean);
+    if (!ids.length) { notify("Choose the sites first, then save them as a group."); return; }
+    const share = h("input", { type: "checkbox", id: "group-shared" });
+    const got = await UI.uiDialog({ title: "Save as a group", text: `${plural(ids.length, "site")}. Each person sees only the sites in it that they may open.`,
+      fields: [{ name: "name", label: "Name", required: true, placeholder: "e.g. My campus" }], body: UI.isEditor() ? h("label", {}, share, " Share with everyone here") : null, ok: "Save" });
+    if (!got) return;
+    try { await api("POST", "/site-groups", { name: got.name, sites: ids, shared: share.checked }); await groups(sel, sites); notify(`Saved the group ${got.name}.`, "done"); }
+    catch (e) { notify(e.message); }
+  }
+  async function remove(sel, sites) {
+    const o = document.getElementById(`${sel.id}-group`).selectedOptions[0];
+    if (!o || !o.dataset.group || o.dataset.own === undefined) { notify("Choose one of your own saved groups first."); return; }
+    if (!(await UI.askConfirm(`Remove the group ${o.textContent}? The sites in it are not changed.`, "Remove"))) return;
+    try { await api("DELETE", `/site-groups/${o.dataset.group}`); await groups(sel, sites); } catch (e) { notify(e.message); }
+  }
+  // what kinds of building a comparison covers: unlike ones side by side are said to be so
+  function compared(ids) {
+    const n = {};
+    for (const i of ids) { const t = types[i] || ""; n[t] = (n[t] || 0) + 1; }
+    const known = Object.keys(n).filter(Boolean).sort(), none = n[""] || 0;
+    if (ids.length < 2) return "";
+    return (known.length ? `Compares ${known.map((t) => `${t} (${n[t]})`).join(", ")}. ` : "") + (none ? `${plural(none, "building has", "buildings have")} no type recorded. ` : "")
+      + (known.length > 1 ? "Buildings of different types are not like for like." : "");
+  }
 
   function more(r, box) {
     const people = h("div", {});
     box.replaceChildren(people);
     contacts("@" + idOf(r), people);
   }
-  window.BalerSites = { more, copySite };
+  window.BalerSites = { more, copySite, groups, compared };
 })();

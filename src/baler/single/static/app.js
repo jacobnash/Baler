@@ -552,6 +552,7 @@
     D.choices = v.choices;
     const chosen = sites && sites.length ? sites : v.scope.sites;
     fillSelect($("#dash-sites"), v.choices.sites, chosen);
+    window.BalerSites.groups($("#dash-sites"), v.choices.sites);
     fillSelect($("#dash-equips"), v.choices.equips.filter((e) => !chosen.length || chosen.includes(e.siteRef)), v.scope.equips);
     pickPeriod($("#dash-range"), range || "");
     msg.textContent = `${chosen.length ? `${chosen.length} site${chosen.length > 1 ? "s" : ""}` : "all sites"} · ${rangeWords(v.range)}${period(v.resolved)} · ${Math.round(performance.now() - t0)} ms`;
@@ -859,6 +860,7 @@
       fillSelect($("#tariff-site"), EN.choices.sites);
       fillSelect($("#cal-site"), EN.choices.sites);
     }
+    window.BalerSites.groups($("#en-sites"), EN.choices.sites);
     $("#cal-form").hidden = !canCal();
     loadCalendar();
     loadTariffs();  // every role sees the tariffs, read-only; admins change them (acceptance run 3)
@@ -915,6 +917,7 @@
     if (!ok()) return;
     msg.textContent = `${rangeWords(e.range)}${period(e.resolved)} · ${Math.round(performance.now() - t0)} ms`;
     showKpis(q);
+    $("#en-types").textContent = window.BalerSites.compared(e.sites.map((r) => r.site));
     if (!EN.baselinePicked) {  // the year before this period, until someone picks dates
       const ymd = e.resolved.first, back = (n) => BalerChart.wall(Date.parse(ymd) - n * 86400e3, "UTC").slice(0, 10);
       $("#bl-from").value = back(365); $("#bl-to").value = back(1);

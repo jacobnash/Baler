@@ -141,6 +141,7 @@ class App:
             security_page,
             site_calendar,
             site_copy,
+            site_groups,
             site_settings,
             sources,
             system_page,
@@ -152,7 +153,7 @@ class App:
             writes,
         )
 
-        for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, unit_page, site_copy, contacts, jobs, notify, weather, sources, site_calendar,
+        for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, unit_page, site_copy, contacts, site_groups, jobs, notify, weather, sources, site_calendar,
                     energy, committee, evidence, exports, kpis, mutes, dashboards,
                     writes, connectors, fieldconn, audit_log, person_access, system_page, security_page, tagwork, tagsuggest, ui, api_docs):
             mod.register(self)

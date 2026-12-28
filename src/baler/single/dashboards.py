@@ -963,7 +963,10 @@ def choices(app, sc=None) -> dict:
 
     def dis(r):
         return str(r.get("dis") or ref(r["id"]))
-    sites = [{"id": ref(r["id"]), "dis": dis(r)} for r in app.backend.read_filter("site", 2000, sc)]
+    def words(v):  # a site's type and number (#559), where they are text
+        return v if isinstance(v, str) and v.strip() else None
+    sites = [{"id": ref(r["id"]), "dis": dis(r), "type": words(r.get("primaryFunction")), "number": words(r.get("buildingNumber"))}
+             for r in app.backend.read_filter("site", 2000, sc)]
     equips = [{"id": ref(r["id"]), "dis": dis(r), "siteRef": ref(r.get("siteRef"))}
               for r in app.backend.read_filter("equip", 5000, sc)]
     return {"sites": sorted(sites, key=lambda x: x["dis"]), "equips": sorted(equips, key=lambda x: x["dis"])}

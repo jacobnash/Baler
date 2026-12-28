@@ -78,6 +78,19 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await a.click("#copy-create");
     await a.waitForFunction(() => /Beta Campus/.test((document.querySelector("#site-card h2") || {}).textContent), null, { timeout: T });
     check(/none of its 7 points/.test(await a.textContent("#site-waiting")), "the copy is waiting for data");
+    // a saved group and a building type (#559)
+    await a.click("#unit-facts-edit"); await a.fill('#ui-dialog [data-field="primaryFunction"]', "Laboratory"); await a.click("#ui-dialog-ok");
+    await a.waitForFunction(() => /Building type: Laboratory/.test((document.querySelector("#unit-facts") || {}).textContent), null, { timeout: T });
+    await a.click("a[data-tab=energy]");
+    await a.waitForSelector("#en-sites-group-save", { timeout: T });
+    await a.selectOption("#en-sites", [{ label: "Alpha Campus" }, { label: "Beta Campus" }]);
+    await a.click("#en-sites-group-save");
+    await a.fill('#ui-dialog [data-field="name"]', "My campus"); await a.click("#ui-dialog-ok");
+    await a.waitForSelector("#en-sites-group option[data-group]", { state: "attached", timeout: T });
+    await a.selectOption("#en-sites", []);
+    await a.selectOption("#en-sites-group", { label: "My campus (2)" });
+    check((await a.$$eval("#en-sites option:checked", (l) => l.map((o) => o.textContent))).join() === "Alpha Campus,Beta Campus", "the group picks its sites");
+    await shot(a, "groups");
     check(!external.length, "no request to another origin " + external.join());
     check(!errs.length, "no page errors " + errs.join("; "));
     console.log("ok all steps");
