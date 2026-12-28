@@ -586,6 +586,29 @@ def test_scram_login_issues_session_jwt(monkeypatch):
         step["u1"] = s
         assert run("admin@acme.example", "pencil")[0] == 403
 
+    # #610: asked twice, a real and an unknown name each give their own same salt, however the name is spelled
+    def asked(email):
+        h = login.handle("HELLO", {"username": oh.b64url(email.encode())})[1]
+        token = oh.parse_auth_header(h["WWW-Authenticate"])[1]["handshakeToken"]
+        first = oh.b64url(f"n,,n={email},r=abc123".encode())
+        h = login.handle("SCRAM", {"handshakeToken": token, "data": first})[1]
+        sf = oh.b64url_decode(oh.parse_auth_header(h["WWW-Authenticate"])[1]["data"]).decode()
+        a = dict(kv.split("=", 1) for kv in sf.split(","))
+        return a["s"], a["i"]
+
+    monkeypatch.setattr(auth, "get_user_by_email",
+                        lambda conn, e: user if auth.normalize_email(e) == user["email"] else None)
+    salts = set()
+    for name in ("admin@acme.example", "nobody@acme.example", "other@acme.example", ""):
+        got = {asked(name), asked(name), asked(name.upper()), asked(f" {name}")}
+        assert len(got) == 1, name
+        salt, rounds = got.pop()
+        assert len(base64.b64decode(salt)) == 16 and rounds == "4096"
+        salts.add(salt)
+    assert len(salts) == 4
+    monkeypatch.setenv("BALER_JWT_SECRET", "y" * 32)  # an unknown name's comes from this install's secret
+    assert asked("nobody@acme.example")[0] not in salts and asked("admin@acme.example")[0] in salts
+
 
 # --- site scoping ---------------------------------------------------------
 

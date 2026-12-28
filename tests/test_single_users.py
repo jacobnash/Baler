@@ -155,7 +155,7 @@ def test_a_one_time_password_must_be_replaced_before_anything_else(srv):
         r = call(base, t, m, p)
         assert r.status_code == 403 and r.json().get("must_change") is True, p
     assert call(base, t, "GET", "/api/about").status_code == 401
-    assert app.accounts.lookup("viewer@example.com") == (None, None)  # no Haystack SCRAM sign-in with it either
+    assert app.accounts.lookup("viewer@example.com")[0]["must_change"] is True  # so no Haystack SCRAM sign-in either
     # the change itself: the one-time password, then a new one
     assert call(base, t, "POST", "/auth/password", {"current": "wrong one", "new": NEW}).status_code == 403
     assert call(base, t, "POST", "/auth/password", {"current": once, "new": "short"}).status_code == 400

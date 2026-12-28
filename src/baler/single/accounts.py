@@ -489,12 +489,18 @@ class SingleAccounts:
         self.throttle.succeeded(email, ip)
         self.throttle.audit("signed in", email, ip, how)
 
+    def must_change_refused(self, email: str, ip: str | None, how: str) -> None:
+        """The right password, but one to be replaced first: not a failed guess, and not a sign-in."""
+        self.throttle.succeeded(email, ip)
+        self.throttle.audit_repeats("password must be changed", email, ip, how, quick=True)
+
     def lookup(self, email: str):
         user = self.get_user_by_email(email)
-        # a one-time or expired password is replaced in the UI first: a Haystack client couldn't
-        if (user is None or user["disabled"] or user["role"] == DEVICE or user["must_change"]
-                or self._password_expired(user["id"])):
+        if user is None or user["disabled"] or user["role"] == DEVICE:
             return None, None
+        # a one-time or expired password is replaced in the UI first: a Haystack client couldn't. ScramLogin gives
+        # this user no session, and says why once the password is proved
+        user["must_change"] = user["must_change"] or self._password_expired(user["id"])
         user["needs_second_factor"] = False
         return user, []
 
