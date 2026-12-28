@@ -2,7 +2,7 @@
 real broker (baler.single.mqtt.Bridge on a loopback port).
 
 baler.single.mqtt subclasses amqtt's Broker and overrides private methods of amqtt 0.12.2
-(_initialize_client_session, _authenticate, _broadcast_message), which is why pyproject pins amqtt==0.12.2.
+(_initialize_client_session, _authenticate, _broadcast_message, _run_broadcast), which is why pyproject pins amqtt==0.12.2.
 **An amqtt upgrade must pass this file.** Each test here failed against an earlier version of the code, or
 checks that Windrow and install-wide publishers still work after those fixes:
   - a refused CONNECT changes no cached session (no planted will, no take-over);
@@ -10,6 +10,7 @@ checks that Windrow and install-wide publishers still work after those fixes:
   - another account can't take a live session over, or inherit an offline one;
   - the internal ingest client can't be reached by its client id;
   - the account is the one authenticated, as stored, never the session's username;
+  - clients subscribing while a message is sent on don't cost anyone the message (_run_broadcast);
   - a site's device can't set windrowSite/windrowInstance by Haystack id;
   - Windrow reconnecting with its persistent session keeps its queued commands; the same account may take its
     own live session over; install-wide devices and anonymous loopback clients still ingest."""
@@ -345,6 +346,49 @@ def test_the_same_account_may_take_its_own_live_session_over(bridge):
     time.sleep(0.5)
     assert not rc1.is_failure and not rc2.is_failure and a2.is_connected()
     for c in (a1, a2):
+        c.loop_stop()
+        c.disconnect()
+
+
+def test_a_client_subscribing_while_a_message_is_sent_on_costs_nobody_the_message(bridge, monkeypatch, capfd):
+    """#602: "dictionary changed size during iteration" in amqtt's broadcast. Two clients hold the message's topic;
+    a third subscribes, and leaves, while it goes to the first."""
+    _app, b = bridge
+    got, subbed = {"one": [], "two": []}, threading.Semaphore(0)
+    clients = []
+    for name, topic in (("one", "cmd/site-a/#"), ("two", "cmd/site-a/ahu-1/#")):
+        c, rc = _client(b.port, name, "windrow@site-a", PW)
+        assert not rc.is_failure
+        c.on_message = lambda _c, _u, m, name=name: got[name].append(m.payload)
+        c.on_subscribe = lambda *_a: subbed.release()
+        c.subscribe(topic, qos=1)
+        assert subbed.acquire(timeout=10)
+        clients.append(c)
+    broker, may = b._broker, b._broker._topic_filtering
+
+    async def churn(session, topic, action):
+        if topic.startswith("cmd/") and "RECEIVE" in str(action).upper():
+            broker._subscriptions[f"cmd/site-a/new-{len(broker._subscriptions)}"] = []
+        return await may(session, topic=topic, action=action)
+
+    monkeypatch.setattr(broker, "_topic_filtering", churn)
+    asyncio.run_coroutine_threadsafe(broker.internal_message_broadcast("cmd/site-a/ahu-1/sp", b"72", 1), b._loop).result(10)
+    _wait(lambda: got["one"] and got["two"])
+    assert got == {"one": [b"72"], "two": [b"72"]} and b.stats["errors"] == 0
+
+    # one that can't be sent on is counted and said, and the next goes out
+    async def broken(*_a, **_k):
+        raise RuntimeError("no table")
+
+    monkeypatch.setattr(broker, "_topic_filtering", broken)
+    asyncio.run_coroutine_threadsafe(broker.internal_message_broadcast("cmd/site-a/ahu-1/sp", b"73", 1), b._loop).result(10)
+    _wait(lambda: b.stats["errors"])
+    assert b.stats["errors"] == 1 and "not sent on to every subscriber" in capfd.readouterr().out
+    monkeypatch.setattr(broker, "_topic_filtering", may)
+    asyncio.run_coroutine_threadsafe(broker.internal_message_broadcast("cmd/site-a/ahu-1/sp", b"74", 1), b._loop).result(10)
+    _wait(lambda: b"74" in got["two"])
+    assert got["two"] == [b"72", b"74"]
+    for c in clients:
         c.loop_stop()
         c.disconnect()
 

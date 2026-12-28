@@ -463,11 +463,23 @@ class Bridge:
             self._loop.call_soon_threadsafe(self._loop.stop)
 
 
+class _Subscriptions(dict):
+    """amqtt's table of filter -> subscribers. amqtt awaits inside its loops over it, and a client subscribing or
+    leaving meanwhile changed it under the loop: the message being sent on was dropped for every subscriber not
+    yet reached (#602). A loop is over what was there when it began; a session gone since is skipped by amqtt."""
+
+    def __iter__(self):
+        return iter(list(super().keys()))
+
+    def items(self):
+        return [(topic, list(subs)) for topic, subs in super().items()]
+
+
 _BROKER = None
 
 
 def _broker_class():
-    """amqtt's Broker with Baler's three changes (item 8a, part 6). They override amqtt's private methods
+    """amqtt's Broker with Baler's four changes (item 8a, part 6; #602). They override amqtt's private methods
     (amqtt 0.12.2): the MQTT tests go through the real broker, so an amqtt that changes them fails there.
 
     1. A CONNECT is authenticated on its own new session before amqtt looks at the cached one. amqtt copies
@@ -480,7 +492,10 @@ def _broker_class():
        queued messages go with it).
     3. Each message under the ingest topic goes to the internal subscriber again, framed with the account
        that sent it (_frame, on INGEST_TOPIC). Anything a client's session sends - a last will included - is
-       checked against the ACL here as well."""
+       checked against the ACL here as well.
+    4. Clients may subscribe and leave while a message is sent on (_Subscriptions), and a message that can't be
+       sent on is counted (`errors` on /health) and printed, not left as a task's unread exception. No reading
+       was lost this way: ingest reads INGEST_TOPIC, which only it can subscribe to. A command could be."""
     global _BROKER
     if _BROKER is not None:
         return _BROKER
@@ -498,6 +513,15 @@ def _broker_class():
         def __init__(self, bridge, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.bridge = bridge
+            self._subscriptions = _Subscriptions()
+
+        async def _run_broadcast(self, running_tasks) -> None:
+            try:
+                await super()._run_broadcast(running_tasks)
+            except Exception:  # noqa: BLE001 - one message must not stop the rest
+                self.bridge.stats["errors"] += 1
+                if self.bridge.stats["errors"] <= 20:
+                    print(f"mqtt: a message was not sent on to every subscriber: {traceback.format_exc(limit=3)}", flush=True)
 
         async def _may(self, account, topic) -> bool:
             ok = _verdict(self.bridge, account, topic or "")
