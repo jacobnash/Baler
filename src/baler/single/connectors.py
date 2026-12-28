@@ -525,6 +525,7 @@ def register(app) -> None:
         sub = path[len("/connectors/bacnet/api/"):]
         role = allowed(method, sub)
         if role is None:
+            h._baler_claims = caller(h, app)  # who asked: the refusal is audited (app._note_refusal)
             send_json(h, 404 if method == "GET" else 403,
                       {"error": f"{method} /{sub} isn't available through Baler"
                                 + (" (commands go through Baler's guarded writes)" if sub.startswith("write") else "")})

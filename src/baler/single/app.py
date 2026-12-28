@@ -504,21 +504,24 @@ def require(handler, app: App, role: str | None = None) -> dict | None:
 AUDITED_READS = ("/auth/", "/settings", "/script/", "/jobs", "/connectors")
 
 
+UNLISTED = "/connectors/bacnet/api/"  # the connector's own API: only the paths connectors._ALLOWED names are passed on
+
+
 def _note_refusal(handler, app: App) -> None:
     """A 403 to a signed-in caller, for a role or a site they lack, in the audit (#599): who, from where, and the
     route with its ids left out, so a loop over ids is one row (throttle.audit_repeats)."""
     claims = getattr(handler, "_baler_claims", None)
     path = urlsplit(handler.path).path
     read = handler.command in ("GET", "HEAD")
-    if not claims or path == "/auth/password" or (read and not path.startswith(AUDITED_READS)):
+    if not claims or claims.get("must_change") or path == "/auth/password" or (read and not path.startswith(AUDITED_READS)):
         return  # nobody signed in, or a wrong current password: that is in the sign-ins already
     if path.startswith("/api/"):
         said = "/api/" + path.rsplit("/", 1)[-1]  # the op: no project name
     else:
         got = app.find_route("GET" if read else handler.command, path)
-        said = got[1] if got else "(unknown)"
+        said = got[1].removesuffix("(/.*)?") if got else UNLISTED + "(a path Baler doesn't pass on)"
         parts, kinds = path.rstrip("/").split("/"), said.split("/")
-        if len(parts) == len(kinds):  # what was asked, but for its ids
+        if got and len(parts) == len(kinds):  # what was asked, but for its ids
             said = "/".join(k if k in ("{n}", "{id}") else p for p, k in zip(parts, kinds))
     try:
         app.accounts.throttle.audit_repeats("view refused" if read else "change refused", _actor(app, claims),
@@ -1305,7 +1308,11 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
 
         def _not_routed(self):
             """A path no route of this method answers: 405 with Allow when another method does, else 404."""
-            allowed = app.allowed(urlsplit(self.path).path)
+            path = urlsplit(self.path).path
+            if path.startswith(UNLISTED):  # asked for past Baler's list: answered as any unknown path, and audited
+                self._baler_claims = app.accounts.claims(self.headers.get("Authorization"))
+                _note_refusal(self, app)
+            allowed = app.allowed(path)
             if not allowed:
                 send_json(self, 404, {"error": "not found"})
                 return

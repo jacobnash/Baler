@@ -708,3 +708,19 @@ def test_a_key_in_its_last_14_days_is_marked(two):
     got = {k["name"]: k["expires_soon"] for k in call(env, "admin", "GET", "/auth/api-keys").json()}
     assert {n: got[n] for n in ("ends in 13", "ends in 15", "no end", "ended", "stopped")} == {
         "ends in 13": True, "ends in 15": False, "no end": False, "ended": False, "stopped": False}
+
+
+def test_a_connector_path_baler_does_not_pass_on_is_audited(two):
+    env = two
+    recent = two["app"].accounts.throttle.recent
+    n = len(recent(1000, "change refused"))
+    assert requests.post(env["base"] + "/connectors/bacnet/api/reboot", json={}, timeout=10).status_code == 404  # nobody
+    assert len(recent(1000, "change refused")) == n
+    for who in ("wide", "admin"):
+        for m, path, code in (("POST", "write", 403), ("POST", "reboot/1", 404), ("DELETE", "reboot/2", 404), ("GET", "secrets", 404)):
+            assert call(env, who, m, "/connectors/bacnet/api/" + path, None).status_code == code, (m, path)
+        role = "operator" if who == "wide" else "admin"
+        got = {(e["event"], e["detail"].split(" (1")[0].split(" (2")[0]) for e in recent(1000) if e["who"] == f"{who}@example.com"}
+        other = "/connectors/bacnet/api/(a path Baler doesn't pass on), as " + role
+        assert {("change refused", "POST " + other), ("change refused", "DELETE " + other), ("view refused", "GET " + other),
+                ("change refused", f"POST /connectors/bacnet/api/write, as {role}")} <= got, got
