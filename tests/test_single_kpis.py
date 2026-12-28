@@ -929,3 +929,41 @@ def test_a_legacy_calc_that_sums_what_doesnt_add_is_not_run_and_marked_everywher
         assert mark in r.headers.get("X-Baler-Not-Trusted", ""), dict(r.headers)
     finally:
         srv.shutdown()
+
+
+SCRIPT_KPI = ("import pandas as pd\n"
+              "s = pd.Series([2000.0], index=pd.DatetimeIndex(['2026-06-01'], tz='America/New_York'))\n"
+              "for _, r in read_all('site').iterrows():\n"
+              "    if r['dis'] == %r: kpi('EUI', s, site=r, unit='kWh')\n")
+
+
+@pytest.mark.parametrize("second", ["calc", "script"])
+def test_two_kpis_of_one_name_on_a_site_are_never_one_figure(app, second):
+    """#446: 96 and 960 read as 1,056. The site has no figure and says why; a site with one definition keeps its own."""
+    from baler.single import dashboards
+
+    if second == "script":  # written before there was a calc of the name
+        assert app.console.run(SCRIPT_KPI % "S1", None)["ok"]
+    a = calcs.save(app, kpi_calc("EUI"), WHO)["id"]
+    who = f"calc {a}, a script"
+    if second == "calc":
+        b = calcs.save(app, kpi_calc("EUI", targets='site and dis=="S1"', expr="e * 10"), WHO)["id"]
+        who = f"calc {a}, calc {b}"
+    run(app)
+    k = get(app, "EUI", normalise="none")
+    s = by_site(k)
+    assert s["s1"]["value"] is None and s["s1"]["members"] == 2
+    assert f"More than one KPI here is named 'EUI' ({who})" in s["s1"]["not_shown"]
+    assert s["s2"]["value"] == 120 and s["s3"]["value"] == 240 and k["portfolio"]["value"] == 360
+    assert any("More than one KPI" in e["reason"] for e in k["portfolio"]["left_out"])
+    tile = dashboards.view(app, {"id": "d", "name": "D", "range": RNG, "scope": {}, "tiles": [{"type": "kpi", "name": "EUI"}]},
+                           rng=RNG)["tiles"][0]["data"]
+    assert {r["dis"]: r["value"] for r in tile["rows"]}["S1"] is None, tile
+
+
+def test_a_script_may_not_write_a_kpi_a_calc_computes_there(app):
+    calcs.save(app, kpi_calc("EUI", targets='site and dis=="S1"'), WHO)
+    run(app)
+    no = app.console.run(SCRIPT_KPI % "S1", None)
+    assert not no["ok"] and "already computes a KPI named 'EUI' here" in no["error"], no
+    assert app.console.run(SCRIPT_KPI % "S2", None)["ok"]  # another site: its own figure

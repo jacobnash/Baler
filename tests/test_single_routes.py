@@ -273,8 +273,8 @@ ACCESS = {
     ("GET", "/sources/{id}/report"): "admin",
     ("DELETE", "/sources/{id}"): "admin",
     ("GET", "/calendar"): "viewer",
-    ("POST", "/calendar"): "admin",
-    ("DELETE", "/calendar/{n}"): "admin",
+    ("POST", "/calendar"): "operator",
+    ("DELETE", "/calendar/{n}"): "operator",
     ("GET", "/energy"): "viewer",
     ("GET", "/energy/(tariffs|baseline)"): "viewer",
     ("GET", "/kpis"): "viewer",
@@ -293,6 +293,7 @@ ACCESS = {
     ("POST", "/writes/sites"): "admin",
     ("GET", "/writes"): "viewer",
     ("GET", "/writes/(sites|active|audit)"): "viewer",
+    ("GET", "/writes/in-hand"): "viewer",
     ("GET", "/writes/keys"): "admin",  # the keys Baler signs Windrow commands with (baler.single.command_keys)
     ("POST", "/writes/keys"): "admin",
     ("POST", "/writes/keys/revoke"): "admin",
@@ -350,6 +351,16 @@ ACCESS = {
     ("GET", "/tls"): "admin",
     ("GET", "/auth/audit"): "admin",
     ("GET", "/auth/changes"): "admin",
+    ("GET", "/audit"): "admin",
+    ("GET", "/audit.csv"): "admin",
+    ("GET", "/audit/forwarding"): "admin",
+    ("POST", "/audit/forwarding/test"): "admin",
+    ("GET", "/system"): "admin",
+    ("POST", "/system/update-check"): "admin",
+    ("GET", "/auth/users/{id}/access"): "admin",
+    ("POST", "/auth/users/{id}/end-access"): "admin",
+    ("GET", "/security"): "admin",
+    ("GET", "/security.csv"): "admin",
     ("GET", "/auth/sessions"): "admin",
     ("DELETE", "/auth/sessions/{id}"): "admin",
     ("GET", "/auth/me"): "viewer",
@@ -456,6 +467,7 @@ def test_every_route_answers_each_role_as_the_table_says(everyone):
 # equip), so the rule is checked over the whole table, not per route: every DELETE route is admin (or refused
 # to all) unless it is listed here with why an operator may make it.
 DELETE_BY_OPERATOR = {
+    ("DELETE", "/calendar/{n}"): "a closed day on a site they reach, in the administration audit with what it was (#560)",
     ("DELETE", "/dashboards/{id}"): "a dashboard is a saved view of the data, deleted by the people who keep it",
     ("DELETE", "/records/templates/{id}"): "a template is a saved shape for making records, not a record",
 }

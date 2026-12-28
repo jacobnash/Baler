@@ -6,6 +6,7 @@ AREAS = {
     "alarms": "Rules, and the alarms they open. A rule is a filter that finds points and a little Python that judges them.",
     "analysis": "Hunting and short cycling at one point: the verdict and the trend behind it.",
     "api_docs": "This reference.",
+    "audit_log": "The audit: who did what, in one place, as a download, and sent to a log server.",
     "app": "Signing in, users, API keys, sessions, the server's health, and readings sent in or read back.",
     "calc_library": "Ready-made calculations to add and then change like any other.",
     "calcs": "Calculations: points and KPIs worked out from other points, kept up to date, with every change recorded.",
@@ -27,12 +28,15 @@ AREAS = {
     "kpis": "KPIs over a period, by site and for all sites, against their goals.",
     "mutes": "Muting a fault for a while, with the reason.",
     "notify": "Who is told about alarms, by webhook or email, and after how long.",
+    "person_access": "What one person still holds, and ending all of it.",
     "rule_library": "Ready-made rules to add and then change like any other.",
     "rule_packs": "Ready-made rules grouped by equipment type, switched on together and run over the history already stored.",
     "script": "The Python console and its saved functions.",
+    "security_page": "Each security control and its value, every port and destination, and where data is stored.",
     "site_calendar": "Each site's calendar: the holidays and closed days that energy baselines, tariffs and rules allow for.",
     "site_settings": "Settings that apply to the whole server. Each change is recorded.",
     "sources": "Other Haystack servers whose records and history are copied here on a schedule.",
+    "system_page": "Backups, updates, disk space, and whether each part of the server is working.",
     "tagsuggest": "Tagging suggestions (experimental): what Baler proposes for a site, with its reasons.",
     "tagwork": "Tagging points and equipment. Every change can be previewed first and undone after.",
     "ui": "The web pages.",
@@ -59,6 +63,27 @@ ROUTES = {
     "DELETE /auth/api-keys/*": "Revoke an API key at once. Admins only.",
     "GET /tls": "The server's HTTPS certificate: whom it names, its fingerprint and when it expires, with a warning from 30 "
                 "days before. {\"https\": false} when the server has none. Admins only.",
+    "GET /audit": "Who did what, newest first: sign-ins, accounts and keys, settings, records, commands, mutes, connectors and "
+                  "calculations. ?kind= one of those (the answer lists them), ?who= part of a name, ?from= and ?to= dates, "
+                  "?limit= up to 1000. Admins only.",
+    "GET /audit.csv": "The same as a CSV file, with the same filters. Admins only.",
+    "GET /audit/forwarding": "The log server new audit entries are sent to, and when the last was sent or failed. Set it with "
+                             "PATCH /settings, {\"syslog\": {host, port, protocol}}. Admins only.",
+    "POST /audit/forwarding/test": "Send one test message to the log server now. Admins only.",
+    "GET /system": "The version, the last backup and tested restore, disk space, each background service, and how long data is "
+                   "kept. Admins only.",
+    "POST /system/update-check": "Ask GitHub for the newest release now: its number, notes and commit. Nothing about this server "
+                                 "is sent, and Baler never asks by itself. Admins only.",
+    "GET /auth/users/*/access": "What one person still holds: API keys, open sessions, repair links they sent or were sent (with "
+                                "their expiry), and their last sign-in. Never a key, a link or a session id. Admins only.",
+    "POST /auth/users/*/end-access": "End everything that person holds in one step: the account is disabled, its sessions end, its API "
+                                     "keys are revoked and its repair links withdrawn. Refused for the last admin and for the last "
+                                     "admin who may save code. Recorded. Admins only.",
+    "GET /security": "Each security control with its value, every port with its direction, what is listening and connected now, every "
+                     "destination this server can call out to, and where data is stored. No secret is in it. Admins only.",
+    "GET /security.csv": "The same as a CSV file. Admins only.",
+    "GET /writes/in-hand": "What has been left in hand, by site: each point held at a manual priority, with its value, since when, and "
+                           "who by where that is known. reporting is how many of the site's points say what is commanding them.",
     # readings
     "POST /ingest/ingest": "The same as POST /ingest.",
     "GET /ingest/history": "A point's readings, [{ts, value}], from start up to end, all in epoch seconds. If a calculated "
@@ -146,8 +171,8 @@ ROUTES = {
     "GET /energy/baseline": "A site's use over a period against what its baseline period and the weather predict.",
     "GET /calendar": "The calendar entries, for one site (?site=) or all you reach.",
     "POST /calendar": "{site, from, to?, kind: closed or holiday, label?}, or a list of them: add entries. Dates are "
-                      "YYYY-MM-DD, both included. Admins only.",
-    "DELETE /calendar/*": "Delete a calendar entry. Admins only.",
+                      "YYYY-MM-DD, both included. Operators and admins, for the sites they reach.",
+    "DELETE /calendar/*": "Delete a calendar entry. Operators and admins, for the sites they reach.",
     "POST /weather/sites": "{site, lat, lon, units: metric or imperial}: set where a site's weather is read for. Admins only.",
     "DELETE /weather/sites/*": "Stop reading weather for a site. Admins only.",
     "POST /weather/sync": "{site?, start?}: read the weather now. Admins only.",

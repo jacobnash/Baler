@@ -118,6 +118,8 @@ def _main(argv=None) -> int:
     r = sub.add_parser("restore", help="unpack a backup into a new data directory and check it")
     r.add_argument("--from", dest="archive", required=True)
     r.add_argument("--data", required=True, help="a new or empty directory")
+    r.add_argument("--live", default=os.environ.get("BALER_DATA"),
+                   help="the running server's data directory (default BALER_DATA): its System page then shows this tested restore")
     dm = sub.add_parser("demo", help="a demo site with a year of coherent history and planted faults")
     dm.add_argument("--data", default=os.environ.get("BALER_DATA", "baler-data"))
     dm.add_argument("--fast-only", action="store_true",
@@ -146,7 +148,7 @@ def _main(argv=None) -> int:
     if args.cmd in ("backup", "restore"):  # no App: the graph may be open in a running server
         from baler.single import backup as bk
 
-        res = bk.backup(args.data, args.out) if args.cmd == "backup" else bk.restore(args.archive, args.data)
+        res = bk.backup(args.data, args.out) if args.cmd == "backup" else bk.restore(args.archive, args.data, args.live)
         print(json.dumps(res, indent=2))
         return 0 if res.get("ok", True) else 1
 

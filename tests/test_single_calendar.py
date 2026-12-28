@@ -404,6 +404,7 @@ def live(tmp_path):
     import_records(app.store, [oh.from_hayson(r) for r in json.loads(json.dumps(dataset.records(dataset.SMALL)))], "site")
     app.accounts.create_user("admin@example.com", "correct-horse-9", "admin")
     app.accounts.create_user("viewer@example.com", "correct-horse-9", "viewer")
+    app.accounts.create_user("operator@example.com", "correct-horse-9", "operator")
     srv = make_server(app, "127.0.0.1", 0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
@@ -525,7 +526,7 @@ def test_the_energy_page_keeps_the_calendar(live):
                                                    "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                        capture_output=True, text=True, timeout=180, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 11, r.stdout
+    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 12, r.stdout
 
 
 def test_a_cold_spell_is_not_two_load_levels():

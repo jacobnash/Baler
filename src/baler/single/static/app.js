@@ -286,7 +286,7 @@
     // nothing of the last user's edit tools, nor of the Users view (who exists, which sites, the audit), stays
     const d = document.getElementById("ui-dialog");
     if (d.open) d.close("cancel");
-    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list", "history", "out", "run-info"]) $(`#${id}`).replaceChildren();
+    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "audit-list", "system-body", "security-body", "inhand-list", "key-list", "history", "out", "run-info"]) $(`#${id}`).replaceChildren();
     lastResult = null;
     $("#key-value").value = "";  // a key just made is shown to who made it, not to who signs in next
     $("#key-new").hidden = true;
@@ -350,7 +350,7 @@
   const retype = (f, was) => { for (const x of f.elements) if (x.name in was) x[x.type === "checkbox" ? "checked" : "value"] = was[x.name]; };
 
   // ------------------------------------------------------------ routing
-  const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "password"];
+  const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "audit", "system", "security", "inhand", "password"];
   function showView(name) {
     for (const v of views) $(`#view-${v}`).hidden = v !== name;
     $$("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === name));
@@ -381,19 +381,19 @@
     // a page this account can't open says so (which page, what it needs, the account's role), then shows Today: never a
     // silent redirect, and the link's rest is never read as Today's site
     let why = null;
-    if (["keys", "console", "users"].includes(name) && user.role !== "admin") why = "needs an admin account";
+    if (["keys", "console", "users", "audit", "system", "security"].includes(name) && user.role !== "admin") why = "needs an admin account";
     else if (name === "connectors" && !isEditor()) why = "needs an operator or admin account";
     else if (["jobs", "connectors"].includes(name) && Array.isArray(user.sites)) why = "is not available to an account limited to some sites";
     if (!views.includes(name) || ["login", "password"].includes(name) || why) {
       if (why) notify(`The ${name} page is not open to your account (it ${why}; you are signed in as ${user.role}): showing Today instead.`);
       // asked of the server too, which refuses it and puts that in the audit (#599)
-      const page = why && { keys: "/auth/api-keys", users: "/auth/users", console: "/script/reference", jobs: "/jobs", connectors: "/connectors" }[name];
+      const page = why && { keys: "/auth/api-keys", users: "/auth/users", console: "/script/reference", jobs: "/jobs", connectors: "/connectors", audit: "/audit", system: "/system", security: "/security" }[name];
       if (page) api("GET", page).catch(() => {});
       else if (hashName && !views.includes(hashName)) notify(`There is no page "${hashName}": showing Today instead.`);
       name = "today"; args = "";
     }
     showView(name);
-    const enter = { today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter() };
+    const enter = { today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter(), audit: () => window.BalerAdmin.audit(), system: () => window.BalerAdmin.system(), security: () => window.BalerAdmin.security(), inhand: () => window.BalerAdmin.inHand() };
     if (Object.hasOwn(enter, name)) enter[name](args);  // name is one of `views` already: never an inherited property
   }
   window.addEventListener("hashchange", route);
@@ -836,9 +836,19 @@
   });
 
   // ------------------------------------------------------------ energy
-  const EN = { choices: null, tariffs: [] };
+  const EN = { choices: null, tariffs: [], sort: { i: 2, up: false } };
   const fmt1 = (x) => (x == null ? "–" : Number(x).toLocaleString(undefined, { maximumFractionDigits: 1 }));
   const fmt2 = (x) => (x == null ? "–" : Number(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const canCal = () => user.role === "admin" || user.role === "operator";
+  // the closed days and holidays of the sites on a chart (`sites`: {id: name}), first..last, as its shading (#560)
+  function closedDays(rows, sites, first, last, zone) {
+    const nextDay = (ymd) => BalerChart.wall(Date.parse(ymd) + 86400e3, "UTC").slice(0, 10);
+    const on = rows.filter((e) => sites[e.site] && e.from <= last && e.to >= first);
+    const says = on.map((e) => `${Object.keys(sites).length > 1 ? `${sites[e.site]} ` : ""}${e.from}${e.to === e.from ? "" : ` to ${e.to}`}${e.label ? ` (${e.label})` : ""}`);
+    return { bands: on.map((e) => ({ start: BalerChart.unwall(`${e.from}T00:00`, zone), end: BalerChart.unwall(`${nextDay(e.to)}T00:00`, zone), color: "#888", strong: true })),
+      shaded: on.length ? `closed days and holidays: ${says.slice(0, 6).join(", ")}${says.length > 6 ? ` and ${says.length - 6} more` : ""}` : "" };
+  }
+  const calendarOf = (site) => api("GET", `/calendar${site ? `?${new URLSearchParams({ site })}` : ""}`).then((x) => x.data, () => []);
   async function enterEnergy() {
     $("#en-admin").hidden = user.role !== "admin";
     if (!EN.choices) {
@@ -848,7 +858,7 @@
       fillSelect($("#tariff-site"), EN.choices.sites);
       fillSelect($("#cal-site"), EN.choices.sites);
     }
-    $("#cal-form").hidden = user.role !== "admin";
+    $("#cal-form").hidden = !canCal();
     loadCalendar();
     loadTariffs();  // every role sees the tariffs, read-only; admins change them (acceptance run 3)
     showEnergy();
@@ -899,6 +909,7 @@
     const t0 = performance.now();
     const ok = latest("energy");
     let e;
+    const cal = calendarOf();
     try { ({ data: e } = await api("GET", `/energy?${q}`)); } catch (err) { if (ok()) msg.textContent = err.message; return; }
     if (!ok()) return;
     msg.textContent = `${rangeWords(e.range)}${period(e.resolved)} · ${Math.round(performance.now() - t0)} ms`;
@@ -913,8 +924,10 @@
     $("#en-files").hidden = false;
     const cur = e.totals.currency && e.totals.currency !== "mixed" ? ` (${e.totals.currency})` : "";
     const areaUnits = [...new Set(e.sites.map((r) => r.kwh_per_area_unit).filter(Boolean))];
-    const perArea = e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
-    const cols = ["Site", "Meters", "kWh", "Peak kW", `Cost${cur}`, "Energy", "Demand", "Fixed", perArea, "Heating degree days", "Cooling degree days", "Tariff"];
+    const inArea = $("#en-area").value;  // one unit of area for every site, when one is chosen (#558)
+    const perArea = inArea ? `kWh/${inArea === "ft2" ? "ft²" : "m²"}` : e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
+    const areaFig = (r) => { const v = inArea ? r[`kwh_per_${inArea}`] : r.kwh_per_area; return v == null ? "–" : v.toFixed(3); };
+    const cols = ["Site", "Meters", "kWh", "Peak kW", `Cost${cur}`, "Energy", "Demand", "Fixed", perArea, "Heating degree days", "Cooling degree days", "Tariff", "Units in fault now"];
     // demand and fixed are billed by calendar month: a range that isn't whole months shows them as such, not as 0
     const monthly = (r, v) => (r.rates_hidden ? "hidden" : v == null && r.cost_note ? "billed monthly" : fmt2(v));
     const mixed = !!e.totals.cost_by_currency;  // each site's cost with its own currency (QA B11)
@@ -922,14 +935,14 @@
     // each figure with its unit (°F·day, °C·day): sites in several jurisdictions share the column (round-3 review)
     const dd = (r, v) => (r.dd_not_judged ? "not judged" : v == null ? "–" : `${fmt1(v)} ${r.degree_day_unit || ""}${r.weather_kind ? ` (${r.weather_kind})` : ""}`.trim());
     const row = (r) => [r.dis, r.meter_points, fmt1(r.kwh), fmt1(r.peak_kw), cost(r, r.cost), r.rates_hidden ? "hidden" : cost(r, r.cost_energy), monthly(r, r.cost_demand),
-      monthly(r, r.cost_fixed), r.kwh_per_area == null ? "–" : r.kwh_per_area.toFixed(3) + (e.totals.kwh_per_area_unit ? "" : ` ${r.kwh_per_area_unit || ""}`),
-      dd(r, r.hdd), dd(r, r.cdd), r.tariff || ""];
+      monthly(r, r.cost_fixed), areaFig(r) + (inArea || r.kwh_per_area == null || e.totals.kwh_per_area_unit ? "" : ` ${r.kwh_per_area_unit || ""}`),
+      dd(r, r.hdd), dd(r, r.cdd), r.tariff || "", "…"];
     const byCur = (k, f) => (e.totals.cost_by_currency ? Object.entries(e.totals.cost_by_currency).map(([c, x]) => `${fmt2(x[k])} ${c}`).join("; ") : f);
     const tot = ["All sites", "", fmt1(e.totals.kwh), "", byCur("cost", fmt2(e.totals.cost)), e.totals.rates_hidden ? "hidden" : byCur("cost_energy", fmt2(e.totals.cost_energy)),
       e.totals.rates_hidden ? "hidden" : byCur("cost_demand", monthly(e.totals, e.totals.cost_demand)),
-      e.totals.rates_hidden ? "hidden" : byCur("cost_fixed", monthly(e.totals, e.totals.cost_fixed)), e.totals.kwh_per_area == null ? "–" : e.totals.kwh_per_area.toFixed(3), "", "", ""];
-    $("#en-table").replaceChildren(h("table", { class: "grid small energy" },
-      h("thead", {}, h("tr", {}, cols.map((c) => h("th", {}, c)))),
+      e.totals.rates_hidden ? "hidden" : byCur("cost_fixed", monthly(e.totals, e.totals.cost_fixed)), areaFig(e.totals), "", "", "", ""];
+    $("#en-table").replaceChildren(h("div", { class: "scroll" }, h("table", { class: "grid small energy" },
+      h("thead", {}, h("tr", {}, cols.map((c, i) => h("th", {}, h("button", { type: "button", class: "sort", onclick: () => sortSites(i) }, c))))),
       h("tbody", {}, e.sites.map((r) => h("tr", { "data-site": r.dis }, row(r).map((x, i) => i === 2 && r.doubtful
           ? h("td", { class: "num doubtful", title: r.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
           : i === 3 && r.peak_at  // the peak's interval and when it ended (interval-ending, as readings are)
@@ -940,7 +953,7 @@
               : h("td", { class: i ? "num" : "" }, x)))),
         h("tr", { class: "total" }, tot.map((x, i) => i === 2 && e.totals.doubtful
           ? h("td", { class: "num doubtful", title: e.totals.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
-          : h("td", { class: i ? "num" : "" }, x))))),
+          : h("td", { class: i ? "num" : "" }, x)))))),
       ...(e.totals.coincident_peak_kw != null ? [h("p", { class: "small coincident-peak" },
         `Portfolio peak (the sites' demand added at each instant): ${fmt1(e.totals.coincident_peak_kw)} kW in the 15 minutes ending `,
         fmtIso(e.totals.coincident_peak_at, BalerChart.sharedZone(e.sites.map(siteTz).filter(Boolean))),
@@ -950,7 +963,9 @@
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
       ...(e.totals.zone_note ? [h("p", { class: "small muted zone-note" }, e.totals.zone_note[0].toUpperCase() + e.totals.zone_note.slice(1), ".")] : []),
       ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
-      ...(e.totals.area_note ? [h("p", { class: "small muted area-note" }, e.totals.area_note[0].toUpperCase() + e.totals.area_note.slice(1), ".")] : []),
+      ...(e.sites.some((r) => r.kwh_per_m2 == null) ? [h("p", { class: "small muted no-area" },
+        `Not ranked by energy per area (no area, area unit or use): ${e.sites.filter((r) => r.kwh_per_m2 == null).map((r) => r.dis).join(", ")}.`)] : []),
+      ...(e.totals.area_note && !inArea ? [h("p", { class: "small muted area-note" }, e.totals.area_note[0].toUpperCase() + e.totals.area_note.slice(1), ".")] : []),
       // why a figure is doubtful, and what was estimated: said in words, not only on hover
       ...e.sites.filter((r) => r.doubtful || (r.energy_check && r.energy_check.reasons.length)).map((r) =>
         h("p", { class: "small energy-note " + (r.doubtful ? "warn" : "muted") }, `${r.dis}: `,
@@ -961,6 +976,33 @@
         h("p", { class: "small muted partial-note" }, `${r.dis}: `,
           `${plural(Object.keys(r.partial_days).length, "partial day")} (dashed, left out of the daily mean${r.daily_mean == null ? "" : ` of ${fmt1(r.daily_mean)} kWh over ${plural(r.whole_days, "whole day")}`} and of baselines): `,
           Object.entries(r.partial_days).sort().map(([d, c]) => `${d} (${fmt1(c.hours)} of ${c.of} h)`).join(", "), ".")));
+    // any column ranks the sites (#558): one with no figure is listed last, never ranked; costs in several currencies
+    // and degree days on several bases are ranked each within its own
+    const trs = $$("#en-table tbody tr[data-site]").map((tr, i) => ({ tr, r: e.sites[i] }));
+    const key = (r, i) => [r.dis, r.meter_points, r.kwh, r.peak_kw, r.cost, r.cost_energy, r.cost_demand, r.cost_fixed, r.kwh_per_m2,
+      r.hdd, r.cdd, r.tariff, r.faulted][i] ?? null;
+    const kind = (r, i) => (i >= 4 && i <= 7 && mixed ? r.currency : i === 9 || i === 10 ? r.degree_day_unit : "") || "";
+    const sortSites = (i) => {
+      if (i !== undefined) EN.sort = { i, up: EN.sort.i === i ? !EN.sort.up : i === 0 || i === 11 };
+      const { i: c, up } = EN.sort;
+      trs.sort((a, b) => {
+        const x = key(a.r, c), y = key(b.r, c);
+        if (x === null || y === null) return (x === null) - (y === null);
+        return kind(a.r, c).localeCompare(kind(b.r, c)) || (typeof x === "string" ? x.localeCompare(y) : x - y) * (up ? 1 : -1);
+      });
+      $("#en-table tbody").prepend(...trs.map((t) => t.tr));
+      $$("#en-table table.energy > thead th").forEach((th, n) => (n === c ? th.setAttribute("aria-sort", up ? "ascending" : "descending") : th.removeAttribute("aria-sort")));
+    };
+    sortSites();
+    api("GET", `/faults?${q}`).then(({ data }) => data.judgement.by_site, () => ({})).then((by) => {  // the count Today and Alarms show
+      if (!ok()) return;
+      trs.forEach(({ tr, r }) => {
+        const u = by[r.site];
+        r.faulted = u ? u.fault : null;
+        tr.lastChild.textContent = !u ? "–" : u.not_judged ? `${u.fault} (${u.not_judged} not judged)` : u.fault;
+      });
+      if (EN.sort.i === 12) sortSites();
+    });
     const drawn = e.sites.filter((r) => Object.keys(r.daily).length);
     const zone = BalerChart.sharedZone(drawn.map((r) => r.tz));  // sites in several zones: a day is each site's own, and the axis says so
     const series = drawn.flatMap((r) => {
@@ -969,7 +1011,7 @@
       const t = Float64Array.from(days, (d) => BalerChart.unwall(d + "T12:00", zone));
       const v = (keep) => Float64Array.from(days, (d) => (r.daily[d] == null || keep(d in part) ? NaN : r.daily[d]));
       const out = [{ name: r.dis, unit: "kWh/day", t, v: v((p) => p) }];
-      if (Object.keys(part).length) out.push({ name: `${r.dis}, partial days`, unit: "kWh/day", t, v: v((p) => !p), faint: true, color: "#999" });
+      if (Object.keys(part).length) out.push({ name: `${r.dis}, partial days`, unit: "kWh/day", t, v: v((p) => !p), faint: true, of: out[0] });
       // QA audit 4: a day whose register and kW are apart is ringed, as partial days are dashed
       const bad = (r.energy_check && r.energy_check.doubtful_days) || {};
       if (Object.keys(bad).length) out.push({ name: `${r.dis}, doubtful days`, unit: "kWh/day", t, dots: true, color: "#d62728",
@@ -977,8 +1019,9 @@
       return out;
     });
     $("#en-chart").hidden = !series.length;
-    if (series.length) BalerChart.draw($("#en-chart"), series, { zone, says: drawn.length > 1 && !zone ? "each site's local days" : "" });
-    $("#en-legend").replaceChildren(...series.map((x) => h("span", {}, h("span", { class: "sw", style: `background:${x.color}` }), `${x.name} (kWh/day)`)));
+    const closed = closedDays(await cal, Object.fromEntries(drawn.map((r) => [r.site, r.dis])), e.resolved.first, e.resolved.last, zone);
+    if (!ok()) return;
+    if (series.length) BalerChart.draw($("#en-chart"), series, { ...closed, zone, says: drawn.length > 1 && !zone ? "each site's local days" : "" });
   }
   $("#en-show").addEventListener("click", showEnergy);
   $("#en-csv").addEventListener("click", () => {
@@ -1000,6 +1043,7 @@
       ...e.sites.flatMap((r) => Object.keys(r.daily).sort().map((d) => { const part = (r.partial_days || {})[d], bad = ((r.energy_check || {}).doubtful_days || {})[d];
         return [r.dis, d, siteTz(r), r.daily[d], part ? part.hours : "", [part ? "partial day" : "", bad ? "doubtful" : ""].filter(Boolean).join("; ")]; }))]);
   });
+  $("#en-area").addEventListener("change", showEnergy);
   // QA B9: the ± worked out in the open, with its source, so it can be checked by hand
   function uncertaintyWorking(u, total) {
     const f = (x, d = 0) => Number(x).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
@@ -1025,6 +1069,7 @@
     $("#lim-form").hidden = true;
     const q = new URLSearchParams({ site: $("#bl-site").value, baseline: `${from}..${to}`, range: $("#en-range").value });
     let b;
+    const site = $("#bl-site").value, cal = calendarOf(site);
     try { ({ data: b } = await api("GET", `/energy/baseline?${q}`)); } catch (e) { out.replaceChildren(h("p", { class: "error small" }, e.message)); $("#bl-chart").hidden = true; return; }
     const m = b.model, r = b.report;
     const pct = (v) => v == null ? "–" : `${fmt1(Math.abs(v) < 0.05 ? 0 : v)} %`;
@@ -1073,11 +1118,13 @@
     lf.hidden = user.role !== "admin"; lf.dataset.site = b.site; $("#lim-site").textContent = b.dis; $("#lim-msg").textContent = "";
     lf.cv.value = b.limits.cv_rmse_pct; lf.nmbe.value = b.limits.nmbe_pct; lf.source.value = b.limits.source || ""; lf.reason.value = "";
     const t = Float64Array.from(r.daily, (d) => BalerChart.unwall(d.day + "T12:00", r.tz));
+    const days = r.daily.map((d) => d.day);
+    const closed = closedDays(await cal, { [site]: site }, days[0], days[days.length - 1], r.tz);
     $("#bl-chart").hidden = false;
     BalerChart.draw($("#bl-chart"), [{ name: "actual", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.actual) },
       { name: "expected", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.expected) },
       { name: "expected, low", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.low), color: "#999", faint: true },
-      { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], { zone: r.tz });
+      { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], { ...closed, zone: r.tz });
   });
   async function saveLimits(cv, nmbe) {
     const f = $("#lim-form");
@@ -1097,12 +1144,11 @@
     let rows;
     try { ({ data: rows } = await api("GET", `/calendar?${new URLSearchParams({ site })}`)); } catch (e) { if (ok()) $("#cal-msg").textContent = e.message; return; }
     if (!ok()) return;
-    const admin = user.role === "admin";
     $("#cal-list").replaceChildren(rows.length ? h("table", { class: "grid small", id: "cal-table" },
       h("thead", {}, h("tr", {}, ["From", "To", "Kind", "Label", ""].map((c) => h("th", {}, c)))),
       h("tbody", {}, rows.map((e) => h("tr", { "data-cal": e.label || e.from },
         h("td", {}, e.from), h("td", {}, e.to), h("td", {}, e.kind), h("td", {}, e.label),
-        h("td", {}, admin ? h("button", { type: "button", class: "danger del", onclick: async () => {
+        h("td", {}, canCal() ? h("button", { type: "button", class: "danger del", onclick: async () => {
           if (!(await askConfirm(`Delete ${e.kind} ${e.from} to ${e.to}${e.label ? ` (${e.label})` : ""}?`, "Delete"))) return;
           changing("calendar");
           try { await api("DELETE", `/calendar/${e.id}`); } catch (err) {
@@ -1122,7 +1168,7 @@
       await api("POST", "/calendar", { site: $("#cal-site").value, from: f.from.value, to: f.to.value || f.from.value,
         kind: f.kind.value, label: f.label.value });
     } catch (e) { $("#cal-msg").textContent = e.message; return; }
-    $("#cal-msg").textContent = "Added. Run Compare again to see the baseline with it.";
+    $("#cal-msg").textContent = "Added. Press Show or Compare again to see the charts with it.";
     f.reset();
     loadCalendar();
   });
@@ -2752,12 +2798,12 @@
       // chart the span the server used for the range (the points' tz), not the browser's
       const starts = data.map((d) => d.start).filter(Number.isFinite), ends = data.map((d) => d.end).filter(Number.isFinite);
       // points in several zones: the pages' zone, and the chart says which
-      BalerChart.draw($("#chart"), series, { zone: BalerChart.sharedZone(data.map((d) => d.zone)),
+      BalerChart.draw($("#chart"), series, { legend: false, zone: BalerChart.sharedZone(data.map((d) => d.zone)),
         start: starts.length ? Math.min(...starts) : spec.start, end: ends.length ? Math.max(...ends) : spec.end });
       const n = data.reduce((a, d) => a + d.t.length, 0);
       msg.textContent = `${n.toLocaleString()} samples, ${Math.round(performance.now() - t)} ms`;
       $("#chart-legend").replaceChildren(...series.map((s, i) => h("span", {},
-        h("span", { class: "sw", style: `background:${s.color}` }), `${s.name}${s.unit ? ` (${s.unit})` : ""} · ${data[i].t.length}`,
+        BalerChart.swatch(s), `${s.name}${s.unit ? ` (${s.unit})` : ""} · ${data[i].t.length}`,
         P.checked.has(refVal(list[i].id)) ? h("button", { type: "button", title: "remove", onclick: () => toggleCheck(list[i], false) }, "×") : null)));
       showLimits(list, spec, seq);
     } catch (e) {

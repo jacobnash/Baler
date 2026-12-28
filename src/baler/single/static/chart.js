@@ -4,9 +4,11 @@
 //   BalerChart.draw(el, series, {start, end, zone, says})
 //     series: [{name, unit, bool, t: Float64Array (epoch ms, ascending),
 //               v: Float64Array (NaN = gap), color?, faint? (thin and dashed: a band's edge),
-//               dots? (a ring at each value, for a few marked points)}]
+//               dots? (a ring at each value, for a few marked points), of? (another series: this one takes its colour)}]
 //     zone: the IANA zone of the one site (or sites sharing it) the series are from; left out, the pages' zone.
 //           The chart names its zone under the time axis; `says` replaces those words.
+//     Every line is named above the plot, with its colour and dash (`legend: false`: the page has its own);
+//     `shaded` says there what the bands are.
 //
 // Every series is downsampled to the pixel width (min/max/first/last per
 // pixel column), so a year of 15-minute data (35,040 samples) draws as
@@ -17,6 +19,9 @@
   "use strict";
   // Okabe-Ito, the colour-blind-safe set, less its yellow and black (neither reads on both paper and charcoal)
   const COLORS = ["#009E73", "#D55E00", "#0072B2", "#E69F00", "#CC79A7", "#56B4E9"];
+  // each line its own dash as well as its own colour, so lines are told apart without colour (#499): 6 and 5 have no
+  // common factor, so 30 lines go by before a pair comes round again
+  const DASHES = [[], [7, 3], [2, 3], [9, 3, 2, 3], [14, 4]];
   const AXIS_W = 50, PAD_T = 10, PAD_B = 38;  // under the plot: the times, then the units and the zone the times are in
   const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
   const T_STEPS = [MIN, 5 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR,
@@ -147,16 +152,40 @@
       base = document.createElement("canvas"); base.className = "base";
       const over = document.createElement("canvas"); over.className = "over";
       const zone = document.createElement("div"); zone.className = "chart-zone";
-      el.append(base, over, zone);
+      const names = document.createElement("div"); names.className = "legend small";
+      el.append(names, base, over, zone);
       bindHover(el, over);
       if (window.ResizeObserver) {
         let w = 0;
         new ResizeObserver(() => { if (el.clientWidth !== w && el._chart) { w = el.clientWidth; render(el); } }).observe(el);
       }
     }
-    series.forEach((s, i) => { if (!s.color) s.color = COLORS[i % COLORS.length]; });
+    const used = new Set();
+    series.forEach((s, i) => {
+      const own = s.of ? s.of.color : s.color;
+      let j = i, pair;
+      do {
+        s.color = own || COLORS[j % COLORS.length]; s.dash = DASHES[j % DASHES.length];
+        pair = `${s.color} ${s.dash}`; j++;
+      } while ((used.has(pair) || (s.faint && !s.dash.length)) && j < i + COLORS.length * DASHES.length);
+      used.add(pair);
+    });
     el._chart = { series, opts };
+    const named = (mark, text) => { const x = document.createElement("span"); x.append(mark, text); return x; };
+    const legend = opts.legend === false ? [] : series.map((s) => named(swatch(s), `${s.name}${s.unit ? ` (${s.unit})` : ""}`));
+    if (opts.shaded) legend.push(named(swatch({ band: opts.bands[0].color }), `shaded: ${opts.shaded}`));
+    el.querySelector(".legend").replaceChildren(...legend);
     render(el);
+  }
+
+  // a series as it is drawn, for a legend: its colour and its dash, or a ring (dots), or a shaded band
+  function swatch(s) {
+    const make = (tag, at) => { const x = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in at) x.setAttribute(k, at[k]); return x; };
+    const svg = make("svg", { class: "line", width: 30, height: 10, "aria-hidden": "true" });
+    svg.append(s.band ? make("rect", { width: 30, height: 10, fill: s.band, opacity: 0.35 })
+      : s.dots ? make("circle", { cx: 15, cy: 5, r: 4, fill: "none", stroke: s.color, "stroke-width": 2 })
+        : make("line", { x1: 0, x2: 30, y1: 5, y2: 5, stroke: s.color, "stroke-width": s.faint ? 1 : 2, "stroke-dasharray": s.dash.join(" ") }));
+    return svg;
   }
 
   function render(el) {
@@ -164,8 +193,10 @@
     const base = el.querySelector("canvas.base"), over = el.querySelector("canvas.over"), zone = el.querySelector(".chart-zone");
     zone.textContent = "";
     const dpr = window.devicePixelRatio || 1;
-    const W = el.clientWidth, H = el.clientHeight;
-    for (const c of [base, over]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+    el.style.height = "";  // the plot keeps the page's height; the names go above it
+    const W = el.clientWidth, H = el.clientHeight, top = el.querySelector(".legend").offsetHeight;
+    if (top) el.style.height = `${el.offsetHeight + top}px`;
+    for (const c of [base, over]) { c.style.top = `${top}px`; c.style.height = `${H}px`; c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
     const ctx = base.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
@@ -291,7 +322,7 @@
     for (const s of series) {
       const d = downsample(s.t, s.v, t0, t1, cols);
       const Y = s.axis.Y;
-      ctx.strokeStyle = s.color; ctx.lineWidth = s.faint ? 1 : 1.5; ctx.lineJoin = "round"; ctx.setLineDash(s.faint ? [4, 3] : []);
+      ctx.strokeStyle = s.color; ctx.lineWidth = s.faint ? 1 : 1.5; ctx.lineJoin = "round"; ctx.setLineDash(s.dash);
       ctx.beginPath();
       let pen = false, prevY = 0;
       for (let c = 0; c < cols; c++) {
@@ -370,5 +401,5 @@
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   }
 
-  window.BalerChart = { draw, downsample, nearest, fmtTime, fmtNum, COLORS, setZone, sharedZone, wall, unwall, parse };
+  window.BalerChart = { draw, downsample, nearest, fmtTime, fmtNum, COLORS, swatch, setZone, sharedZone, wall, unwall, parse };
 })();

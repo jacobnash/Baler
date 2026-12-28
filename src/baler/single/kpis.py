@@ -319,7 +319,40 @@ def members(app, name: str, recs: list[dict] | None = None) -> list[dict]:
     # #412): a sum of what doesn't add up (a %, a temperature, kW: saved before the check, or written by a script) is
     # averaged, and one not declared is flagged; rollup_note says which, the one wording every surface shows
     # (acceptance run 2: "Zone comfort 4335.4 %")
-    return kpi_rollup.resolve_members(out)
+    return _one_definition(name, kpi_rollup.resolve_members(out))
+
+
+def _one_definition(name: str, ms: list[dict]) -> list[dict]:
+    """Two definitions of one name at one site are never one figure (#446): that site's members are refused, with
+    the reason. Calcs that share the name, the expression and the level (a job's kpi() makes one per equip) are one
+    definition, as long as no site or equip is computed twice."""
+    by: dict = {}
+    for m in ms:
+        by.setdefault(m["site"], []).append(m)
+    for sm in by.values():
+        calc_ids = {m["calc"] for m in sm}
+        made = {(m["calc"] and m["def"].get("expr"), m["equip"] is None) for m in sm}
+        if len(calc_ids) < 2 or (len(made) == 1 and len({m["target"] for m in sm}) == len(sm)):
+            continue
+        who = [f"calc {c}" for c in sorted(c for c in calc_ids if c is not None)] + ["a script"] * (None in calc_ids)
+        for m in sm:
+            m["def"]["kpi"]["refused"] = (f"More than one KPI here is named {name!r} ({', '.join(who)}), and their "
+                                          "figures are not added together, so no figure is shown. Rename or delete "
+                                          "all but one.")
+    return ms
+
+
+def script_clash(app, name: str, owner: str) -> str | None:
+    """Why a script can't write the KPI `name` for the record `owner` (a URI): a calc computes it there (#446)."""
+    from baler import haystack_api as ha
+    from baler.single import calcs
+
+    for r in membership(app).get(name, []):
+        u = ha.ref_to_uri(r["id"].id)
+        cid = calcs.calc_of(u)
+        if cid is not None and owner in calcs.point_owners(app, u):
+            return f"calc {cid} already computes a KPI named {name!r} here: write this one under another name"
+    return None
 
 
 def point_bounds(app) -> dict[str, tuple[str, str]]:
@@ -924,7 +957,8 @@ def kpi(app, name: str, rng: str = "pastMonth", sites: list[str] | None = None, 
     betters = {(m["def"].get("kpi") or {}).get("better", "lower") for m in ms or sh}
     if len(rollups) > 1 or len(betters) > 1:
         raise KpiError(kpi_rollup.differ_text(name, ms or sh))
-    d = (ms or sh)[0]["def"]
+    # a site refused for itself (_one_definition) doesn't speak for the KPI
+    d = next((m["def"] for m in ms if not (m["def"].get("kpi") or {}).get("refused")), (ms or sh)[0]["def"])
     view, system = view_of(app, d, normalise, units_arg, area_unit)
     h = home(d)
     homev = _View(h["normalise"], h["num_unit"], h["area_unit"], h["dd_base"])

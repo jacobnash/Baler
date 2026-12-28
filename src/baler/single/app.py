@@ -112,6 +112,7 @@ class App:
             alarms,
             analysis,
             api_docs,
+            audit_log,
             calc_library,
             calcs,
             committee,
@@ -132,12 +133,15 @@ class App:
             kpis,
             mutes,
             notify,
+            person_access,
             rule_library,
             rule_packs,
             script,
+            security_page,
             site_calendar,
             site_settings,
             sources,
+            system_page,
             tagsuggest,
             tagwork,
             ui,
@@ -147,7 +151,7 @@ class App:
 
         for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, jobs, notify, weather, sources, site_calendar,
                     energy, committee, evidence, exports, kpis, mutes, dashboards,
-                    writes, connectors, fieldconn, tagwork, tagsuggest, ui, api_docs):
+                    writes, connectors, fieldconn, audit_log, person_access, system_page, security_page, tagwork, tagsuggest, ui, api_docs):
             mod.register(self)
         from baler.single import write_guard
 
@@ -280,9 +284,10 @@ class App:
 
         threading.Thread(target=write_guard.machine_target("engine", stage_loop), name="calcs-stage", daemon=True).start()
         threading.Thread(target=write_guard.machine_target("engine", jobs_loop), name="jobs", daemon=True).start()
-        from baler.single import notify, weather
+        from baler.single import audit_log, notify, weather
 
         notify.start(self)
+        audit_log.start(self)
         weather.start(self)
         from baler.single import rule_packs
 
@@ -1393,6 +1398,10 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
         def shutdown(self):
             super().shutdown()
             self.server_close()
+
+        def server_activate(self):
+            super().server_activate()
+            app.http_address = self.server_address  # what the Security and network page says is served
 
     workers = int(os.environ.get("BALER_WORKERS") or 0)
     if workers > 0:
