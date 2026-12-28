@@ -154,15 +154,99 @@ def test_settings_are_an_admins_and_checked(node):
     assert refused["detail"] == {"enabled": True, "address": "127.0.0.1/8"}  # what was tried, too
 
 
+def _driver(app, monkeypatch):
+    """The driver's connections, held in memory: (what it was asked to change, the connections by id)."""
+    sent, held = [], {}
+
+    def call(method, path, body=None, timeout=30.0):
+        if held.get("silent"):
+            return 502, b'{"error": "Windrow didn\'t answer"}', "application/json"
+        rows = {k: v for k, v in held.items() if isinstance(v, dict)}
+        if method == "GET":
+            return 200, json.dumps([] if "modbus" in path else list(rows.values())).encode(), "application/json"
+        body = body and json.loads(body)
+        sent.append((method, path, body))
+        cid = path.split("/")[-1] if method != "POST" else f"c{len(rows) + 1}"
+        if "reason" in (body or {}):
+            return 400, b'{"error": "reason is not a field"}', "application/json"
+        if method == "DELETE":
+            held.pop(cid)
+        else:
+            held[cid] = {**rows.get(cid, {}), **(body or {}), "id": cid}
+        return 201 if method == "POST" else 200, json.dumps({"id": cid}).encode(), "application/json"
+    monkeypatch.setattr(app.windrow, "call", call)
+    monkeypatch.setattr(app.windrow, "running", lambda: True)
+    return sent, held
+
+
+def test_a_connection_that_receives_alarms_is_moved_stopped_and_switched_off_under_the_same_guard(node, monkeypatch):
+    app, base, hdr = node
+    _sent, held = _driver(app, monkeypatch)
+    conn = lambda m, body=None, cid="c1": requests.request(m, f"{base}/connectors/bacnet/api/connections/{cid}", headers=hdr(), json=body)
+    switch = lambda on, why: requests.post(base + "/writes/sites", headers=hdr(), json={"site": "local", "enabled": on, "reason": why})
+    held["c1"] = {"id": "c1", "topic_prefix": "fbf/local/ahu-1", "device_address": "10.0.0.5", "forward_alarms": True}
+    held["c2"] = {"id": "c2", "topic_prefix": "fbf/local/ahu-2", "device_address": "10.0.0.6"}
+    rows = lambda: [(a["action"], a["value"], a["ok"], a["reason"]) for a in requests.get(
+        base + "/writes/audit", headers=hdr(), params={"point": "urn:equip:fbf/local/ahu-1"}).json()]
+
+    # commands off: it isn't registered at another controller, whichever field would do it
+    assert conn("PATCH", {"device_address": "10.0.0.9"}).status_code == 403 and held["c1"]["device_address"] == "10.0.0.5"
+    for body in ({"device_address": "10.0.0.9"}, {"device_name": "ahu-one"}, {"device_address": "10.0.0.9", "forward_alarms": True}):
+        r = conn("PATCH", {**body, "reason": "controller replaced"})
+        assert r.status_code == 403 and "commands are off" in r.json()["error"], r.text
+    assert conn("PATCH", {"device_address": "10.0.0.9"}, "c2").ok  # one that only reads moves freely
+    assert conn("PATCH", {"poll_interval": 30}).ok
+    assert conn("PATCH", {"device_address": "10.0.0.9"}, "nope").status_code == 404
+    held["silent"] = True
+    r = conn("PATCH", {"device_address": "10.0.0.9", "reason": "controller replaced"})
+    assert r.status_code == 503 and "isn't changed" in r.json()["error"], r.text  # what it does now can't be read
+    del held["silent"]
+    assert held["c1"]["device_address"] == "10.0.0.5" and rows()[0] == ("refused", "receive alarms", False, "controller replaced")
+
+    assert switch(True, "signed off").ok
+    assert conn("PATCH", {"device_address": "10.0.0.9"}).status_code == 400  # a reason
+    assert conn("PATCH", {"device_address": "10.0.0.9", "reason": "controller replaced"}).ok
+    assert rows()[0] == ("receive alarms", "on, at 10.0.0.9", True, "controller replaced")
+    # off with a reason, on again (on the equipment, not "connections/c1"), and stopped: each is a row
+    assert conn("PATCH", {"forward_alarms": False, "reason": "noisy"}).ok
+    assert conn("PATCH", {"forward_alarms": True, "reason": "tuned"}).ok
+    assert conn("DELETE").ok
+    assert rows()[:3] == [("receive alarms", "off", True, None), ("receive alarms", "on", True, "tuned"),
+                          ("receive alarms", "off", True, "noisy")]
+
+
+def test_turning_commands_off_ends_receiving_alarms_even_if_the_driver_is_silent_then(node, monkeypatch):
+    app, base, hdr = node
+    _sent, held = _driver(app, monkeypatch)
+    monkeypatch.setattr(app.windrow, "restart", lambda: None)
+    assert requests.post(base + "/connectors/bacnet", headers=hdr(), json={"address": "127.0.0.1/8"}).ok
+    switch = lambda on, why: requests.post(base + "/writes/sites", headers=hdr(), json={"site": "local", "enabled": on, "reason": why})
+    ahu = {"id": "c1", "topic_prefix": "fbf/local/ahu-1", "device_address": "10.0.0.5", "forward_alarms": True}
+    rows = lambda: [(a["who"], a["value"], a["reason"]) for a in requests.get(
+        base + "/writes/audit", headers=hdr(), params={"point": "urn:equip:fbf/local/ahu-1"}).json()]
+    held["c1"] = dict(ahu)
+    assert switch(True, "signed off").json()["alarms_pending"] is False and held["c1"]["forward_alarms"] is True
+    assert switch(False, "season over").json()["alarms_pending"] is False
+    assert held["c1"]["forward_alarms"] is False and rows() == [("admin@example.com", "off", "season over")]
+
+    held["c1"] = dict(ahu)
+    assert switch(True, "again").ok
+    held["silent"] = True
+    got = switch(False, "leak").json()
+    assert got["enabled"] is False and got["alarms_pending"] is True  # off all the same
+    app.writes.sweep()
+    del held["silent"]
+    app.writes.sweep()
+    assert held["c1"]["forward_alarms"] is False and rows()[0] == ("admin@example.com", "off", "leak")
+    held["c1"] = dict(ahu)
+    app.writes.sweep()
+    assert held["c1"]["forward_alarms"] is True  # done once, not a standing watch
+
+
 def test_receiving_a_controllers_alarms_follows_the_command_switch(node, monkeypatch):
     """#492: it writes to the controller, so: commands on, a reason, and a row in the write audit."""
     app, base, hdr = node
-    sent = []
-
-    def call(method, path, body=None, timeout=30.0):
-        sent.append((method, path, body and json.loads(body)))
-        return 201, b'{"id": "c1"}', "application/json"
-    monkeypatch.setattr(app.windrow, "call", call)
+    sent, _held = _driver(app, monkeypatch)
     add = lambda **more: requests.post(base + "/connectors/bacnet/api/connections", headers=hdr(), json={
         "device_address": "10.0.0.5", "device_instance": 7, "topic_prefix": "fbf/local/ahu-1", "points": [], **more})
     r = add(forward_alarms=True, reason="fire panel alarms")
@@ -181,6 +265,7 @@ def test_receiving_a_controllers_alarms_follows_the_command_switch(node, monkeyp
     # taking it off again is never refused
     assert requests.post(base + "/writes/sites", headers=hdr(), json={"site": "local", "enabled": False, "reason": "done"}).ok
     assert requests.patch(base + "/connectors/bacnet/api/connections/c1", headers=hdr(), json={"forward_alarms": False}).ok
+    assert requests.patch(base + "/connectors/bacnet/api/connections/c2", headers=hdr(), json={"forward_alarms": False, "reason": "done"}).ok
 
 
 @pytest.mark.skipif(not HAVE_WINDROW, reason="Windrow isn't installed here")

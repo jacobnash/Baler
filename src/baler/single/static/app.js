@@ -1272,7 +1272,7 @@
           h("label", {}, h("input", { name: "alarms", type: "checkbox", disabled: !st.enabled, onchange: (e) => { f.alarmsWhy.required = e.target.checked; } }), " Receive the controller's alarms"),
           h("label", {}, "Why ", h("input", { name: "alarmsWhy", size: 24, disabled: !st.enabled }))),
         h("p", { class: "small warn", id: "learn-alarms-note" }, "This changes the controller: this server is added to its lists of who is told of alarms. " +
-          "So it needs commands to be on, and why, and it goes in the ", writeAuditLink(), ". Without it, nothing is written to the controller."),
+          "So it needs commands to be on, and why, and it goes in the ", writeAuditLink(), ". Turning commands off ends it. Left unticked, nothing is written to the controller."),
         st.enabled ? null : commandsNote(st, alarmsBox)].filter(Boolean));
     }
     f.onsubmit = async (e) => {
@@ -1903,13 +1903,23 @@
     const where = switchSites(st);
     if (st.hard_off) return h("p", { class: "small warn", id: "ctl-off" }, "Commands are switched off on this server (BALER_WRITES=off).");
     const flip = (on) => async () => {
+      // turning commands off also ends receiving controllers' alarms through this server's own connector: say whose
+      let recv = [];
+      if (!on) try {
+        if ((await api("GET", "/connectors")).data.settings.site === st.site) recv = (await wr("GET", "connections")).data.filter((c) => c.forward_alarms);
+      } catch { recv = []; }
       const got = await uiDialog({ title: `${on ? "Turn on" : "Turn off"} commands for ${where}`,
         text: on ? [`Operators and admins will be able to command the points and schedules this connector reaches: ${where}. Why? `, "It goes in the ", writeAuditLink(), "."]
-          : [`Nothing new can be commanded at ${where}; what is held can still be relinquished or put back. Why? `, "It goes in the ", writeAuditLink(), "."],
+          : [`Nothing new can be commanded at ${where}; what is held can still be relinquished or put back. ` + (recv.length
+            ? `This server also stops receiving alarms from ${recv.map((c) => c.topic_prefix.split("/").pop()).join(", ")}, and turning commands on again doesn't start that again. ` : "") + "Why? ", "It goes in the ", writeAuditLink(), "."],
         ok: on ? "Turn on" : "Turn off", danger: !on, fields: [{ name: "reason", label: "Reason", value: "" }] });
       if (!got) return;
       changing("ctl");
-      try { await api("POST", "/writes/sites", { site: st.site, enabled: on, reason: got.reason }); reload(); }
+      try {
+        const { data } = await api("POST", "/writes/sites", { site: st.site, enabled: on, reason: got.reason });
+        if (data.alarms_pending) notify("Commands are off. The connector isn't answering: if it receives controllers' alarms, that is stopped when it answers.");
+        reload();
+      }
       catch (e) { notify(e.message); }
     };
     if (!st.enabled) {

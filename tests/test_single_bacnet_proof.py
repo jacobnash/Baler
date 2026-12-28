@@ -232,6 +232,15 @@ def test_bacnet_proof_through_windrow_run_by_single_node(node, tmp_path, monkeyp
                                                                  "reason": "proof: done"})
         assert r.status_code == 200, r.text
         _until(lambda: alarm()[1][2] is not None, "that alarm cleared by the relinquish", 30)
+
+        # 9. commands off: the driver also takes itself off the controller's alarm lists, and it is in the audit
+        r = requests.post(base + "/writes/sites", headers=hdr(), json={"site": "site-a", "enabled": False, "reason": "proof: over"})
+        assert r.status_code == 200 and r.json()["alarms_pending"] is False, r.text + why()
+        assert next(c for c in api("GET", "connections").json() if c["id"] == conn_id)["forward_alarms"] is False
+        off = get("/writes/audit", point=_ref(EQUIP)).json()[0]
+        assert (off["action"], off["value"], off["ok"]) == ("receive alarms", "off", True), off
+        r = api("PATCH", f"connections/{conn_id}", {"forward_alarms": True, "reason": "proof"})
+        assert r.status_code == 403, r.text
         print("measured:", json.dumps(m))
     finally:
         dev.send_signal(signal.SIGCONT)

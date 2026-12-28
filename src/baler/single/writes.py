@@ -528,7 +528,13 @@ class Writes:
             else "site settings"
         self.audit(by["who"], action, f"site:{site}", value=new, before={k: cur[k] for k in new}, reason=reason,
                    by=by)
-        return self.site(site)
+        if enabled is None:
+            return self.site(site)
+        from baler.single import connectors
+
+        # alarms_pending: this server is still to be taken off controllers' alarm lists (connectors.commands_switched)
+        return {"alarms_pending": connectors.commands_switched(self.app, site, new["enabled"], by["who"], reason, by),
+                **self.site(site)}
 
     def _guard(self, who: dict, site: str, target: str, level: int | None, value=None, confirm: bool = False,
                restoring: bool = False, relinquish: bool = False, reason: str | None = None) -> None:
@@ -906,6 +912,9 @@ class Writes:
                     done["reverted"] += 1
                 except WriteError:
                     done["failed"] += 1
+        from baler.single import connectors
+
+        connectors.alarms_off_again(self.app)
         return done
 
 

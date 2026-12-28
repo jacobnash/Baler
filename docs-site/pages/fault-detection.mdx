@@ -231,6 +231,10 @@ publishes them, retained, on `{topic_prefix}/{label}/alarm`, or on
 `{topic_prefix}/alarms/{type}-{instance}` for an object no connection polls. `fault_detector` turns
 each one into a fault. No rule is needed.
 
+Registering writes to the controller. On a single-node install, turning it on through Baler (or moving
+such a connection to another controller) therefore needs commands to be on for that connector and a
+reason, and is recorded in the write audit. Turning commands off also turns it off.
+
 - **One fault per object.** Its rule id is `bacnet:alarm`, and its point is the polled point (or the
   `alarms/...` topic). The `bacnet:` namespace means the sweep that resolves faults of deleted rules
   leaves these alone.

@@ -22,9 +22,10 @@ is the same as compose's edge node.
     *     /connectors/bacnet/api/...  Windrow's own API, through Baler: reads for
                                       operators, changes for admins; no /write (commands
                                       go through Baler's guarded /writes). A connection with
-                                      forward_alarms changes the controller, so it follows the
+                                      forward_alarms changes the controller, so turning it on, or
+                                      moving such a connection to another controller, follows the
                                       command switch: commands on for the site, a {reason}, and
-                                      a row in the write audit
+                                      a row in the write audit. Turning commands off turns it off
     POST  /connectors/map             operator: an equip onto a site {equip, site, dis, template}
     POST  /connectors/bacnet/retry/<id>  operator: read a failed connection again now
     GET   /connectors/audit           operator: the changes and refused attempts, newest first
@@ -412,6 +413,61 @@ class Windrow:
                 "broker": self.app.mqtt is not None}
 
 
+def connections(app, kind: str = "connections") -> list[dict] | None:
+    """The driver's connections as it holds them, or None when it can't say."""
+    status, data, _ = app.windrow.call("GET", kind)
+    try:
+        got = json.loads(data)
+    except ValueError:
+        return None
+    got = got.get("connections") if isinstance(got, dict) else got
+    return got if status == 200 and isinstance(got, list) else None
+
+
+def commands_switched(app, site: str, on: bool, who: str, reason: str, by: dict | None = None) -> bool:
+    """The command switch of `site` was set. Off: this server also stops receiving controllers' alarms, since
+    staying on their lists means writing to them again every hour. True when that isn't done yet (the driver isn't
+    answering): it is kept, and tried again at each sweep of the writes (alarms_off_again)."""
+    st = app.windrow.settings()
+    if site != st["site"] or "changed_at" not in st:
+        return False  # another connector's switch, or BACnet was never set up here: this server has no driver to tell
+    with app.pool.connection() as conn:
+        conn.execute("DELETE FROM connector_settings WHERE name = 'alarms_off'")
+        if not on:
+            conn.execute("INSERT INTO connector_settings (name, value, by, ts) VALUES ('alarms_off', ?, ?, ?)",
+                         (json.dumps({"reason": reason}), who, time.time()))
+    return not on and _alarms_off(app, who, reason, by)
+
+
+def alarms_off_again(app) -> None:
+    with app.pool.connection() as conn:
+        row = conn.execute("SELECT value, by FROM connector_settings WHERE name = 'alarms_off'").fetchone()
+    if row and app.windrow.running():
+        _alarms_off(app, row[1], json.loads(row[0])["reason"], None, again=True)
+
+
+def _alarms_off(app, who, reason, by, again=False) -> bool:
+    conns = connections(app)
+    left = conns is None
+    for c in conns or []:
+        if c.get("forward_alarms"):
+            status, _, _ = app.windrow.call("PATCH", f"connections/{c['id']}", b'{"forward_alarms": false}')
+            left = left or status >= 400
+            if status < 400 or not again:  # a failure is said once, not at every sweep
+                app.writes.audit(who, "receive alarms", _equip_of(c), value="off", reason=reason, ok=status < 400,
+                                 error=None if status < 400 else "the driver refused; it is tried again", by=by)
+    if not left:
+        with app.pool.connection() as conn:
+            conn.execute("DELETE FROM connector_settings WHERE name = 'alarms_off'")
+    return left
+
+
+def _equip_of(conn: dict) -> str:
+    from baler import ingest
+
+    return str(ingest.topic_prefix_to_equip_uri(str(conn.get("topic_prefix") or "")))
+
+
 def map_equip(app, req: dict, claims: dict) -> dict:
     """An equip Windrow made onto a site, with a name and a template's equip tags (its
     markers, e.g. ahu): the site link is the one the record editor makes (the site
@@ -455,7 +511,6 @@ def map_equip(app, req: dict, claims: dict) -> dict:
 
 
 def register(app) -> None:
-    from baler import ingest
     from baler.single import access, writes
     from baler.single.app import (
         BadRequest,
@@ -566,11 +621,28 @@ def register(app) -> None:
                                    "retry_after": round(wait)}, {"Retry-After": str(max(1, round(wait)))})
                 return
         # receiving a controller's alarms writes to it (its notification classes' recipient lists), so it needs what
-        # a command needs: the site's switch, a reason, and the write audit. Turning it off again is never refused.
-        by = None
-        if change and isinstance(detail, dict) and detail.get("forward_alarms") not in (None, False):
-            by, reason = writes.actor(app, claims, h), str(detail.get("reason") or "").strip()
-            target = str(ingest.topic_prefix_to_equip_uri(str(detail["topic_prefix"]))) if detail.get("topic_prefix") else sub
+        # a command needs: the site's switch, a reason, and the write audit. So does moving a connection that receives
+        # them: the driver then registers at the new address (device_name: at whatever address that name turns up).
+        # Any other edit renews what is there. Turning it off again is never refused.
+        parts, body = sub.strip("/").split("/"), detail if isinstance(detail, dict) else {}
+        want = body.get("forward_alarms")
+        moves = method == "PATCH" and want is not False and bool({"device_address", "device_name"} & set(body))
+        kind = "/".join(parts[:-1])
+        held, alarms, reason = None, None, str(body.get("reason") or "").strip()
+        if kind in ("connections", "modbus/connections") and (method == "DELETE" or moves or want is not None):
+            have = connections(app, kind)
+            held = next((c for c in have or [] if c.get("id") == parts[-1]), None)
+            if held is None and method == "PATCH":  # not known what it does now: not changed blind
+                code, why = (503, "the driver didn't say what this connection is set to, so it isn't changed: try again") \
+                    if have is None else (404, "no connection with that id")
+                audit(who, action, sub, detail, ok=False, error=why)
+                send_json(h, code, {"error": why})
+                return
+        receives = bool(held and held.get("forward_alarms"))
+        by = writes.actor(app, claims, h)
+        target = _equip_of(held or body) if held or body.get("topic_prefix") else sub
+        if want not in (None, False) or (moves and receives):
+            alarms = f"on, at {body['device_address']}" if moves and receives and body.get("device_address") else "on"
             st = app.writes.site(app.windrow.settings()["site"])
             why = ("commands are switched off on this server (BALER_WRITES=off)" if st["hard_off"] else
                    "commands are off here: an admin turns them on first" if not st["enabled"] else
@@ -584,7 +656,10 @@ def register(app) -> None:
                 audit(who, action, sub, detail, ok=False, error=why)
                 send_json(h, code, {"error": why})
                 return
-            raw = json.dumps({k: v for k, v in detail.items() if k != "reason"}).encode()  # Baler's, not Windrow's
+        elif receives and (want is False or method == "DELETE"):
+            alarms = "off"
+        if "reason" in body and "connections" in parts:  # Baler's, not Windrow's
+            raw = json.dumps({k: v for k, v in body.items() if k != "reason"}).encode()
         qs = urllib.parse.urlencode(query, doseq=True)
         status, data, ctype = app.windrow.call(method, sub + (f"?{qs}" if qs else ""), raw,
                                                timeout=120 if sub in ("discover", "learn") else 30)
@@ -596,8 +671,9 @@ def register(app) -> None:
                 except (ValueError, AttributeError):
                     err = str(status)
             audit(who, action, sub, detail, ok=status < 400, error=err)
-            if by is not None:
-                app.writes.audit(who, "receive alarms", target, value="on", reason=reason, ok=status < 400, error=err, by=by)
+            if alarms:
+                app.writes.audit(who, "receive alarms", target, value=alarms, reason=reason or None, ok=status < 400,
+                                 error=err, by=by)
         h.send_response(status)
         h.send_header("Content-Type", ctype)
         h.send_header("Content-Length", str(len(data)))
@@ -618,13 +694,11 @@ def register(app) -> None:
         claims = guard(h, "operator", "retry", cid)
         if not claims:
             return
-        status, data, _ = app.windrow.call("GET", "connections")
-        conns = json.loads(data) if status == 200 else []
-        conns = conns.get("connections", conns) if isinstance(conns, dict) else conns
-        conn = next((c for c in conns if c.get("id") == cid), None)
+        conns = connections(app)
+        conn = next((c for c in conns or [] if c.get("id") == cid), None)
         if conn is None:
-            send_json(h, 503 if status != 200 else 404,
-                      {"error": "Windrow isn't running" if status != 200 else "no connection with that id"})
+            send_json(h, 503 if conns is None else 404,
+                      {"error": "Windrow isn't running" if conns is None else "no connection with that id"})
             return
         # an unchanged edit restarts the connection's reads and clears its failure count (Windrow's update_connection)
         status, data, _ = app.windrow.call("PATCH", f"connections/{cid}", json.dumps(
