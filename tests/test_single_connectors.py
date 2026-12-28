@@ -297,7 +297,7 @@ def test_a_point_that_falls_back_from_change_of_value_is_known_and_a_live_connec
     assert (patch("op@example.com"), sent) == (403, []) and patch("admin@example.com") == 200
     assert sent == [("PATCH", "connections/c1", pts)]
     row = requests.get(base + "/connectors/audit", headers=hdr()).json()["rows"][0]
-    assert (row["who"], row["ok"], row["detail"]) == ("admin@example.com", True, pts)
+    assert (row["who"], row["ok"], row["detail"], row["target"]) == ("admin@example.com", True, pts, "fbf/local/ahu-1")
 
 
 def test_turning_commands_off_ends_receiving_alarms_even_if_the_driver_is_silent_then(node, monkeypatch):

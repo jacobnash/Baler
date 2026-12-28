@@ -836,7 +836,7 @@ def register(app) -> None:
             moves = method == "PATCH" and want is not False and bool({"device_address", "device_name"} & set(body))
             kind = "/".join(parts[:-1])
             held, alarms, reason = None, None, str(body.get("reason") or "").strip()
-            if kind in ("connections", "modbus/connections") and (method == "DELETE" or moves or want is not None):
+            if kind in ("connections", "modbus/connections") and (method == "DELETE" or moves or want is not None or "points" in body):
                 have = connections(app, kind)
                 held = next((c for c in have or [] if c.get("id") == parts[-1]), None)
                 if held is None and method == "PATCH":  # not known what it does now: not changed blind
