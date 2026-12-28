@@ -12,7 +12,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
 
 (async () => {
   const b = await chromium.launch();
-  const p = await b.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
+  const p = await (await b.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 })).newPage();
   const errs = [];
   p.on("pageerror", (e) => errs.push("pageerror " + e));
   p.on("console", (m) => { if (m.type() === "error" && !/status of 40[0134]/.test(m.text())) errs.push(m.text()); });
@@ -320,10 +320,31 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const other = [await p.inputValue("#rule-form [name=code]"), await said()];
   check(ra.id && rb.id && back[0] === "latest > 81" && !/changed since/.test(back[1]) && since[0] === "latest > 81" && /changed since/.test(since[1])
         && other[0] === "latest > 82" && !/changed since/.test(other[1]), `each rule keeps its own edit, and says if the rule changed: ${JSON.stringify([back, since, other])}`);
+  // saved here, then edited again: the save's own tidying is not someone else's change
+  await p.fill("#rule-form [name=name]", "Rule B ");
+  await p.fill("#rule-form [name=cost_per_hour]", "5.0");
+  await p.click("#rule-form button[type=submit]");
+  await p.waitForSelector("#rule-form-msg .okc", { timeout: T });
+  await p.fill("#rule-form [name=code]", "latest > 83");
+  await p.reload();
+  await p.waitForSelector("#rule-list .rule", { timeout: T });
+  await edit("Rule B");
+  const own = [await p.inputValue("#rule-form [name=code]"), await said()];
+  check(own[0] === "latest > 83" && /changes to rule .* are back/.test(own[1]) && !/changed since/.test(own[1]), `an edit after your own save is not called someone else's change: ${own[1]}`);
+  const tab2 = await p.context().newPage();
+  await tab2.goto(BASE + "/ui/#alarms", { timeout: T });
+  await tab2.waitForSelector("#rule-form:not([hidden])", { timeout: T });
+  await tab2.waitForSelector("#rule-list .rule", { timeout: T });
+  await tab2.fill("#rule-form [name=name]", "In the other tab");
+  const drafts2 = () => Object.keys(sessionStorage).filter((k) => k.startsWith("baler.draft.")).length;
+  const before2 = await tab2.evaluate(drafts2);
   const two = await unsaved();
   await p.click("#logout");
   await p.waitForSelector("#view-login:not([hidden])", { timeout: T });
   check(two === 2 && await unsaved() === 0, "Log out forgets every unsaved edit");
+  const gone2 = await tab2.waitForFunction(() => !Object.keys(sessionStorage).some((k) => k.startsWith("baler.draft.")), null, { timeout: 10000 }).then(() => true, () => false);
+  check(before2 === 1 && gone2, "in the browser's other tabs too");
+  await tab2.close();
   }
 
   // 4. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API

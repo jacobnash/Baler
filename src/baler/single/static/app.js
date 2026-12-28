@@ -200,12 +200,14 @@
   }
   $("#logout").addEventListener("click", async () => {
     forgetDrafts();
+    localStorage.setItem("baler.forget", Date.now());  // and in this browser's other tabs
     try { await api("POST", "/auth/logout"); } catch { /* token may be gone already */ }
     lapsed = "";
     signedOut();
     forgetDrafts();  // and what was typed while the server answered
     location.hash = "";
   });
+  window.addEventListener("storage", (ev) => { if (ev.key === "baler.forget") forgetDrafts(); });
   // the session is over, by the button, by itself or by an admin: the sign-in form, and nothing of theirs left behind
   // it. The address stays unless they logged out: signing in again goes back to the page they were on
   function signedOut() {
@@ -2920,6 +2922,10 @@
       const { data } = await api("POST", "/rules", body);
       if (data && data.id != null) f.id.value = data.id;
       draft(key, null);
+      // the form as the server keeps it and gives it back, so its next edit isn't taken for someone else's
+      f.name.value = f.name.value.trim(); f.filter.value = f.filter.value.trim();
+      if (f.cost_per_hour.value !== "") f.cost_per_hour.value = Number(f.cost_per_hour.value);
+      f.lookback_min.value = ruleShape(f).lookback_min;
       ruleBase = JSON.stringify(typed(f));
       $("#rule-form-msg").replaceChildren(h("span", { class: "okc" }, "saved"));
       loadRules();
