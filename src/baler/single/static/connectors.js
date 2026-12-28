@@ -78,7 +78,7 @@
     card.replaceChildren(h("h2", { class: "sub" }, "BACnet traffic"),
       h("table", { class: "grid", id: "load-networks" }, h("tr", {}, ["network", "devices", "messages a minute (estimate)", "limit", ""].map((x) => h("th", {}, x))), ...rows),
       h("p", { id: "load-measured" }, m ? [h("strong", {}, `Measured: ${whole(m.per_minute)} messages a minute`), ` over the last ${m.seconds < 90 ? `${m.seconds} s` : plural(Math.round(m.seconds / 60), "minute")}, all networks together. `,
-        m.by.read_property_multiple > 0 ? `Reads of several points in one message: ${whole(m.by.read_property_multiple)} a minute. ` : "No device was read several points at a time. ",
+        m.by.read_property_multiple > 0 ? `Reads of several points in one message: ${whole(m.by.read_property_multiple)} a minute. ` : "No read of several points in one message in that time. ",
         m.by.read_property > 0 ? `Reads of one point: ${whole(m.by.read_property)} a minute. ` : "",
         asked ? `Change of value: ${m.cov_live ?? 0} of ${plural(asked, "point")} subscribed, ${whole(m.by.cov_notifications)} changes a minute. ` : "",
       ] : "Measured: not yet (about half a minute after the driver starts).",

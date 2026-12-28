@@ -374,5 +374,5 @@ ol.mv-list { counter-reset: mv; }
 @media print {
   body.printing > *:not(#print-only) { display: none !important; }
   body.printing #print-only { display: block; color: #000; background: #fff; }
-  body.printing #print-only * { color: #000; }
+  body.printing #print-only * { color: #000; max-height: none; overflow: visible; position: static; }
 }
