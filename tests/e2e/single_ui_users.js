@@ -187,6 +187,8 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const rules = await p.locator("#sign-in-always").textContent();
   check(/commonly used/.test(rules) && /first part of their email/.test(rules), "the Users page says what a password must be");
   check(/5 wrong passwords in a row/.test(rules) && /must wait/.test(rules), "and how repeated sign-in attempts are held");
+  check((await p.innerText("#password-days-note")).includes("applies at once to every account whose password is older than the limit, counted from when the account was created"),
+    "the expiry setting says whom it applies to at once");
   await p.selectOption("#sign-in-rules [name=password_kinds]", "3");
   await p.click("#sign-in-save");
   await p.waitForSelector("#toast:has-text('Sign-in rules saved')", { timeout: T });

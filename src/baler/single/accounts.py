@@ -19,8 +19,10 @@ import math
 import os
 import re
 import secrets
+import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import jwt as pyjwt
@@ -82,6 +84,7 @@ MUST_CHANGE_ALLOWED = ("/auth/password", "/auth/me", "/auth/logout")
 # a request the browser made by itself (a poll, with nobody at the page for a minute) carries this header. It is
 # answered, but is not use: the idle limit runs on. A request without it counts, so a script's or a Haystack client's do
 BACKGROUND = "X-Baler-Background"
+LOST_WRITE_MS = 200  # how long a write made while answering a read waits for another writer (_brief_write)
 TOUCH_S = 60  # a session's last use is written at most this often: it may end up to a minute early, never late
 
 
@@ -329,18 +332,36 @@ class SingleAccounts:
         return False
 
     # --- sessions: idle ones end, and an admin can end any (#597)
-    def touch(self, claims: dict, handler) -> None:
-        """This session was used now, from here. Not for an API key, nor for a request marked BACKGROUND."""
-        jti, now = claims.get("jti"), time.time()
-        if claims.get("kind") == "api_key" or not jti or handler.headers.get(BACKGROUND):
-            return
+    @contextmanager
+    def _brief_write(self):
+        """The connection, for a write made while answering a read: it waits LOST_WRITE_MS for another writer, not
+        the usual 30 s, and one that can't be made is dropped, so it neither fails nor holds up the request."""
         with self.pool.connection() as conn:
+            was = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+            conn.execute(f"PRAGMA busy_timeout={LOST_WRITE_MS}")
+            try:
+                yield conn
+            except sqlite3.Error as exc:
+                print(f"sessions: not recorded this time: {exc}", flush=True)
+            finally:
+                conn.execute(f"PRAGMA busy_timeout={was}")
+
+    def touch(self, claims: dict, handler) -> None:
+        """This session was used now, from here. Not for an API key. A request marked BACKGROUND is not use: it only
+        puts a session not listed yet in the list, as last used when it signed in. One lost (_brief_write) is made
+        by the next request."""
+        jti, now = claims.get("jti"), time.time()
+        if claims.get("kind") == "api_key" or not jti:
+            return
+        started, background = float(claims.get("iat") or now), bool(handler.headers.get(BACKGROUND))
+        with self._brief_write() as conn:
             row = conn.execute("SELECT seen FROM sessions WHERE jti = ?", (jti,)).fetchone()
-            if row is not None and now - row[0] < TOUCH_S:
+            if row is not None and (background or now - row[0] < TOUCH_S):
                 return
             conn.execute("INSERT INTO sessions (jti, user_id, started, seen, ip, expires_at) VALUES (?,?,?,?,?,?)"
-                         " ON CONFLICT (jti) DO UPDATE SET seen = excluded.seen, ip = excluded.ip",
-                         (jti, claims.get("sub"), float(claims.get("iat") or now), now, client_ip(handler), claims.get("exp")))
+                         " ON CONFLICT (jti) DO UPDATE SET seen = max(seen, excluded.seen), ip = excluded.ip",
+                         (jti, claims.get("sub"), started, started if background else now, client_ip(handler),
+                          claims.get("exp")))
             conn.execute("DELETE FROM sessions WHERE expires_at < ?", (int(now),))
 
     def idle_lapse(self, claims: dict | None) -> int | None:
@@ -447,11 +468,13 @@ class SingleAccounts:
                 return True
             if user[3] or self._password_expired(claims["sub"]):  # it may only replace it (MUST_CHANGE_ALLOWED)
                 claims["must_change"] = True
-            if self.idle_lapse(claims) is not None:
+            if jti and conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone() is not None:
                 return True
-            if not jti:
+            if self.idle_lapse(claims) is None:
                 return False
-            return conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone() is not None
+            with self._brief_write():  # ended for good: a longer limit set later doesn't bring it back
+                self.revoke(claims)
+            return True
 
     # --- changes that end a user's sessions: the admin routes (/auth/users/<id>), the CLI and tests use these.
     # Each one moves tokens_after, so every session issued before it is refused at its next request (revoked).
@@ -505,6 +528,8 @@ class SingleAccounts:
                 # a stored list stays, unread while they are an admin or a device: changed back, they are as limited
             elif "sites" not in clean:
                 self._sites_known(row, role)
+            if row["role"] == DEVICE and role != DEVICE:
+                clean["must_change"] = True  # an admin set it, for a machine: a person signing in chooses their own
             if clean.get("code") and role != "admin":
                 raise ValueError("the code grant is for admins: make them an admin first")
             if role != "admin" and row["code"]:
@@ -559,6 +584,8 @@ class SingleAccounts:
                                    row["disabled"] if disabled is None else disabled)
             if role is not None:
                 self._sites_known(row, role)
+                if row["role"] == DEVICE and role != DEVICE:
+                    sql += ", must_change = 1"  # as update_user's
             conn.execute(f"UPDATE users SET {sql}, tokens_after = ? WHERE id = ?", (*args, self._stamp(), user_id))
             return True
 

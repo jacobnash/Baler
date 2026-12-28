@@ -3,6 +3,7 @@ open sessions and can end one. Time passes here by moving the stored last use ba
 
 from __future__ import annotations
 
+import sqlite3
 import time
 
 import pytest
@@ -137,4 +138,71 @@ def test_an_admin_sees_the_open_sessions_and_ends_one(srv):  # noqa: F811
     third = tok(base, "viewer@example.com")
     assert call(base, third, "GET", "/auth/me").status_code == 200
     app.accounts.set_disabled(uid(app, "viewer@example.com"), True)
+    assert [s["email"] for s in call(base, admin, "GET", "/auth/sessions").json()] == ["admin@example.com"]
+
+
+@pytest.mark.parametrize("path", ["/auth/me", "/api/about"])
+def test_a_read_is_answered_at_once_while_another_writer_holds_the_database(srv, path):  # noqa: F811
+    base, app = srv
+    t = tok(base, "admin@example.com")
+    assert call(base, t, "GET", path).status_code == 200
+    idle(app, 2)  # the last use is due to be written again
+    other = sqlite3.connect(app.pool.path, isolation_level=None)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        start = time.monotonic()
+        assert call(base, t, "GET", path).status_code == 200
+        assert time.monotonic() - start < 5
+        idle_since = other.execute("SELECT seen FROM sessions").fetchone()[0]
+        assert time.time() - idle_since > 100  # that use was not recorded
+        # nor does the end of an idle session wait: refused all the same
+        other.execute("UPDATE sessions SET seen = seen - 3600")
+        other.execute("COMMIT")
+        other.execute("BEGIN IMMEDIATE")
+        start = time.monotonic()
+        assert call(base, t, "GET", path).status_code == 401
+        assert time.monotonic() - start < 5
+    finally:
+        other.close()
+    with app.pool.connection() as conn:  # every other write still waits its turn
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
+    assert call(base, tok(base, "admin@example.com"), "GET", path).status_code == 200
+
+
+def test_a_session_that_only_refreshes_is_listed_can_be_ended_and_still_idles_out(srv):  # noqa: F811
+    base, app = srv
+    admin = tok(base, "admin@example.com")
+
+    def poll(t):
+        return requests.get(base + "/alarms", timeout=10, headers={"Authorization": f"Bearer {t}", BACKGROUND: "1"}).status_code
+
+    def listed():
+        return [s for s in call(base, admin, "GET", "/auth/sessions").json() if s["email"] == "op@example.com"]
+
+    app.accounts.create_user("op@example.com", PW, "operator")
+    t = tok(base, "op@example.com")
+    assert poll(t) == 200
+    (s,) = listed()
+    assert s["seen"] == s["started"]  # as last used when it signed in
+    assert call(base, admin, "DELETE", f"/auth/sessions/{s['id']}").status_code == 200
+    assert poll(t) == 401 and listed() == []
+    t = tok(base, "op@example.com")
+    assert poll(t) == 200
+    idle(app, 29, "op@example.com")
+    assert poll(t) == 200
+    idle(app, 2, "op@example.com")
+    assert poll(t) == 401
+
+
+def test_a_session_ended_for_idling_stays_ended_when_the_limit_is_raised(srv):  # noqa: F811
+    base, app = srv
+    app.accounts.create_user("op@example.com", PW, "operator")
+    admin, t = tok(base, "admin@example.com"), tok(base, "op@example.com")
+    assert call(base, t, "GET", "/auth/me").status_code == 200
+    idle(app, 31, "op@example.com")
+    for _ in range(2):  # each request that finds it ended says why
+        assert call(base, t, "GET", "/alarms").json()["idle_minutes"] == 30
+    rules(base, admin, idle_minutes=0)
+    assert call(base, t, "GET", "/alarms").status_code == 401
+    assert call(base, t, "GET", "/api/about").status_code == 401
     assert [s["email"] for s in call(base, admin, "GET", "/auth/sessions").json()] == ["admin@example.com"]

@@ -152,3 +152,21 @@ def test_an_admins_own_reset_and_a_devices_password_are_not_forced(srv):  # noqa
     me = uid(app, "admin@example.com")
     assert call(base, admin, "POST", f"/auth/users/{me}/password", {"password": NEW}).status_code == 200
     assert login(base, "admin@example.com", NEW).json()["user"]["must_change"] is False
+
+
+@pytest.mark.parametrize("how", ["route", "set_role"])
+def test_a_device_account_made_a_persons_must_choose_a_new_password(srv, how):  # noqa: F811
+    base, app = srv
+    admin = tok(base, "admin@example.com")
+    app.accounts.create_user("windrow@site-a", NEW, "device")
+    d = uid(app, "windrow@site-a")
+    if how == "route":
+        assert call(base, admin, "PATCH", f"/auth/users/{d}", {"display_name": "Gateway"}).json()["must_change"] is False
+        r = call(base, admin, "PATCH", f"/auth/users/{d}", {"role": "viewer", "sites": "all"})
+        assert r.status_code == 200 and r.json()["must_change"] is True, r.text
+    else:
+        assert app.accounts.set_role(d, "admin")
+    t = tok(base, "windrow@site-a", NEW)
+    assert call(base, t, "GET", "/alarms").json()["must_change"] is True
+    r = call(base, t, "POST", "/auth/password", {"current": NEW, "new": PW})
+    assert r.status_code == 200 and call(base, r.json()["token"], "GET", "/alarms").status_code == 200

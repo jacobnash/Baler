@@ -622,7 +622,8 @@
       <p><label>A new password must mix at least
           <select name="password_kinds"><option value="1">no particular kinds</option><option value="2">2 kinds</option><option value="3">3 kinds</option><option value="4">all 4 kinds</option></select>
           of lower case, upper case, numbers and symbols</label></p>
-      <p><label>Passwords expire after <input name="password_days" type="number" min="0" max="3650" step="1" required> days (0: never)</label></p>
+      <p><label>Passwords expire after <input name="password_days" type="number" min="0" max="3650" step="1" required> days (0: never)</label><br>
+        <span id="password-days-note" class="small">Turning this on applies at once to every account whose password is older than the limit, counted from when the account was created if its password was never changed. Those people must choose a new password before they can do anything else.</span></p>
       <p><label>Sign out admins and operators after <input name="idle_minutes" type="number" min="0" max="720" step="1" required> minutes without use (0: never, else 5 or more)</label></p>
       <p><label>Sign out viewers after <input name="idle_minutes_viewer" type="number" min="0" max="720" step="1" required> minutes without use (0: never, so that a wall display with a viewer account of its own stays on)</label></p>
       <button type="submit" id="sign-in-save">Save rules</button>
