@@ -49,7 +49,7 @@ const inZone = (ms, zone) => {
   await p.click("#rule-form button[type=submit]");
   await p.waitForFunction(() => document.querySelector("#rule-form-msg").textContent.includes("saved"));
   await p.click('.rule button:has-text("Run now")');
-  await p.waitForFunction(() => /opened \d/.test(document.querySelector("#alarm-list").innerText));
+  await p.waitForFunction(() => /(opened|since|found) \d/.test(document.querySelector("#alarm-list").innerText));  // #475: when it began, or was found
   await p.click("#alarms-refresh");
   await p.waitForFunction(() => /updated/.test(document.querySelector("#alarms-info").textContent));
   const t = Date.now();

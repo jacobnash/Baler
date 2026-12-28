@@ -98,6 +98,7 @@ def stamp(app, conn, where: str, args: tuple = (), limit: int | None = None) -> 
     return len(rows)
 
 
+CONTINUES_WHY = "goes on from the period it continues"  # its start's answer (fault_dates.CONTINUES, #475)
 SPLIT = "split"  # cleared_why of a stale-judged period closed where its inputs became valid: not a clear
 SPLIT_WHY = (f"{SPLIT}: its inputs were valid from here, so the fault goes on as a new period judged on valid "
              "inputs (not a clear)")
@@ -114,9 +115,9 @@ def _continue(conn, aid: int, at: float, cleared: float | None, valid: tuple[int
                  (at, SPLIT_WHY, aid))
     new = conn.execute(
         "INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, cleared_at, "
-        "backfilled, calc_id, version, inputs_valid, inputs_why, continues) SELECT rule_id, point_uri, message, "
-        "severity, ?, ?, backfilled, calc_id, version, ?, ?, id FROM alarms WHERE id = ? "
-        "RETURNING id", (at, cleared, valid[0], valid[1], aid)).fetchone()[0]
+        "backfilled, calc_id, version, inputs_valid, inputs_why, continues, start_known, opened_why) SELECT rule_id, "
+        "point_uri, message, severity, ?, ?, backfilled, calc_id, version, ?, ?, id, 1, ? FROM alarms WHERE id = ? "
+        "RETURNING id", (at, cleared, valid[0], valid[1], CONTINUES_WHY, aid)).fetchone()[0]
     conn.execute("UPDATE alarm_mutes SET alarm_id = ? WHERE alarm_id = ? AND ended_at IS NULL", (new, aid))
     return new
 

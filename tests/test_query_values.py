@@ -142,6 +142,9 @@ REVIEWED = {
         # fault_validity.stamp's `where`: each caller passes fixed text with `?` (calc_periods, findings, the
         # backfill: id IN (?,...), cleared_at > ?, 1); the values are its args
         ("single/fault_validity.py", "where"),
+        # fault_dates.decide's `where` (#475): as stamp's, fixed text with `?` from each caller (the backfill's ids,
+        # calc_periods' rule, point and span, a test's rule id; fill: "1"); the values are its args
+        ("single/fault_dates.py", "where"),
         # findings.list: fixed clauses with `?` (state, site, rule, class, the caller's sites)
         ("single/findings.py", "'WHERE ' + ' AND '.join(where) if where else ''"),
         # throttle.recent: "event = ?" and "ts < ?", whichever were asked for

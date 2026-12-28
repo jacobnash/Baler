@@ -149,6 +149,10 @@ class App:
         from baler.single import write_guard
 
         self.store.guard = write_guard.Guard(self)  # from here every record write is someone's (write_guard)
+        from baler.single import fault_dates
+
+        # #475: whether each period stored before its answer was kept began where it is stored: decided once, now
+        fault_dates.fill(self)
 
     def route(self, method: str, prefix: str, *paths: str):
         """A route is one exact path, or a prefix ending "/" with the full paths it answers.

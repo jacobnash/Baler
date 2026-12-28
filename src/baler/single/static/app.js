@@ -2476,7 +2476,10 @@
       h("div", { class: "body" },
         h("div", {}, h("span", { class: `sev sev-${sev}` }, a.severity || sev), " ", h("span", { class: "msg" }, a.message || a.rule_name || "")),
         h("div", { class: "small" }, a.point_dis || a.point_ref || "", a.rule_name ? h("span", { class: "muted" }, a.source === "connector" ? " · connector down: data from it has stopped" : ` · rule: ${a.rule_name}`) : null),
-        h("div", { class: "small muted" }, `opened ${fmtEpoch(a.opened_at)}`, a.cleared_at ? ` · cleared ${fmtEpoch(a.cleared_at)}` : " · open"),
+        // #475: when the fault began (or only when it was found), as its finding says it; the alarm's own open after
+        h("div", { class: "small muted alarm-start" }, a.start_words || `opened ${fmtEpoch(a.opened_at)}`,
+          a.start_words && Math.abs((a.start || 0) - a.opened_at) >= 60 ? ` · alarm opened ${fmtEpoch(a.opened_at)}` : "",
+          a.cleared_at ? ` · cleared ${fmtEpoch(a.cleared_at)}` : " · open"),
         a.muted ? h("div", { class: "small muted-note mute-note" }, `muted by ${a.muted.who} until ${fmtEpoch(a.muted.until)}: ${a.muted.reason}`) : null),
       ack,  // first: the alarm's own action; mute after it
       !a.cleared_at && canAck ? h("button", { type: "button", class: "mute", onclick: () => muteAlarm(a) }, a.muted ? "Renew mute" : "Mute") : null);
@@ -2716,6 +2719,7 @@
     const row = $$("#faults-list tr[data-fault]").find((tr) => tr.dataset.fault === `${q.get("rule")}|${q.get("equip")}`);
     const btn = row && row.querySelector(".evidence-open");
     if (btn) { btn.click(); row.scrollIntoView({ block: "center" }); }
+    else if (row) { row.classList.add("picked"); row.scrollIntoView({ block: "center" }); }  // its trend is its timeline
     else $("#faults-info").append(h("span", { class: "warn" }, ` · ${q.get("rule")} on ${q.get("equip")} isn't in this period`));
   }
   // evidence for a hunting or short-cycling fault (GET /analysis/oscillation, /analysis/cycling)

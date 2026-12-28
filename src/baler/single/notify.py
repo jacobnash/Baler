@@ -134,7 +134,8 @@ def _payload(event: str, alarm: dict, target: dict) -> dict:
     event = event.split(":")[0]  # still-open:<mute id>: the log's key, not the event's name
     return {"event": event, "target": target["name"],
             "alarm": {k: alarm.get(k) for k in ("id", "rule_name", "source", "point_ref", "point_dis", "message",
-                                                "severity", "opened_at", "cleared_at", "acked_at", "acked_by")}}
+                                                "severity", "opened_at", "cleared_at", "acked_at", "acked_by",
+                                                "start", "start_known")}}
 
 
 def _subject_body(event: str, alarm: dict) -> tuple[str, str]:
@@ -147,6 +148,9 @@ def _subject_body(event: str, alarm: dict) -> tuple[str, str]:
              f"Point: {alarm.get('point_dis')} ({alarm.get('point_ref')})",
              f"Rule: {alarm.get('rule_name')}", f"Severity: {alarm.get('severity')}",
              f"Opened: {_when(alarm.get('opened_at'))}"]
+    if alarm.get("start_words"):  # #475: when the fault began (or only when it was found), as every page says
+        # it, in its site's zone, named (each time line names its own zone)
+        lines.append(f"{alarm['start_words'][0].upper()}{alarm['start_words'][1:]}")
     if alarm.get("cleared_at"):
         lines.append(f"Cleared: {_when(alarm['cleared_at'])}")
     if event == "escalate":

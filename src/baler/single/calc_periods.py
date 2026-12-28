@@ -28,7 +28,13 @@ from __future__ import annotations
 import math
 import time
 
-from baler.single import calc_failed, calc_quality, calc_unchecked, fault_validity
+from baler.single import (
+    calc_failed,
+    calc_quality,
+    calc_unchecked,
+    fault_dates,
+    fault_validity,
+)
 
 OPEN = math.inf
 PAD_S = 3600  # alarms._FRAME reads this much before a frame's lookback
@@ -328,6 +334,11 @@ def _not_judged(new: list, old: list, unjudged: list, b: float, is_now: bool) ->
     return out
 
 
+# a period moved to a new start is decided again (fault_dates.decide): its answer was its old start's (#475)
+_START_AGAIN = ("start_known = CASE WHEN opened_at = ? THEN start_known END, "
+                "opened_why = CASE WHEN opened_at = ? THEN opened_why END")
+
+
 def _replace(app, conn, cid: int, version: int, rule: dict, a: float, b: float, found: list, now: float,
              live: bool, protect: set | None = None, only: set | None = None, unjudged: list | None = None,
              skip: frozenset | set = frozenset()) -> int:
@@ -401,15 +412,17 @@ def _replace(app, conn, cid: int, version: int, rule: dict, a: float, b: float, 
                 bf = 0 if (live or cleared is None) else 1
                 # judged again from another start: its inputs' validity is written again (fault_validity)
                 conn.execute("UPDATE alarms SET inputs_valid = CASE WHEN opened_at = ? THEN inputs_valid END, "
-                             "inputs_why = CASE WHEN opened_at = ? THEN inputs_why END, opened_at = ?, cleared_at = ?, "
-                             "version = ?, message = ?, severity = ?, backfilled = ? WHERE id = ?",
-                             (m[0], m[0], m[0], cleared, version, m[2] or rule["name"], rule["severity"], bf, keep["id"]))
+                             "inputs_why = CASE WHEN opened_at = ? THEN inputs_why END, " + _START_AGAIN + ", "
+                             "opened_at = ?, cleared_at = ?, version = ?, message = ?, severity = ?, backfilled = ? "
+                             "WHERE id = ?", (m[0], m[0], m[0], m[0], m[0], cleared, version, m[2] or rule["name"],
+                                              rule["severity"], bf, keep["id"]))
                 changed += 1
             elif keep:
                 if (keep["s"], keep["e"]) != (m[0], m[1]):
                     conn.execute("UPDATE alarms SET inputs_valid = CASE WHEN opened_at = ? THEN inputs_valid END, "
-                                 "inputs_why = CASE WHEN opened_at = ? THEN inputs_why END, opened_at = ?, "
-                                 "cleared_at = ?, version = ? WHERE id = ?", (m[0], m[0], m[0], cleared, version, keep["id"]))
+                                 "inputs_why = CASE WHEN opened_at = ? THEN inputs_why END, " + _START_AGAIN + ", "
+                                 "opened_at = ?, cleared_at = ?, version = ? WHERE id = ?",
+                                 (m[0], m[0], m[0], m[0], m[0], cleared, version, keep["id"]))
                     changed += 1
             else:
                 bf = 0 if (live or cleared is None) else 1
@@ -430,6 +443,9 @@ def _replace(app, conn, cid: int, version: int, rule: dict, a: float, b: float, 
         # as the rules and controller paths judge theirs: whether its inputs were valid when it began, written once
         fault_validity.stamp(app, conn, "rule_id = ? AND point_uri = ? AND opened_at < ? AND coalesce(cleared_at, "
                              "1e18) > ?", (rule["id"], uri, b, a))
+        # and whether it began where it is stored, against where its inputs' readings begin (#475), written once
+        fault_dates.decide(app, conn, "a.rule_id = ? AND a.point_uri = ? AND a.opened_at < ? AND "
+                                      "coalesce(a.cleared_at, 1e18) > ?", (rule["id"], uri, b, a))
         if health and changed > before:  # a sensor-health period changed: the calcs that mask it recompute
             span = [x for r in rows for x in (r["s"], r["e"])] + [x for m, _k in plan for x in m[:2]]
             calc_quality.mark_mask(conn, uri, min(span), min(max(span), now))

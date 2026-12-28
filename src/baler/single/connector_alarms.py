@@ -28,6 +28,7 @@ import weakref
 from datetime import datetime, timezone
 
 RULE_PREFIX = "connector:"
+CONNECTOR_WHY = "when the connection was found down"  # its start (fault_dates.CONNECTOR, #475)
 GRACE_S = 300  # a blip (one lost poll, a restart) is not an outage
 _SINCE: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # app -> {key: first seen down}, Windrow's process
 
@@ -184,8 +185,8 @@ def evaluate(app, now: float | None = None) -> dict:
             (RULE_PREFIX + "%",))}
         for key, (sev, msg) in want.items():
             if key not in have:
-                conn.execute("INSERT OR IGNORE INTO alarms (rule_id, point_uri, message, severity, opened_at) "
-                             "VALUES (?,?,?,?,?)", (*key, msg, sev, now))
+                conn.execute("INSERT OR IGNORE INTO alarms (rule_id, point_uri, message, severity, opened_at, "
+                             "start_known, opened_why) VALUES (?,?,?,?,?,1,?)", (*key, msg, sev, now, CONNECTOR_WHY))
                 opened += 1
             elif have[key][1:] != (msg, sev):
                 conn.execute("UPDATE alarms SET message = ?, severity = ? WHERE id = ?", (msg, sev, have[key][0]))

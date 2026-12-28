@@ -261,6 +261,8 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     noon = now.replace(hour=12) - timedelta(days=2)  # a day over at both sites, whatever the hour now
     local = {s: ZoneInfo(f"America/{tz}") for s, tz in zones.items()}
+    # a fault over Boston's noon that day: a finding's chart covers its fault period (#470), so 12:00 is on its axis
+    fault_at = noon.astimezone(local["boston"]).replace(hour=12).timestamp()
     with app.pool.connection() as conn:
         history.write_point_values(conn, [(uri(f"{s}.{p}"), float(t.astimezone(z).hour), t, u) for s, z in local.items()
                                           for t in (now - timedelta(minutes=15 * i) for i in range(4 * 96))
@@ -269,7 +271,7 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
                      "('r-hc', 'Runs at night', 'temp', 'his.gt(10)', 0, 'ahu_heat_cool')")
         conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, cleared_at, backfilled) "
                      "VALUES ('r-hc', ?, 'm', 'warning', ?, ?, 0)",
-                     (uri("boston.hour"), now.timestamp() - 30 * 3600, now.timestamp() - 28 * 3600))
+                     (uri("boston.hour"), fault_at - 3600, fault_at + 3600))
     fx.sync(app, now.timestamp())
     with app.pool.connection() as conn:
         (finding,) = conn.execute("SELECT id FROM findings").fetchone()

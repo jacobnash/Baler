@@ -323,3 +323,4 @@ ol.mv-list { counter-reset: mv; }
   .mv-note-form { flex-direction: column; align-items: stretch; }
   #findings-table td:nth-child(3), #findings-table th:nth-child(3), #findings-table td:nth-child(5), #findings-table th:nth-child(5) { display: none; }
 }
+.faults tr.picked td { background: #fff4e5; }  /* the fault a finding linked to (#470) */
