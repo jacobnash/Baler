@@ -127,6 +127,8 @@ IMPORTERS = {
     "baler/single/conn_sql.py": "a customer's SQLite file as a read-only connector source",
     "baler/single/backup.py": "the online backup and its read-only counts",
     "baler/single/findings.py": "catches sqlite3.IntegrityError; opens nothing (the opens check above still applies)",
+    "baler/single/accounts.py": "catches sqlite3.Error when a session's last-use write must give way; opens nothing",
+    "baler/single/throttle.py": "catches sqlite3.OperationalError when an audit write must give way; opens nothing",
 }
 # (file, function): why a computed module name is safe there
 DYNAMIC = {

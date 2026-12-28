@@ -9,6 +9,8 @@ const SHOTS = process.env.SHOTS || "";
 const PASS = process.env.PASS;
 const DASH = process.env.DASH;  // id of a dashboard with a faults tile
 const T = 60000;
+// the pages a viewer and an operator ask for below and can't open: the server is asked too, and refuses (#599)
+const CLOSED = /\/(script\/reference|auth\/users)$/;
 
 function check(cond, what) { if (!cond) throw new Error("check failed: " + what); console.log("ok", what); }
 
@@ -17,7 +19,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const p = await b.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
   const errs = [];
   p.on("pageerror", (e) => errs.push("pageerror " + e));
-  p.on("console", (m) => { if (m.type() === "error") errs.push(m.text()); });
+  p.on("console", (m) => { if (m.type() === "error" && !(/status of 403/.test(m.text()) && CLOSED.test(m.location().url))) errs.push(m.text()); });
   p.on("dialog", (d) => { errs.push(`native ${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
   const vis = (sel) => p.isVisible(sel);
   async function login(email) {

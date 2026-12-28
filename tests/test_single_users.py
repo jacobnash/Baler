@@ -133,7 +133,7 @@ def test_a_set_password_replaces_the_old_and_ends_sessions(srv):
     assert r.status_code == 200 and "one_time_password" not in r.json()
     assert call(base, viewer, "GET", "/auth/me").status_code == 401
     assert login(base, "viewer@example.com").status_code == 401
-    assert login(base, "viewer@example.com", NEW).json()["user"]["must_change"] is False
+    assert login(base, "viewer@example.com", NEW).json()["user"]["must_change"] is True  # an admin knows it (#598)
     assert call(base, admin, "POST", f"/auth/users/{uid(app, 'viewer@example.com')}/password",
                 {"password": "short"}).status_code == 400
 
@@ -218,7 +218,7 @@ def test_the_last_enabled_admin_cant_be_removed_demoted_or_disabled(srv):
     assert call(base, admin, "PATCH", f"/auth/users/{me}", {"role": "viewer"}).status_code == 409
     # with another enabled admin, an admin may step down (and is signed out by it)
     assert call(base, admin, "PATCH", f"/auth/users/{a2}", {"disabled": False}).status_code == 200
-    assert call(base, admin, "PATCH", f"/auth/users/{me}", {"role": "viewer"}).status_code == 200
+    assert call(base, admin, "PATCH", f"/auth/users/{me}", {"role": "viewer", "sites": "all"}).status_code == 200
     assert call(base, admin, "GET", "/auth/me").status_code == 401
     second = tok(base, "admin2@example.com")
     assert call(base, second, "DELETE", f"/auth/users/{a2}").status_code == 409
@@ -238,7 +238,7 @@ def test_two_admins_demoting_each_other_at_once_leave_one(srv):
     def demote(i, go, results):
         go.wait()
         try:
-            results.append(app.accounts.update_user(i, {"role": "viewer"}) is not None)
+            results.append(app.accounts.update_user(i, {"role": "viewer", "sites": None}) is not None)
         except ValueError:
             results.append(False)
 
@@ -312,7 +312,7 @@ def test_user_changes_are_audited_with_before_and_after_and_no_secrets(srv):
     assert rows[1]["before"] == {"role": "viewer", "display_name": None}
     assert rows[1]["after"] == {"role": "operator", "display_name": "Ned"}
     assert rows[2]["before"] == {"disabled": False} and rows[2]["after"] == {"disabled": True}
-    assert rows[3]["after"] == {"one_time_password": False}
+    assert rows[3]["after"] == {"one_time_password": False, "must_change": True}
     assert rows[4]["before"]["email"] == "new@example.com" and rows[4]["after"] is None
     raw = call(base, admin, "GET", "/auth/changes").text
     assert one_time not in raw and NEW not in raw and "password_hash" not in raw and "pbkdf2" not in raw.lower()
@@ -369,8 +369,7 @@ FN = {"name": "f_grant", "code": "def f_grant():\n    return 1\n"}
 def test_saving_code_needs_admin_and_the_grant_which_is_audited(srv):
     base, app = srv
     admin = tok(base, "admin@example.com")  # the install's first admin: it has the grant
-    assert call(base, admin, "POST", "/auth/users", {"email": "second@example.com", "password": PW,
-                                                     "role": "admin"}).json()["code"] is False
+    assert app.accounts.create_user("second@example.com", PW, "admin")["code"] is False
     sid = uid(app, "second@example.com")
     second = tok(base, "second@example.com")
     r = call(base, second, "POST", "/script/functions", FN)
@@ -383,8 +382,8 @@ def test_saving_code_needs_admin_and_the_grant_which_is_audited(srv):
     second = tok(base, "second@example.com")
     assert call(base, second, "POST", "/script/functions", FN).status_code == 403
     rows = [c for c in changes(base, admin) if c["target"] == "second@example.com"][::-1]
-    assert [c["event"] for c in rows] == ["user created", "code granted", "code taken away"]
-    assert rows[1]["before"] == {"code": False} and rows[1]["after"] == {"code": True}
+    assert [c["event"] for c in rows] == ["code granted", "code taken away"]
+    assert rows[0]["before"] == {"code": False} and rows[0]["after"] == {"code": True}
 
 
 def test_the_grant_is_for_admins_and_goes_with_a_demotion(srv):
@@ -395,7 +394,7 @@ def test_the_grant_is_for_admins_and_goes_with_a_demotion(srv):
     assert r.status_code == 400 and not app.accounts.get_user(vid)["code"]
     assert call(base, admin, "PATCH", f"/auth/users/{vid}", {"code": "yes"}).status_code == 400
     assert call(base, admin, "PATCH", f"/auth/users/{vid}", {"role": "admin", "code": True}).json()["code"] is True
-    assert call(base, admin, "PATCH", f"/auth/users/{vid}", {"role": "operator"}).json()["code"] is False
+    assert call(base, admin, "PATCH", f"/auth/users/{vid}", {"role": "operator", "sites": "all"}).json()["code"] is False
     assert call(base, admin, "PATCH", f"/auth/users/{vid}", {"role": "admin"}).json()["code"] is False  # not back
 
 
@@ -459,8 +458,7 @@ def test_only_an_admin_holding_the_grant_may_give_it(srv):
     may take it away (the safe direction)."""
     base, app = srv
     admin = tok(base, "admin@example.com")
-    assert call(base, admin, "POST", "/auth/users", {"email": "plain@example.com", "password": PW,
-                                                     "role": "admin"}).status_code == 201
+    app.accounts.create_user("plain@example.com", PW, "admin")
     pid = uid(app, "plain@example.com")
     plain = tok(base, "plain@example.com")
     r = call(base, plain, "PATCH", f"/auth/users/{pid}", {"code": True})
@@ -478,3 +476,88 @@ def test_a_device_account_name_says_one_plain_site(srv):
         assert r.status_code == 400, (name, r.text)
     assert call(base, admin, "POST", "/auth/users", {"email": "w@site-a.b_c", "password": PW,
                                                      "role": "device"}).status_code == 201
+
+
+def test_only_a_holder_of_the_code_grant_can_act_as_one(srv):
+    """An admin without the grant can't take it through another admin's key or password; a holder can do both."""
+    base, app = srv
+    acc = app.accounts
+    acc.create_user("plain@example.com", PW, "admin")
+    acc.create_user("later@example.com", PW, "admin")
+    holder, plain = tok(base, "admin@example.com"), tok(base, "plain@example.com")
+    hid, pid = uid(app, "admin@example.com"), uid(app, "plain@example.com")
+    assert acc.get_user(hid)["code"] and not acc.get_user(pid)["code"]
+    mine = call(base, plain, "POST", "/auth/api-keys", {"name": "own", "role": "admin", "user": pid})
+    wide = call(base, plain, "POST", "/auth/api-keys", {"name": "wide", "role": "admin"})
+    assert mine.status_code == wide.status_code == 201
+    for who in (plain, mine.json()["key"], wide.json()["key"]):
+        before = acc.get_user(hid)["password_hash"]
+        for owner in (hid, "admin@example.com", "later@example.com"):  # nor one who may be given the grant later
+            r = call(base, who, "POST", "/auth/api-keys", {"name": "borrowed", "role": "admin", "user": owner})
+            assert r.status_code == 403 and "code grant" in r.json()["error"], (owner, r.text)
+        for body in ({}, {"password": "another long password 1"}):
+            r = call(base, who, "POST", f"/auth/users/{hid}/password", body)
+            assert r.status_code == 403 and "code grant" in r.json()["error"], r.text
+        assert acc.get_user(hid)["password_hash"] == before
+        assert call(base, who, "PATCH", f"/auth/users/{pid}", {"code": True}).status_code == 403
+        assert call(base, who, "POST", "/script/functions", FN).status_code == 403
+    for role in (" admin", "admin\n", "\tadmin ", "ADMIN", "Admin", ["admin"]):  # however it is spelt: refused, or no such role
+        r = call(base, plain, "POST", "/auth/api-keys", {"name": "borrowed", "role": role, "user": hid})
+        assert r.status_code == (403 if isinstance(role, str) and role.strip() == "admin" else 400), (role, r.text)
+    for who in (f"%20{hid}", f"{hid}%20", hid.upper(), f"{hid}/"):  # the reset reads the person from the path only
+        assert call(base, plain, "POST", f"/auth/users/{who}/password", {}).status_code in (403, 404), who
+    assert acc.get_user(hid)["password_hash"] == before
+    assert "borrowed" not in {k["name"] for k in acc.list_api_keys()}
+    # what an admin without it could do and still can: a lesser key, and a password of someone without the grant
+    assert call(base, plain, "POST", "/auth/api-keys", {"name": "read", "role": "viewer", "user": hid}).status_code == 201
+    assert call(base, plain, "POST", f"/auth/users/{uid(app, 'viewer@example.com')}/password", {}).status_code == 200
+    # nor is the grant left behind by a demotion, a removal or being disabled: no way round through those
+    assert call(base, holder, "POST", "/auth/api-keys", {"name": "ok", "role": "admin", "user": pid}).status_code == 201
+    assert call(base, holder, "PATCH", f"/auth/users/{pid}", {"code": True}).status_code == 200
+    other = uid(app, "later@example.com")
+    later = tok(base, "later@example.com")
+    assert call(base, later, "PATCH", f"/auth/users/{pid}", {"disabled": True}).status_code == 200
+    assert call(base, later, "POST", f"/auth/users/{pid}/password", {}).status_code == 403  # disabled, still a holder
+    assert call(base, later, "PATCH", f"/auth/users/{pid}", {"role": "viewer", "sites": "all"}).status_code == 200
+    assert call(base, later, "PATCH", f"/auth/users/{pid}", {"role": "admin", "disabled": False}).json()["code"] is False
+    assert not acc.get_user(other)["code"]
+    assert call(base, holder, "POST", f"/auth/users/{hid}/password", {"password": PW}).status_code == 200
+
+
+def test_a_reset_by_a_holder_of_the_grant_must_still_be_replaced(srv):
+    base, app = srv
+    app.accounts.create_user("two@example.com", PW, "admin")
+    app.accounts.create_user("plain@example.com", PW, "admin")
+    two = uid(app, "two@example.com")
+    holder, plain = tok(base, "admin@example.com"), tok(base, "plain@example.com")
+    assert call(base, holder, "PATCH", f"/auth/users/{two}", {"code": True}).status_code == 200
+    typed = {"password": "a typed long password 1"}
+    assert call(base, plain, "POST", f"/auth/users/{two}/password", typed).status_code == 403
+    assert not app.accounts.get_user(two)["must_change"]
+    assert call(base, holder, "POST", f"/auth/users/{two}/password", typed).status_code == 200
+    assert app.accounts.get_user(two)["must_change"]
+
+
+def test_the_command_line_gets_back_in_when_the_only_holder_of_the_grant_lost_their_password(srv):
+    """The recovery step in single-node-sign-in.mdx: `api-key create --role admin --user <them>`, beside the server."""
+    import os
+    import subprocess
+    import sys
+
+    base, app = srv
+    app.accounts.create_user("plain@example.com", PW, "admin")
+    hid = uid(app, "admin@example.com")
+    assert call(base, tok(base, "plain@example.com"), "POST", f"/auth/users/{hid}/password", {}).status_code == 403
+    r = subprocess.run([sys.executable, "-m", "baler.single", "api-key", "create", "--data", os.path.dirname(app.pool.path),
+                        "--name", "recovery", "--role", "admin", "--user", "admin@example.com", "--expires-days", "1"],
+                       capture_output=True, text=True, timeout=60, check=False)
+    assert r.returncode == 0, r.stderr
+    key = r.stdout.strip().splitlines()[-1]
+    assert next(u for u in call(base, key, "GET", "/auth/users").json() if u["email"] == "admin@example.com")["id"] == hid
+    r = call(base, key, "POST", f"/auth/users/{hid}/password", {})
+    assert r.status_code == 200, r.text
+    once = r.json()["one_time_password"]
+    r = login(base, "admin@example.com", once)
+    assert r.status_code == 200 and r.json()["user"]["must_change"] is True
+    r = call(base, r.json()["token"], "POST", "/auth/password", {"current": once, "new": NEW})
+    assert r.status_code == 200 and call(base, r.json()["token"], "POST", "/script/functions", FN).status_code < 300

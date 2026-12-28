@@ -432,9 +432,31 @@ def test_api_key_cli(tmp_path):
     made = cli("create", "--name", "grafana", "--role", "viewer", "--expires-days", "30")
     assert made.returncode == 0, made.stderr
     assert made.stdout.strip().splitlines()[-1].count(".") == 2  # the JWT, on the last line
-    kid = json.loads(cli("list").stdout)[0]["id"]
+    row = json.loads(cli("list").stdout)[0]
+    kid = row["id"]
+    assert 29 * 86400 < row["expires_at"] - row["created_at"] < 31 * 86400
+    assert cli("create", "--name", "plain").returncode == 0  # not said: 90 days
+    assert cli("create", "--name", "forever", "--expires-days", "never").returncode == 0
+    rows = {k["name"]: k for k in json.loads(cli("list").stdout)}
+    assert 89 * 86400 < rows["plain"]["expires_at"] - rows["plain"]["created_at"] < 91 * 86400
+    assert rows["forever"]["expires_at"] is None and rows["plain"]["sites"] == "all"
+    pool = Pool(tmp_path / "baler.db")
+    from baler.single.accounts import SingleAccounts
+
+    SingleAccounts(pool).create_user("ann@example.com", "a long password 1", "viewer", sites=["urn:equip:a", "urn:equip:b"])
+    pool.close()
+    assert cli("create", "--name", "one", "--sites", "@urn:equip:a, urn:equip:b").returncode == 0
+    assert cli("create", "--name", "ann's", "--user", "ann@example.com", "--sites", "urn:equip:a").returncode == 0
+    rows = {k["name"]: k for k in json.loads(cli("list").stdout)}
+    assert rows["one"]["sites"] == ["urn:equip:a", "urn:equip:b"] and rows["one"]["user"] is None
+    assert rows["ann's"]["sites"] == ["urn:equip:a"] and rows["ann's"]["user"] == "ann@example.com"
+    for bad, says in ((("--expires-days", "abc"), "expires_in_days must be"), (("--sites", "alpha"), "not a site id"), (("--sites", ""), "not a site id"),
+                      (("--user", "nobody@example.com"), "no such user"),
+                      (("--user", "ann@example.com", "--sites", "urn:equip:c"), "can't reach a site they can't")):
+        r = cli("create", "--name", "bad", *bad)
+        assert r.returncode == 2 and says in r.stderr and "Traceback" not in r.stderr, (bad, r.stderr)
     assert cli("revoke", "--id", kid).returncode == 0
-    assert json.loads(cli("list").stdout)[0]["revoked_at"] is not None
+    assert {k["name"]: k["revoked_at"] is not None for k in json.loads(cli("list").stdout)}["grafana"]
     assert cli("revoke", "--id", "nope").returncode == 1
 
 

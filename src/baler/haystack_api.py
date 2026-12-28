@@ -1933,7 +1933,8 @@ def make_handler(backend: Backend, login: ScramLogin | None):
                         self._send_err(429, f"{why}: try again in {secs} s", {"Retry-After": str(secs)})
                         return
                 if not backend.accounts.admit(self):
-                    why = getattr(backend.accounts, "refusal", "request did not come through the gateway")
+                    why = (getattr(self, "refused_because", None)  # single-node: an expired API key says so
+                           or getattr(backend.accounts, "refusal", "request did not come through the gateway"))
                     # WWW-Authenticate: what a 401 must say (RFC 9110); HELLO starts Haystack's SCRAM login
                     self._send_err(401, why, {"WWW-Authenticate": "HELLO, Bearer"} if login is not None
                                    else {"WWW-Authenticate": "Bearer"})

@@ -11,20 +11,24 @@
   const when = UI.fmtEpoch;
   const ROLES = ["viewer", "operator", "admin", "device"];
   let SITES = [];  // every site: [{id, uri, dis}]
+  let sitesWhy = "The list of sites is still loading.";  // why SITES can't be chosen from; "" once it can
 
   async function loadSites() {
     try {
       const { data } = await api("GET", "/api/read?filter=site");
+      if (data.meta && data.meta.err) throw new Error(data.meta.dis || "the server could not read them");
       // a ref id escapes what a ref can't hold as ~XX (Haystack ids); the user's sites are the plain URIs
       const uriOf = (id) => decodeURIComponent(id.replace(/~([0-9A-Fa-f]{2})/g, "%$1"));
       SITES = (data.rows || []).map((r) => ({ id: r.id.val, uri: uriOf(r.id.val), dis: r.dis || r.id.dis || r.id.val }))
         .sort((a, b) => a.dis.localeCompare(b.dis));
-    } catch { SITES = []; }
+      sitesWhy = "";
+    } catch (e) { SITES = []; sitesWhy = `The list of sites could not be loaded (${e.message}). Reload the page to try again.`; }
   }
   const siteName = (uri) => (SITES.find((x) => x.uri === uri || x.id === uri) || {}).dis || uri;
   const limitable = (u) => u.role === "viewer" || u.role === "operator";
   function sitesText(u) {
-    if (!limitable(u)) return u.role === "admin" ? "every site (admin)" : "";
+    const back = u.sites ? `; as viewer or operator: ${u.sites.map(siteName).join(", ") || "no site"}` : "";
+    if (!limitable(u)) return u.role === "admin" ? `every site (admin)${back}` : "";
     return u.sites ? u.sites.map(siteName).join(", ") || "no site" : "every site";
   }
 
@@ -65,9 +69,16 @@
   }
 
   function roleSelect(u) {
-    const sel = h("select", { "data-role-of": u.email, onchange: () => change(u, { role: sel.value }, () => { sel.value = u.role; }) },
+    const sel = h("select", { "data-role-of": u.email, onchange: () => changeRole(u, sel) },
       ...ROLES.map((r) => h("option", { value: r, selected: r === u.role }, r)));
     return sel;
+  }
+
+  // an admin or device made a viewer or operator: which sites is asked, unless they still have a limit from before
+  function changeRole(u, sel) {
+    const role = sel.value, undo = () => { sel.value = u.role; };
+    if (limitable({ role }) && !limitable(u) && !u.sites) pickSites(u, role).then((sent) => { if (!sent) undo(); });
+    else change(u, { role }, undo);
   }
 
   async function change(u, body, undo) {
@@ -89,38 +100,45 @@
   }
 
   // which sites a viewer or operator may reach. Every site is its own choice, confirmed when they were limited;
-  // nothing ticked is refused (#593)
-  async function pickSites(u) {
-    const boxes = SITES.map((s) => h("input", { type: "checkbox", value: s.uri, "data-site": s.dis, checked: !!(u.sites && u.sites.includes(s.uri)) }));
-    const every = h("input", { type: "checkbox", "data-every-site": "1", checked: !u.sites });
+  // nothing ticked is refused (#593). `role`: the role they are being given with the sites; nothing starts ticked.
+  // Answers whether a change was sent.
+  async function pickSites(u, role) {
+    await loadSites();
+    if (sitesWhy) { notify(sitesWhy); return false; }
+    const send = (sites) => { change(u, role ? { role, sites } : { sites }); return true; };
+    // a site they have that is no longer in the list keeps its row, by its id: never dropped unseen by a save
+    const rows = [...SITES, ...(u.sites || []).filter((s) => !SITES.some((x) => x.uri === s)).map((s) => ({ uri: s, dis: s, gone: true }))];
+    const boxes = rows.map((s) => h("input", { type: "checkbox", value: s.uri, "data-site": s.dis, checked: !!(u.sites && u.sites.includes(s.uri)) }));
+    const every = h("input", { type: "checkbox", "data-every-site": "1", checked: !u.sites && !role });
     const check = () => {
       for (const b of boxes) b.disabled = every.checked;
       every.setCustomValidity(every.checked || boxes.some((b) => b.checked) ? ""
         : "Tick at least one site, or Every site. To take all their access away, cancel and disable the account.");
     };
+    const title = role ? `Sites for ${u.email} as ${role}` : `Sites for ${u.email}`;
     const body = h("div", { onchange: check }, h("p", { class: "small" }, "Tick the sites they may reach, or Every site. Any change signs them out."),
       h("label", { class: "row" }, every, " ", h("b", {}, "Every site"), " (and any added later)"),
-      ...SITES.map((s, i) => h("label", { class: "row" }, boxes[i], " ", s.dis)));
+      ...rows.map((s, i) => h("label", { class: "row" }, boxes[i], " ", s.dis, s.gone ? h("span", { class: "muted small" }, " (no longer in the list of sites)") : null)));
     check();
-    if ((await uiDialog({ title: `Sites for ${u.email}`, body, ok: "Save" })) === null) return;
+    if ((await uiDialog({ title, body, ok: "Save" })) === null) return false;
     if (every.checked) {
-      if (!u.sites) return;  // as it was
-      if (await askConfirm(`Give ${u.email} every site, and any added later? They are limited to ${sitesText(u)} now. It goes in the audit, and signs them out.`,
-        "Give every site")) change(u, { sites: "all" });
-      return;
+      if (!u.sites && !role) return false;  // as it was
+      const now = role ? "" : ` They are limited to ${sitesText(u)} now.`;
+      return (await askConfirm(`Give ${u.email} every site${role ? ` as ${role}` : ""}, and any added later?${now} It goes in the audit, and signs them out.`,
+        "Give every site")) && send("all");
     }
-    change(u, { sites: boxes.filter((b) => b.checked).map((b) => b.value) });
+    return send(boxes.filter((b) => b.checked).map((b) => b.value));
   }
 
   async function resetPassword(u) {
     const got = await uiDialog({ title: `Reset the password of ${u.email}`,
-      text: "Leave it empty for a one-time password they must replace at their next sign-in. Their sessions end either way.",
-      fields: [{ name: "password", label: "New password (at least 12 characters, or empty)", value: "" }], ok: "Reset" });
+      text: "Leave it empty for a one-time password. Either way their sessions end, and at their next sign-in they must choose their own.",
+      fields: [{ name: "password", type: "password", label: "New password (at least 12 characters, or empty)", value: "" }], ok: "Reset" });
     if (!got) return;
     try {
       const { data } = await api("POST", `/auth/users/${encodeURIComponent(u.id)}/password`, got.password ? { password: got.password } : {});
       if (data.one_time_password) showOnce(u.email, data.one_time_password);
-      else notify(`New password set for ${u.email}.`, "done");
+      else notify(`New password set for ${u.email}. They must choose their own at their next sign-in.`, "done");
     } catch (e) { notify(e.message); }
     load();
   }
@@ -131,26 +149,68 @@
     load();
   }
 
+  // a viewer or operator is added with a site, or with every site, chosen: never by leaving it alone
+  function checkSite() {
+    const f = $("#user-form"), ask = limitable({ role: f.role.value });
+    f.site.disabled = !ask;
+    f.site.setCustomValidity(!ask || f.site.value ? "" : sitesWhy || "Choose a site, or every site.");
+  }
+
   function wireForm() {
     const f = $("#user-form");
     if (!f || f.dataset.wired) return;
     f.dataset.wired = "1";
+    f.addEventListener("change", checkSite);
     f.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       $("#user-msg").textContent = "";
       const body = { email: f.email.value.trim(), role: f.role.value };
       if (f.display_name.value.trim()) body.display_name = f.display_name.value.trim();
       if (f.password.value) body.password = f.password.value;
-      const site = f.site && f.site.value;
-      if (site && (body.role === "viewer" || body.role === "operator")) body.sites = [site];
+      if (limitable(body)) body.sites = f.site.value === "all" ? "all" : [f.site.value];
       try {
         const { data } = await api("POST", "/auth/users", body);
         f.reset();
+        checkSite();
         if (data.one_time_password) showOnce(data.email, data.one_time_password);
         else notify(`Added ${data.email}.`, "done");
       } catch (e) { $("#user-msg").textContent = e.message; }
       load();
     });
+  }
+
+  // what a password must be and how sign-ins are held: what always applies, in the server's words, and what an admin sets
+  async function loadRules() {
+    const ok = latest("rules"), f = $("#sign-in-rules");
+    let row;
+    try { row = (await api("GET", "/settings")).data.find((s) => s.key === "sign_in"); } catch (e) { if (ok()) $("#sign-in-msg").textContent = e.message; return; }
+    if (!ok()) return;
+    $("#sign-in-always").replaceChildren(...row.rules.map((t) => h("p", {}, t)));
+    for (const [k, v] of Object.entries(row.value)) f[k].value = v;
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      $("#sign-in-msg").textContent = "";
+      const sign_in = Object.fromEntries(Object.keys(row.value).map((k) => [k, Number(f[k].value)]));
+      try { await api("PATCH", "/settings", { sign_in }); notify("Sign-in rules saved.", "done"); } catch (e) { $("#sign-in-msg").textContent = e.message; return; }
+      loadRules();
+    };
+  }
+
+  async function loadSessions() {
+    const ok = latest("sessions"), list = $("#session-list");
+    let got;
+    try { ({ data: got } = await api("GET", "/auth/sessions")); } catch (e) { if (ok()) list.replaceChildren(h("p", { class: "error small" }, e.message)); return; }
+    if (!ok()) return;
+    list.replaceChildren(h("table", { class: "grid small", id: "sessions-table" },
+      h("thead", {}, h("tr", {}, ["Who", "Role", "Signed in", "Last used", "From", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, got.map((s) => h("tr", { "data-session-of": s.email }, h("td", {}, s.email, s.current ? h("span", { class: "muted" }, " (this one)") : null),
+        h("td", {}, s.role), h("td", {}, when(s.started)), h("td", {}, when(s.seen)), h("td", {}, s.ip || ""),
+        h("td", {}, h("button", { type: "button", "data-act": "end-session", onclick: () => endSession(s) }, "End")))))));
+  }
+  async function endSession(s) {
+    if (!(await askConfirm(`End this session of ${s.email}? They are signed out there at once, and can sign in again.`, "End session"))) return;
+    try { await api("DELETE", `/auth/sessions/${encodeURIComponent(s.id)}`); } catch (e) { notify(e.message); }
+    loadSessions();
   }
 
   // a session opened with a one-time password: choose a new one before anything else
@@ -176,9 +236,10 @@
     .map(([k, x]) => `${k}: ${Array.isArray(x) ? x.map(siteName).join(", ") || "none" : x === null ? (k === "sites" ? "every site" : "none") : x}`).join("; "));
   async function loadAudit() {
     const ok = latest("audit");
+    const event = $("#user-signins-event").value;  // one kind only: a flood of another can't crowd it out
     let changes, signins;
     try {
-      [changes, signins] = (await Promise.all([api("GET", "/auth/changes?limit=100"), api("GET", "/auth/audit?limit=100")])).map((x) => x.data);
+      [changes, signins] = (await Promise.all([api("GET", "/auth/changes?limit=100"), api("GET", "/auth/audit?limit=100" + (event ? `&event=${encodeURIComponent(event)}` : ""))])).map((x) => x.data);
     } catch (e) { if (ok()) $("#user-changes").replaceChildren(h("p", { class: "error small" }, e.message)); return; }
     if (!ok()) return;
     $("#user-changes").replaceChildren(changes.length ? h("table", { class: "grid small", id: "user-changes-rows" },
@@ -194,12 +255,20 @@
 
   async function enter() {
     wireForm();
-    await loadSites();
     const sel = $("#user-form").site;
-    sel.replaceChildren(h("option", { value: "" }, "every site"), ...SITES.map((s) => h("option", { value: s.uri }, s.dis)));
+    sel.replaceChildren(h("option", { value: "" }, "choose…"));
+    sitesWhy = "The list of sites is still loading.";
+    checkSite();
+    await loadSites();
+    sel.replaceChildren(h("option", { value: "" }, "choose…"),
+      ...(sitesWhy ? [] : [{ uri: "all", dis: "every site" }, ...SITES]).map((s) => h("option", { value: s.uri }, s.dis)));
+    $("#user-msg").textContent = sitesWhy;
+    checkSite();
     const box = $("#user-audit-box");
-    if (!box.dataset.wired) { box.dataset.wired = "1"; box.addEventListener("toggle", () => { if (box.open) loadAudit(); }); }
+    if (!box.dataset.wired) { box.dataset.wired = "1"; box.addEventListener("toggle", () => { if (box.open) loadAudit(); }); $("#user-signins-event").addEventListener("change", loadAudit); }
     load();
+    loadRules();
+    loadSessions();
   }
 
   window.BalerUsers = { enter, mustChange, sites: () => SITES, loadSites };

@@ -64,6 +64,8 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('GET', '/auth/api-keys'): (),
     ('GET', '/auth/audit'): (),
     ('GET', '/auth/changes'): (),
+    ('GET', '/auth/sessions'): (),
+    ('DELETE', '/auth/sessions/{id}'): (),
     ('GET', '/auth/me'): (),
     ('GET', '/auth/setup'): (),
     ('GET', '/docs/api'): (),

@@ -66,6 +66,9 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL, display_name TEXT, created_at REAL NOT NULL, disabled INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS revoked_tokens (jti TEXT PRIMARY KEY, expires_at INTEGER);
+-- each sign-in's last use (accounts.touch): what the idle limit is measured from, and what an admin can end
+CREATE TABLE IF NOT EXISTS sessions (
+    jti TEXT PRIMARY KEY, user_id TEXT NOT NULL, started REAL NOT NULL, seen REAL NOT NULL, ip TEXT, expires_at INTEGER);
 -- who changed which user, API key, site scope or code grant: before and after, newest KEEP rows (accounts.record)
 CREATE TABLE IF NOT EXISTS access_audit (
     id INTEGER PRIMARY KEY, ts REAL NOT NULL, actor TEXT, ip TEXT, event TEXT NOT NULL, target TEXT,
@@ -549,10 +552,15 @@ COLUMNS_ADDED = [
     ("users", "tokens_after", "REAL NOT NULL DEFAULT 0"),
     # a one-time password an admin handed over: its sessions may only replace it (accounts.MUST_CHANGE_ALLOWED)
     ("users", "must_change", "INTEGER NOT NULL DEFAULT 0"),
+    # when the password was set (sign_in.password_days); NULL: before this was kept, so the account's age stands in
+    ("users", "password_at", "REAL"),
     # the sites a viewer or operator is limited to (JSON list of site URIs); NULL: every site (baler.single.access)
     ("users", "sites", "TEXT"),
     # the user an API key was made for: it takes that user's sites, and stops when the user can't sign in
     ("api_keys", "user_id", "TEXT"),
+    # the sites a key was given when it was made (#596): a JSON list of site URIs, or "all" (JSON text). NULL: a key
+    # made before this, which reaches what it did: its user's sites, or every site when it has no user
+    ("api_keys", "sites", "TEXT"),
     # saving code (calc expressions, rule code, saved functions, jobs) is its own grant for admins (item 8a)
     ("users", "code", "INTEGER NOT NULL DEFAULT 0"),
     ("rules", "cost_per_hour", "REAL"),  # what an hour of this fault costs (fault history, baler.single.faults)

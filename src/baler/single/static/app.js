@@ -31,13 +31,21 @@
       const d = document.getElementById("ui-dialog");
       const inputs = fields.map((f) => h("input", { name: f.name, value: f.value ?? "", placeholder: f.placeholder || "",
         readonly: !!f.readonly, class: f.mono ? "mono" : null, "data-field": f.name,
-        type: f.type || null, min: f.min || null, required: !!f.required }));
+        type: f.type || null, min: f.min || null, required: !!f.required, autocomplete: f.type === "password" ? "new-password" : null }));
+      // a password is masked, with a button to see what was typed
+      const shows = (el) => h("button", { type: "button", class: "small", "data-show": el.name, "aria-pressed": "false", onclick: (ev) => {
+        const on = el.type === "password";
+        el.type = on ? "text" : "password";
+        ev.target.textContent = on ? "Hide" : "Show";
+        ev.target.setAttribute("aria-pressed", String(on));
+      } }, "Show");
       const form = h("form", { method: "dialog", class: "ui-dialog" },
         title ? h("h3", {}, title) : null, text ? h("p", {}, text) : null, body,
-        fields.map((f, i) => h("label", {}, f.label, h("br"), inputs[i])),
+        fields.map((f, i) => [h("label", {}, f.label, h("br"), inputs[i]), f.type === "password" ? shows(inputs[i]) : null]).flat(),
         h("div", { class: "row" },
           h("button", { type: "submit", value: "ok", id: "ui-dialog-ok", class: danger ? "danger" : "primary" }, ok),
-          cancel ? h("button", { type: "button", id: "ui-dialog-cancel", onclick: () => d.close("cancel") }, cancel) : null));
+          // a dangerous yes or no opens on Cancel, so a stray Enter does nothing
+          cancel ? h("button", { type: "button", id: "ui-dialog-cancel", autofocus: danger && !body && !fields.length, onclick: () => d.close("cancel") }, cancel) : null));
       d.replaceChildren(form);
       d.returnValue = "";
       d.onclose = () => resolve(d.returnValue === "ok" ? Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value])) : null);
@@ -61,8 +69,17 @@
   class ApiError extends Error {
     constructor(status, msg) { super(msg); this.status = status; }
   }
+  // When someone last did something here. After a minute of nothing, a request is the page's own (a refresh on a
+  // timer) and says so: the server answers it, but does not count it as use when it signs idle sessions out (#597).
+  let lastInput = Date.now();
+  for (const ev of ["pointerdown", "pointermove", "keydown", "wheel"]) addEventListener(ev, () => { lastInput = Date.now(); }, { capture: true, passive: true });
+  // once a minute, on every page: someone reading or typing is use, though the page asks the server for nothing; and
+  // a page nobody is at finds out that it was signed out, and shows the sign-in form in place of what it showed
+  setInterval(() => { if (user) api("GET", "/auth/me").catch(() => {}); }, 60000);
+  let lapsed = "";  // why the last session ended by itself, shown on the sign-in form
   async function api(method, path, body, accept) {
     const headers = { Accept: accept || "application/json" };
+    if (Date.now() - lastInput > 60000) headers["X-Baler-Background"] = "1";
     const tok = localStorage.getItem(TOKEN);
     if (tok) headers.Authorization = `Bearer ${tok}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -79,11 +96,16 @@
     const text = await res.text();
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }
     if (res.status === 401 && !path.startsWith("/auth/login") && !path.startsWith("/auth/setup")) {
-      localStorage.removeItem(TOKEN);
-      user = null;
-      showLogin();
+      if (localStorage.getItem(TOKEN) === tok) {  // not a late answer about a session since replaced
+        // Haystack's own answer (/api/) doesn't say why; /auth/me does
+        if (tok && path.startsWith("/api/")) data = await fetch("/auth/me", { headers: { ...headers, "X-Baler-Background": "1" } }).then((r) => r.json()).catch(() => null);
+        if (data && data.idle_minutes) lapsed = `You were signed out after ${data.idle_minutes} minutes without use. Log in to go on.`;
+        signedOut();
+      }
       throw new ApiError(401, "log in first");
     }
+    // a password that expired while the page was open: the page to choose another, as at sign-in
+    if (res.status === 403 && data && data.must_change && user && !user.must_change) start();
     if (!res.ok) {
       const msg = (data && (data.error || data.dis || (data.meta && data.meta.dis))) || `${res.status} ${res.statusText}`;
       throw Object.assign(new ApiError(res.status, typeof msg === "string" ? msg : JSON.stringify(msg)), { data });
@@ -138,6 +160,7 @@
   // ------------------------------------------------------------ auth
   let setupMode = false;
   async function showLogin() {
+    $("#login-lapsed").textContent = lapsed; $("#login-lapsed").hidden = !lapsed;
     $("#tabs").hidden = true; $("#logout").hidden = true; $("#who").textContent = "";
     showView("login");
     try {
@@ -160,6 +183,7 @@
     try {
       const { data } = await api("POST", setupMode ? "/auth/setup" : "/auth/login", { email: f.email.value.trim(), password: f.password.value });
       localStorage.setItem(TOKEN, data.token);
+      lapsed = "";
       f.password.value = f.confirm.value = "";
       await start();
     } catch (e) {
@@ -176,16 +200,26 @@
   }
   $("#logout").addEventListener("click", async () => {
     try { await api("POST", "/auth/logout"); } catch { /* token may be gone already */ }
+    lapsed = "";
+    signedOut();
+    location.hash = "";
+  });
+  // the session is over, by the button, by itself or by an admin: the sign-in form, and nothing of theirs left behind
+  // it. The address stays unless they logged out: signing in again goes back to the page they were on
+  function signedOut() {
     localStorage.removeItem(TOKEN);
     user = null;
     document.body.classList.remove("is-admin", "is-editor", "is-limited");
     // nothing of the last user's edit tools, nor of the Users view (who exists, which sites, the audit), stays
-    for (const id of ["rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins"]) $(`#${id}`).replaceChildren();
+    const d = document.getElementById("ui-dialog");
+    if (d.open) d.close("cancel");
+    for (const id of ["rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list"]) $(`#${id}`).replaceChildren();
+    $("#key-value").value = "";  // a key just made is shown to who made it, not to who signs in next
+    $("#key-new").hidden = true;
     $("#user-form").site.replaceChildren();
     resetPoints();  // the tree and chart were the last user's: their sites (item 8)
-    location.hash = "";
     showLogin();
-  });
+  }
   function loggedIn(u) {
     user = u || {};
     BalerChart.setZone(user.tz);  // every time on every page, from here on (#407)
@@ -231,6 +265,9 @@
     else if (["jobs", "connectors"].includes(name) && Array.isArray(user.sites)) why = "is not available to an account limited to some sites";
     if (!views.includes(name) || ["login", "password"].includes(name) || why) {
       if (why) notify(`The ${name} page is not open to your account (it ${why}; you are signed in as ${user.role}): showing Today instead.`);
+      // asked of the server too, which refuses it and puts that in the audit (#599)
+      const page = why && { keys: "/auth/api-keys", users: "/auth/users", console: "/script/reference", jobs: "/jobs", connectors: "/connectors" }[name];
+      if (page) api("GET", page).catch(() => {});
       else if (hashName && !views.includes(hashName)) notify(`There is no page "${hashName}": showing Today instead.`);
       name = "today"; args = "";
     }
@@ -260,13 +297,37 @@
     $("#tls-info").replaceChildren(...rows.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", { class: k === "SHA-256 fingerprint" ? "mono" : "" }, v))));
   }
 
+  // a new key starts as the least one: viewer, for the signed-in admin, 90 days, no site chosen (#596)
+  function checkKeyForm() {
+    const f = $("#key-form"), every = $("[data-every-site]", f), boxes = $$("[data-site]", f), admin = f.role.value === "admin";
+    f.days.disabled = f.never.checked;
+    if (!every) return;
+    for (const b of boxes) b.disabled = every.checked || admin;
+    every.setCustomValidity(every.checked || (!admin && boxes.some((b) => b.checked)) ? ""
+      : admin ? "An admin key reaches every site: tick Every site, or choose another role." : "Tick at least one site, or Every site.");
+  }
+  $("#key-form").addEventListener("change", checkKeyForm);
+  async function keyForm() {
+    const f = $("#key-form"), ok = latest("key-form");
+    try {
+      const [{ data }] = await Promise.all([api("GET", "/auth/users"), window.BalerUsers.loadSites()]);
+      if (!ok()) return;
+      const was = f.dataset.by === user.id ? f.user.value : user.id;  // what this admin had chosen, else themselves
+      f.user.replaceChildren(...data.filter((u) => u.role !== "device").map((u) => h("option", { value: u.id }, u.email)),
+        h("option", { value: "nobody" }, "nobody"));  // people, not devices
+      f.user.value = was;
+      const ticked = f.dataset.by === user.id ? $$("#key-sites input:checked").map((b) => b.value) : [];
+      const box = (v, attrs, ...text) => h("label", {}, h("input", { type: "checkbox", value: v, checked: ticked.includes(v), ...attrs }), " ", ...text);
+      $("#key-sites").replaceChildren("Sites:", box("all", { "data-every-site": "1" }, h("b", {}, "Every site")),
+        ...window.BalerUsers.sites().map((s) => box(s.uri, { "data-site": s.dis }, s.dis)));
+      f.dataset.by = user.id;
+      checkKeyForm();
+    } catch (e) { if (ok()) $("#key-msg").textContent = e.message; }
+  }
+
   async function enterKeys() {
     loadTls();
-    api("GET", "/auth/users").then(({ data }) => {  // who a key can be for: people, not devices
-      const sel = $("#key-form").user, was = sel.value;
-      sel.replaceChildren(h("option", { value: "" }, "nobody (every site)"),
-        ...data.filter((u) => u.role !== "device").map((u) => h("option", { value: u.id, selected: u.id === was }, u.email)));
-    }).catch(() => {});
+    await keyForm();  // first: it reads the sites' names, which the list shows
     const list = $("#key-list");
     const ok = latest("keys");
     let keys;
@@ -276,13 +337,17 @@
     if (!keys.length) { list.innerHTML = '<p class="muted small">No keys yet.</p>'; return; }
     const t = document.createElement("table");
     t.className = "grid";
-    t.innerHTML = "<thead><tr><th>Name</th><th>Role</th><th>For user</th><th>Created</th><th>Expires</th><th>State</th><th></th></tr></thead>";
+    t.innerHTML = "<thead><tr><th>Name</th><th>Role</th><th>For</th><th>Sites</th><th>Created</th><th>Expires</th><th>State</th><th></th></tr></thead>";
+    const siteName = (uri) => (window.BalerUsers.sites().find((s) => s.uri === uri) || {}).dis || uri;
+    const warn = (text) => h("span", { class: "warn" }, text);
     const tb = document.createElement("tbody");
     for (const k of keys) {
-      const tr = document.createElement("tr");
-      for (const v of [k.name, k.role, k.user || "", fmtWhen(k.created_at), k.expires_at ? fmtWhen(k.expires_at) : "never",
-                       k.revoked_at ? `revoked ${fmtWhen(k.revoked_at)}` : "active"]) {
-        const td = document.createElement("td"); td.textContent = v; tr.append(td);
+      const tr = h("tr", { "data-key": k.name });
+      for (const v of [k.name, k.role, k.user || warn("nobody"), k.sites === "all" ? "every site" : k.sites.map(siteName).join(", ") || "no site",
+                       fmtWhen(k.created_at), k.expires_at ? fmtWhen(k.expires_at) : warn("never"),
+                       k.state === "revoked" ? `revoked ${fmtWhen(k.revoked_at)}` : k.expires_soon ? warn("active, expires soon") : k.state === "active" ? k.state : warn(k.state
+                         + (/disabled$/.test(k.state) ? ". It works again if they are enabled; revoke it to end it for good." : ""))]) {
+        tr.append(h("td", {}, v));
       }
       const td = document.createElement("td");
       if (!k.revoked_at) {
@@ -304,16 +369,20 @@
     ev.preventDefault();
     const f = ev.target;
     $("#key-msg").textContent = "";
-    const body = { name: f.name.value.trim(), role: f.role.value };
-    if (f.days.value) body.expires_in_days = Number(f.days.value);
-    if (f.user.value) body.user = f.user.value;
+    const every = $("[data-every-site]", f).checked;
+    const body = { name: f.name.value.trim(), role: f.role.value, expires_in_days: f.never.checked ? "never" : Number(f.days.value),
+      sites: every ? "all" : $$("[data-site]:checked", f).map((b) => b.value) };
+    if (f.user.value !== "nobody") body.user = f.user.value;
+    if (every && !(await askConfirm(`Give "${body.name}" every site${body.user ? ` ${f.user.selectedOptions[0].textContent} reaches` : ", and any added later"}? It goes in the audit.`,
+      "Create key for every site"))) return;
     changing("keys");
     try {
       const { data } = await api("POST", "/auth/api-keys", body);
+      f.reset();  // the next key starts from the defaults again; before the key is shown, whose box is in the form
+      delete f.dataset.by;
       $("#key-value").value = data.key;
       $("#key-new").hidden = false;
       $("#key-value").select();
-      f.name.value = ""; f.days.value = "";
       enterKeys();
     } catch (e) { $("#key-msg").textContent = e.message; }
   });

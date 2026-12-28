@@ -424,6 +424,8 @@ def test_the_administration_audit_names_an_api_key_as_every_audit_does(site):  #
 SUB_LOOKUPS = {
     ("access.py", '(claims.get("sub"),)).fetchone()'), ("accounts.py", '(claims.get("sub"),)).fetchone()'), ("accounts.py", 'uid = claims.get("sub")'),
     ("app.py", 'k["id"] == claims'), ("app.py", "get_user(claims"), ("app.py", "change_own_password(claims"),
+    ("accounts.py", '(jti, claims.get("sub"), started'), ("accounts.py", "_password_expired(claims"),  # sessions.user_id; a lookup
+    ("app.py", 'uid != claims["sub"]'),  # is it their own password they reset
     ("edit.py", "api_key_label(claims"), ("edit.py", "get_user(claims"), ("edit.py", 'claims.get("name") or claims'),
     ("edit.py", "(time.time(), uri, action, claims"),  # record_edits.user_sub; its detail carries "by" (the name)
     ("calc_engine.py", '"add", "sub", "mul"'),  # the operator, not a claim

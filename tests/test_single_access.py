@@ -257,7 +257,8 @@ def test_the_audit_is_admins_only_and_bounded(make):
     for i in range(th.KEEP + 50):
         app.accounts.throttle.audit("wrong password", f"u{i}", "10.0.0.1")
     with app.pool.connection() as conn:
-        assert conn.execute("SELECT count(*) FROM auth_audit").fetchone()[0] <= th.KEEP
+        kept = dict(conn.execute("SELECT event, count(*) FROM auth_audit GROUP BY event").fetchall())
+    assert kept["wrong password"] == th.KEEP and kept["signed in"] == 1  # of each event: a flood pushes no other out
 
 
 # --------------------------------------------------------------------------- A3: CORS
@@ -417,6 +418,12 @@ def test_api_keys_keep_their_role_expire_and_revoke_at_once(make):
     assert status(short, "/rules") == 200 and meta["expires_at"]
     time.sleep(3.1)
     assert status(short, "/rules") == 401 and status(short, "/api/about") == 401
+    auth = {"Authorization": f"Bearer {short}"}
+    assert "this API key has expired" in requests.get(base + "/rules", headers=auth, timeout=10).json()["error"]
+    assert "this API key has expired" in requests.get(base + "/api/about", headers=auth, timeout=10).headers["X-Haystack-Error"]
+    assert "expired" not in requests.get(base + "/rules", headers={"Authorization": f"Bearer {viewer['key']}"}, timeout=10).text
+    states = {k["name"]: k["state"] for k in requests.get(base + "/auth/api-keys", headers=admin, timeout=10).json()}
+    assert states == {"kiosk": "revoked", "short": "expired"}
     assert app.accounts.throttle.wait(th.Throttle.token_keys("127.0.0.1")) == 0
 
 
@@ -504,3 +511,182 @@ def test_deleting_a_reading_is_an_admins_and_goes_in_the_audit(make):
     assert c["before"] == {"value": 7.25}, c
     assert c["after"] == {"point": "t/two", "from": 1767225600, "to": 1767225600,
                           "reason": "meter swapped, reading was the old meter's"}, c
+
+
+# --------------------------------------------------------------------------- #599: what the audit records
+
+def _req(base, tok, method, path, body=None):
+    return requests.request(method, base + path, json=body, timeout=60, headers={"Authorization": f"Bearer {tok}"})
+
+
+def test_a_sign_in_to_a_disabled_account_is_audited_as_that(make):
+    base, app, _clock = make()
+    app.accounts.set_disabled(app.accounts.get_user_by_email("viewer@example.com")["id"], True)
+    r = _login(base, "viewer@example.com", PW)
+    assert r.status_code == 401 and r.json() == _login(base, "viewer@example.com", "nope").json()  # they aren't told which
+    assert _scram_attempt(base, "viewer@example.com", PW) != 200
+    assert _login(base, "admin@example.com", "nope").status_code == 401
+    rows = [(e["event"], e["who"], e["detail"]) for e in _audit(base)]
+    assert rows.count(("account disabled", "viewer@example.com", "UI sign-in")) == 2
+    assert ("account disabled", "viewer@example.com", "Haystack SCRAM") in rows
+    assert [r for r in rows if r[0] == "wrong password"] == [("wrong password", "admin@example.com", "UI sign-in")]
+
+
+def test_console_runs_are_audited_without_their_text(make):
+    import hashlib
+
+    base, _app, _clock = make()
+    tok = _login(base, "admin@example.com", PW).json()["token"]
+    code = "password = 'hunter2-hunter2'\n1 + 1"
+    assert _req(base, tok, "POST", "/script/run", {"code": code}).status_code == 200
+    text = requests.get(base + "/auth/audit", headers={"Authorization": f"Bearer {tok}"}, timeout=10)
+    row = next(e for e in text.json() if e["event"] == "Console run")
+    assert row["who"] == "admin@example.com" and row["ip"] == "127.0.0.1" and row["ts"] > 0
+    assert row["detail"] == f"{len(code)} characters, SHA-256 {hashlib.sha256(code.encode()).hexdigest()[:16]}"
+    assert "hunter2" not in text.text
+
+
+def test_refused_changes_and_admin_pages_are_audited_and_ordinary_reads_are_not(make):
+    base, app, _clock = make()
+    tok = _login(base, "viewer@example.com", PW).json()["token"]
+    asked = (("POST", "/script/functions", {"name": "f", "code": "secret-in-code"}), ("PATCH", "/auth/users/abc", {"role": "admin"}),
+             ("GET", "/auth/api-keys", None), ("GET", "/script/reference", None), ("POST", "/api/hisWrite", {}))
+    for m, path, body in asked:
+        assert _req(base, tok, m, path, body).status_code == 403, path
+    assert _req(base, tok, "GET", "/calcs/audit").status_code in (200, 403)  # a page's own read: not in the audit
+    assert _req(base, tok, "GET", "/findings/12345").status_code == 404
+    assert _req(base, tok, "POST", "/auth/password", {"current": "nope", "new": "a new long password 1"}).status_code == 403
+    got = [(e["event"], e["who"], e["detail"]) for e in _audit(base) if "refused" in e["event"]][::-1]
+    v = "viewer@example.com"
+    assert got == [("change refused", v, "POST /script/functions, as viewer"), ("change refused", v, "PATCH /auth/users/{id}, as viewer"),
+                   ("view refused", v, "GET /auth/api-keys, as viewer"), ("view refused", v, "GET /script/reference, as viewer"),
+                   ("change refused", v, "POST /api/hisWrite, as viewer")]
+    assert "secret-in-code" not in str(app.accounts.throttle.recent(1000))
+
+
+def test_a_key_that_no_longer_works_is_audited_by_name_and_reason(make):
+    base, app, _clock = make()
+    uid = app.accounts.get_user_by_email("viewer@example.com")["id"]
+    key, _meta = app.accounts.create_api_key("kiosk", "viewer", "test", user_id=uid)
+    assert _req(base, key, "GET", "/rules").status_code == 200
+    app.accounts.set_disabled(uid, True)
+    for path in ("/rules", "/api/about", "/faults"):
+        assert _req(base, key, "GET", path).status_code == 401
+    rows = [e for e in _audit(base) if e["event"] == "API key refused"]
+    assert [(e["who"], e["detail"]) for e in rows] == [
+        ('API key "kiosk" (viewer@example.com)', "not usable: owner disabled (3 times within 10 minutes)")]
+    assert key not in str(app.accounts.throttle.recent(1000))
+
+
+def test_a_loop_of_refusals_is_one_row_and_pushes_nothing_else_out(make, monkeypatch):
+    base, app, clock = make()
+    monkeypatch.setattr(th, "KEEP", 5)
+    tok = _login(base, "viewer@example.com", PW).json()["token"]
+    for i in range(12):  # ids vary: still the same thing refused
+        assert _req(base, tok, "DELETE", f"/auth/users/u{i}").status_code == 403
+    rows = [e for e in app.accounts.throttle.recent(100) if e["event"] == "change refused"]
+    assert [e["detail"] for e in rows] == ["DELETE /auth/users/{id}, as viewer (12 times within 10 minutes)"]
+    clock.t += th.REPEAT_S + 1
+    assert _req(base, tok, "DELETE", "/auth/users/u1").status_code == 403  # later: a row of its own
+    assert len([e for e in app.accounts.throttle.recent(100) if e["event"] == "change refused"]) == 2
+    for i in range(20):  # what differs each time is kept to the newest KEEP of its own kind; Console runs all stay
+        app.accounts.throttle.audit_repeats("change refused", "x", None, str(i))
+        app.accounts.throttle.audit_repeats("Console run", "x", None, str(i))
+    events = [e["event"] for e in app.accounts.throttle.recent(100)]
+    assert events.count("change refused") == 5 and events.count("signed in") == 1 and events.count("Console run") == 20
+
+
+def test_a_burst_of_held_sign_ins_is_one_row_for_the_address_and_hides_nothing(make):
+    """Anyone can send these. Bound: one row in 10 minutes for a held address, and one for each account held there,
+    whatever names and waits differ; what else was recorded is still answered."""
+    base, app, clock = make()
+    admin = _login(base, "admin@example.com", PW).json()["token"]
+    for i in range(th.ADDRESS_FREE):
+        assert _login(base, f"u{i}@example.com", "nope").status_code == 401
+    for i in range(300):
+        clock.t += 0.001
+        r = _login(base, f"name{i}@example.com" + "x" * 5000, "nope")
+        assert r.status_code == 429, r.text
+    rows = [e for e in app.accounts.throttle.recent(1000) if e["event"] == "throttled"]
+    assert [(e["who"], e["detail"]) for e in rows] == [
+        (None, "told to wait: too many wrong passwords from this address (300 times within 10 minutes)")]
+    got = _req(base, admin, "GET", "/auth/audit?limit=5&event=signed%20in").json()
+    assert [(e["event"], e["who"]) for e in got] == [("signed in", "admin@example.com")]
+    assert _req(base, admin, "GET", f"/auth/audit?event=signed%20in&before={got[0]['ts']}").json() == []
+    assert _req(base, admin, "GET", "/auth/audit?before=soon").status_code == 400
+
+
+def test_a_held_accounts_spellings_are_one_row(make):
+    base, app, _clock = make()
+    for _ in range(th.FREE):
+        _login(base, "viewer@example.com", "nope")
+    for name in ("viewer@example.com", "VIEWER@example.com", " Viewer@Example.com "):
+        assert _login(base, name, PW).status_code == 429
+    rows = [(e["who"], e["detail"][-28:]) for e in app.accounts.throttle.recent(100) if e["event"] == "throttled"]
+    assert rows == [("viewer@example.com", " (3 times within 10 minutes)")]
+
+
+def test_a_name_in_the_audit_is_cut(make):
+    base, app, _clock = make()
+    assert _login(base, "a" * 9000 + "@example.com", "nope").status_code == 401
+    app.accounts.record("b" * 9000, None, "x", None)
+    assert len(app.accounts.throttle.recent(1)[0]["who"]) == 254 and len(app.accounts.changes(1)[0]["actor"]) == 254
+
+
+def test_a_refusal_is_not_held_up_by_another_writer_and_a_loop_writes_little(make):
+    import sqlite3
+
+    base, app, _clock = make()
+    tok = _login(base, "viewer@example.com", PW).json()["token"]
+    ask = lambda: _req(base, tok, "GET", "/auth/api-keys")
+    other = sqlite3.connect(app.pool.path, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    try:
+        t0 = time.monotonic()
+        assert ask().status_code == 403
+        assert time.monotonic() - t0 < 2
+        for _ in range(9):
+            assert ask().status_code == 403
+        assert time.monotonic() - t0 < 5
+    finally:
+        other.execute("ROLLBACK")
+
+    def rows():
+        return [e["detail"] for e in app.accounts.throttle.recent(100, "view refused")]
+
+    end = time.monotonic() + 20
+    while not rows() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert rows() == ["GET /auth/api-keys, as viewer (10 times within 10 minutes)"]  # written once it could be
+    writes = lambda: other.execute("PRAGMA data_version").fetchone()[0]  # moves when another commits
+    seen = {writes()}
+    for _ in range(90):
+        assert ask().status_code == 403
+        seen.add(writes())
+    assert len(seen) <= 5 and rows() == ["GET /auth/api-keys, as viewer (100 times within 10 minutes)"]  # at 16, 32, 64
+    other.close()
+
+
+def test_the_failure_counts_stay_small_whatever_is_sent(make, monkeypatch):
+    _base, app, clock = make()
+    t = app.accounts.throttle
+    long = "a" * 15_000 + "@example.com"
+    t.failed(th.Throttle.login_keys("10.0.0.1", long), "wrong password", long, "10.0.0.1")
+    assert max(len(part) for key in t._fails for part in key) == 254
+    monkeypatch.setattr(th, "FAILS", 50)
+    t._sweep_at = 50
+    monkeypatch.setattr(t, "audit", lambda *a, **k: 0)
+
+    def fail(n, name):
+        for i in range(n):
+            t.failed(th.Throttle.login_keys(f"10.1.{name}.{i}", f"{name}-{i}@example.com"), "wrong password",
+                     f"{name}-{i}@example.com", None)
+
+    fail(100, 1)
+    assert len(t._fails) == 303  # none is older than FORGET: a count that still holds someone is never dropped
+    clock.t += th.FORGET + 1
+    fail(200, 2)
+    assert len(t._fails) == 600  # the first hundred's are gone
+    clock.t += th.FORGET + 1
+    fail(250, 3)
+    assert len(t._fails) < 1250

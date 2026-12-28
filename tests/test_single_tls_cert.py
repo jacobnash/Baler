@@ -187,8 +187,8 @@ def test_the_tls_route_is_for_admins_and_says_when_the_server_is_plain(tmp_path)
     from baler.single.app import App, make_server
 
     app = App(tmp_path, graph_in_memory=True)
-    app.accounts.create_user("admin@example.com", "admin-password-1", "admin")
-    app.accounts.create_user("viewer@example.com", "viewer-password-1", "viewer")
+    app.accounts.create_user("admin@example.com", "correct-horse-9", "admin")
+    app.accounts.create_user("viewer@example.com", "correct-horse-9", "viewer")
     server = make_server(app, "127.0.0.1", 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
@@ -196,7 +196,7 @@ def test_the_tls_route_is_for_admins_and_says_when_the_server_is_plain(tmp_path)
     def tok(who, pw):
         return {"Authorization": "Bearer " + requests.post(base + "/auth/login", json={"email": who, "password": pw}).json()["token"]}
     try:
-        admin, viewer = tok("admin@example.com", "admin-password-1"), tok("viewer@example.com", "viewer-password-1")
+        admin, viewer = tok("admin@example.com", "correct-horse-9"), tok("viewer@example.com", "correct-horse-9")
         assert requests.get(base + "/tls", headers=viewer).status_code == 403
         assert requests.get(base + "/tls", headers=admin).json() == {"https": False}
         cert, key = tls.self_signed(app.data, ["localhost"])

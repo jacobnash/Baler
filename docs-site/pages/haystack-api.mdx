@@ -29,6 +29,17 @@ Authorization: Bearer <token>                 # OAuth / modern API style
 Authorization: BEARER authToken=<token>       # Haystack style
 ```
 
+**Unattended clients** (a sync, a script, Grafana) should use an API key. It has no password to change
+and doesn't end for lack of use; it works until it expires or an admin revokes it. A session token
+lasts 12 hours at most.
+
+On single-node Baler, a password an admin set (for a new account or a reset) must be replaced before
+anything else: sign in to the UI once and choose a new one. So must an expired one, if the install has
+password expiry turned on. Until then the handshake fails just as it does for a wrong password, and
+doesn't say why, because the answer would tell a stranger which accounts exist. Single-node also ends
+a session that goes unused for too long
+(see [Sign-in, proxies and CORS](/single-node-sign-in#sessions-that-go-unused)); the client signs in again.
+
 Read-type ops (`about`, `read`, `nav`, `hisRead`, `watch*`) need the `viewer` role.
 `hisWrite` needs `operator`. Login attempts are rate-limited per IP at the gateway.
 

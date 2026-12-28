@@ -247,3 +247,29 @@ def test_a_meters_kpi_and_the_energy_view_agree_with_its_known_use_over_whole_da
     assert energy.summary(app, rng, None)["resolved"]["partial"] is True
     k = next(x for x in kpis.kpi(app, "Meter kWh a day", rng, now=at)["sites"] if x["site"] == site)
     assert k["excluded_days"] == 1 and "in progress, left out" in k["data_says"], k
+
+
+def test_a_limited_persons_own_costs_are_the_same_as_an_admins(live):
+    """#594: hiding the other sites' tariffs changes no figure of their own site."""
+    from baler import haystack_api as ha
+    from baler.single import energy
+
+    app, base, hdr, s1 = live
+    mine = energy.save_tariff(app, {"name": "Riverside own", "energy_rate": 0.17})["id"]
+    before = dict(energy.tariff_for_sites(app, [s1]))[s1]
+    energy.assign(app, s1, mine)
+    energy.save_tariff(app, {"name": "Northgate only", "energy_rate": 0.31})
+    app.accounts.create_user("riverside@example.com", "correct-horse-9", "viewer", sites=[ha.ref_to_uri(s1)])
+    try:
+        q = {"range": _rng(MID, END)}
+        full = requests.get(base + "/energy", headers=hdr(), params=q).json()
+        own = requests.get(base + "/energy", headers=hdr("riverside@example.com"), params=q).json()
+        assert [r["dis"] for r in own["sites"]] == ["Riverside Hospital"]
+        want = next(r for r in full["sites"] if r["dis"] == "Riverside Hospital")
+        assert want["cost"] > 0
+        assert {k: own["sites"][0][k] for k in ("kwh", "cost", "cost_energy", "tariff")} == {
+            k: want[k] for k in ("kwh", "cost", "cost_energy", "tariff")}
+        got = requests.get(base + "/energy/tariffs", headers=hdr("riverside@example.com")).json()
+        assert [t["name"] for t in got] == ["Riverside own"]
+    finally:
+        energy.assign(app, s1, before["id"] if before and not before["default"] else None)

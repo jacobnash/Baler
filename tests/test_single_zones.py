@@ -191,7 +191,7 @@ def test_the_energy_page_says_each_sites_days_and_marks_the_partial_day(app):
 
     if subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False).returncode:
         pytest.skip("Playwright isn't available to node")
-    pw = "zones-admin-pass-1"
+    pw = "zones-setup-pass-1"
     app.accounts.create_user("admin@example.com", pw, "admin")
     srv = make_server(app, "127.0.0.1", 0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
