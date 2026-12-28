@@ -2556,7 +2556,10 @@
     if (user.role !== "admin") { $("#packs-banner").hidden = true; return; }
     const ok = latest("packs");
     let got;
-    try { got = (await api("GET", "/rules/packs")).data; } catch { return; }
+    try { got = (await api("GET", "/rules/packs")).data; } catch (e) {
+      if (open && ok()) $("#packs-list").replaceChildren(h("p", { class: "error small" }, `The rule packs could not be loaded: ${e.message}`));
+      return;
+    }
     if (!ok()) return;
     packsData = got;
     const all = packsData.flatMap((p) => p.rules);
@@ -2584,8 +2587,17 @@
           h("td", { class: "small" }, r.cost_streams && r.cost_streams.length ? `cost: ${r.cost_basis}, sized to the equipment` : r.cost_basis))))));
     }));
   }
-  $("#packs-open").addEventListener("click", () => loadPacks(true));
-  $("#packs-browse").addEventListener("click", async () => { await loadPacks(true); $("#packs").scrollIntoView({ block: "start" }); });
+  // opened in view and with the focus at once, wherever on the page it was asked for (#501): counting what each rule
+  // applies to can take a while on a large site
+  function openPacks() {
+    $("#packs").hidden = false; $("#packs-banner").hidden = true;
+    if (!packsData.length) $("#packs-list").replaceChildren(h("p", { class: "muted small", role: "status" }, "Loading the rule packs…"));
+    $("#packs-title").focus({ preventScroll: true });
+    $("#packs").scrollIntoView({ block: "start" });
+    loadPacks(true);
+  }
+  $("#packs-open").addEventListener("click", openPacks);
+  $("#packs-browse").addEventListener("click", openPacks);
   $("#packs-close").addEventListener("click", () => { $("#packs").hidden = true; loadPacks(); });
   $("#packs-apply").addEventListener("click", async () => {
     const keys = $$("#packs-list input[data-rule]:checked").map((x) => x.dataset.rule);

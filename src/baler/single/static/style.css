@@ -146,7 +146,7 @@ pre { background: var(--panel); border: 1px solid var(--border); border-radius: 
 .fn .body { flex: 1; min-width: 0; }
 .fn .doc { color: var(--muted); font-size: .85em; }
 .row select { min-width: 0; max-width: 100%; flex: 0 1 auto; }
-#range-bar { scroll-margin-top: 6rem; }
+#range-bar { scroll-margin-top: 9rem; }
 table.grid.tags td:first-child { white-space: nowrap; overflow-wrap: normal; }
 
 /* dashboards */
@@ -179,8 +179,10 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .pack table { width: 100%; table-layout: fixed; }
 .pack td:first-child { width: 2em; }
 .pack td.num { width: 5em; }
-.pack td.small { width: 30%; overflow-wrap: anywhere; }
-.pack td { white-space: normal; }
+.pack td.small { width: 30%; }
+.pack td { overflow-wrap: anywhere; }
+.pack table.grid td { white-space: normal; }
+#packs { scroll-margin-top: 9rem; } /* clear of the header, which stays at the top */
 .pack .coarse { color: var(--warn); }
 
 /* record editing */

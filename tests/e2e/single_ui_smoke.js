@@ -472,8 +472,26 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
 
     // (d) rule packs open from the Rules heading at any time; a fast rule says which of its points trend too coarsely
     await p.click("a[data-tab=alarms]");
+    // the panel is far above the button: it opens in view with the focus, before the packs are even counted (#501)
+    let answer; const held = new Promise((r) => { answer = r; });
+    await p.route("**/rules/packs", async (r) => { await held; await r.continue(); });
     await p.click("#packs-browse");
+    const inView = () => p.evaluate(() => { const t = document.querySelector("#packs-title").getBoundingClientRect();
+      return t.top >= document.querySelector("#top").getBoundingClientRect().bottom - 1 && t.bottom <= innerHeight && document.activeElement.id === "packs-title"; });
+    const early = await inView();
+    answer();
     await p.waitForSelector('#packs-list input[data-rule="ahu_dat_hunting"]', { timeout: T });
+    await p.unroute("**/rules/packs");
+    const size = p.viewportSize(), spill = {};
+    for (const width of [1440, 1280, 1024, 768, 390]) {  // no cell's text past its own edge, no panel past the page's
+      await p.setViewportSize({ width, height: size.height });
+      spill[width] = await p.evaluate(() => [...document.querySelectorAll("#packs-list details[open] td")].filter((c) => c.scrollWidth > c.clientWidth + 1).length
+        + (document.querySelector("#packs").getBoundingClientRect().right > innerWidth ? 1 : 0));
+      if (SHOTS && width !== 1440) await p.screenshot({ path: SHOTS + `packs-${width}.png` });
+    }
+    await p.setViewportSize(size);
+    check(early && await inView() && Object.values(spill).every((n) => n === 0),
+      `Rule packs opens in view with the focus; its text stays in its columns at each width: ${JSON.stringify(spill)}`);
     const coarse = await p.textContent('#packs-list tr:has(input[data-rule="ahu_dat_hunting"])');
     if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-packs.png", fullPage: true });
     check(/\d+ too coarse/.test(coarse), `rule packs from the Rules heading; the DAT hunting rule says "${(coarse.match(/\d+ too coarse/) || [""])[0]}"`);
