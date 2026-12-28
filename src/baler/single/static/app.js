@@ -942,7 +942,7 @@
       const t = Float64Array.from(days, (d) => BalerChart.unwall(d + "T12:00", zone));
       const v = (keep) => Float64Array.from(days, (d) => (r.daily[d] == null || keep(d in part) ? NaN : r.daily[d]));
       const out = [{ name: r.dis, unit: "kWh/day", t, v: v((p) => p) }];
-      if (Object.keys(part).length) out.push({ name: `${r.dis}, partial days`, unit: "kWh/day", t, v: v((p) => !p), faint: true, color: "#999" });
+      if (Object.keys(part).length) out.push({ name: `${r.dis}, partial days`, unit: "kWh/day", t, v: v((p) => !p), faint: true, of: out[0] });
       // QA audit 4: a day whose register and kW are apart is ringed, as partial days are dashed
       const bad = (r.energy_check && r.energy_check.doubtful_days) || {};
       if (Object.keys(bad).length) out.push({ name: `${r.dis}, doubtful days`, unit: "kWh/day", t, dots: true, color: "#d62728",
@@ -951,7 +951,6 @@
     });
     $("#en-chart").hidden = !series.length;
     if (series.length) BalerChart.draw($("#en-chart"), series, { zone, says: drawn.length > 1 && !zone ? "each site's local days" : "" });
-    $("#en-legend").replaceChildren(...series.map((x) => h("span", {}, h("span", { class: "sw", style: `background:${x.color}` }), `${x.name} (kWh/day)`)));
   }
   $("#en-show").addEventListener("click", showEnergy);
   $("#en-area").addEventListener("change", showEnergy);
@@ -2619,12 +2618,12 @@
       // chart the span the server used for the range (the points' tz), not the browser's
       const starts = data.map((d) => d.start).filter(Number.isFinite), ends = data.map((d) => d.end).filter(Number.isFinite);
       // points in several zones: the pages' zone, and the chart says which
-      BalerChart.draw($("#chart"), series, { zone: BalerChart.sharedZone(data.map((d) => d.zone)),
+      BalerChart.draw($("#chart"), series, { legend: false, zone: BalerChart.sharedZone(data.map((d) => d.zone)),
         start: starts.length ? Math.min(...starts) : spec.start, end: ends.length ? Math.max(...ends) : spec.end });
       const n = data.reduce((a, d) => a + d.t.length, 0);
       msg.textContent = `${n.toLocaleString()} samples, ${Math.round(performance.now() - t)} ms`;
       $("#chart-legend").replaceChildren(...series.map((s, i) => h("span", {},
-        h("span", { class: "sw", style: `background:${s.color}` }), `${s.name}${s.unit ? ` (${s.unit})` : ""} · ${data[i].t.length}`,
+        BalerChart.swatch(s), `${s.name}${s.unit ? ` (${s.unit})` : ""} · ${data[i].t.length}`,
         P.checked.has(refVal(list[i].id)) ? h("button", { type: "button", title: "remove", onclick: () => toggleCheck(list[i], false) }, "×") : null)));
     } catch (e) {
       if (seq === P.seq && e.status !== 401) msg.replaceChildren(h("span", { class: "error" }, e.message));

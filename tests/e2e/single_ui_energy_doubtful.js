@@ -36,7 +36,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   check((await p.textContent("#en-table tr.total td.doubtful")).includes("⚠ doubtful"), "the total, which includes it, is marked too");
   // QA audit 4: the doubtful day is ringed on the daily chart, and the note says so
   check(note.includes("(ringed in red on the chart)"), "the note points at the chart");
-  check((await p.textContent("#en-legend")).includes("Riverside Hospital, doubtful days"), "the chart has the doubtful days' rings");
+  check((await p.textContent("#en-chart .legend")).includes("Riverside Hospital, doubtful days"), "the chart has the doubtful days' rings");
   check(errs.length === 0, "no page errors or native dialogs: " + errs.join("; "));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });

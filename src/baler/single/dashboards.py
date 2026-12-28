@@ -1016,6 +1016,17 @@ def _at(t, tz: str) -> str:
     return fx.local(t, tz)
 
 
+_DASHES = ("", "7 3", "2 3", "9 3 2 3", "14 4")  # as the page's charts (chart.js): lines differ without colour too
+
+
+def _stroke(i: int, s: dict) -> str:
+    """Line i's colour and dash, on the report's chart and in its legend: no two alike (#499). Not trusted: thin, and
+    always dashed."""
+    dash = _DASHES[i % 5] or ("5 4" if s.get("not_trusted") else "")
+    return (f'stroke="{_PALETTE[i % 8]}" stroke-width="{1 if s.get("not_trusted") else 1.5}"'
+            + (f' stroke-dasharray="{dash}"' if dash else ""))
+
+
 def _svg(data: dict, tz: str, w: int = 640, h: int = 200) -> str:
     vals = [v for s in data.get("series", []) for v in s["values"] if v is not None]
     n = len(data.get("ts", []))
@@ -1040,15 +1051,14 @@ def _svg(data: dict, tz: str, w: int = 640, h: int = 200) -> str:
             pts.append(f"{x:.1f},{y:.1f}")
         if pts:
             path.append(pts)
-        dash = ' stroke-dasharray="5 4"' if s.get("not_trusted") else ""  # not trusted: dashed, and said
         for seg in path:
-            parts.append(f'<polyline fill="none" stroke="{_PALETTE[i % 8]}" stroke-width="1.5"{dash} '
+            parts.append(f'<polyline fill="none" {_stroke(i, s)} '
                          f'points="{" ".join(seg)}"/>')
     first, last = _at(data["ts"][0], tz), _at(data["ts"][-1], tz)
     parts.append(f'<text x="{pad}" y="{h + 16}" font-size="10" fill="#555">{html.escape(first)}</text>')
     parts.append(f'<text x="{w}" y="{h + 16}" font-size="10" fill="#555" text-anchor="end">{html.escape(last)}</text>')
     parts.append("</svg>")
-    legend = " ".join(f'<span style="color:{_PALETTE[i % 8]}">&#9632;</span> {html.escape(s["name"])}'
+    legend = " ".join(f'<svg width="30" height="10"><line x1="0" x2="30" y1="5" y2="5" {_stroke(i, s)}/></svg> {html.escape(s["name"])}'
                       + (" <b class=warn>(not trusted)</b>" if s.get("not_trusted") else "")
                       + (f' <b class=warn>({html.escape(s["retired"])})</b>' if s.get("retired") else "")
                       + (f' <b class=warn>({html.escape(s["switched_off"])})</b>' if s.get("switched_off") else "")

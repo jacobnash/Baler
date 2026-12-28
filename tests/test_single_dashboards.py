@@ -592,3 +592,16 @@ def test_the_count_of_units_not_judged_is_the_length_of_its_list():
     # a caveat that doesn't name its units: none is said to be only partly judged
     d = db._match_not_judged({"kind": "faults", "not_judged": [e(n) for n in range(1, 81)]}, {"words": "1 of 80"}, ch)
     assert "partly_judged" not in d and len(d["not_judged"]) == 50 and db._not_judged_lines(d)[-1] == "and 30 more not judged"
+
+
+def test_no_two_lines_of_a_reports_chart_share_colour_and_dash():
+    """#499: printed in grey, lines are told apart by their dash, and the legend shows each as it is drawn."""
+    from baler.single import dashboards as db
+
+    page = db._svg({"ts": ["2026-06-01T00:00:00Z", "2026-06-01T01:00:00Z"],
+                    "series": [{"name": f"Line {i}", "values": [i, i + 1]} for i in range(8)]}, "UTC")
+    drawn = re.findall(r'<polyline fill="none" (stroke=.*?) points=', page)
+    legend = re.findall(r'<line [^>]*?(stroke=.*?)/></svg> (Line \d)', page)
+    assert len(set(drawn)) == 8 and [x for x, _n in legend] == drawn
+    dashes = [x.partition("dasharray=")[2] for x in drawn]
+    assert len(set(dashes[:5])) == 5, dashes

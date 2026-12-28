@@ -108,7 +108,9 @@ textarea.code { width: 100%; tab-size: 4; resize: vertical; }
 .chart-zone { position: absolute; bottom: 3px; font: 11px/14px system-ui, sans-serif; pointer-events: none;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .legend { display: flex; flex-wrap: wrap; gap: .25rem .9rem; margin: .3rem 0; font-size: .85em; }
-.legend .sw { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: .3rem; }
+.legend svg.line { vertical-align: middle; margin-right: .3rem; }
+.chart > .legend { margin: 0; padding: .3rem .4rem 0; }
+.chart > .legend:empty { display: none; }
 .legend button, .legend button:hover:not(:disabled) { padding: 0 .3rem; border: none; background: none; color: var(--muted); }
 .tip { position: fixed; z-index: 10; pointer-events: none; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
   padding: .3rem .5rem; font-size: 12px; box-shadow: 0 2px 6px rgba(0,0,0,.2); white-space: nowrap; }
