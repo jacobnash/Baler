@@ -476,7 +476,9 @@ FAKE_MARKS_ERR = {"kind": "kpi", "total": 3.0, "rollup": "sum", "unit": "kWh", "
                   "rows": [{"site": "a", "dis": "Riverside Hospital", "value": 3.0, "points": 1}]}
 FAKE_ENERGY = {"kind": "energy", "range": "pastWeek", "resolved": None,
                "totals": {"kwh": 1000.0, "cost": 120.5, "currency": "USD", "doubtful": False,
-                          "cost_note": "Riverside Hospital: demand and fixed charges are billed by calendar month"},
+                          "cost_note": "Riverside Hospital: demand and fixed charges are billed by calendar month",
+                          "cost_includes": "energy only: demand and fixed are billed by calendar month, and no whole "
+                                           "month is in this period"},
                "sites": [{"dis": "Riverside Hospital", "kwh": 1000.0, "peak_kw": 5.0, "cost": 120.5, "currency": "USD",
                           "kwh_per_area": None, "kwh_per_area_unit": None, "hdd": None, "cdd": None, "doubtful": False}]}
 
@@ -497,9 +499,10 @@ MARKS = {
     "failed site": (lambda v: _on_screen_row(v, "Northgate Clinic", "failed", SAYS_F),
                     f"Northgate Clinic: failed: {SAYS_F}"),
     "marks_error": (lambda v: any(d.get("marks_error") == MARKS_ERR for d in _kpis(v)), f"Goal marks: {MARKS_ERR}"),
-    "energy-only cost note": (lambda v: any(t["data"].get("kind") == "energy" and t["data"]["totals"]["cost"] is not None
-                                            and t["data"]["totals"]["cost_note"] for t in v["tiles"]),
-                              "(energy only: demand and fixed are billed monthly)"),
+    "what the cost includes": (lambda v: any(t["data"].get("kind") == "energy" and t["data"]["totals"]["cost"] is not None
+                                             and t["data"]["totals"]["cost_includes"] for t in v["tiles"]),
+                               ("(cost includes energy only: demand and fixed are billed by calendar month, and no whole "
+                                "month is in this period)")),
     "no figure": (lambda v: any(d.get("no_figure") == ["Eastside Annex"] for d in _kpis(v)), "no figure: Eastside Annex"),
     "PROVISIONAL": (lambda v: bool(v.get("provisional")), "PROVISIONAL"),
 }

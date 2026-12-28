@@ -292,6 +292,9 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
     zones = {fx.site_tz(app, s["uri"]) for s in chosen}  # building time: the sites' zone when they share one
     tz = zones.pop() if len(zones) == 1 else "UTC"
     me = fx.actor_of(app, claims)
+    from baler.single import energy
+
+    hidden = energy.hide_rates(claims)
     rows, currencies, tariffs = [], set(), set()
     n_charted, budget = 0, MAX_EVIDENCE_ROWS
     for f in listed:
@@ -317,7 +320,9 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
             first, after = _no_samples(first), after and _no_samples(after)
         ftz = full["tz"]
         rule = first.get("rule") or {}
-        cost = first.get("cost") or {}
+        cost = f.get("cost") or {}  # #478: the whole fault's cost now, with its period (findings.costs), as on its page
+        if hidden:  # #476 review L3: a role that may not see rates gets the figure and the hours, not the rate
+            cost = energy.redact(cost)
         mz = full.get("measure") or {}
         corr = full.get("correction") or {}
         cs = full.get("check_state") or {}
@@ -368,8 +373,10 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
             "chart" if after else (fx.no_chart_why(full, "After the fix") or "not yet"),
             (f"{full['recurrences']}: " + "; ".join(fx.local((e.get('detail') or {}).get('reversal_at') or e['at'], ftz)
                                                      for e in recur)) if recur else "0",
-            (f"{cost.get('per_day')} {cost.get('currency') or ''} per day"
-             f"{' (estimated)' if cost.get('estimated') else ''}" if cost.get("per_day") is not None
+            # #476 review H4: a day's cost over the past 7 days, as Today ranks by; else the whole fault's figure
+            (f"{cost['per_day_words']}{' (estimated)' if cost.get('estimated') else ''}" if cost.get("per_day") is not None
+             else f"none in the past 7 days; {cost['text']}" if cost.get("costed")
+             else f"a range: {cost['text']}: {cost.get('why')}" if cost.get("range")
              else f"not costed: {cost.get('why') or 'no cost basis'}"),
             cost.get("formula") or NONE, full["work_order"] or NONE, first.get("checksum") or NONE]
         rows.append({"full": full, "first": first, "after": after, "cells": cells, "has_chart": has_chart,
@@ -400,8 +407,11 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
              ("Tariff", "; ".join(sorted(tariffs)) or "no tariff"),
              ("Rule library version", f"enabled rules {rules_sig} (SHA-256 of their ids and code)"),
              ("Exported by", me["who"]), ("As of", fx.local(now, tz)),
-             ("Frozen evidence", ("each finding's rule, window, samples, assumptions and cost are as captured when it "
+             ("Frozen evidence", ("each finding's rule, window, samples and assumptions are as captured when it "
                                   "was raised; the checksum column lets a reviewer confirm the record matches")),
+             ("Cost", ("each finding's cost is its whole fault's, from its start to its end or the date above, worked "
+                       "out at that date as its page gives it; a cost frozen with its evidence is on its page, as "
+                       "worked out then")),
              ("Numbers that are ours", ("clear period, coverage, comfort and not-reporting thresholds are site "
                                         "settings, not from a standard"))]
     m = {"chosen": chosen, "tz": tz, "me": me, "rows": rows, "cut": cut, "not_judged": not_judged, "cover": cover,

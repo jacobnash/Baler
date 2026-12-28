@@ -11,6 +11,20 @@
   const canAct = () => ["operator", "admin"].includes(UI.role());
   let SITE = null;  // the site the morning view shows (its URI)
 
+  // #478: a finding's cost now: its whole fault's, from its start to its end or now, said with that period (the
+  // server's findings.costs, the same pricing fault history and the dashboard use); not costed only with its reason
+  // #476: the hours actually priced, a yearly figure only from a representative period, a range where no schedule is
+  // known, and the days the site calendar has the period closed
+  const costLine = (c) => (!c ? null : h("div", { id: "finding-cost" }, h("p", { class: c.costed ? "" : "muted" }, h("b", {}, "Cost: "),
+    c.costed ? [`${UI.priced(c.cost, c.currency)} ${c.period.words}`,
+      ` (${c.hours_priced != null && c.hours_priced !== c.hours ? `${c.hours_priced} of ${c.hours} h in fault priced` : `${c.hours} h in fault`}${c.estimated ? ", estimated" : ""})`,
+      c.partial ? `; partial: ${c.partial}` : "", c.shared_with ? `; ${c.shared_hours} h of its energy counted under ${c.shared_with.join(", ")}` : "",
+      c.per_day_words ? h("span", { class: "cost-week" }, `; ${c.per_day_words}`) : "",  // #476 review H4: Today's per-day figure
+      c.year_words ? h("span", { class: "cost-year" }, `; ${c.year_words}`) : "",
+      c.formula ? h("span", { class: "small muted cost-formula" }, ` · ${c.formula}`) : ""]
+      : c.range ? [h("span", { class: "cost-range" }, `${UI.priced(c.range[0], c.currency)} to ${UI.priced(c.range[1], c.currency)} ${c.period.words}`), `: ${c.why}`]
+      : `not costed: ${c.why}`),
+    c.calendar ? h("p", { class: "small warn cost-calendar" }, `${c.calendar[0].toUpperCase()}${c.calendar.slice(1)}.`) : null));
   const card = (title, ...kids) => h("section", { class: "card mv-block" }, title ? h("h2", { class: "sub" }, title) : null, ...kids);
   const chip = (text, kind) => text ? h("span", { class: `chip chip-${kind || "plain"}` }, text) : null;
   const go = (id) => { location.hash = `findings/${id}`; };
@@ -258,8 +272,10 @@
         h("p", {}, `Window: ${s.window.start_local} to ${s.window.end_local}`),
         h("p", {}, `Rule: ${r.name || ""}, version ${r.version || ""}`, r.description ? ` — ${r.description}` : ""),
         h("p", {}, `Data: ${(s.sufficiency || {}).outcome || ""}`),
-        h("p", {}, c.per_day != null ? `Cost: ${c.per_day} ${c.currency || ""} a day${c.estimated ? " (estimated)" : ""}; ${c.formula}` : `Cost: not costed (${c.why || "no cost basis"})`,
-          `; tariff: ${c.tariff || "no tariff"}`),
+        // #478: the cost frozen with this snapshot, as worked out when it was taken (never rewritten); the cost now is above
+        h("p", { class: "snap-cost" }, `Cost as worked out when this snapshot was taken (${s.captured_at_local}): `,
+          c.costed ? (c.text || `${UI.priced(c.per_day, c.currency)} a day${c.window ? ` over ${c.window[0]} to ${c.window[1]}` : ""}`) : `not costed (${c.why || "no cost basis"})`,
+          c.formula ? `; ${c.formula}` : "", `; tariff: ${c.tariff || "no tariff"}`),
         h("details", {}, h("summary", {}, "Assumptions"), h("ul", {}, (s.assumptions || []).map((a) => h("li", {}, `${a.what}: ${a.value} (source: ${a.source})`)))),
         h("p", { class: "muted mono" }, `SHA-256 ${s.checksum}`));
     };
@@ -308,6 +324,7 @@
       f.history_after_fix ? h("p", { class: "warn", id: "finding-after-fix" },
         `${f.history_after_fix[0].toUpperCase()}${f.history_after_fix.slice(1)}: the clear-period clock counts only from where that period ended.`) : null,
       check,
+      costLine(f.cost),
       f.action ? h("p", { class: "card" }, h("b", {}, "Check first: "), f.action) : null,
       f.owner_name ? h("p", { class: "small" }, `With ${f.owner_name}${f.owner_email ? ` <${f.owner_email}>` : ""}${f.due_local ? `, due ${f.due_local}` : ""}${f.overdue ? " (overdue)" : ""}`) : null,
       canAct() ? actions(f) : h("p", { class: "muted small" }, "Read-only: an operator or admin can act on this finding."),

@@ -756,6 +756,10 @@ RATES_HIDDEN = "rates are hidden on this installation"
 _RATE_KEYS = frozenset(("energy_rate", "demand_rate", "fixed_monthly", "gas_rate", "tou"))  # dropped
 _CHARGE_KEYS = frozenset(("cost_energy", "cost_demand", "cost_fixed", "demand_charge", "fixed_charge"))  # nulled
 _RATE_TEXT_KEYS = frozenset(("cost_note", "cost_basis"))  # text that states a rate or a charge: replaced
+# #476 review L3: a cost per hour is a rate times a size: hidden too (fault rows, a finding's cost)
+_CHARGE_KEYS = _CHARGE_KEYS | {"cost_per_hour", "exact_per_hour"}
+# a finding's evidence assumptions that state a rate (their value and source; "hours priced" keeps its hours)
+_RATE_FACTS = frozenset(("cost per hour", "tariff", "hours priced"))
 
 
 def hide_rates(claims: dict | None) -> bool:
@@ -775,8 +779,16 @@ def redact(obj):
     if not isinstance(obj, dict):
         return obj
     out, hit = {}, False
+    cost = "formula" in obj  # #476 review L3: a finding's cost: the figure and its hours, never its rate
+    fact = obj.get("what") in _RATE_FACTS and set(obj) >= {"what", "value"}
     for k, v in obj.items():
-        if k in _RATE_KEYS:
+        if cost and k in ("formula", "basis", "tariff"):
+            out[k], hit = (obj.get("formula_no_rate") if k == "formula" else None) or RATES_HIDDEN, True
+        elif cost and k in ("cost_per_hour", "exact_per_hour", "formula_no_rate"):
+            out[k], hit = None, True
+        elif fact and k in ("value", "source") and not (k == "value" and obj["what"] == "hours priced"):
+            out[k], hit = RATES_HIDDEN, True
+        elif k in _RATE_KEYS:
             hit = True
         elif k in _CHARGE_KEYS:
             out[k], hit = None, True
@@ -1093,6 +1105,44 @@ def summary(app, rng: str = "pastMonth", sites: list | None = None, start: float
     return out
 
 
+def _months_words(months: list[str]) -> str:
+    """The months named, runs of consecutive ones as a range ("2026-01 to 2026-03, 2026-05"; #477 review L4: never a
+    range over a month that isn't in the figure)."""
+    runs: list[list[str]] = []
+    for m in months:
+        y, n = int(m[:4]), int(m[5:7])
+        if runs:
+            py, pn = int(runs[-1][-1][:4]), int(runs[-1][-1][5:7])
+            if (y, n) == (py + (pn == 12), pn % 12 + 1):
+                runs[-1].append(m)
+                continue
+        runs.append([m])
+    return ", ".join(r[0] if len(r) == 1 else f"{r[0]} to {r[-1]}" for r in runs)
+
+
+def cost_includes(row: dict) -> str | None:
+    """What a site's cost adds up (#477), from the breakdown it was summed from: energy always; the demand and
+    fixed charges of the whole months in it (`billing`), never those of a month the period only partly covers.
+    Names months, never an amount, so it says nothing a rate can be worked out from. None without a cost."""
+    if row.get("cost") is None:
+        return None
+    months = row.get("billing") or []
+    charges = [k for k in ("demand", "fixed") if any((m.get(f"{k}_charge") or 0) > 0 for m in months)]
+    if not charges:
+        return "energy (the tariff has no demand or fixed charge)"
+    c = " and ".join(charges)
+    are = "are" if len(charges) > 1 else "is"
+    whole = [m["month"] for m in months if m.get("whole")]
+    part = [m["month"] for m in months if not m.get("whole") and not m.get("no_data")]
+    if not part:
+        return f"energy, {c}" if len(charges) > 1 else f"energy and {c}"
+    if not whole:
+        return f"energy only: {c} {are} billed by calendar month, and no whole month is in this period"
+    span = _months_words(whole)
+    return (f"energy, and {c} for the whole months only ({span}); {c} for {', '.join(part)} {are} not included "
+            "(billed by calendar month)")
+
+
 def _tagged_elsewhere(app, meters: dict, zones: dict) -> dict:
     """{site id: the time zones its meter points are tagged with whose clock isn't the site's (#614)}."""
     from baler import haystack_api as ha
@@ -1179,6 +1229,12 @@ def _summary(app, rng: str, resolved, v: dict) -> dict:
             tot[k] = None
     notes = [r for r in rows if r.get("cost_note")]
     tot["cost_note"] = "; ".join(f"{r['dis']}: {r['cost_note']}" for r in notes) or None
+    for r in rows:
+        r["cost_includes"] = cost_includes(r)
+    said = [r for r in rows if r["cost_includes"]]
+    tot["cost_includes"] = (None if not said else said[0]["cost_includes"]
+                            if len({r["cost_includes"] for r in said}) == 1
+                            else "per site: " + "; ".join(f"{r['dis']}: {r['cost_includes']}" for r in said))
     from baler import haystack_api as ha
 
     other = _tagged_elsewhere(app, v["METERS"], v["ZONES"])

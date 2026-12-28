@@ -653,7 +653,8 @@
       h("tbody", {}, d.rows.map((r) => h("tr", {}, r.map((x) => h("td", {}, x == null ? "" : String(x)))))))));
     else if (d.kind === "faults") {
       body.push(h("div", { class: "kpi-big" }, num(d.totals.hours), " ", h("small", { class: "muted" },
-        "fault hours", d.totals.cost != null || d.totals.cost_by_currency ? ` · cost ${pricedTotal(d.totals)}${uncosted(d.totals)}` : "")));
+        "fault hours", d.totals.cost != null || d.totals.cost_by_currency ? ` · cost ${pricedTotal(d.totals)}${uncosted(d.totals)}`
+          : d.totals.cost_ranges_says ? ` · not costed (${d.totals.cost_ranges_says})` : "")));
       body.push(h("table", { class: "grid small" }, h("tbody", {}, d.rows.slice(0, 10).map((r) =>
         h("tr", {}, h("td", {}, r.rule, r.evidence ? [" ", h("a", { class: "small evidence-link", title: "the trend and what it shows, in fault history",
             href: `#alarms/evidence?${new URLSearchParams({ rule: r.rule, equip: r.equip_dis, range: d.range || "pastWeek" })}` }, "evidence")] : null),
@@ -679,7 +680,8 @@
     } else if (d.kind === "energy") {
       body.push(h("div", { class: "kpi-big" }, num(d.totals.kwh), " ", h("small", { class: "muted" }, "kWh",
         d.totals.cost != null || d.totals.cost_by_currency ? ` · cost ${pricedTotal(d.totals)}` : "",
-        d.totals.cost != null && d.totals.cost_note ? " (energy only: demand and fixed are billed monthly)" : "")));
+        // #477: what the figure adds up, in the words the server took from its breakdown (energy.cost_includes)
+        (d.totals.cost != null || d.totals.cost_by_currency) && d.totals.cost_includes ? ` (cost includes ${d.totals.cost_includes})` : "")));
       if (d.totals.doubtful) body.push(h("p", { class: "small warn doubtful" }, "Doubtful: ", d.totals.doubtful_reason));
       body.push(h("table", { class: "grid small" }, h("tbody", {}, d.sites.map((r) =>
         h("tr", {}, h("td", {}, r.dis), h("td", { class: "num", title: r.doubtful_reason || "" }, num(r.kwh), r.doubtful ? h("span", { class: "warn" }, " ⚠") : ""),
@@ -966,6 +968,7 @@
       ...(e.not_measured.length ? [h("p", { class: "small", id: "en-not-measured" }, e.not_measured.join(" "))] : []),
       ...["simulated", "estimated"].filter((k) => e.sites.some((r) => r.weather_kind === k && !r.dd_not_judged)).map((k) => h("p", { class: "small muted weather-note" },
         `Degree days marked "${k}" are from ${WEATHER_SAYS[k]}: ${e.sites.filter((r) => r.weather_kind === k && !r.dd_not_judged).map((r) => r.dis).join(", ")}.`)),
+      ...(e.totals.cost_includes ? [h("p", { class: "small cost-includes" }, `Cost includes ${e.totals.cost_includes}.`)] : []),
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
       ...(e.totals.zone_note ? [h("p", { class: "small muted zone-note" }, e.totals.zone_note[0].toUpperCase() + e.totals.zone_note.slice(1), ".")] : []),
       ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
@@ -3312,14 +3315,23 @@
   // review M6, M7: a cost missing a stream says "partial"; one whose energy is counted under another fault on the
   // same equipment says so (never a bare 0.00)
   // a health and safety finding carries no cost, no savings and no "not costed": the cell says only its class
+  // the working behind a cost: each part's hours and amount where it has parts (#476 review M3: never a rate that,
+  // times the hours shown, isn't the figure), else its rate an hour over its hours
+  const costTitle = (r) => (r.cost_parts ? r.cost_parts.map((p) => `${p.what}: ${money(p.hours)} h, ${priced(p.cost, r.currency)}`).join("; ") + (r.cost_basis ? ` (${r.cost_basis})` : "")
+    : r.cost_basis ? `${r.cost_per_hour != null ? `${priced(r.cost_per_hour, r.currency)} an hour: ` : ""}${r.cost_basis}` : "");
   const faultCost = (r) => r.finding_class === "health and safety"
     ? h("td", { class: "cost hs-finding" }, h("span", { class: "small warn" }, "health and safety"))
+    : r.cost == null && r.cost_range  // #476: hours with no occupancy data: a range, never one figure
+    ? h("td", { class: "num cost cost-range muted", title: r.not_costed || "" }, `${priced(r.cost_range[0], r.currency)} to ${priced(r.cost_range[1], r.currency)}`,
+        h("br"), h("span", { class: "small" }, `${money(r.hours_unknown)} h with no occupancy data`))
     : r.cost == null
     ? h("td", { class: "num cost not-costed muted", title: r.not_costed || "" }, "not costed")
     : r.cost_counted_elsewhere
     ? h("td", { class: "num cost counted-elsewhere muted" }, `counted under ${(r.cost_shared_with || []).join(", ")}`,
         h("br"), h("span", { class: "small" }, `${money(r.cost_shared_hours)} h shared`))
-    : h("td", { class: "num cost", title: r.cost_basis ? `${priced(r.cost_per_hour, r.currency)} an hour: ${r.cost_basis}` : "" }, priced(r.cost, r.currency),
+    : h("td", { class: "num cost", title: costTitle(r) }, priced(r.cost, r.currency),
+        // #476 review M3: the hours the cost prices, where fewer than the hours in fault
+        r.hours_priced != null && r.hours_priced !== r.hours ? [h("br"), h("span", { class: "small muted hours-priced" }, `${money(r.hours_priced)} h priced of ${money(r.hours)} h in fault`)] : null,
         r.cost_shared_with ? [h("br"), h("span", { class: "small muted shared-note" }, `${money(r.cost_shared_hours)} h counted under ${r.cost_shared_with.join(", ")}`)] : null,
         r.partial ? [h("br"), h("span", { class: "small warn partial-cost" }, `partial: ${r.partial}`)] : null);
   // a total in several currencies lists each; they are never added (QA B11)
@@ -3327,6 +3339,7 @@
     ? Object.entries(t.cost_by_currency).map(([c, x]) => priced(typeof x === "object" ? x[k] : x, c)).join("; ")
     : priced(t[k], t.currency));
   const uncosted = (t) => (t.faults_not_costed ? ` (excludes ${money(t.hours_not_costed)} h of ${t.faults_not_costed} fault${t.faults_not_costed === 1 ? "" : "s"} not costed)` : "") +
+    (t.cost_ranges_says ? ` (${t.cost_ranges_says})` : "") +  // #476 review M5: faults with a cost range, left out
     (t.faults_partly_costed ? ` (provisional: ${t.faults_partly_costed} fault${t.faults_partly_costed === 1 ? " is" : "s are"} partly costed, a rate is missing from the tariff)` : "");
   async function loadFaults() {
     const list = $("#faults-list"), info = $("#faults-info");
@@ -3338,7 +3351,8 @@
     // the API's times are ISO 8601 with offset; the timeline does its arithmetic on the epoch twins
     f = { ...f, start: f.start_ts, end: f.end_ts, rows: f.rows.map((r) => ({ ...r, intervals: r.intervals_ts })) };
     info.textContent = `${rangeWords(f.range)}${period(f.resolved)} · ${f.totals.faults} fault${f.totals.faults === 1 ? "" : "s"} · ${money(f.totals.hours)} h` +
-      (f.totals.cost != null || f.totals.cost_by_currency ? ` · cost ${pricedTotal(f.totals)}${uncosted(f.totals)}` : f.totals.faults ? " · not costed" : "");
+      (f.totals.cost != null || f.totals.cost_by_currency ? ` · cost ${pricedTotal(f.totals)}${uncosted(f.totals)}`
+        : f.totals.cost_ranges_says ? ` · not costed (${f.totals.cost_ranges_says})` : f.totals.faults ? " · not costed" : "");
     // QA A2: time a rule could not judge (a step raised) is "we don't know", not "no fault": said first
     const unknown = (f.not_judged || []).map((n) => h("p", { class: "warn small not-judged" },
       `${n.name}: not judged over ${n.spans} span${n.spans === 1 ? "" : "s"} (${n.steps} step${n.steps === 1 ? "" : "s"}) ` +
@@ -3930,7 +3944,7 @@
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
-  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural,
+  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural, priced,
     role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
   start();
 })();
