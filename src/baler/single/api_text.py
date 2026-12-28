@@ -14,6 +14,11 @@ AREAS = {
     "dashboards": "Dashboards, and the reports made from them.",
     "edit": "Creating, changing and deleting sites, equipment and points, by hand or from a template.",
     "energy": "Energy use, tariffs, cost and weather-adjusted baselines, for one site or all of them.",
+    "occupancy": "Records that a building was open on days its meter alone can't tell from a closure.",
+    "savings": "A baseline comparison as a report to file, in energy and money.",
+    "compare": "Every site against its own baseline at once, and yearly energy budgets.",
+    "shutdown": "Whether each building shut down over a closure in its calendar.",
+    "measured": "What a building does not measure.",
     "committee": "One printed page about the buildings for people who don't run them.",
     "evidence": "A point's record against its limits: each time it went outside them, the notes on it, and a page to print.",
     "exports": "Downloads in open formats: readings as CSV, and one site or everything as a zip file.",
@@ -23,12 +28,14 @@ AREAS = {
     "findings_export": "The findings log as a spreadsheet.",
     "findings_handoff": "Sending a finding to someone who has no account, as a link.",
     "findings_morning": "The Today page: what changed at a site since the last shift, and the notes left for the next one.",
+    "history_load": "History kept by another system, loaded from a CSV file.",
     "findings_pdf": "The findings log as a PDF, with each finding's charts, and the logo printed on it.",
     "jobs": "Jobs: console code run on a schedule. The last 50 runs of each are kept.",
     "kpis": "KPIs over a period, by site and for all sites, against their goals.",
     "mutes": "Muting a fault for a while, with the reason.",
     "notify": "Who is told about alarms, by webhook or email, and after how long.",
     "person_access": "What one person still holds, and ending all of it.",
+    "points_list": "Points made from a points list before any controller is connected, and matched to one when it is.",
     "rule_library": "Ready-made rules to add and then change like any other.",
     "rule_packs": "Ready-made rules grouped by equipment type, switched on together and run over the history already stored.",
     "script": "The Python console and its saved functions.",
@@ -172,6 +179,20 @@ ROUTES = {
     "POST /energy/limits": "{site, cv_rmse_pct, nmbe_pct, source, reason}: the model-fit limits a site's programme requires of its "
                            "baselines, and the document they are from; both limits null for the defaults. Admins only.",
     "GET /energy/baseline": "A site's use over a period against what its baseline period and the weather predict.",
+    "GET /energy/open": "The days a building was confirmed open and occupied, for one site (?site=) or all you reach.",
+    "POST /energy/open": "{site, from, to?, note}: record that a building was open and occupied, so its baseline doesn't take a deep "
+                         "saving for a closure. Dates are YYYY-MM-DD, both included, and over. Admins only.",
+    "DELETE /energy/open/*": "Delete a record that a building was open. Admins only.",
+    "GET /reports/savings": "One site's baseline comparison (?site=, ?baseline=, ?range=) as a page to print, with its money, method, "
+                            "adjustments and every day's inputs; ?format=csv for the same as a file.",
+    "GET /energy/compare": "Every chosen site (?sites=) over a period (?range=) against its own baseline (?baseline=), the most over it first; "
+                           "a result that isn't reliable is listed with why, not ranked.",
+    "GET /energy/budget": "Each chosen site's energy budget for a calendar year (?year=), and its use so far in it.",
+    "POST /energy/budget": "{site, year, kwh, cost}: a site's energy budget for a calendar year, in kWh, money or both; both null removes "
+                           "it. Admins only.",
+    "GET /energy/shutdown": "Whether each chosen site shut down on its calendar's closed days between two dates (?from=, ?to=), what the "
+                            "difference cost, and the units and findings that kept on.",
+    "GET /energy/measured": "The common measurements one site (?site=) lacks for its building type, and which energy its figures leave out.",
     "GET /calendar": "The calendar entries, for one site (?site=) or all you reach.",
     "POST /calendar": "{site, from, to?, kind: closed or holiday, label?}, or a list of them: add entries. Dates are "
                       "YYYY-MM-DD, both included. Operators and admins, for the sites they reach.",
@@ -202,6 +223,15 @@ ROUTES = {
     "GET /sources": "Every source, with its last run; never its password. Admins only.",
     "POST /sources": "{name, url, username, password, point_filter?, equip_filter?, since?, schedule?, enabled?, overlap_s?, "
                      "recheck_days?}: add a source, or change the one of that name. Admins only.",
+    "POST /sources/test": "The same body: sign in there and say what it is and how many points this user sees. Keeps nothing. Admins only.",
+    "GET /points/list": "The points made from a points list, and whether a controller has been connected to each. ?site= or ?point= narrows it.",
+    "POST /points/list": "{file, csv, site, dry_run?}: make equipment and points from a CSV points list, before any controller is "
+                         "connected. dry_run (the default) only says what would be made and which rows are refused. Operators and admins.",
+    "POST /points/list/match": "{equip, objects: [{object_identifier, name, units}]}: which of a controller's objects is which listed "
+                               "point of that equipment, and why the rest are not matched. Changes nothing. Operators and admins.",
+    "GET /history/loads": "The history loaded from files, newest first: file, point, period, readings and time zone. ?point= for one.",
+    "POST /history/loads": "{file, csv, site?, tz?, dates?, dry_run?}: history from a CSV file onto points already here. dry_run "
+                           "(the default) says what matched, the period and the gaps; readings held already are never changed. Admins only.",
     "DELETE /sources/*": "Remove a source. Admins only.",
     "POST /sources/*/run": "Read a source now. Admins only.",
     # connectors

@@ -257,6 +257,53 @@ def test_the_audit_names_the_site_and_the_connection_and_a_mapping_is_in_it(node
     assert by["POST discover"]["detail"] == {"address": "10.0.0.5"} and by["POST discover"]["site"] is None
 
 
+def test_the_drivers_traffic_is_measured_and_a_limit_is_kept_without_restarting_it(node, monkeypatch):
+    """#541: messages a minute from the driver's own counters, and a limit for each network."""
+    app, base, hdr = node
+    counts = {"read_property": 0, "read_property_multiple": 10, "cov_notifications": 4, "cov_subscriptions": 1}
+    monkeypatch.setattr(app.windrow, "running", lambda: True)
+    monkeypatch.setattr(app.windrow, "call", lambda *a, **k: (200, json.dumps({"bacnet_requests": counts}).encode(), "application/json"))
+    restarts = []
+    monkeypatch.setattr(app.windrow, "restart", lambda: restarts.append(1))
+    now = [1000.0]
+    monkeypatch.setattr(connectors.time, "time", lambda: now[0])
+    connectors.sample_load(app)
+    assert connectors.load(app) is None  # one sample says nothing about a rate
+    now[0] += 120
+    counts |= {"read_property_multiple": 50, "cov_notifications": 10}
+    connectors.sample_load(app)
+    monkeypatch.undo()
+    got = connectors.load(app)
+    assert (got["per_minute"], got["by"]["read_property_multiple"], got["by"]["cov_notifications"], got["seconds"]) == (23.0, 20.0, 3.0, 120)
+    assert requests.get(base + "/connectors", headers=hdr("op@example.com")).json()["load"]["cov_live"] == 1
+
+    monkeypatch.setattr(app.windrow, "restart", lambda: restarts.append(1))
+    post = lambda limits, who="admin@example.com": requests.post(base + "/connectors/bacnet", headers=hdr(who), json={"limits": limits})
+    assert post({"": 600, "5": None}).json()["limits"] == {"": 600} and not restarts
+    assert post({"5": 0}).status_code == 400 and post({"x": 5}).status_code == 400 and post({"5": 9}, "op@example.com").status_code == 403
+
+
+def test_a_point_that_falls_back_from_change_of_value_is_known_and_a_live_connection_is_edited_by_admins(node, monkeypatch):
+    """#542: the driver's log is where it says a point is polled instead; and a connection's points are set through the
+    audited route, admins only."""
+    app, base, hdr = node
+    note = app.windrow.note_cov
+    note("COV not available for analog-value,1 (no COV); polling it every 60s\n")
+    note("COV subscribe failed for analog-value,2 (1x): TimeoutError(); polling every 60s")
+    note("COV subscribe failed for analog-value,3 (1x): TimeoutError(); polling every 60s")
+    note("COV subscribed for analog-value,3 (lifetime 300s)")
+    assert requests.get(base + "/connectors", headers=hdr()).json()["cov_polled"] == {"analog-value,1": "refused", "analog-value,2": "failing"}
+
+    sent, held = _driver(app, monkeypatch)
+    held["c1"] = {"id": "c1", "topic_prefix": "fbf/local/ahu-1", "points": []}
+    pts = {"points": [{"object_identifier": "analog-value,1", "label": "a", "subscribe_cov": True, "his_collect_cov": 0.5}]}
+    patch = lambda who: requests.patch(base + "/connectors/bacnet/api/connections/c1", headers=hdr(who), json=pts).status_code
+    assert (patch("op@example.com"), sent) == (403, []) and patch("admin@example.com") == 200
+    assert sent == [("PATCH", "connections/c1", pts)]
+    row = requests.get(base + "/connectors/audit", headers=hdr()).json()["rows"][0]
+    assert (row["who"], row["ok"], row["detail"], row["target"]) == ("admin@example.com", True, pts, "fbf/local/ahu-1")
+
+
 def test_turning_commands_off_ends_receiving_alarms_even_if_the_driver_is_silent_then(node, monkeypatch):
     app, base, hdr = node
     _sent, held = _driver(app, monkeypatch)
@@ -654,7 +701,14 @@ def test_the_connectors_page_in_a_browser(node, tmp_path):
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr + "\n".join(app.windrow.log)
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 24, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 35, r.stdout
+        # the listed points are the ones that read: no second record beside them, one unit each
+        import openhay as oh
+
+        ahu = [r for r in app.backend.read_filter("point and equipRef->dis==\"AHU 20\"", None)]
+        assert sorted((r["dis"], "curVal" in r) for r in ahu) == [("Fan Status", True), ("Return Temp", False), ("Zone Temp", True)], ahu
+        zone = next(r for r in ahu if r["dis"] == "Zone Temp")
+        assert (zone["unit"], zone["siteRef"].id.endswith("hq"), isinstance(zone["curVal"], oh.Number)) == ("°F", True, True)
     finally:
         dev.terminate()
         dev.wait(10)

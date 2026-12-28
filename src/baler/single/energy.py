@@ -1341,17 +1341,55 @@ def set_limits(app, req: dict, who: str | None) -> dict:
     return limits_for(app, site)
 
 
-def baseline(app, site: str, base_start: float, base_end: float, start: float, end: float) -> dict:
+def asked(app, sc, query: dict) -> tuple[str, dict, dict]:
+    """(site, baseline period, report period) of a request's ?site=&baseline=&range=, every one checked before anything
+    runs: a malformed request is refused having run no code (the walker found it ran the energy job first)."""
+    from baler.single import access
+
+    site = (query.get("site") or [""])[0]
+    if access.limited(sc) and not sc.allows_site(site):
+        raise access.NotFound("no such site")
+    if not site:
+        raise ValueError("site is required")
+    if site not in _site_ids(app):
+        raise access.NotFound("no such site")
+    if not (query.get("baseline") or [""])[0].strip():
+        raise ValueError("baseline is required, e.g. baseline=2026-01-01..2026-06-30")
+    b = ranges.resolve(app, query["baseline"][0], [site])
+    r = ranges.resolve(app, (query.get("range") or ["pastMonth"])[0], [site])
+    if not (b["start"] < b["end"] and r["start"] < r["end"]):
+        raise ValueError("each period needs its start before its end")
+    return site, b, r
+
+
+def finish(out: dict, claims: dict) -> None:
+    """A baseline() answer for whoever asked: who made a change is not for a viewer, as /records/edits."""
+    from baler.single import occupancy
+
+    if claims.get("role") == "viewer":
+        out["limits"].pop("set_by", None)
+        for o in out["report"]["occupancy"]:
+            o.pop("by")
+    out["report"]["occupancy_says"] = [occupancy.says(o) for o in out["report"]["occupancy"]]
+
+
+def baseline(app, site: str, base_start: float, base_end: float, start: float, end: float, detail: bool = False,
+             rows: list | None = None) -> dict:
     """Daily kWh on the baseline period against day type and weather, the best
     of the candidate models (baler.single.mv), its checks, and the report
-    period's expected use, saving and uncertainty."""
-    from baler.single import mv, site_calendar
+    period's expected use, saving and uncertainty; a finding's worth at the site's tariff (savings.money). `detail`:
+    every day's inputs too, for a report the figure can be worked out from. `rows`: the site's summary rows for the
+    baseline, the report period and the days around it, when many sites were read together (compare.compare)."""
+    from baler.single import mv, occupancy, savings, site_calendar
 
-    b = summary(app, sites=[site], start=base_start, end=base_end)["sites"]
-    r = summary(app, sites=[site], start=start, end=end)["sites"]
+    b, r, ctx = rows or (None, None, None)
+    if rows is None:
+        b = summary(app, sites=[site], start=base_start, end=base_end)["sites"]
+        r = summary(app, sites=[site], start=start, end=end)["sites"]
     # the days around the report period, for two load levels (QA portfolio audit 2): a closure comes back
     pad = mv.RUN_CONTEXT * 86400
-    ctx = summary(app, sites=[site], start=start - pad, end=min(end + pad, time.time()))["sites"]
+    if rows is None:
+        ctx = summary(app, sites=[site], start=start - pad, end=min(end + pad, time.time()))["sites"]
     cal = site_calendar.days(app, site)
     if not b or not r or not b[0]["daily"]:
         raise ValueError("no meter data for that site in the baseline period")
@@ -1374,7 +1412,9 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
         raise ValueError(f"{exc}" + (f"; {n} partial day{'s' if n != 1 else ''} left out (readings for only part "
                                      "of the day)" if n else "")) from exc
     cd, ca, ch, cc = series(ctx[0]) if ctx else ([], [], None, None)
-    rep = mv.savings(f, *series(r), calendar=cal, context={"days": cd, "actual": ca, "hdd": ch, "cdd": cc})
+    opened = occupancy.records(app, site)
+    rep = mv.savings(f, *series(r), calendar=cal, context={"days": cd, "actual": ca, "hdd": ch, "cdd": cc},
+                     opened=occupancy.days(opened))
     best = f["best"]
 
     def stats(c):
@@ -1397,6 +1437,8 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
     rep["calendar"] = (f"Site calendar used: it has {' and '.join(counts)} in the baseline and this period." if kinds else
                        "Site calendar not used: it has no closed days or holidays in the baseline or this period, so "
                        "every weekday counts as a working day.")
+    on = series(r)[0]
+    rep["occupancy"] = [o for o in opened if on and o["from"] <= on[-1] and o["to"] >= on[0]]  # #608: who confirmed it
     model["degree_day_unit"] = b.get("degree_day_unit")
     model["weather_kind"] = b.get("weather_kind") if f["weather"] else None
     # the days compared in both: whole ones, less the closed days a model left out
@@ -1406,14 +1448,31 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
                       f"({shared[0]}{' to ' + shared[-1] if len(shared) > 1 else ''}), so those days are partly compared "
                       "with themselves and a change can look smaller than it is. Choose a baseline that ends before "
                       "this period starts.") if shared else None
-    return {"site": site, "dis": r["dis"], "limits": limits, "model": model, "report": rep}
+    out = {"site": site, "dis": r["dis"], "limits": limits, "model": model, "report": rep,
+           "money": savings.money(tariff_for_sites(app, [site])[site], r, abs(rep["savings_kwh"]), rep["uncertainty_kwh"])
+           if rep["finding"] else None,
+           "cautions": [f"The meter readings of the {w} are doubtful: {x['doubtful_reason']}." for w, x in
+                        (("baseline", b), ("report period", r)) if x.get("doubtful")]}
+    if detail:
+        def inputs_of(x, keep, *cols):  # each compared day: its type, the model's terms for it, and `cols`
+            days, _y, hdd, cdd = series(x)
+            days, hdd, cdd = zip(*(z for z in zip(days, hdd or [0.0] * len(days), cdd or [0.0] * len(days)) if z[0] in keep))
+            w = mv._weekend(days, cal)
+            terms = [c for _n, c in mv._columns(best["spec"], w, mv.np.array(hdd), mv.np.array(cdd))[1:]]
+            kind = lambda d, i: (cal.get(d) or {}).get("kind") or ("weekend" if w[i][0] else "weekday")
+            return [[d, kind(d, i), *(round(float(c[i]), 4) for c in terms), *(c[d] for c in cols)] for i, d in enumerate(days)]
+        out["inputs"] = {"coefficients": best["coefficients"],
+                         "baseline": inputs_of(b, set(series(b)[0]) - set(f["closed_days_left_out"]), b["daily"]),
+                         "report": inputs_of(r, {d["day"] for d in rep["daily"]}, {d["day"]: d["expected"] for d in rep["daily"]}, r["daily"])
+                         if rep["daily"] else []}
+    return out
 
 
 # ------------------------------------------------------------------ routes
 
 def register(app) -> None:
     from baler import hisquery
-    from baler.single import access
+    from baler.single import access, measured
     from baler.single.app import json_body, require, send_json, text
 
     def arg(query, k):
@@ -1433,7 +1492,7 @@ def register(app) -> None:
         try:
             e = summary(app, (query.get("range") or ["pastMonth"])[0], sites)
             zone = (e.get("resolved") or {}).get("tz") or "UTC"  # QA B10: ISO 8601 with offset, epoch kept as *_ts
-            send_json(h, 200, {**e, "start": ranges.iso(e["start"], zone), "end": ranges.iso(e["end"], zone),
+            send_json(h, 200, {**e, "not_measured": measured.energy_says(measured.about(app, sites)), "start": ranges.iso(e["start"], zone), "end": ranges.iso(e["end"], zone),
                                "start_ts": e["start"], "end_ts": e["end"], "resolved": ranges.public(e.get("resolved"))})
         except hisquery.HisQueryError as exc:
             send_json(h, 400, {"error": str(exc)})
@@ -1455,28 +1514,12 @@ def register(app) -> None:
             send_json(h, 200, ts)
         elif part == "baseline":
             try:
-                site = (query.get("site") or [""])[0]
-                if access.limited(sc) and not sc.allows_site(site):
-                    send_json(h, 404, {"error": "no such site"})
-                    return
-                # every parameter checked before anything runs: a malformed request is a 400 that ran no
-                # code (the walker found it ran the energy job first, then refused the parameters)
-                if not site:
-                    raise ValueError("site is required")
-                if site not in _site_ids(app):
-                    send_json(h, 404, {"error": "no such site"})
-                    return
-                if not (query.get("baseline") or [""])[0].strip():
-                    raise ValueError("baseline is required, e.g. baseline=2026-01-01..2026-06-30")
-                b = ranges.resolve(app, (query.get("baseline") or [""])[0], [site])
-                r = ranges.resolve(app, (query.get("range") or ["pastMonth"])[0], [site])
-                bs, be, rs, re_ = b["start"], b["end"], r["start"], r["end"]
-                if not (bs < be and rs < re_):
-                    raise ValueError("each period needs its start before its end")
-                out = baseline(app, site, bs, be, rs, re_)
-                if claims.get("role") == "viewer":  # who made a change: not to a viewer, as /records/edits
-                    out["limits"].pop("set_by", None)
+                site, b, r = asked(app, sc, query)
+                out = baseline(app, site, b["start"], b["end"], r["start"], r["end"])
+                finish(out, claims)
                 send_json(h, 200, {**out, "tz": r["tz"]})
+            except access.NotFound as exc:
+                send_json(h, 404, {"error": str(exc)})
             except (hisquery.HisQueryError, ValueError) as exc:
                 send_json(h, 400, {"error": str(exc)})
             except EnergyError as exc:

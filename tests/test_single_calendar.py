@@ -84,7 +84,7 @@ def test_a_closure_the_calendar_does_not_record_is_asked_about_not_saved():
     assert "Saved" not in v and v.startswith("No saving shown: was this building closed? It used 2,")
     assert " kWh less than the baseline expects, but this looks like a closure that isn't in the site calendar: 5 " \
            "working days between 16 Mar 2026 and 20 Mar 2026 were each closer to a weekend day's use" in v
-    assert "add the closure to the site calendar" in v and "Baler can't yet record that a building was open" in v
+    assert "add the closure to the site calendar" in v and "have an admin record on this page that it was open" in v
     (row,) = r["checks"]
     assert row["ok"] is False and row["value"] == "5 (16 Mar 2026 to 20 Mar 2026)"
     # one closed week at the end of four: the same

@@ -76,6 +76,10 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.selectOption(`#learn-form [name=how${zat}]`, "cov");
   await p.fill("#learn-form [name=equip]", "AHU 9");
   await p.fill("#learn-form [name=poll]", "60");
+  // #541: what the choice adds, before it is made: the setpoint's read once a minute, what commands it once a minute, and
+  // the change-of-value point's renewals (0.4) and check reads (0.2)
+  const load = await p.textContent("#learn-load");
+  check(/^About 2\.6 messages a minute to this device, plus one for each change of 1 point/.test(load), `the form says how many messages a minute the choice would send [${load}]`);
   await p.click("#learn-form button[type=submit]");
   await p.waitForSelector("#connections tr.conn", { timeout: T });
   // #488: the row says when the first reading is due, and changes by itself when it arrives (the page is not reopened)
@@ -90,13 +94,50 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     `the connection shows its 2 points, health and when it last had a value [${cells.join(" | ")}]`);
   check(row.includes("not on a site"), "until it's mapped, the equipment is on no site");
   await shot("connection");
+  // #541: a limit is set on the page, and passing it is a warning there
+  await p.fill("#load-networks [name=limit]", "2");
+  await p.click("#load-networks button");
+  await p.waitForSelector("#load-networks tr.over", { timeout: T });
+  await p.waitForFunction(() => /^Measured: [\d.]+ messages/.test(document.querySelector("#load-measured").textContent) || (document.querySelector("a[data-tab=points]").click(),
+    document.querySelector("a[data-tab=connectors]").click(), false), null, { timeout: 60000, polling: 5000 });
+  check(/2\.6/.test(await p.textContent("#load-networks tr.over")), `traffic over the limit is a warning, beside what was measured [${await p.textContent("#load-measured")}]`);
+  await p.locator("#load-card").scrollIntoViewIfNeeded();
+  await shot("traffic");
+
+  // #542: how the running connection's points are read, filtered and set together, without making it again
+  const connId = () => p.getAttribute("#connections tr.conn", "data-conn");
+  const wasId = await connId();
+  await p.click("#connections tr.conn .reading");
+  await p.fill(".reading-form [name=filter]", "setpoint");
+  await p.click(".reading-form .all");
+  await p.fill(".reading-form [name=filter]", "");
+  await p.fill(".reading-form [name=every]", "30");
+  await p.fill(".reading-form [name=change]", "0.5");
+  await p.fill(".reading-form [name=gap]", "10");
+  await p.click(".reading-form .set");
+  const now = await p.$$eval(".reading-form tr.pt", (rs) => rs.map((r) => r.querySelector(".now").textContent));
+  check(now.join("|") === "change of value|every 30 s, change of 0.5 or more, at most one every 10 s (now every 60 s)", `only the ticked point is set, beside what it is now [${now.join(" | ")}]`);
+  await shot("reading");
+  await p.click(".reading-form [type=submit]");
+  await p.waitForSelector(".reading-form", { state: "detached", timeout: T });
+  await p.click("#connections tr.conn .reading");
+  const kept = await p.$$eval(".reading-form tr.pt", (rs) => rs.map((r) => r.querySelector(".now").textContent));
+  check(kept[1] === "every 30 s, change of 0.5 or more, at most one every 10 s" && (await connId()) === wasId, `the same connection reads with the new settings [${kept.join(" | ")}]`);
+  await p.click("#connections tr.conn .reading");
+  // a point that fell back from change of value says so (the driver's word for it is given to the page here)
+  await p.route("**/connectors", async (route) => { const res = await route.fetch(); await route.fulfill({ response: res, json: { ...(await res.json()), cov_polled: { "analog-value,1": "refused" } } }); });
+  await p.click("#tabs a[data-tab=points]"); await p.click("#tabs a[data-tab=connectors]");
+  await p.waitForSelector(".cov-polled", { timeout: T });
+  check(/^Zone Air Temp: its controller doesn't send its changes, so it is polled every 60 s$/.test(await p.textContent(".cov-polled")), "a point that fell back to polling says so");
+  await shot("cov-fallback");
+  await p.unroute("**/connectors");
 
   // #490: the device's objects again: each with the setting in use, and the form says it makes a new connection
   await p.click("#devices tr.device .learn");
   await p.waitForSelector("#learn-card:not([hidden]) #learn-in-use", { timeout: T });
   const used = await p.$$eval("#objects tr.obj", (rows) => Object.fromEntries(rows.map((r) => [r.children[1].textContent,
     [r.querySelector(".in-use").textContent, r.querySelector("[name=pick]").checked]])));
-  check(used["Zone Air Temp"][0] === "COV, in ahu-9" && used["Zone Temp Setpoint"][0] === "polled every 60 s, in ahu-9"
+  check(used["Zone Air Temp"][0] === "COV, in ahu-9" && used["Zone Temp Setpoint"][0] === "polled every 30 s, in ahu-9"
     && used["Fan Status"][0] === "not read" && !used["Zone Air Temp"][1], `the object list shows the setting in use for each point [${JSON.stringify(used)}]`);
   check((await p.textContent("#learn-form")).includes("Make a new connection") && (await p.textContent("#learn-in-use")).includes("already read as ahu-9"),
     "the form says it makes a new connection and leaves the current one alone");
@@ -157,6 +198,25 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   check(true, "an admin stops it there, saying why");
   await p.unroute("**/connectors");
 
+  // #543: each site says whether it is read-only, prints what is contacted there, and is made read-only as a whole
+  await p.click("#tabs a[data-tab=points]"); await p.click("#tabs a[data-tab=connectors]");
+  await p.waitForSelector("#sites-state tr[data-site=HQ]", { timeout: T });
+  check(/Commands on.*signed off/.test(await p.textContent("#sites-state tr[data-site=HQ]")), "the site says commands are on, since when, by whom and why");
+  await p.evaluate(() => { window.print = () => { window.printed = document.querySelector("#print-only").textContent; }; });
+  await p.click("#sites-state tr[data-site=HQ] .make-read-only");
+  await p.fill("#ui-dialog [data-field=reason]", "handed over to the owner");
+  await p.click("#ui-dialog-ok");
+  await p.waitForFunction(() => /Read-only.*handed over/.test(document.querySelector("#sites-state tr[data-site=HQ]").textContent), null, { timeout: T });
+  check(!(await p.locator("#sites-state .make-read-only").count()), "an admin makes the whole site read-only, with a reason");
+  await p.click("#sites-state tr[data-site=HQ] .statement");
+  await p.waitForSelector("#statement .st-devices", { timeout: T });
+  await shot("statement");
+  await p.click("#ui-dialog-ok");
+  await p.waitForFunction(() => window.printed, null, { timeout: T });
+  const page = await p.evaluate(() => window.printed);
+  check(/Read-only: since/.test(page) && /BACnet device 3456/.test(page) && page.includes(DEV) && /commands turned off/.test(page) && /commands turned on/.test(page),
+    `the printed page has the write state, the device and its address, and the changes [${page.slice(0, 160)}]`);
+
   // the points arrive in the tree under the site, named and with units
   await p.click("#tabs a[data-tab=points]");
   await p.fill("#search", "temp and sensor");
@@ -169,11 +229,37 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const panel = await p.textContent("main");
   check(panel.includes("°F") && panel.includes("AHU-9"), "the point reads in °F, on equipment AHU-9");
 
+  // #539: a points list makes the points first; the controller's objects are then matched to them, and what isn't matched is listed
+  await connectors();
+  await p.setInputFiles("#points-list-form [name=file]", { name: "points.csv", mimeType: "text/csv", buffer: Buffer.from(
+    "equip,point,function,kind,unit,object,tags\nAHU 20,Zone Temp,sensor,Number,°F,AV1,zone air temp\nAHU 20,Fan Status,sensor,Bool,,,fan run\nAHU 20,Return Temp,sensor,Number,°F,AI99,\nAHU 20,Bad,,Number,°F,,\n") });
+  await p.selectOption("#points-list-form [name=site]", { label: "HQ" });
+  await p.click("#points-list-form [type=submit]");
+  await p.waitForSelector("#points-list-go", { timeout: T });
+  check(/row 5, AHU 20 Bad: function is exactly one/.test(await p.textContent("#points-list-out")), "the preview names the row it can't use and why");
+  await shot("points-list");
+  await p.click("#points-list-go");
+  await p.waitForSelector("#points-list-waiting .waiting", { timeout: T });
+  await p.waitForSelector("#discover-form", { timeout: T });
+  if (!(await p.locator("#devices tr.device .learn").count())) throw new Error("the device found above is gone from the page");
+  await p.click("#devices tr.device .learn");
+  await p.waitForSelector("#learn-form [name=plan]", { timeout: T });
+  await p.selectOption("#learn-form [name=plan]", { index: 1 });
+  await p.waitForSelector("#plan-out .plan-match", { timeout: T });
+  const matched = await p.textContent("#plan-out");
+  check(/2 of 3 listed points matched/.test(matched) && /the controller has no analog-input,99/.test(matched), `the controller's objects are matched to the listed points [${matched}]`);
+  await shot("points-list-match");
+  await p.fill("#learn-form [name=poll]", "2");
+  await p.click("#learn-form button[type=submit]");
+  for (const more = until(90000); more() && !/2 connected, 1 not connected yet/.test(await p.textContent("#points-list-waiting"));) { await p.waitForTimeout(3000); await connectors(); await p.waitForSelector("#points-list-waiting p"); }
+  const left = await p.textContent("#points-list-waiting");
+  check(/3 points made from a list: 2 connected, 1 not connected yet/.test(left) && /Return Temp/.test(left), `the listed point no object matched is still listed [${left}]`);
+
   await login("op@example.com");
   await connectors();
   await p.waitForSelector("#connections tr.conn", { timeout: T });
   check(!(await p.locator("#bacnet-form").count()) && await p.locator("#discover-card").isHidden()
-    && await p.locator("#connections tr.conn").count() === 1 && !(await p.locator("#connections .del").count()),
+    && await p.locator("#connections tr.conn").count() === 2 && !(await p.locator("#connections .del").count()),
   "an operator sees the connections and their health, without the admin's controls");
   await p.waitForSelector("#conn-audit:not([hidden]) #conn-audit-rows tr", { timeout: T });
   const audit = await p.$$eval("#conn-audit-rows tr", (rows) => rows.slice(1).map((r) => [...r.children].map((td) => td.textContent)));
