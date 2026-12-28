@@ -12,6 +12,8 @@ result says the controller accepted it (baler.point_write.Commander).
          null value is refused, never read as a relinquish)
     GET  /writes?point=@id      Baler's priority array for it, the route, the audit
     GET  /writes/active         every level Baler holds, soonest expiry first
+    GET  /writes/in-hand        by site: every point held at a manual level at the controller, and every level Baler
+                                holds: since when, by whom where known, the value (#399)
     GET  /writes/audit?point=&limit=   who wrote what, when, why, and what came back; via=write leaves the mutes
                                        out, site= is one connector's command switch and settings
     GET  /schedules?equip=@id   the schedules and calendars on its controller, read now
@@ -123,6 +125,9 @@ LEVEL_MEANING = {
     9: "available", 10: "available", 11: "available", 12: "available", 13: "available", 14: "available",
     15: "available", 16: "available (often the controller's own schedule)", 17: "relinquish default",
 }
+# the levels that put a point in hand, whoever set them (#399): 8 (a person), and those above it that a program or a
+# schedule doesn't use. Not 6, the object's own minimum on/off timer, nor 9-16, where controllers' programs write
+IN_HAND = (1, 2, 3, 4, 5, 7, 8)
 COMMANDS = ("write", "relinquish", "pointWrite", "schedule", "schedule revert", "set default")
 
 
@@ -148,7 +153,7 @@ CREATE TABLE IF NOT EXISTS write_sites (
     high_levels INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS point_priority (
-    point_uri TEXT PRIMARY KEY, active INTEGER, levels TEXT NOT NULL, ts REAL NOT NULL
+    point_uri TEXT PRIMARY KEY, active INTEGER, levels TEXT NOT NULL, ts REAL NOT NULL, since TEXT
 );
 CREATE TABLE IF NOT EXISTS schedule_writes (
     id TEXT PRIMARY KEY, equip_uri TEXT NOT NULL, site TEXT NOT NULL, instance TEXT NOT NULL,
@@ -601,10 +606,16 @@ class Writes:
         if self._seen_priority.get(uri) == key:
             return
         self._seen_priority[uri] = key
+        now = time.time()
         with self.app.pool.connection() as conn:
-            conn.execute("INSERT INTO point_priority (point_uri, active, levels, ts) VALUES (?,?,?,?) ON CONFLICT "
-                         "(point_uri) DO UPDATE SET active = excluded.active, levels = excluded.levels, ts = excluded.ts",
-                         (uri, active if isinstance(active, int) else None, _j(levels), time.time()))
+            old = conn.execute("SELECT levels, since, ts FROM point_priority WHERE point_uri = ?", (uri,)).fetchone()
+            was, since = (json.loads(old[0]), json.loads(old[1] or "{}")) if old else ({}, {})
+            # since when each level is held: [when it was first seen held, whether it was seen empty before that]
+            since = {k: (since.get(k) or [old[2], False]) if was.get(k) is not None else [now, old is not None]
+                     for k, v in levels.items() if v is not None}
+            conn.execute("INSERT INTO point_priority (point_uri, active, levels, ts, since) VALUES (?,?,?,?,?) ON CONFLICT "
+                         "(point_uri) DO UPDATE SET active = excluded.active, levels = excluded.levels, ts = excluded.ts, "
+                         "since = excluded.since", (uri, active if isinstance(active, int) else None, _j(levels), now, _j(since)))
 
     def controller(self, uri: str) -> dict | None:
         with self.app.pool.connection() as conn:
@@ -617,6 +628,58 @@ class Writes:
         with self.app.pool.connection() as conn:
             return conn.execute("SELECT 1 FROM point_write_levels WHERE point_uri = ? AND level = ?",
                                 (target, level)).fetchone() is not None
+
+    def in_hand(self, scope) -> list[dict]:
+        """What is left in hand, by site (#399): [{site, dis, reporting, points: [...]}], the longest held first.
+        `reporting`: how many of the site's points say what is commanding them. At 0 an override made at the
+        controller can't be seen there, which is not the same as there being none."""
+        from baler.single import access
+
+        lim = access.limited(scope)
+        with self.app.pool.connection() as conn:
+            own = conn.execute("SELECT point_uri, level, value, who, reason, written_at, expires_at FROM point_write_levels").fetchall()
+            seen = conn.execute("SELECT point_uri, levels, since, ts FROM point_priority").fetchall()
+            # a level Baler has given up since the controller last said it was held is not held
+            ended = {(r[0], r[1]): r[2] for r in conn.execute(
+                "SELECT target, level, max(ts) FROM write_audit WHERE ok = 1 AND value IS NULL AND action IN "
+                "('relinquish', 'expire', 'pointWrite') GROUP BY target, level")}
+        if lim:
+            own, seen = [r for r in own if scope.allows(r[0])], [r for r in seen if scope.allows(r[0])]
+        held = [{"point": u, "level": lv, "value": json.loads(v), "by": "baler", "who": who, "reason": why, "since": at,
+                 "since_known": True, "expires_at": exp} for u, lv, v, who, why, at, exp in own]
+        mine = {(r[0], r[1]) for r in own}
+        for u, levels, since, ts in seen:
+            began = json.loads(since or "{}")
+            for k, v in json.loads(levels).items():
+                lv = int(k) if str(k).isdigit() else 0
+                if lv in IN_HAND and v is not None and (u, lv) not in mine and ended.get((u, lv), 0) < ts:
+                    at, known = began.get(k) or [ts, False]
+                    held.append({"point": u, "level": lv, "value": v, "by": "controller", "who": None, "reason": None,
+                                 "since": at, "since_known": known, "expires_at": None})
+
+        def read(uris):
+            uris = sorted(set(uris))
+            got = self.app.backend.read_ids([oh.Ref(ha.uri_to_ref(u)) for u in uris]) if uris else []
+            return {u: r for u, r in zip(uris, got) if r is not None}
+
+        def ref(rec, tag):
+            return getattr((rec or {}).get(tag), "id", None)
+
+        # ponytail: reads every point with a priority array to count them by site; keep the site beside it if that is slow
+        recs = read([x["point"] for x in held] + [r[0] for r in seen])
+        equips = read([ha.ref_to_uri(e) for x in held if (e := ref(recs.get(x["point"]), "equipRef"))])
+        names = {s["id"]: s["dis"] for s in access.all_sites(self.app) if not lim or scope.allows_site(s["id"])}
+        out = {s: {"site": s, "dis": d, "reporting": 0, "points": []} for s, d in names.items()}
+        none = {"site": None, "dis": "On no site", "reporting": 0, "points": []}
+        for r in seen:
+            out.get(ref(recs.get(r[0]), "siteRef"), none)["reporting"] += 1
+        for x in sorted(held, key=lambda x: x["since"]):
+            rec = recs.get(x["point"])
+            out.get(ref(rec, "siteRef"), none)["points"].append({
+                **x, "point": ha.uri_to_ref(x["point"]), "dis": _dis(rec), "meaning": LEVEL_MEANING.get(x["level"]),
+                "equip": _dis(equips.get(ha.ref_to_uri(e))) if (e := ref(rec, "equipRef")) else None,
+                "tz": ranges.record_zone(self.app, rec)})
+        return list(out.values()) + ([none] if none["points"] and not lim else [])
 
     def levels(self, uri: str) -> list[dict]:
         with self.app.pool.connection() as conn:
@@ -1198,6 +1261,8 @@ def register(app) -> None:
             conn.execute("ALTER TABLE write_sites ADD COLUMN require_reason INTEGER NOT NULL DEFAULT 0")
         if "high_levels" not in have:  # the write floor: an existing site starts with levels 1-7 refused
             conn.execute("ALTER TABLE write_sites ADD COLUMN high_levels INTEGER NOT NULL DEFAULT 0")
+        if "since" not in {r[1] for r in conn.execute("PRAGMA table_info(point_priority)").fetchall()}:  # with #399
+            conn.execute("ALTER TABLE point_priority ADD COLUMN since TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS write_audit_actor ON write_audit (actor, ts)")
         # level 17 was kept with the overrides before it became its own action: a relinquish
         # default isn't an override (nothing ends it), so it leaves the list, with a note
@@ -1348,6 +1413,12 @@ def register(app) -> None:
         _audit(h, app, claims, "command key issued", f"{req.get('site')}/{req.get('instance')}", None, {"kid": kid})
         send_json(h, 201, {"site": str(req["site"]).strip(), "instance": str(req["instance"]).strip(), "kid": kid,
                            "key": key, "env": "WINDROW_COMMAND_KEY"})
+
+    @app.route("GET", "/writes/in-hand")
+    def get_in_hand(h, app, path, query, body):
+        claims = require(h, app, "viewer")
+        if claims:
+            send_json(h, 200, app.writes.in_hand(access.scope(app, claims)))
 
     @app.route("GET", "/writes/", "/writes/(sites|active|audit)")
     @app.route("GET", "/writes")

@@ -411,6 +411,8 @@ NAMES_FINDINGS = {
     ("findings", "register.get_list"): "a route", ("findings", "register.get_one"): "a route",
     ("findings", "register.patch_one"): "a route: edit()", ("findings", "register.post_act"): "a route: act()",
     ("findings", "register.post_new"): "a route: raise_finding()",
+    ("committee", "data"): "reads: counts of what was fixed and is open", ("committee", "render"): "a link (/ui/#findings)",
+    ("exports", "<module>"): "words in the export's README", ("exports", "write_all"): "reads: the whole log as CSV",
     ("findings_export", "file_name"): "a file name", ("findings_export", "model"): "reads",
     ("findings_export", "one_at_a_time"): "a message", ("findings_export", "provisional"): "words",
     ("findings_export", "register.export"): "a route", ("findings_export", "xlsx"): "a sheet's words",
@@ -422,6 +424,9 @@ NAMES_FINDINGS = {
     ("findings_pdf", "register.delete_logo"): "a route", ("findings_pdf", "register.export_pdf"): "a route",
     ("findings_pdf", "register.get_logo"): "a route", ("findings_pdf", "register.put_logo"): "a route",
     ("findings_pdf", "render"): "words",
+    ("person_access", "<module>"): "reads: the finding a person's repair links open (#555)",
+    ("security_page", "destinations"): "words (#553)", ("security_page", "storage"): "words",
+    ("system_page", "<module>"): "words (#554)", ("system_page", "retention"): "words",
     ("unit_health", "estate"): "reads (every site's findings, once a request, #466)",
     ("unit_health", "site_units"): "reads (estate()'s findings)",
 }
@@ -581,7 +586,7 @@ def _paths(template: str, ids: list[str]) -> list[str]:
 NO_ANSWER = {
     **{k: "needs parameters of its own (points, a range, a site's data): 400" for k in (
         "/analysis/cycling", "/analysis/oscillation", "/energy/baseline", "/ingest/history", "/kpis", "/kpis/peak",
-        "/records/edits", "/records/search", "/schedules", "/writes")},
+        "/evidence", "/evidence/report", "/export/readings.csv", "/records/edits", "/records/search", "/schedules", "/writes")},
     **{k: "a calc's: the fixture has none (404)" for k in (
         "/calcs/{n}", "/calcs/{n}/versions", "/calcs/{n}/diff", "/calcs/{n}/params", "/calcs/{n}/params/audit",
         "/calcs/{n}/explain", "/calcs/{n}/quality", "/calcs/{n}/audit", "/calcs/{n}/runs", "/calcs/{n}/versions/{n}")},
@@ -589,6 +594,7 @@ NO_ANSWER = {
         "/dashboards/{id}", "/dashboards/{id}/data", "/dashboards/{id}/report")},
     "/sources/{id}/report": "a source's: the fixture has none (404)",
     "/findings/logo": "the PDF's logo: none uploaded (404)",
+    "/auth/users/{id}/access": "a person's: the fixture's ids are none (404). It gives a finding's number and title, no state",
     **{k: "the tagging workbench needs an equip or point id (404)" for k in (
         "/tagging/equip", "/tagging/point", "/tagging/workbench")},
     **{f"/connectors/bacnet/api/{k}": "the BACnet connector isn't running in tests (503)" for k in (
@@ -1309,7 +1315,8 @@ BACKGROUND = {("alarms", "evaluate_all"), ("jobs", "tick"), ("sources", "tick"),
               ("connector_alarms", "evaluate"), ("calc_library", "upgrade"),
               # merge of sn-audit: the health and safety check's worker (it decides each rule's H&S equivalence and
               # stores it in hs_decisions; it is run here like every loop, and must move no finding)
-              ("health_safety", "tick")}
+              ("health_safety", "tick"),
+              ("audit_log", "tick")}  # sends new audit rows to the log server (#551): reads histories, writes meta
 NOT_RUN = {("demo", "start_feed"): "only with BALER_DEMO_LIVE: the demo's own feed of readings"}
 
 

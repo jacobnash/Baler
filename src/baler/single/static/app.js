@@ -75,6 +75,53 @@
     setTimeout(() => el.remove(), 8000);
   }
 
+  // ------------------------------------------------------------ files (#537)
+  function saveFile(name, blob) {
+    const a = h("a", { href: URL.createObjectURL(blob), download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  // rows the page already holds, as a CSV file. A text a spreadsheet would run as a formula gets a quote first, as the
+  // server's files do (exports.text)
+  function csvCell(v) {
+    let s = v == null || Number.isNaN(v) ? "" : String(v);
+    if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  }
+  const saveCsv = (name, rows) => saveFile(name, new Blob(["\ufeff" + rows.map((r) => r.map(csvCell).join(",") + "\r\n").join("")], { type: "text/csv" }));
+  // a file the server makes, with the sign-in a plain link can't carry
+  async function download(path) {
+    const res = await fetch(path, { headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN)}` } });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+    saveFile((/filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "") || [])[1] || "baler-export", await res.blob());
+  }
+
+  // a page to print, from the server: it needs the sign-in, which a plain link can't carry, so it is read and opened
+  async function openReport(path) {
+    const w = window.open("", "_blank");
+    try {
+      const res = await fetch(path, { headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN)}` } });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+      w.location = URL.createObjectURL(new Blob([(await res.text()).replaceAll('href="/ui/', `href="${location.origin}/ui/`)], { type: "text/html" }));
+    } catch (e) { w.close(); throw e; }
+  }
+  // a period box whose last choice is any two dates (#411)
+  function pickPeriod(sel, value) {
+    if (![...sel.options].some((o) => o.value === value)) sel.lastElementChild.before(h("option", { value }, value.replace("..", " to ")));
+    sel.value = value;
+  }
+  for (const id of ["dash-range", "en-range"]) {
+    const sel = document.getElementById(id);
+    let was = sel.value;
+    sel.addEventListener("focus", () => { if (sel.value !== "dates") was = sel.value; });
+    sel.addEventListener("change", async () => {
+      if (sel.value !== "dates") { was = sel.value; return; }
+      const got = await uiDialog({ title: "Choose dates", fields: [{ name: "a", label: "From", type: "date", required: true }, { name: "b", label: "Through", type: "date", required: true }] });
+      pickPeriod(sel, got && got.a && got.b ? [got.a, got.b].sort().join("..") : was);
+      was = sel.value;
+    });
+  }
+
   // ------------------------------------------------------------ API
   class ApiError extends Error {
     constructor(status, msg) { super(msg); this.status = status; }
@@ -239,13 +286,14 @@
     // nothing of the last user's edit tools, nor of the Users view (who exists, which sites, the audit), stays
     const d = document.getElementById("ui-dialog");
     if (d.open) d.close("cancel");
-    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list", "history", "out", "run-info"]) $(`#${id}`).replaceChildren();
+    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "audit-list", "system-body", "security-body", "inhand-list", "key-list", "history", "out", "run-info"]) $(`#${id}`).replaceChildren();
     lastResult = null;
     $("#key-value").value = "";  // a key just made is shown to who made it, not to who signs in next
     $("#key-new").hidden = true;
     $("#rule-form").reset(); $("#rule-form").id.value = ""; $("#rule-form-msg").textContent = "";
     $("#calc-editor").replaceChildren(); $("#calc-editor").hidden = true;
-    $("#user-form").site.replaceChildren();
+    $("#user-form").site.replaceChildren(); $("#export-form").site.replaceChildren(); $("#export-msg").textContent = "";
+    EN.shown = null; $("#en-files").hidden = true;  // the figures its buttons would save were the last user's
     $("#password-form").reset();
     resetPoints();  // the tree and chart were the last user's: their sites (item 8)
     showLogin();
@@ -303,7 +351,7 @@
   const retype = (f, was) => { for (const x of f.elements) if (x.name in was) x[x.type === "checkbox" ? "checked" : "value"] = was[x.name]; };
 
   // ------------------------------------------------------------ routing
-  const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "password"];
+  const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "audit", "system", "security", "inhand", "password"];
   function showView(name) {
     for (const v of views) $(`#view-${v}`).hidden = v !== name;
     $$("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === name));
@@ -334,19 +382,19 @@
     // a page this account can't open says so (which page, what it needs, the account's role), then shows Today: never a
     // silent redirect, and the link's rest is never read as Today's site
     let why = null;
-    if (["keys", "console", "users"].includes(name) && user.role !== "admin") why = "needs an admin account";
+    if (["keys", "console", "users", "audit", "system", "security"].includes(name) && user.role !== "admin") why = "needs an admin account";
     else if (name === "connectors" && !isEditor()) why = "needs an operator or admin account";
     else if (["jobs", "connectors"].includes(name) && Array.isArray(user.sites)) why = "is not available to an account limited to some sites";
     if (!views.includes(name) || ["login", "password"].includes(name) || why) {
       if (why) notify(`The ${name} page is not open to your account (it ${why}; you are signed in as ${user.role}): showing Today instead.`);
       // asked of the server too, which refuses it and puts that in the audit (#599)
-      const page = why && { keys: "/auth/api-keys", users: "/auth/users", console: "/script/reference", jobs: "/jobs", connectors: "/connectors" }[name];
+      const page = why && { keys: "/auth/api-keys", users: "/auth/users", console: "/script/reference", jobs: "/jobs", connectors: "/connectors", audit: "/audit", system: "/system", security: "/security" }[name];
       if (page) api("GET", page).catch(() => {});
       else if (hashName && !views.includes(hashName)) notify(`There is no page "${hashName}": showing Today instead.`);
       name = "today"; args = "";
     }
     showView(name);
-    const enter = { today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter() };
+    const enter = { today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter(), audit: () => window.BalerAdmin.audit(), system: () => window.BalerAdmin.system(), security: () => window.BalerAdmin.security(), inhand: () => window.BalerAdmin.inHand() };
     if (Object.hasOwn(enter, name)) enter[name](args);  // name is one of `views` already: never an inherited property
   }
   window.addEventListener("hashchange", route);
@@ -505,7 +553,7 @@
     const chosen = sites && sites.length ? sites : v.scope.sites;
     fillSelect($("#dash-sites"), v.choices.sites, chosen);
     fillSelect($("#dash-equips"), v.choices.equips.filter((e) => !chosen.length || chosen.includes(e.siteRef)), v.scope.equips);
-    $("#dash-range").value = range || "";
+    pickPeriod($("#dash-range"), range || "");
     msg.textContent = `${chosen.length ? `${chosen.length} site${chosen.length > 1 ? "s" : ""}` : "all sites"} · ${rangeWords(v.range)}${period(v.resolved)} · ${Math.round(performance.now() - t0)} ms`;
     // the report's PROVISIONAL stamp, on screen too (export = screen, both ways)
     const prov = $("#dash-provisional");
@@ -513,6 +561,13 @@
     prov.replaceChildren(...(prov.hidden ? [] : [h("b", {}, "PROVISIONAL"), `: ${v.provisional.join("; ")}`]));
     $("#dash-tiles").replaceChildren(...v.tiles.map(renderTile), routineNote(v.tiles.filter((t) => t.data.rollup_routine).map(tileTitle), v.tiles.filter((t) => t.type === "kpi").length));
     v.tiles.forEach((t, i) => { if (t.data.kind === "chart") drawTileChart(t.data, i, t.data.tz || (v.resolved || {}).tz); });
+    v.tiles.forEach((t, i) => {  // a chart's or a table's figures as a file (#411)
+      const c = t.data, zone = c.tz || (v.resolved || {}).tz || "UTC";
+      if (!["chart", "table"].includes(c.kind) || !(c.kind === "chart" ? c.ts : c.rows).length) return;
+      const rows = c.kind === "table" ? [c.columns, ...c.rows]
+        : [[`Time (${zone})`, ...c.series.map((s) => s.name)], ...c.ts.map((x, k) => [BalerChart.wall(BalerChart.parse(x), zone), ...c.series.map((s) => s.values[k])])];
+      $(`#dash-tiles [data-tile="${i}"]`).append(h("button", { type: "button", class: "small tile-csv", onclick: () => saveCsv(`${tileTitle(t).replace(/[^A-Za-z0-9]+/g, "-")}.csv`, rows) }, "Download (CSV)"));
+    });
   }
   // a KPI's goal mark (baler.single.kpis): within, near or outside the goal and its band, said in words
   function goalMark(status, goal) {
@@ -633,7 +688,7 @@
       const n = d.open != null ? d.open : d.rows.length;
       if (n) body.push(h("div", { class: "muted small" }, `${n} open in scope${n > d.rows.length ? ` (the first ${d.rows.length} listed)` : ""}`));
       body.push(d.rows.length ? h("table", { class: "grid small" }, h("tbody", {}, d.rows.map((a) =>
-      h("tr", {}, h("td", {}, a.severity), h("td", {}, a.point), h("td", {}, a.message), h("td", {}, a.acked ? "acked" : "")))))
+      h("tr", {}, h("td", {}, a.severity), h("td", {}, a.site || ""), h("td", {}, a.point), h("td", {}, a.message), h("td", {}, a.acked ? "acked" : "")))))
       : h("p", { class: "muted small" }, "No open alarms."));
     }
     // a table's figures of a KPI the bound refuses are blank, and why is said (a chart and a KPI tile say it above) (#412)
@@ -677,14 +732,8 @@
     catch { uiDialog({ title: "Link to this view", fields: [{ name: "url", label: "Copy this link", value: url, readonly: true, mono: true }], ok: "Done", cancel: null }); }
   });
   $("#dash-print").addEventListener("click", async () => {
-    // the report needs the login, which a plain link can't carry: fetch it, open it as a page
-    const w = window.open("", "_blank");
-    try {
-      const res = await fetch(`/dashboards/${encodeURIComponent(D.current.id)}/report?${dashQuery()}`,
-        { headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN)}` } });
-      const blob = new Blob([await res.text()], { type: "text/html" });
-      w.location = URL.createObjectURL(blob);
-    } catch (e) { w.close(); $("#dash-msg").textContent = e.message; }
+    try { await openReport(`/dashboards/${encodeURIComponent(D.current.id)}/report?${dashQuery()}`); }
+    catch (e) { $("#dash-msg").textContent = e.message; }
   });
 
   // the builder: no code, a form per tile
@@ -788,9 +837,19 @@
   });
 
   // ------------------------------------------------------------ energy
-  const EN = { choices: null, tariffs: [] };
+  const EN = { choices: null, tariffs: [], sort: { i: 2, up: false } };
   const fmt1 = (x) => (x == null ? "–" : Number(x).toLocaleString(undefined, { maximumFractionDigits: 1 }));
   const fmt2 = (x) => (x == null ? "–" : Number(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const canCal = () => user.role === "admin" || user.role === "operator";
+  // the closed days and holidays of the sites on a chart (`sites`: {id: name}), first..last, as its shading (#560)
+  function closedDays(rows, sites, first, last, zone) {
+    const nextDay = (ymd) => BalerChart.wall(Date.parse(ymd) + 86400e3, "UTC").slice(0, 10);
+    const on = rows.filter((e) => sites[e.site] && e.from <= last && e.to >= first);
+    const says = on.map((e) => `${Object.keys(sites).length > 1 ? `${sites[e.site]} ` : ""}${e.from}${e.to === e.from ? "" : ` to ${e.to}`}${e.label ? ` (${e.label})` : ""}`);
+    return { bands: on.map((e) => ({ start: BalerChart.unwall(`${e.from}T00:00`, zone), end: BalerChart.unwall(`${nextDay(e.to)}T00:00`, zone), color: "#888", strong: true })),
+      shaded: on.length ? `closed days and holidays: ${says.slice(0, 6).join(", ")}${says.length > 6 ? ` and ${says.length - 6} more` : ""}` : "" };
+  }
+  const calendarOf = (site) => api("GET", `/calendar${site ? `?${new URLSearchParams({ site })}` : ""}`).then((x) => x.data, () => []);
   async function enterEnergy() {
     $("#en-admin").hidden = user.role !== "admin";
     if (!EN.choices) {
@@ -800,7 +859,7 @@
       fillSelect($("#tariff-site"), EN.choices.sites);
       fillSelect($("#cal-site"), EN.choices.sites);
     }
-    $("#cal-form").hidden = user.role !== "admin";
+    $("#cal-form").hidden = !canCal();
     loadCalendar();
     loadTariffs();  // every role sees the tariffs, read-only; admins change them (acceptance run 3)
     showEnergy();
@@ -831,6 +890,7 @@
       routineNote(k.kpis.filter((x) => x.rollup_routine).map((x) => x.kpi), k.kpis.length));
   }
   // why a KPI's figure is blank or marked, as text under its row: read in print and on touch, never only on hover
+  const WEATHER_SAYS = { simulated: "simulated weather, not measured", estimated: "weather estimated by a model for the site's coordinates (Open-Meteo), not measured" };
   function kpiWhy(x) {
     const p = x.portfolio, why = [];
     if (p.value == null && !p.by_currency && p.not_shown) why.push(`Portfolio: no figure. ${p.not_shown}`);
@@ -850,6 +910,7 @@
     const t0 = performance.now();
     const ok = latest("energy");
     let e;
+    const cal = calendarOf();
     try { ({ data: e } = await api("GET", `/energy?${q}`)); } catch (err) { if (ok()) msg.textContent = err.message; return; }
     if (!ok()) return;
     msg.textContent = `${rangeWords(e.range)}${period(e.resolved)} · ${Math.round(performance.now() - t0)} ms`;
@@ -860,25 +921,29 @@
     }
     // the site's clock, whatever tz tag its meter's points carry (#607)
     const siteTz = (r) => ((e.resolved.sites || {})[r.site] || {}).tz || r.tz;
+    EN.shown = { e, siteTz };
+    $("#en-files").hidden = false;
     const cur = e.totals.currency && e.totals.currency !== "mixed" ? ` (${e.totals.currency})` : "";
     const areaUnits = [...new Set(e.sites.map((r) => r.kwh_per_area_unit).filter(Boolean))];
-    const perArea = e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
-    const cols = ["Site", "Meters", "kWh", "Peak kW", `Cost${cur}`, "Energy", "Demand", "Fixed", perArea, "Heating degree days", "Cooling degree days", "Tariff"];
+    const inArea = $("#en-area").value;  // one unit of area for every site, when one is chosen (#558)
+    const perArea = inArea ? `kWh/${inArea === "ft2" ? "ft²" : "m²"}` : e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
+    const areaFig = (r) => { const v = inArea ? r[`kwh_per_${inArea}`] : r.kwh_per_area; return v == null ? "–" : v.toFixed(3); };
+    const cols = ["Site", "Meters", "kWh", "Peak kW", `Cost${cur}`, "Energy", "Demand", "Fixed", perArea, "Heating degree days", "Cooling degree days", "Tariff", "Units in fault now"];
     // demand and fixed are billed by calendar month: a range that isn't whole months shows them as such, not as 0
     const monthly = (r, v) => (r.rates_hidden ? "hidden" : v == null && r.cost_note ? "billed monthly" : fmt2(v));
     const mixed = !!e.totals.cost_by_currency;  // each site's cost with its own currency (QA B11)
     const cost = (r, x) => (mixed && x != null ? `${fmt2(x)} ${r.currency}` : fmt2(x));
     // each figure with its unit (°F·day, °C·day): sites in several jurisdictions share the column (round-3 review)
-    const dd = (r, v) => (r.dd_not_judged ? "not judged" : v == null ? "–" : `${fmt1(v)} ${r.degree_day_unit || ""}`.trim());
+    const dd = (r, v) => (r.dd_not_judged ? "not judged" : v == null ? "–" : `${fmt1(v)} ${r.degree_day_unit || ""}${r.weather_kind ? ` (${r.weather_kind})` : ""}`.trim());
     const row = (r) => [r.dis, r.meter_points, fmt1(r.kwh), fmt1(r.peak_kw), cost(r, r.cost), r.rates_hidden ? "hidden" : cost(r, r.cost_energy), monthly(r, r.cost_demand),
-      monthly(r, r.cost_fixed), r.kwh_per_area == null ? "–" : r.kwh_per_area.toFixed(3) + (e.totals.kwh_per_area_unit ? "" : ` ${r.kwh_per_area_unit || ""}`),
-      dd(r, r.hdd), dd(r, r.cdd), r.tariff || ""];
+      monthly(r, r.cost_fixed), areaFig(r) + (inArea || r.kwh_per_area == null || e.totals.kwh_per_area_unit ? "" : ` ${r.kwh_per_area_unit || ""}`),
+      dd(r, r.hdd), dd(r, r.cdd), r.tariff || "", "…"];
     const byCur = (k, f) => (e.totals.cost_by_currency ? Object.entries(e.totals.cost_by_currency).map(([c, x]) => `${fmt2(x[k])} ${c}`).join("; ") : f);
     const tot = ["All sites", "", fmt1(e.totals.kwh), "", byCur("cost", fmt2(e.totals.cost)), e.totals.rates_hidden ? "hidden" : byCur("cost_energy", fmt2(e.totals.cost_energy)),
       e.totals.rates_hidden ? "hidden" : byCur("cost_demand", monthly(e.totals, e.totals.cost_demand)),
-      e.totals.rates_hidden ? "hidden" : byCur("cost_fixed", monthly(e.totals, e.totals.cost_fixed)), e.totals.kwh_per_area == null ? "–" : e.totals.kwh_per_area.toFixed(3), "", "", ""];
-    $("#en-table").replaceChildren(h("table", { class: "grid small energy" },
-      h("thead", {}, h("tr", {}, cols.map((c) => h("th", {}, c)))),
+      e.totals.rates_hidden ? "hidden" : byCur("cost_fixed", monthly(e.totals, e.totals.cost_fixed)), areaFig(e.totals), "", "", "", ""];
+    $("#en-table").replaceChildren(h("div", { class: "scroll" }, h("table", { class: "grid small energy" },
+      h("thead", {}, h("tr", {}, cols.map((c, i) => h("th", {}, h("button", { type: "button", class: "sort", onclick: () => sortSites(i) }, c))))),
       h("tbody", {}, e.sites.map((r) => h("tr", { "data-site": r.dis }, row(r).map((x, i) => i === 2 && r.doubtful
           ? h("td", { class: "num doubtful", title: r.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
           : i === 3 && r.peak_at  // the peak's interval and when it ended (interval-ending, as readings are)
@@ -889,15 +954,19 @@
               : h("td", { class: i ? "num" : "" }, x)))),
         h("tr", { class: "total" }, tot.map((x, i) => i === 2 && e.totals.doubtful
           ? h("td", { class: "num doubtful", title: e.totals.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
-          : h("td", { class: i ? "num" : "" }, x))))),
+          : h("td", { class: i ? "num" : "" }, x)))))),
       ...(e.totals.coincident_peak_kw != null ? [h("p", { class: "small coincident-peak" },
         `Portfolio peak (the sites' demand added at each instant): ${fmt1(e.totals.coincident_peak_kw)} kW in the 15 minutes ending `,
         fmtIso(e.totals.coincident_peak_at, BalerChart.sharedZone(e.sites.map(siteTz).filter(Boolean))),
         e.totals.coincident.sites > 1 ? `; each site's own peak added would be ${fmt1(e.totals.coincident.site_peaks_sum_kw)} kW` : "", ".")] : []),
+      ...["simulated", "estimated"].filter((k) => e.sites.some((r) => r.weather_kind === k && !r.dd_not_judged)).map((k) => h("p", { class: "small muted weather-note" },
+        `Degree days marked "${k}" are from ${WEATHER_SAYS[k]}: ${e.sites.filter((r) => r.weather_kind === k && !r.dd_not_judged).map((r) => r.dis).join(", ")}.`)),
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
       ...(e.totals.zone_note ? [h("p", { class: "small muted zone-note" }, e.totals.zone_note[0].toUpperCase() + e.totals.zone_note.slice(1), ".")] : []),
       ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
-      ...(e.totals.area_note ? [h("p", { class: "small muted area-note" }, e.totals.area_note[0].toUpperCase() + e.totals.area_note.slice(1), ".")] : []),
+      ...(e.sites.some((r) => r.kwh_per_m2 == null) ? [h("p", { class: "small muted no-area" },
+        `Not ranked by energy per area (no area, area unit or use): ${e.sites.filter((r) => r.kwh_per_m2 == null).map((r) => r.dis).join(", ")}.`)] : []),
+      ...(e.totals.area_note && !inArea ? [h("p", { class: "small muted area-note" }, e.totals.area_note[0].toUpperCase() + e.totals.area_note.slice(1), ".")] : []),
       // why a figure is doubtful, and what was estimated: said in words, not only on hover
       ...e.sites.filter((r) => r.doubtful || (r.energy_check && r.energy_check.reasons.length)).map((r) =>
         h("p", { class: "small energy-note " + (r.doubtful ? "warn" : "muted") }, `${r.dis}: `,
@@ -908,6 +977,33 @@
         h("p", { class: "small muted partial-note" }, `${r.dis}: `,
           `${plural(Object.keys(r.partial_days).length, "partial day")} (dashed, left out of the daily mean${r.daily_mean == null ? "" : ` of ${fmt1(r.daily_mean)} kWh over ${plural(r.whole_days, "whole day")}`} and of baselines): `,
           Object.entries(r.partial_days).sort().map(([d, c]) => `${d} (${fmt1(c.hours)} of ${c.of} h)`).join(", "), ".")));
+    // any column ranks the sites (#558): one with no figure is listed last, never ranked; costs in several currencies
+    // and degree days on several bases are ranked each within its own
+    const trs = $$("#en-table tbody tr[data-site]").map((tr, i) => ({ tr, r: e.sites[i] }));
+    const key = (r, i) => [r.dis, r.meter_points, r.kwh, r.peak_kw, r.cost, r.cost_energy, r.cost_demand, r.cost_fixed, r.kwh_per_m2,
+      r.hdd, r.cdd, r.tariff, r.faulted][i] ?? null;
+    const kind = (r, i) => (i >= 4 && i <= 7 && mixed ? r.currency : i === 9 || i === 10 ? r.degree_day_unit : "") || "";
+    const sortSites = (i) => {
+      if (i !== undefined) EN.sort = { i, up: EN.sort.i === i ? !EN.sort.up : i === 0 || i === 11 };
+      const { i: c, up } = EN.sort;
+      trs.sort((a, b) => {
+        const x = key(a.r, c), y = key(b.r, c);
+        if (x === null || y === null) return (x === null) - (y === null);
+        return kind(a.r, c).localeCompare(kind(b.r, c)) || (typeof x === "string" ? x.localeCompare(y) : x - y) * (up ? 1 : -1);
+      });
+      $("#en-table tbody").prepend(...trs.map((t) => t.tr));
+      $$("#en-table table.energy > thead th").forEach((th, n) => (n === c ? th.setAttribute("aria-sort", up ? "ascending" : "descending") : th.removeAttribute("aria-sort")));
+    };
+    sortSites();
+    api("GET", `/faults?${q}`).then(({ data }) => data.judgement.by_site, () => ({})).then((by) => {  // the count Today and Alarms show
+      if (!ok()) return;
+      trs.forEach(({ tr, r }) => {
+        const u = by[r.site];
+        r.faulted = u ? u.fault : null;
+        tr.lastChild.textContent = !u ? "–" : u.not_judged ? `${u.fault} (${u.not_judged} not judged)` : u.fault;
+      });
+      if (EN.sort.i === 12) sortSites();
+    });
     const drawn = e.sites.filter((r) => Object.keys(r.daily).length);
     const zone = BalerChart.sharedZone(drawn.map((r) => r.tz));  // sites in several zones: a day is each site's own, and the axis says so
     const series = drawn.flatMap((r) => {
@@ -916,7 +1012,7 @@
       const t = Float64Array.from(days, (d) => BalerChart.unwall(d + "T12:00", zone));
       const v = (keep) => Float64Array.from(days, (d) => (r.daily[d] == null || keep(d in part) ? NaN : r.daily[d]));
       const out = [{ name: r.dis, unit: "kWh/day", t, v: v((p) => p) }];
-      if (Object.keys(part).length) out.push({ name: `${r.dis}, partial days`, unit: "kWh/day", t, v: v((p) => !p), faint: true, color: "#999" });
+      if (Object.keys(part).length) out.push({ name: `${r.dis}, partial days`, unit: "kWh/day", t, v: v((p) => !p), faint: true, of: out[0] });
       // QA audit 4: a day whose register and kW are apart is ringed, as partial days are dashed
       const bad = (r.energy_check && r.energy_check.doubtful_days) || {};
       if (Object.keys(bad).length) out.push({ name: `${r.dis}, doubtful days`, unit: "kWh/day", t, dots: true, color: "#d62728",
@@ -924,10 +1020,31 @@
       return out;
     });
     $("#en-chart").hidden = !series.length;
-    if (series.length) BalerChart.draw($("#en-chart"), series, { zone, says: drawn.length > 1 && !zone ? "each site's local days" : "" });
-    $("#en-legend").replaceChildren(...series.map((x) => h("span", {}, h("span", { class: "sw", style: `background:${x.color}` }), `${x.name} (kWh/day)`)));
+    const closed = closedDays(await cal, Object.fromEntries(drawn.map((r) => [r.site, r.dis])), e.resolved.first, e.resolved.last, zone);
+    if (!ok()) return;
+    if (series.length) BalerChart.draw($("#en-chart"), series, { ...closed, zone, says: drawn.length > 1 && !zone ? "each site's local days" : "" });
   }
   $("#en-show").addEventListener("click", showEnergy);
+  $("#en-csv").addEventListener("click", () => {
+    const { e, siteTz } = EN.shown;
+    saveCsv(`energy-sites-${e.resolved.first}-to-${e.resolved.last}.csv`, [["Site", "First day", "Last day", "Time zone", "Energy (kWh)", "Peak (kW)", "Peak interval ends", "Cost",
+      "Energy cost", "Demand cost", "Fixed cost", "Currency", "Energy per area", "Per-area unit", "Heating degree days", "Cooling degree days", "Degree-day unit", "Degree days' weather", "Tariff", "Partial days", "Note"],
+    ...e.sites.map((r) => { const d = (e.resolved.sites || {})[r.site] || e.resolved; return [r.dis, d.first, d.last, siteTz(r), r.kwh, r.peak_kw, r.peak_at, r.cost,
+      r.cost_energy, r.cost_demand, r.cost_fixed, r.currency, r.kwh_per_area, r.kwh_per_area_unit, r.hdd, r.cdd, r.degree_day_unit, r.weather_kind, r.tariff, Object.keys(r.partial_days || {}).length,
+      [r.doubtful ? `doubtful: ${r.doubtful_reason}` : "", r.cost_note, r.dd_not_judged ? `degree days not judged: ${r.dd_not_judged}` : ""].filter(Boolean).join("; ")]; })]);
+  });
+  $("#en-committee").addEventListener("click", () => {
+    const q = new URLSearchParams({ range: $("#en-range").value }), s = selected($("#en-sites"));
+    if (s.length) q.set("sites", s.join(","));
+    openReport(`/reports/committee?${q}`).catch((e) => { $("#en-msg").textContent = e.message; });
+  });
+  $("#en-csv-days").addEventListener("click", () => {
+    const { e, siteTz } = EN.shown;
+    saveCsv(`energy-days-${e.resolved.first}-to-${e.resolved.last}.csv`, [["Site", "Day (site's clock)", "Time zone", "Energy (kWh)", "Hours with readings", "Note"],
+      ...e.sites.flatMap((r) => Object.keys(r.daily).sort().map((d) => { const part = (r.partial_days || {})[d], bad = ((r.energy_check || {}).doubtful_days || {})[d];
+        return [r.dis, d, siteTz(r), r.daily[d], part ? part.hours : "", [part ? "partial day" : "", bad ? "doubtful" : ""].filter(Boolean).join("; ")]; }))]);
+  });
+  $("#en-area").addEventListener("change", showEnergy);
   // QA B9: the ± worked out in the open, with its source, so it can be checked by hand
   function uncertaintyWorking(u, total) {
     const f = (x, d = 0) => Number(x).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
@@ -953,6 +1070,7 @@
     $("#lim-form").hidden = true;
     const q = new URLSearchParams({ site: $("#bl-site").value, baseline: `${from}..${to}`, range: $("#en-range").value });
     let b;
+    const site = $("#bl-site").value, cal = calendarOf(site);
     try { ({ data: b } = await api("GET", `/energy/baseline?${q}`)); } catch (e) { out.replaceChildren(h("p", { class: "error small" }, e.message)); $("#bl-chart").hidden = true; return; }
     const m = b.model, r = b.report;
     const pct = (v) => v == null ? "–" : `${fmt1(Math.abs(v) < 0.05 ? 0 : v)} %`;
@@ -964,6 +1082,7 @@
       h("p", { class: "small" }, `${r.days} report days: ${fmt1(r.actual_kwh)} kWh used, ${fmt1(r.expected_kwh)} expected ` +
         `(${r.savings_kwh ? `${fmt1(Math.abs(r.savings_kwh))} kWh, ${pct(r.savings_pct == null ? null : Math.abs(r.savings_pct))}, ${r.savings_kwh > 0 ? "less" : "more"} than expected` : "no difference"}; uncertainty ±${fmt1(r.uncertainty_kwh)} kWh at ${r.confidence_pct} %).`),
       r.overlap ? h("p", { class: "small warn", id: "bl-overlap" }, r.overlap) : "",
+      m.weather_kind ? h("p", { class: "small muted", id: "bl-weather" }, `The degree days in this baseline are from ${WEATHER_SAYS[m.weather_kind]}.`) : "",
       h("p", { class: "small muted", id: "bl-calendar" }, r.calendar),
       ...((m.closed_days || m.closed_days_left_out.length || r.closed_days_left_out.length) ? [h("p", { class: "small muted", id: "bl-closed" },
         m.closed_days ? `${plural(m.closed_days, "closed day")} in the baseline, modelled as a day type of their own. ` : "",
@@ -992,16 +1111,21 @@
         "the site's base temperature. CV(RMSE) is how far off the model typically is on one day, and NMBE how far off it is over the whole period, " +
         "each as a percentage of the average use. R² is how much of the day-to-day change the model explains (1 is all of it)."),
       h("p", { class: "muted small" }, "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
-      ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []));
+      ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []),
+      h("button", { type: "button", id: "bl-csv", onclick: () => saveCsv(`baseline-${b.dis.replace(/[^A-Za-z0-9]+/g, "-")}.csv`, [
+        ["Site", "Day (site's clock)", "Time zone", "Actual (kWh)", "Expected (kWh)", "Expected, low (kWh)", "Expected, high (kWh)", "Baseline", "Result"],
+        ...r.daily.map((d) => [b.dis, d.day, r.tz || b.tz, d.actual, d.expected, d.low, d.high, `${from} to ${to}`, r.verdict])]) }, "Download this result (CSV)"));
     const lf = $("#lim-form");  // for the site just compared, whatever the picker says by now
     lf.hidden = user.role !== "admin"; lf.dataset.site = b.site; $("#lim-site").textContent = b.dis; $("#lim-msg").textContent = "";
     lf.cv.value = b.limits.cv_rmse_pct; lf.nmbe.value = b.limits.nmbe_pct; lf.source.value = b.limits.source || ""; lf.reason.value = "";
     const t = Float64Array.from(r.daily, (d) => BalerChart.unwall(d.day + "T12:00", r.tz));
+    const days = r.daily.map((d) => d.day);
+    const closed = closedDays(await cal, { [site]: site }, days[0], days[days.length - 1], r.tz);
     $("#bl-chart").hidden = false;
     BalerChart.draw($("#bl-chart"), [{ name: "actual", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.actual) },
       { name: "expected", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.expected) },
       { name: "expected, low", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.low), color: "#999", faint: true },
-      { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], { zone: r.tz });
+      { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], { ...closed, zone: r.tz });
   });
   async function saveLimits(cv, nmbe) {
     const f = $("#lim-form");
@@ -1021,12 +1145,11 @@
     let rows;
     try { ({ data: rows } = await api("GET", `/calendar?${new URLSearchParams({ site })}`)); } catch (e) { if (ok()) $("#cal-msg").textContent = e.message; return; }
     if (!ok()) return;
-    const admin = user.role === "admin";
     $("#cal-list").replaceChildren(rows.length ? h("table", { class: "grid small", id: "cal-table" },
       h("thead", {}, h("tr", {}, ["From", "To", "Kind", "Label", ""].map((c) => h("th", {}, c)))),
       h("tbody", {}, rows.map((e) => h("tr", { "data-cal": e.label || e.from },
         h("td", {}, e.from), h("td", {}, e.to), h("td", {}, e.kind), h("td", {}, e.label),
-        h("td", {}, admin ? h("button", { type: "button", class: "danger del", onclick: async () => {
+        h("td", {}, canCal() ? h("button", { type: "button", class: "danger del", onclick: async () => {
           if (!(await askConfirm(`Delete ${e.kind} ${e.from} to ${e.to}${e.label ? ` (${e.label})` : ""}?`, "Delete"))) return;
           changing("calendar");
           try { await api("DELETE", `/calendar/${e.id}`); } catch (err) {
@@ -1046,7 +1169,7 @@
       await api("POST", "/calendar", { site: $("#cal-site").value, from: f.from.value, to: f.to.value || f.from.value,
         kind: f.kind.value, label: f.label.value });
     } catch (e) { $("#cal-msg").textContent = e.message; return; }
-    $("#cal-msg").textContent = "Added. Run Compare again to see the baseline with it.";
+    $("#cal-msg").textContent = "Added. Press Show or Compare again to see the charts with it.";
     f.reset();
     loadCalendar();
   });
@@ -1649,9 +1772,9 @@
   // signing out: the next user loads their own tree (another user may be limited to other sites)
   function resetPoints() {
     P.seq++;
-    Object.assign(P, { loaded: false, current: null });
+    Object.assign(P, { loaded: false, current: null, shown: null });
     for (const m of [P.checked, P.his, P.recs]) m.clear();
-    for (const id of ["tree", "chart", "chart-legend", "chart-msg", "point-title", "point-calc", "ctl-panel", "tags", "overrides-list"]) $(`#${id}`).replaceChildren();
+    for (const id of ["tree", "chart", "chart-legend", "chart-msg", "chart-limits", "point-title", "point-calc", "ctl-panel", "tags", "overrides-list"]) $(`#${id}`).replaceChildren();
     $("#chart")._chart = null;  // its canvases went: the chart's resize observer draws nothing until the next draw
     $("#overrides").hidden = true;
   }
@@ -1871,7 +1994,8 @@
   const TAG_WORDS = { airRef: "the equipment its air comes from", brickClass: "what kind of thing it is", curVal: "latest value",
     curStatus: "whether the latest value can be trusted", curErr: "why not", navId: "its place in the tree", navName: "its name in the tree",
     equipRef: "the equipment it belongs to", siteRef: "the site it is at", his: "has a history", hisStart: "first reading", hisEnd: "last reading",
-    tz: "time zone", mod: "last changed", dis: "name", kind: "type of value" };
+    tz: "time zone", mod: "last changed", dis: "name", kind: "type of value",
+    limitLow: "the lowest it should read", limitHigh: "the highest it should read", limitSource: "where its limits come from" };
   function showTags(r) {
     changing("record");  // a read for the record shown before this one is no longer drawn (latest("record") below)
     P.shown = r;
@@ -1883,8 +2007,50 @@
     $("#point-calc").replaceChildren();
     if (r.calcId != null) window.BalerCalcs.pointStatus(r, $("#point-calc"));
     else if (r.point) window.BalerConnect.pointNotes($("#point-calc"), refVal(r.id), latest("record"));
+    if (r.site) siteWeather(r);
     recTools(r);
     controls(r);
+  }
+
+  // a site's weather (#536): where it comes from, what goes missing without it, and the site's own outdoor air sensors
+  // beside it; an admin sets the coordinates it is read for
+  async function siteWeather(r, said = "") {
+    const id = refVal(r.id);
+    let w;
+    try { ({ data: w } = await api("GET", `/weather/site?${new URLSearchParams({ site: id })}`)); } catch (e) { w = { error: e.message }; }
+    if (P.shown !== r) return;
+    if (w.error) { $("#point-calc").replaceChildren(h("p", { class: "error" }, `Weather: ${w.error}`)); return; }
+    const admin = user.role === "admin" && w.source !== "simulated";
+    const lat = h("input", { type: "number", id: "wx-lat", step: "any", min: -90, max: 90, value: w.lat ?? "", style: "width:8em" });
+    const lon = h("input", { type: "number", id: "wx-lon", step: "any", min: -180, max: 180, value: w.lon ?? "", style: "width:8em" });
+    const msg = h("span", { role: "status", id: "wx-msg" }, said);
+    const signed = (v) => `${v > 0 ? "+" : ""}${fmt1(v)}`;
+    $("#point-calc").replaceChildren(h("div", { class: "card", id: "site-weather" }, h("h3", {}, "Weather"),
+      h("p", { id: "wx-says" }, w.says[0].toUpperCase() + w.says.slice(1), w.lat == null ? "." : ` (${w.lat}, ${w.lon}).`,
+        w.last_error ? h("span", { class: "warn" }, ` At the last try ${w.last_error}.`) : ""),
+      w.loses.length ? h("p", { class: "warn", id: "wx-loses" }, `Without weather this site has no: ${w.loses.join("; ")}.`) : "",
+      w.dd_not_judged ? h("p", { class: "warn" }, `No degree days yet: ${w.dd_not_judged}.`) : "",
+      w.loses.length ? "" : w.compare.length ? h("table", { class: "grid small", id: "wx-compare" },
+        h("thead", {}, h("tr", {}, ["Outdoor air sensor against this weather, last 7 days", "Mean difference", "Largest", "Hours compared"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, w.compare.map((c) => h("tr", {}, h("td", {}, c.dis), ...(c.says ? [h("td", { colspan: 3 }, c.says)]
+          : [h("td", { class: "num" }, `${signed(c.mean_diff)} ${c.unit}`), h("td", { class: "num" }, `${signed(c.max_diff)} ${c.unit}`), h("td", { class: "num" }, c.hours)])))))
+        : h("p", { class: "muted" }, "No outdoor air temperature sensor at this site to compare it with."),
+      admin ? h("form", { class: "row wrap", onsubmit: async (ev) => {
+        ev.preventDefault();
+        msg.textContent = "reading the weather…";
+        const done = await setWeather(id, lat.value, lon.value, r.area && r.area.unit);
+        if (P.shown === r) siteWeather(r, done);
+      } }, h("label", {}, "Latitude ", lat), h("label", {}, "Longitude ", lon), h("button", { type: "submit" }, "Read weather for here from Open-Meteo"), msg) : msg));
+  }
+  // coordinates kept, then read at once: what happened, in words
+  async function setWeather(id, lat, lon, areaUnit) {
+    if (lat === "" || lon === "") return "Weather needs a latitude and a longitude.";
+    try {
+      await api("POST", "/weather/sites", { site: id, lat: Number(lat), lon: Number(lon), units: areaUnit === "ft²" ? "imperial" : "metric" });
+      const { data } = await api("POST", "/weather/sync", { site: id });
+      const x = data[id] || {};
+      return x.ok ? "Weather read." : `The coordinates are kept, but the weather couldn't be read from Open-Meteo yet: it is tried again every hour.`;
+    } catch (e) { return `Weather not set: ${e.message}`; }
   }
 
   // ------------------------------------------------------------ record editing (baler.single.edit)
@@ -2514,17 +2680,31 @@
     const area = h("input", { id: "rec-site-area", type: "number", min: 0, step: "any", placeholder: "20000", style: "width:8em" });
     const areaUnit = h("select", { id: "rec-site-area-unit", "aria-label": "area unit" }, h("option", {}, "ft²"), h("option", {}, "m²"));
     const go = h("button", { type: "button", class: "primary", id: "rec-site-create" }, "Create site");
-    const msg = panel("New site", h("label", {}, "Name ", name), h("label", {}, "Time zone ", tz),
+    const country = h("input", { id: "rec-site-country", placeholder: "US", size: 6, title: "sets the base degree days are counted from" });
+    const lat = h("input", { id: "rec-site-lat", type: "number", step: "any", min: -90, max: 90, placeholder: "42.36", style: "width:7em" });
+    const lon = h("input", { id: "rec-site-lon", type: "number", step: "any", min: -180, max: 180, placeholder: "-71.06", style: "width:7em" });
+    const wx = h("select", { id: "rec-site-weather" }, h("option", { value: "" }, "none for now"), h("option", { value: "open-meteo" }, "Open-Meteo, for these coordinates"));
+    const admin = user.role === "admin";
+    if (!admin) { wx.disabled = lat.disabled = lon.disabled = true; }
+    const lost = h("p", { class: "small muted", id: "rec-site-loses" });
+    const hint = () => { lost.textContent = (wx.value ? "Weather here is estimated by a model for the coordinates, not measured." : `${admin ? "" : "An admin sets a site's weather, on the site's page. "}Without weather the site has no degree days, no energy baseline that allows for the weather, and no KPIs per degree day.`); };
+    wx.addEventListener("change", hint); hint();
+    // coordinates given are for the weather, unless "none" is then picked by hand
+    for (const x of [lat, lon]) x.addEventListener("change", () => { if (lat.value && lon.value) { wx.value = "open-meteo"; hint(); } });
+    const msg = panel("New site", h("label", {}, "Name ", name), h("label", {}, "Time zone ", tz), h("label", {}, "Country ", country),
+      h("label", {}, "Latitude, longitude ", h("span", { style: "display:flex;gap:.3em" }, lat, lon)), h("label", {}, "Weather ", wx), lost,
       h("label", {}, "Floor area ", h("span", { style: "display:flex;gap:.3em" }, area, areaUnit)), h("label", {}, "Other tags ", tags), h("div", { class: "row" }, go, " "));
-    const make = () => ({ ...parseTags(tags.value), ...(area.value ? { area: { val: Number(area.value), unit: areaUnit.value } } : {}), tz: tz.value.trim() || "UTC" });
+    const make = () => ({ ...parseTags(tags.value), ...(area.value ? { area: { val: Number(area.value), unit: areaUnit.value } } : {}), ...(country.value.trim() ? { geoCountry: country.value.trim() } : {}), tz: tz.value.trim() || "UTC" });
     willSave(msg, () => tagWords(make()));
     go.addEventListener("click", async () => {
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }
+      if (wx.value && (lat.value === "" || lon.value === "")) { msg.textContent = 'give the latitude and longitude its weather is read for, or choose "none for now"'; return; }
       const ok = latest("record");
       try {
         const { data } = await api("POST", "/records", { kind: "site", dis: name.value.trim(), tags: make() });
+        const weather = wx.value ? ` ${await setWeather(refOf(data.id), lat.value, lon.value, areaUnit.value)}` : "";
         // the new site is the one selected, so "Add equipment here" is about it
-        said(await afterChange(refOf(data.id), ok), "Created", `created site ${name.value.trim()}, now selected: "Add equipment here" adds to it`);
+        said(await afterChange(refOf(data.id), ok), "Created", `created site ${name.value.trim()}, now selected: "Add equipment here" adds to it.${weather}`);
       } catch (e) { msg.textContent = e.message; }
     });
   });
@@ -2635,22 +2815,71 @@
     try {
       const list = [...recs.values()];
       const data = await Promise.all(list.map((r) => hisFor(r, spec)));
+      const lines = await Promise.all(list.map((r) => (hasLimits(r) ? limitLines(r, spec, list.length > 1) : [])));
       if (seq !== P.seq) return;
-      const series = list.map((r, i) => ({ name: dis(r), unit: r.unit || "", bool: r.kind === "Bool", t: data[i].t, v: data[i].v }));
+      const series = list.map((r, i) => ({ name: dis(r), unit: r.unit || "", bool: r.kind === "Bool", t: data[i].t, v: data[i].v, limits: lines[i] }));
       // chart the span the server used for the range (the points' tz), not the browser's
       const starts = data.map((d) => d.start).filter(Number.isFinite), ends = data.map((d) => d.end).filter(Number.isFinite);
       // points in several zones: the pages' zone, and the chart says which
-      BalerChart.draw($("#chart"), series, { zone: BalerChart.sharedZone(data.map((d) => d.zone)),
+      BalerChart.draw($("#chart"), series, { legend: false, zone: BalerChart.sharedZone(data.map((d) => d.zone)),
         start: starts.length ? Math.min(...starts) : spec.start, end: ends.length ? Math.max(...ends) : spec.end });
       const n = data.reduce((a, d) => a + d.t.length, 0);
       msg.textContent = `${n.toLocaleString()} samples, ${Math.round(performance.now() - t)} ms`;
       $("#chart-legend").replaceChildren(...series.map((s, i) => h("span", {},
-        h("span", { class: "sw", style: `background:${s.color}` }), `${s.name}${s.unit ? ` (${s.unit})` : ""} · ${data[i].t.length}`,
+        BalerChart.swatch(s), `${s.name}${s.unit ? ` (${s.unit})` : ""} · ${data[i].t.length}`,
         P.checked.has(refVal(list[i].id)) ? h("button", { type: "button", title: "remove", onclick: () => toggleCheck(list[i], false) }, "×") : null)));
+      showLimits(list, spec, seq);
     } catch (e) {
       if (seq === P.seq && e.status !== 401) msg.replaceChildren(h("span", { class: "error" }, e.message));
     }
   }
+
+  // the charted points that have limits: each time one went outside them, why, and the record to print (#411)
+  const hasLimits = (r) => r.limitLow != null || r.limitHigh != null;
+  // its limit lines, as the server read them (in the point's own unit); one that can't be read is said under the chart
+  async function limitLines(r, spec, named) {
+    try {
+      const { data: e } = await api("GET", `/evidence?${new URLSearchParams({ point: refVal(r.id), range: spec.param })}`);
+      return ["low", "high"].filter((k) => e.limits[k] != null).map((k) => ({ v: e.limits[k], label: `${named ? `${e.dis} ` : ""}${k} limit ${num(e.limits[k])} ${e.unit}` }));
+    } catch { return []; }
+  }
+  async function showLimits(list, spec, seq) {
+    const box = $("#chart-limits"), some = list.filter(hasLimits);
+    box.replaceChildren();
+    if (!some.length && isEditor() && list.some((r) => r.kind === "Number")) box.append(h("p", { class: "muted" }, "No limits set here. To list each time a point goes outside its limits, edit its tags: limitLow, limitHigh, and limitSource for where they come from."));
+    for (const r of some) {
+      const q = new URLSearchParams({ point: refVal(r.id), range: spec.param });
+      let e;
+      try { ({ data: e } = await api("GET", `/evidence?${q}`)); } catch (x) { if (seq === P.seq) box.append(h("p", { class: "error" }, `${dis(r)}: ${x.message}`)); continue; }
+      if (seq !== P.seq) return;
+      const noted = (x, k) => x.notes.map((n) => n[k]).filter(Boolean).join("; ");
+      const note = async (x) => {
+        const got = await uiDialog({ title: `Note on ${fmtIso(x.start, e.tz)}`, text: "Kept with your name and the time. A note can't be changed later, only added to.",
+          fields: [{ name: "cause", label: "Cause", required: true }, { name: "action", label: "Action taken" }], ok: "Add note" });
+        if (!got) return;
+        try { await api("POST", "/evidence/notes", { point: refVal(r.id), at: x.at_ms, ...got }); if (seq === P.seq) showLimits(list, spec, seq); } catch (err) { notify(err.message); }
+      };
+      const cols = ["Began", "Ended", "Hours", "Worst", "How it ended", "Cause", "Action taken"];
+      box.append(h("section", { class: "card limits", "data-point": refVal(r.id) }, h("h3", {}, `${e.dis}: outside its limits`),
+        h("p", {}, `Limits ${e.limits_words}. Outside them ${plural(e.excursions_total, "time")}, ${fmt1(e.hours_out)} hours; readings cover ${fmt1(e.covered_pct)} % of the period.`),
+        e.excursions.length ? h("div", { class: "scroll" }, h("table", { class: "grid small" }, h("thead", {}, h("tr", {}, [...cols, ""].map((c) => h("th", {}, c)))),
+          h("tbody", {}, e.excursions.map((x) => h("tr", {}, h("td", {}, fmtIso(x.start, e.tz)), h("td", {}, fmtIso(x.end, e.tz)), h("td", { class: "num" }, fmt1(x.hours)),
+            h("td", { class: "num" }, `${num(x.worst)} ${e.unit}`), h("td", {}, x.ended), h("td", {}, noted(x, "cause")), h("td", {}, noted(x, "action")),
+            h("td", {}, isEditor() ? h("button", { type: "button", class: "small", onclick: () => note(x) }, "Add note") : "")))))) : "",
+        h("div", { class: "row wrap" }, h("button", { type: "button", class: "limits-print", onclick: () => openReport(`/evidence/report?${q}`).catch((x) => notify(x.message)) }, "Printable record"),
+          h("button", { type: "button", class: "limits-csv", onclick: () => saveCsv(`outside-limits-${e.resolved.first}-to-${e.resolved.last}.csv`, [
+            ["Site", "Equipment", "Point", "Time zone", ...cols.slice(0, 3), `Worst (${e.unit})`, ...cols.slice(4), "Low limit", "High limit", "Limits from"],
+            ...e.excursions.map((x) => [e.site_dis, e.equip_dis, e.dis, e.tz, x.start, x.end, x.hours, x.worst, x.ended, noted(x, "cause"), noted(x, "action"), e.limits.low, e.limits.high, e.limits.source])]) },
+          "Download these (CSV)"))));
+    }
+  }
+  $("#points-csv").addEventListener("click", async () => {
+    const recs = new Map(P.checked);
+    if (P.current) recs.set(refVal(P.current.id), P.current);
+    if (!recs.size) { notify("Pick a point first."); return; }
+    try { await download(`/export/readings.csv?${pointsQuery(recs)}`); } catch (e) { notify(e.message); }
+  });
+  const pointsQuery = (recs) => new URLSearchParams([...[...recs.keys()].map((id) => ["point", id]), ["range", rangeSpec().param]]);
 
   // ------------------------------------------------------------ alarms
   let alarmTimer = null, alarmsInit = false;
@@ -3504,7 +3733,10 @@
     if (r.kind === "table") {
       if (r.chartable && $("#chart-toggle").checked) parts.push(resultChart(r));
       parts.push(h("div", { class: "small muted" }, `${(r.summary && r.summary.rows) ?? r.rows.length} rows × ${r.columns.length} columns${r.truncated ? ` (first ${r.rows.length} returned)` : ""}`));
-      parts.push(resultGrid(r));
+      parts.push(resultGrid(r), h("button", { type: "button", id: "result-csv", onclick: () => saveCsv("console-result.csv", [
+        [r.index_name || (r.chartable ? "Time" : ""), ...(r.tz ? ["Time zone"] : []), ...r.columns.map((c, j) => (r.units && r.units[j] ? `${c} (${r.units[j]})` : c))],
+        ...r.rows.map((row, i) => [r.index ? r.index[i] : i, ...(r.tz ? [r.tz] : []), ...row.map((v) => (v && typeof v === "object" ? JSON.stringify(v) : v))])]) },
+      `Download ${r.truncated ? `these ${r.rows.length} rows` : "this table"} (CSV)`));
     } else if (r.kind === "value") {
       parts.push(h("pre", {}, typeof r.value === "string" ? r.value : JSON.stringify(r.value, null, 2)));
     } else if (r.kind === "summary" && r.summary) {
@@ -3598,7 +3830,7 @@
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
-  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, fmtIso, plural,
+  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural,
     role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER,
     readAll, refVal, switchSites, switchHistory, switchChange, writeAuditLink, changing, latest };
   start();

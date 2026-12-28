@@ -497,7 +497,7 @@ def _dd(r: dict, k: str) -> str:
         return _hs_text(r["dd_not_judged"])
     if r.get(k) is None:
         return "–"
-    return f"{_fmt(r[k])} {r.get('degree_day_unit') or ''}".strip()
+    return " ".join(x for x in (_fmt(r[k]), r.get("degree_day_unit"), f"({r['weather_kind']} weather)" if r.get("weather_kind") else "") if x)
 
 
 def _fault_cost(r: dict):
@@ -522,6 +522,9 @@ def _cost_cell(r: dict, tot: dict):
     return f"{_fmt(out) if isinstance(out, float) else out} (partial)" if r.get("partial") else out
 
 
+NOT_JUDGED = ("not_judged", "not_reporting")  # the states "n of m units not judged" counts (unit_health.caveat)
+
+
 def _faults_tile(app, sites: list | None, equips: list | None, rng: str) -> dict:
     from baler.single import faults, unit_health
 
@@ -533,8 +536,9 @@ def _faults_tile(app, sites: list | None, equips: list | None, rng: str) -> dict
                                             "finding_class")}
                      for r in f["rows"][:50]],
             # equipment a rule couldn't judge now, and how many are healthy (Today's count): not judged is not clean
-            "not_judged": [{k: e[k] for k in ("equip", "equip_dis", "site_dis", "says", "not_judged")}
-                           for e in f["judgement"]["equips"] if e["not_judged"]],
+            "not_judged": [{k: e[k] for k in ("equip", "equip_dis", "site_dis", "state", "says")}
+                           | {"not_judged": e["not_judged"] or [{"reason": re.sub("^Not judged: ", "", e["health_words"])}]}
+                           for e in f["judgement"]["equips"] if e["not_judged"] or e["state"] in NOT_JUDGED],
             # #466: the units as Today counts them (unit_health: one answer)
             "units": f["judgement"]["units"], "fully_checked": f["judgement"]["fully_checked"],
             "units_words": unit_health.census_words(f["judgement"]["units"], f["judgement"]["fully_checked"]),
@@ -552,7 +556,8 @@ def _alarms_tile(app, sites: list | None, equips: list | None, rng: str | None =
     from baler.single import alarms
 
     rows = [a for a in alarms.list_alarms(app, "open") if a.get("cleared_at") is None]
-    if sites is not None or equips is not None:
+    dis = {}
+    if rows:
         import openhay as oh
 
         refs = list(dict.fromkeys(a["point_ref"] for a in rows))
@@ -562,10 +567,11 @@ def _alarms_tile(app, sites: list | None, equips: list | None, rng: str | None =
             if rec:
                 s, e = rec.get("siteRef"), rec.get("equipRef")
                 owner[rec["id"].id] = (getattr(s, "id", None), getattr(e, "id", None))
+        dis = {r["id"].id: str(r.get("dis") or r["id"].id) for r in app.backend.read_filter("site", None)}
         rows = [a for a in rows if (sites is None or owner.get(a["point_ref"], (None, None))[0] in sites)
                 and (equips is None or owner.get(a["point_ref"], (None, None))[1] in equips)]
     return {"kind": "alarms", "open": len(rows),
-            "rows": [{"point": a["point_dis"], "rule": a["rule_name"], "message": a["message"],
+            "rows": [{"site": dis.get((owner.get(a["point_ref"]) or (None,))[0]), "point": a["point_dis"], "rule": a["rule_name"], "message": a["message"],
                       "severity": a["severity"], "opened_at": a["opened_at"],
                       "acked": a["acked_at"] is not None} for a in rows[:200]]}
 
@@ -576,28 +582,16 @@ def _energy_tile(app, sites: list | None, equips: list | None, rng: str) -> dict
     e = energy.summary(app, rng, sites)
     return {"kind": "energy", "totals": e["totals"], "range": rng, "resolved": e["resolved"],
             "sites": [{k: r.get(k) for k in ("dis", "kwh", "peak_kw", "peak_at", "cost", "currency", "kwh_per_area", "kwh_per_area_unit", "hdd",
-                                             "cdd", "degree_day_unit", "dd_not_judged", "doubtful", "doubtful_reason",
+                                             "cdd", "degree_day_unit", "dd_not_judged", "weather_kind", "doubtful", "doubtful_reason",
                                              "cost_note")}
                       for r in e["sites"]]}
 
 
-def _match_not_judged(r: dict, cav: dict | None, ch: dict) -> dict:
-    """A faults tile's units in two lists (#496): "not_judged", the units the caveat counts, each of them, so its
-    count is the list's; and "partly_judged", the others some rule could not check. At most 50 of each are named.
-    `ch`: choices(), for the site of a unit no rule spoke of."""
-    from baler import haystack_api as ha
-
-    if not cav or "units" not in cav:  # it doesn't name them: one list, as it can't be said which were only partly judged
-        n = len(r["not_judged"])
-        return {**r, "not_judged": r["not_judged"][:50], **({"not_judged_more": n - 50} if n > 50 else {})}
-    counted = {u["equip"]: u for u in (cav or {}).get("units") or []}
-    listed = {ha.ref_to_uri(e["equip"]) if e.get("equip") else None: e for e in r["not_judged"]}
-    dis = {s["id"]: s["dis"] for s in ch["sites"]}
-    sites = {ha.ref_to_uri(e["id"]): dis.get(e["siteRef"]) for e in ch["equips"]}
-    whole = [listed.get(uri) or {"equip_dis": u["dis"], "site_dis": sites.get(uri), "says": u["words"],
-                                 "not_judged": [{"reason": re.sub(r"^Not judged: ", "", u["words"])}]}
-             for uri, u in counted.items()]
-    part = [e for e in r["not_judged"] if not e.get("equip") or ha.ref_to_uri(e["equip"]) not in counted]
+def _match_not_judged(r: dict) -> dict:
+    """A faults tile's units in two lists (#496): "not_judged", each unit the NOT JUDGED line counts, by its state, so
+    its count is the list's; and "partly_judged", the others some rule could not check. At most 50 of each are named."""
+    whole = [e for e in r["not_judged"] if e["state"] in NOT_JUDGED]
+    part = [e for e in r["not_judged"] if e["state"] not in NOT_JUDGED]
     n = len(part)
     out = {**r, "not_judged": whole[:50], "partly_judged": part[:50]}
     out |= {f"{k}_more": len(v) - 50 for k, v in (("not_judged", whole), ("partly_judged", part)) if len(v) > 50}
@@ -719,7 +713,7 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
         if isinstance(r, dict) and r.get("kind") in ("alarms", "faults") and not_judged():
             r = {**r, "units_not_judged": not_judged()}  # (not "not_judged": the faults tile's list of equipment)
         if isinstance(r, dict) and r.get("kind") == "faults":
-            r = _match_not_judged(r, not_judged(), ch)
+            r = _match_not_judged(r)
         if isinstance(r, dict) and _scope_says(t, r, e_arg):
             r = {**r, "scope_says": _scope_says(t, r, e_arg)}
         if t["type"] == "kpi" and isinstance(r, dict) and r.get("kind") == "kpi":
@@ -1016,12 +1010,24 @@ def _at(t, tz: str) -> str:
     return fx.local(t, tz)
 
 
+_DASHES = ("", "7 3", "2 3", "9 3 2 3", "14 4")  # as the page's charts (chart.js): lines differ without colour too
+
+
+def _stroke(i: int, s: dict) -> str:
+    """Line i's colour and dash, on the report's chart and in its legend: no two alike (#499). Not trusted: thin, and
+    always dashed."""
+    dash = _DASHES[i % 5] or ("5 4" if s.get("not_trusted") else "")
+    return (f'stroke="{_PALETTE[i % 8]}" stroke-width="{1 if s.get("not_trusted") else 1.5}"'
+            + (f' stroke-dasharray="{dash}"' if dash else ""))
+
+
 def _svg(data: dict, tz: str, w: int = 640, h: int = 200) -> str:
     vals = [v for s in data.get("series", []) for v in s["values"] if v is not None]
     n = len(data.get("ts", []))
     if not vals or n < 2:
         return "<p class=empty>No data in this period.</p>"
-    lo, hi = min(vals), max(vals)
+    limits = data.get("limits") or []  # [(value, label)]: a dashed line each, always in view (evidence.py)
+    lo, hi = min([*vals, *(v for v, _l in limits)]), max([*vals, *(v for v, _l in limits)])
     span = (hi - lo) or 1.0
     pad = 36
     parts = [f'<svg viewBox="0 0 {w} {h + 20}" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">',
@@ -1040,15 +1046,18 @@ def _svg(data: dict, tz: str, w: int = 640, h: int = 200) -> str:
             pts.append(f"{x:.1f},{y:.1f}")
         if pts:
             path.append(pts)
-        dash = ' stroke-dasharray="5 4"' if s.get("not_trusted") else ""  # not trusted: dashed, and said
         for seg in path:
-            parts.append(f'<polyline fill="none" stroke="{_PALETTE[i % 8]}" stroke-width="1.5"{dash} '
+            parts.append(f'<polyline fill="none" {_stroke(i, s)} '
                          f'points="{" ".join(seg)}"/>')
+    for v, label in limits:
+        y = 4 + (h - 8) * (1 - (v - lo) / span)
+        parts.append(f'<line x1="{pad}" x2="{w}" y1="{y:.1f}" y2="{y:.1f}" stroke="#b00" stroke-dasharray="6 4"/>'
+                     f'<text x="{w}" y="{y + 11 if y < 20 else y - 3:.1f}" font-size="10" fill="#b00" text-anchor="end">{html.escape(label)}</text>')
     first, last = _at(data["ts"][0], tz), _at(data["ts"][-1], tz)
     parts.append(f'<text x="{pad}" y="{h + 16}" font-size="10" fill="#555">{html.escape(first)}</text>')
     parts.append(f'<text x="{w}" y="{h + 16}" font-size="10" fill="#555" text-anchor="end">{html.escape(last)}</text>')
     parts.append("</svg>")
-    legend = " ".join(f'<span style="color:{_PALETTE[i % 8]}">&#9632;</span> {html.escape(s["name"])}'
+    legend = " ".join(f'<svg width="30" height="10"><line x1="0" x2="30" y1="5" y2="5" {_stroke(i, s)}/></svg> {html.escape(s["name"])}'
                       + (" <b class=warn>(not trusted)</b>" if s.get("not_trusted") else "")
                       + (f' <b class=warn>({html.escape(s["retired"])})</b>' if s.get("retired") else "")
                       + (f' <b class=warn>({html.escape(s["switched_off"])})</b>' if s.get("switched_off") else "")
@@ -1186,6 +1195,27 @@ def _scope_words(v: dict) -> str:
     return ", ".join(x for x in (some("sites", "site", "sites") or "all sites", some("equips", "unit", "units")) if x)
 
 
+REPORT_CSS = (
+    "body{font:14px system-ui,sans-serif;color:#222;max-width:900px;margin:24px auto;padding:0 16px}"
+    "h1{font-size:22px;margin:0}.meta{color:#666;margin:4px 0 20px}"
+    ".tile{break-inside:avoid;border:1px solid #ddd;border-radius:6px;padding:12px 16px;margin:0 0 16px}"
+    "h2{font-size:15px;margin:0 0 8px}.big{font-size:28px;margin:4px 0}.big small{font-size:14px;color:#666}"
+    "table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:3px 8px;"
+    "border-bottom:1px solid #eee}th{color:#555}.note,.legend,.empty{color:#666;font-size:12px}"
+    ".error{color:#b00}.warn{color:#9a5b00;font-size:13px}@media print{body{margin:0}}")
+
+
+def send_page(h, text: str) -> None:
+    """A page to print: nothing in it can load or run anything."""
+    page = text.encode()
+    h.send_response(200)
+    h.send_header("Content-Type", "text/html; charset=utf-8")
+    h.send_header("Content-Length", str(len(page)))
+    h.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+    h.end_headers()
+    h.wfile.write(page)
+
+
 def render_html(v: dict) -> str:
     out, tz = [], _report_tz(v)
     why = provisional(v)
@@ -1239,8 +1269,8 @@ def render_html(v: dict) -> str:
             out.append(_html_table(d["columns"], d["rows"]))
         elif kind == "alarms":
             out.append(f'<p class=note>{_alarm_count(d)}</p>')
-            out.append(_html_table(["Point", "Rule", "Severity", "Opened", "Acked"],
-                                   [[a["point"], a["rule"], a["severity"],
+            out.append(_html_table(["Site", "Point", "Rule", "Severity", "Opened", "Acked"],
+                                   [[a.get("site"), a["point"], a["rule"], a["severity"],
                                      _at(a["opened_at"], tz),
                                      "yes" if a["acked"] else "no"] for a in d["rows"]]) if d["rows"]
                        else "<p class=empty>No open alarms.</p>")
@@ -1282,15 +1312,7 @@ def render_html(v: dict) -> str:
     if _routine(v):
         out.append(f"<p class=note>{html.escape(_routine(v))}</p>")
     return ("<!DOCTYPE html><html><head><meta charset=utf-8>"
-            f"<title>{html.escape(v['name'])}</title><style>"
-            "body{font:14px system-ui,sans-serif;color:#222;max-width:900px;margin:24px auto;padding:0 16px}"
-            "h1{font-size:22px;margin:0}.meta{color:#666;margin:4px 0 20px}"
-            ".tile{break-inside:avoid;border:1px solid #ddd;border-radius:6px;padding:12px 16px;margin:0 0 16px}"
-            "h2{font-size:15px;margin:0 0 8px}.big{font-size:28px;margin:4px 0}.big small{font-size:14px;color:#666}"
-            "table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:3px 8px;"
-            "border-bottom:1px solid #eee}th{color:#555}.note,.legend,.empty{color:#666;font-size:12px}"
-            ".error{color:#b00}.warn{color:#9a5b00;font-size:13px}@media print{body{margin:0}}"
-            f"</style></head><body><h1>{html.escape(v['name'])}</h1>"
+            f"<title>{html.escape(v['name'])}</title><style>{REPORT_CSS}</style></head><body><h1>{html.escape(v['name'])}</h1>"
             f"<p class=meta>{html.escape(_scope_words(v))} · {html.escape(_period(v))} · generated "
             f"{html.escape(_at(v['generated_at'], tz))}</p>"
             + "".join(out) + "</body></html>")
@@ -1340,7 +1362,7 @@ def render_text(v: dict) -> str:
             lines += [f"  NOT TRUSTED: {w}" for w in _not_trusted(d)]
         elif kind == "alarms":
             lines.append(f"  {_alarm_count(d)}")
-            lines += [f"  {a['severity']}: {a['point']} - {a['message']}" for a in d["rows"]]
+            lines += [f"  {a['severity']}: {a['site'] + ': ' if a.get('site') else ''}{a['point']} - {a['message']}" for a in d["rows"]]
         elif kind == "energy":
             lines.append(f"  {_fmt(d['totals']['kwh'])} kWh, cost {_money(d['totals'])}"
                          + (f" {_energy_only(d)}" if _energy_only(d) else ""))
@@ -1494,13 +1516,7 @@ def register(app) -> None:
         if parts[2] == "data":
             send_json(h, 200, v)
         elif parts[2] == "report":
-            page = render_html(v).encode()
-            h.send_response(200)
-            h.send_header("Content-Type", "text/html; charset=utf-8")
-            h.send_header("Content-Length", str(len(page)))
-            h.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:")
-            h.end_headers()
-            h.wfile.write(page)
+            send_page(h, render_html(v))
         else:
             send_json(h, 404, {"error": "not found"})
 

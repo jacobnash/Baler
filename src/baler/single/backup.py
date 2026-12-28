@@ -15,6 +15,7 @@ The archive holds `graph/`, `baler.db` and `manifest.json`: when, from where,
 counts (triples, points with history, stored history rows, users) and a SHA-256 of each file.
 `restore` refuses a directory that already has data, unpacks, checks every
 file's SHA-256 and the counts against the manifest, and exits 1 on a mismatch.
+Both leave a note in the server's data directory (`note`), which its System page shows.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import tarfile
 import tempfile
 import time
@@ -31,6 +33,26 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 FORMAT = 1
+NOTES = "backup-notes.json"  # in the data directory: the last backup and the last tested restore, for the System page
+
+
+def notes(data: str | Path) -> dict:
+    try:
+        got = json.loads((Path(data) / NOTES).read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def note(data: Path, what: str, said: dict) -> None:
+    """Keep `said` as the last `what` (backup or restore) of `data`. The backup or restore stands without it."""
+    part = data / (NOTES + ".partial")
+    try:
+        part.write_text(json.dumps({**notes(data), what: said}))
+        os.chmod(part, 0o644)  # no secret in it, and the server may run as another user than the backup
+        part.replace(data / NOTES)
+    except OSError as exc:
+        print(f"backup: the System page won't show this: {exc}", file=sys.stderr)
 
 
 def _sha256(path: Path) -> str:
@@ -105,11 +127,14 @@ def backup(data: str | Path, out: str | Path) -> dict:
             for name in ["manifest.json", "baler.db", "graph"]:
                 tar.add(tmp / name, arcname=name)
         part.replace(out)
+    note(data, "backup", {"at": time.time(), "file": out.name, "bytes": out.stat().st_size})
     return {"out": str(out), "bytes": out.stat().st_size, "seconds": round(time.monotonic() - t0, 1),
             "counts": manifest["counts"]}
 
 
-def restore(archive: str | Path, data: str | Path) -> dict:
+def restore(archive: str | Path, data: str | Path, live: str | Path | None = None) -> dict:
+    """`live`: the running server's data directory. A backup of it restored elsewhere and checked is its tested
+    restore, noted there for the System page."""
     archive, data = Path(archive), Path(data)
     if data.exists() and any(data.iterdir()):
         raise SystemExit(f"{data} already has files: restore into an empty or new directory")
@@ -145,5 +170,8 @@ def restore(archive: str | Path, data: str | Path) -> dict:
         shutil.rmtree(data, ignore_errors=True)  # half a restore is not a data directory
         raise
     (data / "manifest.json").rename(data / "restored-from.json")
+    if live and (Path(live) / "baler.db").exists() and Path(live).resolve() != data.resolve() \
+            and manifest.get("source") == str(Path(live).resolve()):
+        note(Path(live), "restore", {"at": time.time(), "file": archive.name, "ok": not problems, "created": manifest["created"]})
     return {"data": str(data), "ok": not problems, "problems": problems, "counts": counts or manifest["counts"],
             "created": manifest["created"], "seconds": round(time.monotonic() - t0, 1)}
