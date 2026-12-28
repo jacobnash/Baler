@@ -27,7 +27,7 @@
     <a href="#users" data-tab="users" id="tab-users" class="admin-only">Users</a>
   </nav>
   <span class="spacer"></span>
-  <span id="who" class="muted"></span>
+  <a id="who" class="muted" href="#account" title="Your account: change your password" hidden></a>
   <span id="role-note" class="small muted" hidden></span>
   <button id="logout" type="button" hidden>Log out</button>
 </header>
@@ -676,11 +676,12 @@
     </details>
   </section>
 
-  <!-- a one-time password: replaced before anything else -->
+  <!-- your own password: from the name in the header (#account), or a one-time one, replaced before anything else -->
   <section id="view-password" class="view" hidden>
     <form id="password-form" class="card narrow">
-      <h1>Choose your password</h1>
-      <p class="muted small">The password you signed in with was set by an admin, or has expired. Choose your own to go on: at least 12 characters, not a commonly used one, and without your name or email address in it.</p>
+      <h1 id="password-title">Choose your password</h1>
+      <p id="password-why" class="muted small"></p>
+      <p class="muted small">A new password has at least 12 characters, is not a commonly used one, and does not have your name or email address in it.</p>
       <label>Password you signed in with <input name="current" type="password" required autocomplete="current-password"></label>
       <label>New password <input name="new" type="password" required minlength="12" autocomplete="new-password"></label>
       <label>New password again <input name="confirm" type="password" required minlength="12" autocomplete="new-password"></label>

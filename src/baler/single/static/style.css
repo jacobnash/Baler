@@ -352,7 +352,7 @@ ol.mv-list { counter-reset: mv; }
   .menu-open nav { display: flex; }
   header nav a { padding: .6rem .8rem; font-size: 14px; }
   #who { display: none; order: 4; } /* one line of header: who is signed in is under the menu */
-  .menu-open #who { display: block; }
+  .menu-open #who { display: block; padding: .6rem .8rem; }
   #range-bar { scroll-margin-top: 4rem; } /* a point picked in the list: its chart, clear of the header */
   table.grid:not(.tags) { display: block; overflow-x: auto; }
   .pack table.grid { display: table; }

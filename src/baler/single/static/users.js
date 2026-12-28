@@ -217,10 +217,15 @@
     loadSessions();
   }
 
-  // a session opened with a one-time password: choose a new one before anything else
-  function mustChange(done) {
+  // your own password: `me`, from the account page; without it, a session opened with a one-time password, which
+  // chooses a new one before anything else
+  function ownPassword(done, me) {
     const f = $("#password-form");
     f.reset();
+    $("#password-title").textContent = me ? "Your account" : "Choose your password";
+    $("#password-why").textContent = me ? `You are signed in as ${me.email} (${me.role}). Changing your password signs you out everywhere else.`
+      : "The password you signed in with was set by an admin, or has expired. Choose your own to go on.";
+    $("#password-submit").textContent = me ? "Change password" : "Set password";
     $("#password-msg").textContent = "";
     f.onsubmit = async (ev) => {
       ev.preventDefault();
@@ -228,6 +233,7 @@
       try {
         const { data } = await api("POST", "/auth/password", { current: f.current.value, new: f.new.value });
         f.reset();
+        if (me) notify("Your password is changed.", "done");
         done(data);
       } catch (e) { $("#password-msg").textContent = e.message; }
     };
@@ -275,5 +281,5 @@
     loadSessions();
   }
 
-  window.BalerUsers = { enter, mustChange, sites: () => SITES, loadSites };
+  window.BalerUsers = { enter, ownPassword, sites: () => SITES, loadSites };
 })();

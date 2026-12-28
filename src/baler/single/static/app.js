@@ -171,7 +171,7 @@
   let setupMode = false;
   async function showLogin() {
     $("#login-lapsed").textContent = lapsed; $("#login-lapsed").hidden = !lapsed;
-    $("#tabs").hidden = $("#menu").hidden = true; $("#logout").hidden = true; $("#who").textContent = "";
+    $("#tabs").hidden = $("#menu").hidden = true; $("#logout").hidden = $("#who").hidden = true; $("#who").textContent = "";
     showView("login");
     try {
       const { data } = await api("GET", "/auth/setup");
@@ -245,13 +245,16 @@
     $("#rule-form").reset(); $("#rule-form").id.value = ""; $("#rule-form-msg").textContent = "";
     $("#calc-editor").replaceChildren(); $("#calc-editor").hidden = true;
     $("#user-form").site.replaceChildren();
+    $("#password-form").reset();
     resetPoints();  // the tree and chart were the last user's: their sites (item 8)
     showLogin();
   }
+  const newSession = (data) => { localStorage.setItem(TOKEN, data.token); start(); };  // a changed password ended the old one
   function loggedIn(u) {
     user = u || {};
     BalerChart.setZone(user.tz);  // every time on every page, from here on (#407)
     $("#who").textContent = `${user.email || ""}${user.role ? ` (${user.role})` : ""}`;
+    $("#who").hidden = false;
     // a refusal says why: a viewer sees the same pages with the action buttons left out, so say so once, here
     const note = $("#role-note");
     if (note) {
@@ -262,7 +265,7 @@
     if (user.must_change) {  // a one-time password: nothing else until it is replaced
       $("#tabs").hidden = $("#menu").hidden = true; $("#logout").hidden = false;
       showView("password");
-      window.BalerUsers.mustChange((data) => { localStorage.setItem(TOKEN, data.token); start(); });
+      window.BalerUsers.ownPassword(newSession);
       return;
     }
     $("#tabs").hidden = $("#menu").hidden = false; $("#logout").hidden = false;
@@ -325,6 +328,7 @@
     const [hashName, ...rest] = location.hash.replace("#", "").split("/");
     let name = hashName || "today";  // the morning view is where a sign-in lands; an explicit #hash still wins
     if (user.must_change) { loggedIn(user); return; }
+    if (name === "account") { showView("password"); window.BalerUsers.ownPassword(newSession, user); return; }
     let args = rest.join("/");
     // a page this account can't open says so (which page, what it needs, the account's role), then shows Today: never a
     // silent redirect, and the link's rest is never read as Today's site
