@@ -21,7 +21,55 @@ nothing in the future has happened (QA B7).
 
 from __future__ import annotations
 
+import functools
 from datetime import datetime, timedelta, timezone
+
+
+@functools.lru_cache(maxsize=128)
+def _clock(zone: str) -> tuple:
+    """What a zone's clock does from 2000 to 2037: each change, to the second, with the offset and name after it."""
+    from zoneinfo import ZoneInfo
+
+    z = ZoneInfo(zone)
+
+    def at(t):
+        d = datetime.fromtimestamp(t, z)
+        return d.utcoffset(), d.tzname()
+    t, end, step = 946_684_800, 2_145_916_800, 7 * 86400
+    out = [(t, *at(t))]
+    while t < end:
+        lo, hi = t, t + step
+        if at(hi) != out[-1][1:]:
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                lo, hi = (mid, hi) if at(mid) == out[-1][1:] else (lo, mid)
+            out.append((hi, *at(hi)))
+        t += step
+    return tuple(out)
+
+
+def clocks(zones) -> dict[str, str]:
+    """{zone: one name for its clock}: zones are the same by their rules, not their names (#607), so US/Eastern and
+    America/New_York get one name."""
+    first: dict = {}
+    return {z: first.setdefault(_clock(z), z) for z in sorted(zones)}
+
+
+def shared(zones) -> str | None:
+    """The one zone these zones' clocks share, or None (chart.js sharedZone is the pages' own)."""
+    zones = set(zones)
+    names = set() if None in zones else set(clocks(zones).values())
+    return names.pop() if len(names) == 1 else None
+
+
+def record_zone(app, rec) -> str:
+    """The zone a record's times are shown in (#607): its site's, whatever tz tag of its own it carries (a derived
+    point can hold the install's); the sites' shared one, else the install's, for a record of no site."""
+    from baler import haystack_api as ha
+    from baler.single import findings as fx
+
+    site = (rec.get("id") if "site" in rec else rec.get("siteRef")) if rec else None
+    return fx.site_tz(app, ha.ref_to_uri(site.id) if getattr(site, "id", None) else None)
 
 
 def zone_of(app, sites: list[str] | None = None, point: str | None = None) -> str:
@@ -35,8 +83,14 @@ def zone_of(app, sites: list[str] | None = None, point: str | None = None) -> st
         ids = [r["id"].id for r in app.backend.read_filter("site", None)]
     recs = app.backend.read_ids([oh.Ref(ha.uri_to_ref(i) if i.startswith("urn:") else i) for i in ids]) if ids else []
     zones = {r.get("tz") if r else None for r in recs}
-    zone = zones.pop() if len(zones) == 1 else None
-    return ha._iana(zone if isinstance(zone, str) else ha.DEFAULT_TZ)
+    names = {z if isinstance(z, str) else ha.DEFAULT_TZ for z in zones} or {ha.DEFAULT_TZ}
+    if len(names) == 1:
+        return ha._iana(names.pop())
+    try:
+        one = shared(ha._iana(z) for z in names)
+    except Exception:  # noqa: BLE001 - a name no zone has: they don't share one
+        one = None
+    return one or ha._iana(ha.DEFAULT_TZ)
 
 
 def resolve(app, rng: str, sites: list[str] | None = None, point: str | None = None,
@@ -66,8 +120,9 @@ def resolve_sites(app, rng: str, sites: list[str] | None = None, now: datetime |
     ids = list(sites or []) or [r["id"].id for r in app.backend.read_filter("site", None)]
     per = {sid: resolve(app, rng, [sid], now=now) for sid in ids}
     zones = sorted({p["tz"] for p in per.values()})
-    if len(zones) <= 1:
-        out = resolve(app, rng, sites, now=now) if not per else dict(next(iter(per.values())))
+    one = shared(zones)
+    if one or not zones:
+        out = resolve(app, rng, sites, now=now) if not per else {**next(iter(per.values())), "tz": one}
         out["sites"] = per
         out["zones"] = zones
         return out
