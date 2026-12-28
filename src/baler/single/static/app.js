@@ -69,8 +69,17 @@
   class ApiError extends Error {
     constructor(status, msg) { super(msg); this.status = status; }
   }
+  // When someone last did something here. After a minute of nothing, a request is the page's own (a refresh on a
+  // timer) and says so: the server answers it, but does not count it as use when it signs idle sessions out (#597).
+  let lastInput = Date.now();
+  for (const ev of ["pointerdown", "pointermove", "keydown", "wheel"]) addEventListener(ev, () => { lastInput = Date.now(); }, { capture: true, passive: true });
+  // once a minute, on every page: someone reading or typing is use, though the page asks the server for nothing; and
+  // a page nobody is at finds out that it was signed out, and shows the sign-in form in place of what it showed
+  setInterval(() => { if (user) api("GET", "/auth/me").catch(() => {}); }, 60000);
+  let lapsed = "";  // why the last session ended by itself, shown on the sign-in form
   async function api(method, path, body, accept) {
     const headers = { Accept: accept || "application/json" };
+    if (Date.now() - lastInput > 60000) headers["X-Baler-Background"] = "1";
     const tok = localStorage.getItem(TOKEN);
     if (tok) headers.Authorization = `Bearer ${tok}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -87,9 +96,12 @@
     const text = await res.text();
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }
     if (res.status === 401 && !path.startsWith("/auth/login") && !path.startsWith("/auth/setup")) {
-      localStorage.removeItem(TOKEN);
-      user = null;
-      showLogin();
+      if (localStorage.getItem(TOKEN) === tok) {  // not a late answer about a session since replaced
+        // Haystack's own answer (/api/) doesn't say why; /auth/me does
+        if (tok && path.startsWith("/api/")) data = await fetch("/auth/me", { headers: { ...headers, "X-Baler-Background": "1" } }).then((r) => r.json()).catch(() => null);
+        if (data && data.idle_minutes) lapsed = `You were signed out after ${data.idle_minutes} minutes without use. Log in to go on.`;
+        signedOut();
+      }
       throw new ApiError(401, "log in first");
     }
     // a password that expired while the page was open: the page to choose another, as at sign-in
@@ -148,6 +160,7 @@
   // ------------------------------------------------------------ auth
   let setupMode = false;
   async function showLogin() {
+    $("#login-lapsed").textContent = lapsed; $("#login-lapsed").hidden = !lapsed;
     $("#tabs").hidden = true; $("#logout").hidden = true; $("#who").textContent = "";
     showView("login");
     try {
@@ -170,6 +183,7 @@
     try {
       const { data } = await api("POST", setupMode ? "/auth/setup" : "/auth/login", { email: f.email.value.trim(), password: f.password.value });
       localStorage.setItem(TOKEN, data.token);
+      lapsed = "";
       f.password.value = f.confirm.value = "";
       await start();
     } catch (e) {
@@ -186,16 +200,24 @@
   }
   $("#logout").addEventListener("click", async () => {
     try { await api("POST", "/auth/logout"); } catch { /* token may be gone already */ }
+    lapsed = "";
+    signedOut();
+    location.hash = "";
+  });
+  // the session is over, by the button, by itself or by an admin: the sign-in form, and nothing of theirs left behind
+  // it. The address stays unless they logged out: signing in again goes back to the page they were on
+  function signedOut() {
     localStorage.removeItem(TOKEN);
     user = null;
     document.body.classList.remove("is-admin", "is-editor", "is-limited");
     // nothing of the last user's edit tools, nor of the Users view (who exists, which sites, the audit), stays
-    for (const id of ["rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins"]) $(`#${id}`).replaceChildren();
+    const d = document.getElementById("ui-dialog");
+    if (d.open) d.close("cancel");
+    for (const id of ["rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list"]) $(`#${id}`).replaceChildren();
     $("#user-form").site.replaceChildren();
     resetPoints();  // the tree and chart were the last user's: their sites (item 8)
-    location.hash = "";
     showLogin();
-  });
+  }
   function loggedIn(u) {
     user = u || {};
     BalerChart.setZone(user.tz);  // every time on every page, from here on (#407)

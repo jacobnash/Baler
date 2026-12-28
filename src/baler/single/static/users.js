@@ -196,6 +196,23 @@
     };
   }
 
+  async function loadSessions() {
+    const ok = latest("sessions"), list = $("#session-list");
+    let got;
+    try { ({ data: got } = await api("GET", "/auth/sessions")); } catch (e) { if (ok()) list.replaceChildren(h("p", { class: "error small" }, e.message)); return; }
+    if (!ok()) return;
+    list.replaceChildren(h("table", { class: "grid small", id: "sessions-table" },
+      h("thead", {}, h("tr", {}, ["Who", "Role", "Signed in", "Last used", "From", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, got.map((s) => h("tr", { "data-session-of": s.email }, h("td", {}, s.email, s.current ? h("span", { class: "muted" }, " (this one)") : null),
+        h("td", {}, s.role), h("td", {}, when(s.started)), h("td", {}, when(s.seen)), h("td", {}, s.ip || ""),
+        h("td", {}, h("button", { type: "button", "data-act": "end-session", onclick: () => endSession(s) }, "End")))))));
+  }
+  async function endSession(s) {
+    if (!(await askConfirm(`End this session of ${s.email}? They are signed out there at once, and can sign in again.`, "End session"))) return;
+    try { await api("DELETE", `/auth/sessions/${encodeURIComponent(s.id)}`); } catch (e) { notify(e.message); }
+    loadSessions();
+  }
+
   // a session opened with a one-time password: choose a new one before anything else
   function mustChange(done) {
     const f = $("#password-form");
@@ -250,6 +267,7 @@
     if (!box.dataset.wired) { box.dataset.wired = "1"; box.addEventListener("toggle", () => { if (box.open) loadAudit(); }); }
     load();
     loadRules();
+    loadSessions();
   }
 
   window.BalerUsers = { enter, mustChange, sites: () => SITES, loadSites };

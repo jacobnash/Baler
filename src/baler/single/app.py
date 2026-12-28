@@ -42,8 +42,10 @@ from urllib.parse import parse_qs, urlsplit
 from baler import haystack_api as ha
 from baler import hisquery
 from baler.http_handler_base import PAGING_HEADERS, maybe_gzip
+from baler.scope import claims_from_header
 from baler.single import access
 from baler.single.accounts import (
+    BACKGROUND,
     MUST_CHANGE_ALLOWED,
     LastAdmin,
     SingleAccounts,
@@ -450,6 +452,7 @@ def caller(handler, app: App) -> dict | None:
     browser UI sends the token as a Bearer header too (no cookies: no CSRF)."""
     claims = app.accounts.claims(handler.headers.get("Authorization"))
     if claims is not None:
+        app.accounts.touch(claims, handler)
         from baler.single import write_guard
 
         write_guard.named(claims)  # who this request's writes are for (the graph's write rules)
@@ -471,7 +474,9 @@ def require(handler, app: App, role: str | None = None) -> dict | None:
             too_many(handler, wait)
             return None
         app.accounts.note_bad_token(handler)
-        send_json(handler, 401, {"error": "log in first"})
+        idle = app.accounts.idle_lapse(claims_from_header(handler.headers.get("Authorization")))
+        send_json(handler, 401, {"error": f"signed out after {idle} minutes without use: log in again", "idle_minutes": idle}
+                  if idle else {"error": "log in first"})
         return None
     if claims.get("must_change") and urlsplit(handler.path).path not in MUST_CHANGE_ALLOWED:
         send_json(handler, 403, {"error": "choose a new password first (POST /auth/password): "
@@ -800,6 +805,26 @@ def _core_routes(app: App) -> None:
         token, user = app.accounts.issue_session(app.accounts.get_user(claims["sub"]))
         app.accounts.throttle.audit("password changed", user["email"], client_ip(h), "own password")
         send_json(h, 200, {"token": token, "user": _public(user)})
+
+    @app.route("GET", "/auth/sessions")
+    def sessions(h, app, path, query, body):
+        """The open sessions (admins): whose, since when, last used, from where. `current`: the one asking."""
+        claims = require(h, app, "admin")
+        if claims:
+            send_json(h, 200, [{**s, "current": s["id"] == claims.get("jti")} for s in app.accounts.sessions()])
+
+    @app.route("DELETE", "/auth/sessions/", "/auth/sessions/{id}")
+    def end_session(h, app, path, query, body):
+        """End one session now (admins). Its user can sign in again."""
+        claims = require(h, app, "admin")
+        if not claims:
+            return
+        was = app.accounts.end_session(path.rsplit("/", 1)[-1])
+        if was is None:
+            send_json(h, 404, {"error": "no such open session"})
+            return
+        _audit(h, app, claims, "session ended", was["email"], {"signed_in_from": was["ip"]}, None)
+        send_json(h, 200, {"ok": True})
 
     # API keys for unattended clients: the scale profile's auth_api routes, under /auth
     @app.route("GET", "/auth/api-keys")
@@ -1141,7 +1166,7 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
             self.send_header("Allow", ", ".join(allowed))  # QA regression 9: a 204 that said nothing
             if self._cors_origin():
                 self.send_header("Access-Control-Allow-Methods", ", ".join(allowed))
-                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept")
+                self.send_header("Access-Control-Allow-Headers", f"Content-Type, Authorization, Accept, {BACKGROUND}")
                 self.send_header("Access-Control-Max-Age", "600")
             self.send_header("Content-Length", "0")
             self.end_headers()

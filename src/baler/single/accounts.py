@@ -79,6 +79,10 @@ UNLIMITED_ROLES = ("admin", "device")  # admins see every site; a device's reach
 RANK = {"viewer": 0, "operator": 1, "admin": 2}
 # what a session whose password must be changed first may still do (a one-time password, set by an admin)
 MUST_CHANGE_ALLOWED = ("/auth/password", "/auth/me", "/auth/logout")
+# a request the browser made by itself (a poll, with nobody at the page for a minute) carries this header. It is
+# answered, but is not use: the idle limit runs on. A request without it counts, so a script's or a Haystack client's do
+BACKGROUND = "X-Baler-Background"
+TOUCH_S = 60  # a session's last use is written at most this often: it may end up to a minute early, never late
 
 
 class LastAdmin(ValueError):
@@ -317,10 +321,59 @@ class SingleAccounts:
         scheme = header.split(" ", 1)[0].upper()
         if scheme in ("HELLO", "SCRAM"):
             return True
-        if self.claims(header) is not None:
+        claims = self.claims(header)
+        if claims is not None:
+            self.touch(claims, handler)
             return True
         self.note_bad_token(handler)
         return False
+
+    # --- sessions: idle ones end, and an admin can end any (#597)
+    def touch(self, claims: dict, handler) -> None:
+        """This session was used now, from here. Not for an API key, nor for a request marked BACKGROUND."""
+        jti, now = claims.get("jti"), time.time()
+        if claims.get("kind") == "api_key" or not jti or handler.headers.get(BACKGROUND):
+            return
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT seen FROM sessions WHERE jti = ?", (jti,)).fetchone()
+            if row is not None and now - row[0] < TOUCH_S:
+                return
+            conn.execute("INSERT INTO sessions (jti, user_id, started, seen, ip, expires_at) VALUES (?,?,?,?,?,?)"
+                         " ON CONFLICT (jti) DO UPDATE SET seen = excluded.seen, ip = excluded.ip",
+                         (jti, claims.get("sub"), float(claims.get("iat") or now), now, client_ip(handler), claims.get("exp")))
+            conn.execute("DELETE FROM sessions WHERE expires_at < ?", (int(now),))
+
+    def idle_lapse(self, claims: dict | None) -> int | None:
+        """The idle limit in minutes, when this session has gone unused for longer; else None. A session with no
+        recorded use is measured from its sign-in."""
+        if not claims or claims.get("kind") == "api_key":
+            return None
+        limit = self._sign_in_rules()["idle_minutes_viewer" if claims.get("role") == "viewer" else "idle_minutes"]
+        if not limit:
+            return None
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT seen FROM sessions WHERE jti = ?", (claims.get("jti"),)).fetchone()
+        seen = row[0] if row else float(claims.get("iat") or 0)
+        return limit if time.time() - seen > limit * 60 else None
+
+    def sessions(self) -> list[dict]:
+        """The sessions that still work, the last used first."""
+        with self.pool.connection() as conn:
+            rows = conn.execute("SELECT s.jti, u.email, u.role, s.started, s.seen, s.ip FROM sessions s"
+                                " JOIN users u ON u.id = s.user_id WHERE s.expires_at > ? AND u.disabled = 0"
+                                " AND s.started >= u.tokens_after AND s.jti NOT IN (SELECT jti FROM revoked_tokens)"
+                                " ORDER BY s.seen DESC", (int(time.time()),)).fetchall()
+        got = [dict(zip(("id", "email", "role", "started", "seen", "ip"), r)) for r in rows]
+        return [s for s in got if self.idle_lapse({"role": s["role"], "jti": s["id"]}) is None]
+
+    def end_session(self, session_id: str) -> dict | None:
+        """End one session now. Returns what it was, or None when no open session has that id."""
+        got = next((s for s in self.sessions() if s["id"] == session_id), None)
+        if got is not None:
+            with self.pool.connection() as conn:
+                exp = conn.execute("SELECT expires_at FROM sessions WHERE jti = ?", (session_id,)).fetchone()
+            self.revoke({"jti": session_id, "exp": exp[0] if exp else None})
+        return got
 
     # --- QA A2: failed sign-ins and keys slow down (baler.single.throttle)
     def hold(self, handler, email: str | None = None) -> float:
@@ -394,6 +447,8 @@ class SingleAccounts:
                 return True
             if user[3] or self._password_expired(claims["sub"]):  # it may only replace it (MUST_CHANGE_ALLOWED)
                 claims["must_change"] = True
+            if self.idle_lapse(claims) is not None:
+                return True
             if not jti:
                 return False
             return conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone() is not None

@@ -69,6 +69,8 @@ label { display: block; margin: .3rem 0; }
 label > input:not([type=checkbox]):not([type=radio]), label > textarea, label > select { display: block; width: 100%; margin-top: .15rem; }
 label.small, .row label { display: inline-flex; align-items: center; gap: .25rem; margin: 0; }
 .row label.grow { flex: 1; display: block; min-width: 12rem; }
+#sign-in-rules label > input, #sign-in-rules label > select { display: inline-block; width: auto; }  /* a sentence with the value in it */
+#sign-in-rules p { margin: .4rem 0; }
 .row { display: flex; gap: .4rem; align-items: center; margin: .3rem 0; }
 .row.wrap { flex-wrap: wrap; }
 .row > input { flex: 1; min-width: 0; }

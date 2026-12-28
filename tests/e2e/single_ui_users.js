@@ -191,8 +191,11 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("#sign-in-save");
   await p.waitForSelector("#toast:has-text('Sign-in rules saved')", { timeout: T });
   await p.click("a[data-tab=points]");
+  await p.waitForSelector("#view-points:not([hidden])", { timeout: T });
+  await p.evaluate(() => { document.querySelector("#sign-in-rules").password_kinds.value = "1"; });  // so the 3 is the server's
   await p.click("a[data-tab=users]");
   await p.waitForFunction(() => document.querySelector("#sign-in-rules").password_kinds.value === "3", null, { timeout: T });
+  await p.waitForSelector("#users-table", { timeout: T });
   check(true, "a stricter rule is kept");
   await shot("10-sign-in-rules");
   await row.locator("[data-act=password]").click();
@@ -235,6 +238,57 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     Authorization: "Bearer " + localStorage.getItem("baler.token") } })).status);
   check(code === 403, "the server refuses a viewer /auth/users (403)");
   await shot("7-viewer-no-users");
+
+  // 5. nobody at the page: its own refreshes don't keep an admin signed in, and it goes back to the sign-in form (#597).
+  // The page's clock is moved on here; the server's sessions are aged by the test (LAPSE)
+  await p.close();
+  const q = await b.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
+  q.on("pageerror", (e) => errs.push("pageerror " + e));
+  await q.clock.install();
+  const asked = [];
+  q.on("request", (r) => { if (/^\/(alarms|auth\/me)/.test(new URL(r.url()).pathname)) asked.push([new URL(r.url()).pathname, r.headers()["x-baler-background"]]); });
+  await q.goto(BASE + "/ui/#users", { timeout: T });
+  await q.fill("#login-form [name=email]", "admin@example.com");
+  await q.fill("#login-form [name=password]", PASS);
+  await q.click("#login-submit");
+  await q.waitForSelector("#sessions-table tr[data-session-of='admin@example.com']:has-text('this one')", { timeout: T });
+  check(await q.locator("#sessions-table tr[data-session-of='viewer@example.com']").count() >= 1, "the open sessions are listed, whose and from where");
+  check(await q.inputValue("#sign-in-rules [name=idle_minutes]") === "30" && await q.inputValue("#sign-in-rules [name=idle_minutes_viewer]") === "0",
+        "30 minutes without use signs an admin out; a viewer, never");
+  if (SHOTS) await q.screenshot({ path: `${SHOTS}/users-14-idle-and-sessions.png`, fullPage: true });
+  const theirs = q.locator("#sessions-table tr[data-session-of='viewer@example.com']"), had = await theirs.count();
+  await theirs.first().locator("[data-act=end-session]").click();
+  await q.click("#ui-dialog-ok:has-text('End session')");
+  await q.waitForFunction((n) => document.querySelectorAll("#sessions-table tr[data-session-of='viewer@example.com']").length === n - 1, had, { timeout: T });
+  check(true, "an admin ends one of them");
+  await q.click("a[data-tab=alarms]");
+  await q.waitForSelector("#view-alarms:not([hidden])", { timeout: T });
+  check(asked.length > 0 && asked.every(([, bg]) => !bg), "what a person asks for counts as use");
+  asked.length = 0;
+  await q.mouse.move(300, 300);
+  await q.clock.runFor(30000);
+  await q.waitForTimeout(300);
+  check(asked.length > 0 && asked.every(([, bg]) => !bg), "so does a refresh while someone is moving the mouse or typing");
+  await q.clock.runFor(45000);
+  await q.waitForTimeout(300);
+  asked.length = 0;
+  await q.clock.runFor(60000);
+  await q.waitForTimeout(300);
+  check(asked.some(([u]) => u === "/alarms") && asked.some(([u]) => u === "/auth/me") && asked.every(([, bg]) => bg === "1"),
+        "with nobody there, the page's own refreshes say so");
+  check(await q.isVisible("#view-alarms"), "and it is still signed in");
+  require("fs").writeFileSync(process.env.LAPSE, "");
+  while (require("fs").existsSync(process.env.LAPSE)) await q.waitForTimeout(50);
+  await q.clock.runFor(61000);
+  await q.waitForSelector("#view-login:not([hidden]) #login-lapsed:has-text('signed out after 30 minutes without use')", { timeout: T });
+  check(!(await q.isVisible("#tabs")) && !(await q.isVisible("#view-alarms")), "an hour unused: the page goes back to the sign-in form, and says why");
+  check(!(await q.locator("#user-list, #session-list").allTextContents()).join("").includes("@"), "with nothing of the Users page left behind it");
+  if (SHOTS) await q.screenshot({ path: `${SHOTS}/users-15-signed-out-idle.png`, fullPage: true });
+  await q.fill("#login-form [name=email]", "admin@example.com");
+  await q.fill("#login-form [name=password]", PASS);
+  await q.click("#login-submit");
+  await q.waitForSelector("#view-alarms:not([hidden])", { timeout: T });
+  check(await q.isVisible("#tabs"), "signing in again goes back to the page they were on");
 
   check(errs.length === 0, "no page errors: " + errs.join(" | "));
   await b.close();

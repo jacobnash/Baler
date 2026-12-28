@@ -37,6 +37,7 @@
     <form id="login-form" class="card narrow" autocomplete="on">
       <h1 id="login-title">Log in</h1>
       <p id="login-hint" class="muted"></p>
+      <p id="login-lapsed" role="status" hidden></p>
       <label>Email <input name="email" type="email" autocomplete="username" required></label>
       <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
       <label id="confirm-row" hidden>Confirm password <input name="confirm" type="password" autocomplete="new-password"></label>
@@ -618,15 +619,19 @@
     <form id="sign-in-rules" class="card">
       <h2 class="sub">Sign-in rules</h2>
       <div id="sign-in-always" class="small"></div>
-      <div class="row wrap">
-        <label>A new password must mix at least
+      <p><label>A new password must mix at least
           <select name="password_kinds"><option value="1">no particular kinds</option><option value="2">2 kinds</option><option value="3">3 kinds</option><option value="4">all 4 kinds</option></select>
-          of lower case, upper case, numbers and symbols</label>
-        <label>Passwords expire after <input name="password_days" type="number" min="0" max="3650" step="1" required> days (0: never)</label>
-        <button type="submit" id="sign-in-save">Save rules</button>
-      </div>
+          of lower case, upper case, numbers and symbols</label></p>
+      <p><label>Passwords expire after <input name="password_days" type="number" min="0" max="3650" step="1" required> days (0: never)</label></p>
+      <p><label>Sign out admins and operators after <input name="idle_minutes" type="number" min="0" max="720" step="1" required> minutes without use (0: never, else 5 or more)</label></p>
+      <p><label>Sign out viewers after <input name="idle_minutes_viewer" type="number" min="0" max="720" step="1" required> minutes without use (0: never, so that a wall display with a viewer account of its own stays on)</label></p>
+      <button type="submit" id="sign-in-save">Save rules</button>
       <span id="sign-in-msg" class="small error"></span>
     </form>
+    <div class="card">
+      <h2 class="sub">Open sessions</h2>
+      <div id="session-list"></div>
+    </div>
     <details class="card" id="user-audit-box">
       <summary>Audit: sign-ins and changes</summary>
       <h2 class="sub">Changes to users, sites and API keys</h2>
