@@ -201,6 +201,7 @@
         if (y < ax.lo) ax.lo = y;
         if (y > ax.hi) ax.hi = y;
       }
+      for (const l of s.limits || []) { ax.lo = Math.min(ax.lo, l.v); ax.hi = Math.max(ax.hi, l.v); }  // a limit is always in view
     }
     const axList = [...axes.values()];
     let nl = 0, nr = 0;
@@ -276,6 +277,15 @@
       ctx.fillRect(xa, PAD_T, Math.max(2, xb - xa), ph);
       ctx.globalAlpha = 1;
     }
+    // a series' declared limits (s.limits: [{v, label}]): a dashed line each, its words at the right (#413)
+    ctx.textAlign = "right"; ctx.lineWidth = 1.5; ctx.setLineDash([8, 4]);
+    for (const s of series) for (const l of s.limits || []) {
+      const y = Math.round(s.axis.Y(l.v)) + 0.5;
+      ctx.strokeStyle = ctx.fillStyle = "#c92a2a";
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
+      ctx.fillText(l.label, padL + pw - 4, y < PAD_T + 16 ? y + 13 : y - 4);
+    }
+    ctx.setLineDash([]);
     ctx.fillStyle = fg;
     const cols = Math.max(1, Math.round(pw));
     for (const s of series) {

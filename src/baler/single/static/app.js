@@ -2739,8 +2739,9 @@
     try {
       const list = [...recs.values()];
       const data = await Promise.all(list.map((r) => hisFor(r, spec)));
+      const lines = await Promise.all(list.map((r) => (hasLimits(r) ? limitLines(r, spec, list.length > 1) : [])));
       if (seq !== P.seq) return;
-      const series = list.map((r, i) => ({ name: dis(r), unit: r.unit || "", bool: r.kind === "Bool", t: data[i].t, v: data[i].v }));
+      const series = list.map((r, i) => ({ name: dis(r), unit: r.unit || "", bool: r.kind === "Bool", t: data[i].t, v: data[i].v, limits: lines[i] }));
       // chart the span the server used for the range (the points' tz), not the browser's
       const starts = data.map((d) => d.start).filter(Number.isFinite), ends = data.map((d) => d.end).filter(Number.isFinite);
       // points in several zones: the pages' zone, and the chart says which
@@ -2759,6 +2760,13 @@
 
   // the charted points that have limits: each time one went outside them, why, and the record to print (#411)
   const hasLimits = (r) => r.limitLow != null || r.limitHigh != null;
+  // its limit lines, as the server read them (in the point's own unit); one that can't be read is said under the chart
+  async function limitLines(r, spec, named) {
+    try {
+      const { data: e } = await api("GET", `/evidence?${new URLSearchParams({ point: refVal(r.id), range: spec.param })}`);
+      return ["low", "high"].filter((k) => e.limits[k] != null).map((k) => ({ v: e.limits[k], label: `${named ? `${e.dis} ` : ""}${k} limit ${num(e.limits[k])} ${e.unit}` }));
+    } catch { return []; }
+  }
   async function showLimits(list, spec, seq) {
     const box = $("#chart-limits"), some = list.filter(hasLimits);
     box.replaceChildren();

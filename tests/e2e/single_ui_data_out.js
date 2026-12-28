@@ -42,6 +42,9 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     // the same point against its limits: the excursion, a note on it, the file and the page to print (#411)
     await p.waitForSelector("#chart-limits table tbody tr", { timeout: T });
     check((await p.locator("#chart-limits tbody tr").count()) === 1 && /55 to 75 °F \(design\)/.test(await p.textContent("#chart-limits")), "one time outside the limits, and where the limits come from");
+    // and on the chart: a line at each limit, both in view though no reading goes as low as 55 (#413)
+    const lim = await p.evaluate(() => { const s = document.querySelector("#chart")._chart.series[0]; return { limits: s.limits, lo: s.axis.lo, hi: s.axis.hi }; });
+    check(lim.limits.map((l) => l.v).join() === "55,75" && /low limit 55 °F/.test(lim.limits[0].label) && lim.lo <= 55 && lim.hi >= 80, "limit lines on the chart: " + JSON.stringify(lim));
     await p.click('#chart-limits tbody button:has-text("Add note")');
     await p.fill('#ui-dialog [data-field="cause"]', "valve stuck"); await p.fill('#ui-dialog [data-field="action"]', "freed it");
     await p.click("#ui-dialog-ok");
