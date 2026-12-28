@@ -197,6 +197,51 @@ def test_a_weather_normalised_baseline_finds_the_savings(live):
     assert bad.status_code == 400
 
 
+def test_a_meter_tagged_with_another_zone_is_read_on_its_sites_clock(live):
+    """#614: a New York site whose meter points are tagged UTC has the same days, time-of-use cost, billing and baseline
+    as with its own zone's tag, and the answer says once that the two differ."""
+    from baler.single import energy
+
+    app, base, hdr, s1 = live
+    h = hdr()
+    pts = [p["id"].id for p in app.backend.read_filter("point and elec and (energy or power)", None)
+           if p["id"].id.endswith(("s1.mtr1.kwh", "s1.mtr1.kw"))]
+    assert len(pts) == 2
+
+    def tag(tz):
+        for p in pts:
+            r = requests.patch(base + "/records", headers=h, json={"id": "@" + p, "set": {"tz": tz}})
+            assert r.ok, r.text
+
+    def figures():
+        e = energy.summary(app, _rng(MID, END), [s1])
+        return e["totals"].pop("zone_note"), e["sites"], e["totals"], energy.baseline(
+            app, s1, START.timestamp(), MID.timestamp(), MID.timestamp(), END.timestamp())
+
+    mine = energy.save_tariff(app, {**TARIFF, "name": "Evening TOU", "default": False})["id"]
+    energy.assign(app, s1, mine)
+    try:
+        own_note, *own = figures()
+        tag("UTC")
+        note, *other = figures()
+        tag("Detroit")  # another name for a clock that has read the same since 2000
+        assert energy.summary(app, _rng(MID, END), [s1])["totals"]["zone_note"] is None
+    finally:
+        tag("New_York")
+        energy.assign(app, s1, None)
+        with app.pool.connection() as conn:
+            conn.execute("DELETE FROM tariffs WHERE id = ?", (mine,))
+    row = other[0][0]
+    assert row["tz"] == "America/New_York" and len(row["daily"]) == 14 and row["partial_days"] == {}
+    hours = pd.date_range(MID, END, freq="1h", inclusive="left")  # worked by hand, on New York's clock
+    assert row["cost_energy"] == pytest.approx(sum(
+        _s1_kwh_per_hour((x - START).days, True) * (0.30 if x.day_of_week < 5 and 14 <= x.hour < 19 else 0.10) for x in hours), rel=1e-3)
+    assert other == own
+    assert own_note is None
+    assert note == ("days, months and time-of-use hours are on each site's own clock, not the time zone its meter points are "
+                    "tagged with: Riverside Hospital is on America/New_York time, its meter points are tagged UTC")
+
+
 def test_an_energy_tile_on_a_dashboard(live):
     _, base, hdr, _ = live
     did = requests.post(base + "/dashboards", headers=hdr(), json={

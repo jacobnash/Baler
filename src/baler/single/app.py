@@ -153,6 +153,7 @@ class App:
 
         # #475: whether each period stored before its answer was kept began where it is stored: decided once, now
         fault_dates.fill(self)
+        energy.recompute_days(self)  # #614: once, before the calc engine's first pass
 
     def route(self, method: str, prefix: str, *paths: str):
         """A route is one exact path, or a prefix ending "/" with the full paths it answers.

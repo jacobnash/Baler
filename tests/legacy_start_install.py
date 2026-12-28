@@ -1,11 +1,49 @@
 """Run with PYTHONPATH on an older Baler's src/ (tests/test_single_start_older_files.py): the data file that code
 makes, argv[1]. With argv[2] == "data", what that code stores in it: points with history (the newest since deleted),
-a rule, alarms and findings, through that code's own connection."""
+a rule, alarms and findings, through that code's own connection. With "energy", a site's daily energy calc, computed."""
 
 import sys
 
 from baler.single import db
 from baler.single import history as hist
+
+if sys.argv[2:] == ["energy"]:  # a site in New York, its meter tagged UTC, and its daily energy computed by that code
+    import contextlib
+    from datetime import datetime, timedelta, timezone
+    from pathlib import Path
+
+    import openhay as oh
+
+    from baler.haystack_import import import_records
+    from baler.single import calc_engine, calc_library
+    from baler.single.app import App
+
+    M = {"_kind": "marker"}
+    app = App(Path(sys.argv[1]).parent)
+    with contextlib.ExitStack() as st:
+        st.enter_context(hist.writer("machine", "legacy install"))
+        with contextlib.suppress(ImportError):  # an older Baler has no guard to satisfy
+            from baler.single import write_guard
+            st.enter_context(write_guard.machine("engine"))
+        import_records(app.store, [oh.from_hayson(r) for r in (
+            {"id": {"_kind": "ref", "val": "m1"}, "dis": "M1", "site": M, "tz": "New_York",
+             "area": {"_kind": "number", "val": 1000, "unit": "ft²"}},
+            {"id": {"_kind": "ref", "val": "m1.m"}, "dis": "Meter", "equip": M, "meter": M, "elec": M,
+             "siteRef": {"_kind": "ref", "val": "m1"}},
+            {"id": {"_kind": "ref", "val": "m1.kwh"}, "dis": "kWh", "point": M, "his": M, "kind": "Number", "unit": "kWh",
+             "equipRef": {"_kind": "ref", "val": "m1.m"}, "siteRef": {"_kind": "ref", "val": "m1"}, "tz": "UTC",
+             "elec": M, "energy": M, "sensor": M})], "site")
+        t0, x, rows = datetime(2026, 6, 1, tzinfo=timezone.utc), 0.0, []
+        for i in range(6 * 24):
+            x += 10.0 + i % 24
+            rows.append(("urn:point:haystack/site/m1.kwh", x, t0 + timedelta(hours=i), "kWh"))
+        with app.pool.connection() as conn:
+            hist.write_point_values(conn, rows)
+        calc_library.install(app, "eui", "admin@example.com")
+        for _ in range(3):
+            print(calc_engine.tick(app, int(rows[-1][2].timestamp() * 1000) + 60_000))
+    app.close()
+    sys.exit(0)
 
 path, data = sys.argv[1], sys.argv[2:] == ["data"]
 pool = db.Pool(path)

@@ -294,7 +294,7 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
         r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_chart_zone.js"))], env=env, capture_output=True,
                            text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 34, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 35, r.stdout
     finally:
         srv.shutdown()
         app.close()

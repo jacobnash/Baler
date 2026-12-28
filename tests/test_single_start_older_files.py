@@ -11,6 +11,7 @@ from __future__ import annotations
 import fcntl
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -38,11 +39,12 @@ def older_src(tmp_path_factory):
     with open(tmp_path_factory.getbasetemp().parent / "baler-460-legacy-fetch.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one fetch at a time: xdist workers share git's shallow.lock
         for name, sha in OLDER.items():
-            ar = subprocess.run(["git", "-C", str(ROOT), "archive", sha, "src"], capture_output=True, check=False)
+            archive = ["git", "-C", str(ROOT), "archive", sha, "src", "rules", "ontology"]  # what an import reads too
+            ar = subprocess.run(archive, capture_output=True, check=False)
             if ar.returncode and name not in PRIVATE:
                 subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", "--depth=1", "origin", sha],
                                capture_output=True, timeout=300, check=False)
-                ar = subprocess.run(["git", "-C", str(ROOT), "archive", sha, "src"], capture_output=True, check=False)
+                ar = subprocess.run(archive, capture_output=True, check=False)
             if ar.returncode:
                 got[name] = None
                 continue
@@ -61,7 +63,7 @@ def older_file(older_src, name, path, data):
         if os.environ.get("CI"):
             pytest.fail(why)
         pytest.skip(why)
-    run = subprocess.run([sys.executable, str(BUILD), str(path), *(["data"] if data else [])],
+    run = subprocess.run([sys.executable, str(BUILD), str(path), *([data if isinstance(data, str) else "data"] if data else [])],
                          env={**os.environ, "PYTHONPATH": src}, capture_output=True, text=True, timeout=300,
                          check=False)
     assert run.returncode == 0, run.stderr[-3000:]
@@ -196,3 +198,45 @@ def test_baler_starts_on_an_older_file_and_ends_with_a_new_installs_schema(older
     was = (rows(path), checked(path))
     App(tmp_path, graph_in_memory=True).close()  # started again: nothing decided again
     assert (rows(path), checked(path)) == was
+
+
+def test_daily_energy_an_older_baler_stored_is_computed_again_on_the_sites_days(older_src, fresh_app, tmp_path):
+    """#614: older code stored a New York site's daily energy on its UTC-tagged meter's days. The start clears what says
+    it was computed, once, and nothing stored; the engine's next pass leaves what a new install computes."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from baler.single import calc_engine
+    from baler.single import history as hist
+    from baler.single.app import App
+
+    old, new = tmp_path / "old" / "baler.db", tmp_path / "new" / "baler.db"
+    older_file(older_src, "before #425", old, "energy")
+    older_file({"before #425": str(ROOT / "src")}, "before #425", new, "energy")
+
+    def stored(app):
+        with app.pool.connection() as conn:
+            [out] = [u for (u,) in conn.execute("SELECT uri FROM points WHERE uri NOT LIKE '%m1.kwh'")]
+            t, v = hist.read_arrays(conn, out)
+            return {datetime.fromtimestamp(a / 1000, ZoneInfo("America/New_York")).isoformat(): float(b) for a, b in zip(t, v)}
+
+    before = rows(old, {"calc_versions": None, "chunks": None, "hot": None})
+    app = App(old.parent)
+    try:
+        assert all("T20:00" in t for t in stored(app)) and stored(app)
+        assert rows(old, {"calc_spans": None})["calc_spans"].total() == 0
+        assert rows(old, {t: None for t in before}) == before  # no reading, stored value or definition went
+        calc_engine.tick(app, int(datetime(2026, 6, 6, 23, 1, tzinfo=ZoneInfo("UTC")).timestamp() * 1000))
+        got = stored(app)
+    finally:
+        app.close()
+    assert shape(old) == fresh_app
+    spans = rows(old, {"calc_spans": None})
+    app = App(new.parent)
+    try:
+        assert got == stored(app) and len(got) >= 4 and all("T00:00" in t for t in got), got
+    finally:
+        app.close()
+    shutil.copytree(old.parent, tmp_path / "again")  # this process still holds the first graph's lock
+    App(tmp_path / "again").close()  # started again: not cleared again
+    assert spans["calc_spans"].total() == 1 and rows(tmp_path / "again" / "baler.db", {"calc_spans": None}) == spans

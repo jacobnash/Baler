@@ -6,7 +6,7 @@
   "use strict";
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-  const TOKEN = "baler.token", HIST = "baler.console.history";
+  const TOKEN = "baler.token";
   let user = null;
 
   function esc(s) {
@@ -215,19 +215,29 @@
     lapsed = "";
     signedOut();
     forgetDrafts();  // and what was typed while the server answered
+    $("#code").value = "";
     location.hash = "";
   });
-  window.addEventListener("storage", (ev) => { if (ev.key === "baler.forget") forgetDrafts(); });
+  window.addEventListener("storage", (ev) => {  // logged out in another tab: here too, but the token is not this tab's to
+    if (ev.key !== "baler.forget") return;     // remove: someone else may be signed in with it by now
+    forgetDrafts();
+    $("#code").value = "";
+    if (user) leave();
+  });
   // the session is over, by the button, by itself or by an admin: the sign-in form, and nothing of theirs left behind
   // it. The address stays unless they logged out: signing in again goes back to the page they were on
   function signedOut() {
     localStorage.removeItem(TOKEN);
+    leave();
+  }
+  function leave() {
     user = null;
     document.body.classList.remove("is-admin", "is-editor", "is-limited");
     // nothing of the last user's edit tools, nor of the Users view (who exists, which sites, the audit), stays
     const d = document.getElementById("ui-dialog");
     if (d.open) d.close("cancel");
-    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list"]) $(`#${id}`).replaceChildren();
+    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list", "history", "out", "run-info"]) $(`#${id}`).replaceChildren();
+    lastResult = null;
     $("#key-value").value = "";  // a key just made is shown to who made it, not to who signs in next
     $("#key-new").hidden = true;
     $("#rule-form").reset(); $("#rule-form").id.value = ""; $("#rule-form-msg").textContent = "";
@@ -275,10 +285,12 @@
   }
   const drafts = (kind) => { try { return Object.keys(sessionStorage).filter((k) => k.startsWith(`baler.draft.${user.id}.${kind}`))
     .map((k) => k.slice(`baler.draft.${user.id}.`.length)).sort(); } catch { return []; } };
-  // it can hold code, which not every account is shown: all of them go, but those of the account `keep`
+  // it can hold code, which not every account is shown: all of them go, but those of the account `keep`. So does the
+  // Console's history, kept beyond the tab (#613); the one saved before then names no account, so it goes too
   function forgetDrafts(keep) {
     try {
-      for (const k of Object.keys(sessionStorage)) if (k.startsWith("baler.draft.") && !(keep && k.startsWith(`baler.draft.${keep}.`))) sessionStorage.removeItem(k);
+      for (const s of [sessionStorage, localStorage]) for (const k of Object.keys(s))
+        if (/^baler\.(draft\.|console\.history$)/.test(k) && !(keep && k.startsWith(`baler.draft.${keep}.`))) s.removeItem(k);
     } catch { /* no storage here */ }
   }
   const typed = (f) => Object.fromEntries([...f.elements].filter((x) => x.name).map((x) => [x.name, x.type === "checkbox" ? x.checked : x.value]));
@@ -876,6 +888,7 @@
         fmtIso(e.totals.coincident_peak_at, BalerChart.sharedZone(e.sites.map(siteTz).filter(Boolean))),
         e.totals.coincident.sites > 1 ? `; each site's own peak added would be ${fmt1(e.totals.coincident.site_peaks_sum_kw)} kW` : "", ".")] : []),
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
+      ...(e.totals.zone_note ? [h("p", { class: "small muted zone-note" }, e.totals.zone_note[0].toUpperCase() + e.totals.zone_note.slice(1), ".")] : []),
       ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
       ...(e.totals.area_note ? [h("p", { class: "small muted area-note" }, e.totals.area_note[0].toUpperCase() + e.totals.area_note.slice(1), ".")] : []),
       // why a figure is doubtful, and what was estimated: said in words, not only on hover
@@ -3336,22 +3349,25 @@
       ta.setRangeText("    ", s, e, "end");
     }
   }
-  function history() { try { return JSON.parse(localStorage.getItem(HIST)) || []; } catch { return []; } }
+  const histKey = () => `baler.draft.${user.id}.console.history`;  // forgetDrafts clears it
+  function history() { try { return JSON.parse(localStorage.getItem(histKey())) || []; } catch { return []; } }
   function fillHistory() {
     const sel = $("#history");
     sel.replaceChildren(h("option", { value: "" }, "History…"),
       ...history().map((c) => h("option", { value: c }, c.replace(/\s+/g, " ").slice(0, 70))));
   }
   function remember(code) {
+    if (!user || !localStorage.getItem(TOKEN)) return;  // logged out meanwhile, here or in another tab
     const list = [code, ...history().filter((c) => c !== code)].slice(0, 50);
-    localStorage.setItem(HIST, JSON.stringify(list));
+    localStorage.setItem(histKey(), JSON.stringify(list));
     fillHistory();
   }
   async function fromAxon() {
-    const src = $("#code").value;
+    const src = $("#code").value, who = user;
     if (!src.trim()) return;
     try {
       const { data } = await api("POST", "/script/axon", { axon: src });
+      if (user !== who) return;  // signed out meanwhile: the answer is not for whoever is here now
       if (data.status === "failed") {
         $("#run-info").textContent = `Not converted: ${data.error}. The editor still holds your Axon.`;
         return;
@@ -3363,7 +3379,7 @@
         : `Partly converted: finish ${data.unmapped.map((f) => f + "()").join(", ")} by hand (marked # AXON).`;
       $("#code").focus();
     } catch (e) {
-      $("#run-info").textContent = e.message;
+      if (user === who) $("#run-info").textContent = e.message;
     }
   }
   // a run that changes stored readings (derive_once again, his_write over existing timestamps) needs the reason,
@@ -3380,7 +3396,7 @@
     input.focus();
   }
   async function runCode(reason, again) {
-    const code = again || $("#code").value;
+    const code = again || $("#code").value, who = user;
     if (!code.trim()) return;
     if (!reason) remember(code);
     const btn = $("#run");
@@ -3390,11 +3406,13 @@
     try {
       const path = reason ? `/script/run?reason=${encodeURIComponent(reason)}` : "/script/run";
       const { data } = await api("POST", path, { code });
+      if (user !== who) return;  // as in fromAxon
       lastResult = data;
       $("#run-info").textContent = `${data.ok ? "ok" : "error"}${data.axon && data.axon.ran ? " (ran as Axon)" : ""} · ${data.seconds ?? "?"} s run, ${((performance.now() - t) / 1000).toFixed(2)} s total`;
       renderResult(data);
       if (!data.ok && !reason && NEEDS_REASON.test(data.error || "")) askReason(code);
     } catch (e) {
+      if (user !== who) return;
       if (e.status === 403) { $("#console-denied").hidden = false; $("#console-body").hidden = true; }
       $("#run-info").textContent = "";
       $("#out").replaceChildren(h("pre", { class: "error" }, e.message));
@@ -3497,11 +3515,13 @@
 
   // ------------------------------------------------------------ start
   // every sign-in comes through here: /auth/me says what a sign-in's own reply does not, the zone times show in
+  let lastId;  // who was signed in on this page last: what they typed in the Console is not for anyone else
   async function start() {
     if (!localStorage.getItem(TOKEN)) { showLogin(); return; }
     try {
       const { data } = await api("GET", "/auth/me");
       forgetDrafts(data.id);
+      if (lastId !== data.id) { if (lastId !== undefined) $("#code").value = ""; lastId = data.id; }
       loggedIn(data);
     } catch (e) {
       if (e.status !== 401) { await showLogin(); $("#login-error").textContent = `Could not open your account: ${e.message}. Reload the page to try again.`; }
