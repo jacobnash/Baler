@@ -12,19 +12,25 @@
   <span id="build-version" class="small muted" title="Build version"></span>
   <button type="button" id="menu" aria-expanded="false" aria-controls="tabs" hidden>Menu</button>
   <nav id="tabs" hidden>
-    <a href="#today" data-tab="today">Today</a>
-    <a href="#findings" data-tab="findings">Findings</a>
-    <a href="#points" data-tab="points">Points</a>
-    <a href="#alarms" data-tab="alarms">Alarms</a>
-    <a href="#calcs" data-tab="calcs">Calculations</a>
-    <a href="#console" data-tab="console" class="admin-only">Console</a>
-    <a href="#dash" data-tab="dash">Dashboards</a>
-    <a href="#energy" data-tab="energy">Energy</a>
-    <a href="#jobs" data-tab="jobs" class="unlimited-only">Jobs</a>
-    <a href="#connectors" data-tab="connectors" class="editor-only unlimited-only">Connectors</a>
-    <a href="#tagging" data-tab="tagging">Tagging</a>
-    <a href="#keys" data-tab="keys" id="tab-keys" class="admin-only">API keys</a>
-    <a href="#users" data-tab="users" id="tab-users" class="admin-only">Users</a>
+    <div role="group" aria-label="Every day">
+      <a href="#today" data-tab="today">Today</a>
+      <a href="#findings" data-tab="findings">Findings</a>
+      <a href="#alarms" data-tab="alarms">Alarms</a>
+    </div>
+    <div role="group" aria-label="Look closer">
+      <a href="#points" data-tab="points">Points</a>
+      <a href="#energy" data-tab="energy">Energy</a>
+      <a href="#dash" data-tab="dash">Dashboards</a>
+      <a href="#calcs" data-tab="calcs">Calculations</a>
+    </div>
+    <div role="group" aria-label="Setup">
+      <a href="#jobs" data-tab="jobs" class="unlimited-only">Jobs</a>
+      <a href="#connectors" data-tab="connectors" class="editor-only unlimited-only">Connectors</a>
+      <a href="#tagging" data-tab="tagging">Tagging</a>
+      <a href="#keys" data-tab="keys" id="tab-keys" class="admin-only">API keys</a>
+      <a href="#users" data-tab="users" id="tab-users" class="admin-only">Users</a>
+      <a href="#console" data-tab="console" class="admin-only">Console</a>
+    </div>
   </nav>
   <span class="spacer"></span>
   <a id="who" class="muted" href="#account" title="Your account: change your password" hidden></a>

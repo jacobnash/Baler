@@ -1,8 +1,9 @@
 // The account page, for every role (tests/test_single_ui_account.py): the name in the header opens it, and a
-// password is changed there (#577). The message before sign-in (#552).
+// password is changed there (#577). The message before sign-in (#552). The pages, in groups (#388).
 const { chromium } = require("playwright");
 const { BASE, PASS } = process.env, SHOTS = process.env.SHOTS || "";
 const T = 60000;
+const SETUP = { admin: "Setup jobs connectors tagging keys users console", operator: "Setup jobs connectors tagging", viewer: "Setup jobs tagging" };
 function check(cond, what) { if (!cond) throw new Error("check failed: " + what); console.log("ok", what); }
 
 (async () => {
@@ -47,6 +48,15 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
 
   for (const role of ["admin", "operator", "viewer"]) {
     await signIn(role, PASS);
+    // the pages in groups, a role's own only (#388); each of them opens
+    const nav = await p.$$eval("#tabs [role=group]", (l) => l.map((g) => [g.getAttribute("aria-label"),
+      ...[...g.querySelectorAll("a")].filter((a) => a.offsetParent).map((a) => a.dataset.tab)].join(" ")));
+    check(JSON.stringify(nav) === JSON.stringify(["Every day today findings alarms", "Look closer points energy dash calcs", SETUP[role]]),
+      `${role} sees the pages it can use, grouped: ${nav.join(" | ")}`);
+    for (const tab of nav.flatMap((g) => g.split(" ")).filter((x) => /^[a-z]+$/.test(x) && !["day", "closer"].includes(x))) {
+      await p.click(`a[data-tab=${tab}]`);
+      await p.waitForSelector(`#view-${tab}:not([hidden])`, { timeout: T });
+    }
     await p.click("#who");
     await p.waitForSelector("#password-title:has-text('Your account')", { timeout: T });
     await shot(role);
