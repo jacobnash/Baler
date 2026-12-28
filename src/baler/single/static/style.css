@@ -229,6 +229,8 @@ body:not(.is-admin) .admin-only, body:not(.is-editor) .editor-only, body.is-limi
 /* and beside it, who can: "Read-only: an admin changes ..." (#495) */
 body.is-admin .not-admin, body.is-editor .not-editor { display: none !important; }
 
+.code-why { max-width: 13rem; white-space: normal; }
+
 /* tagging workbench */
 .pill { font-size: .75em; padding: .05rem .4rem; border-radius: 9px; border: 1px solid var(--border); color: var(--muted); }
 #tag-progress-table tr.sel td { background: color-mix(in srgb, var(--accent) 15%, transparent); }

@@ -229,6 +229,49 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.waitForSelector("#view-today:not([hidden])", { timeout: T });
   check(await p.isVisible("#tabs"), "then the pages open");
 
+  // #494: an admin who may not save code is told so before typing, and by whom it can be allowed; an edit outlives leaving
+  await signIn("plain@example.com", PASS);
+  await p.click("a[data-tab=users]");
+  const box = p.locator("[data-code-of='plain@example.com']");
+  await box.waitFor({ timeout: T });
+  const why = await p.textContent("tr[data-user='plain@example.com'] .code-why");
+  check(await box.isDisabled() && /only an admin who may save code can \(admin@example\.com\)/.test(why), `the box is off, and says why: "${why}"`);
+  check(await p.isEnabled("[data-code-of='admin@example.com']"), "a box that can be unticked stays on");
+  await shot("16-may-not-save-code");
+  await p.click("a[data-tab=alarms]");
+  await p.waitForSelector("#rule-form .code-note:not([hidden])", { timeout: T });
+  check(/can't save code here.*ask admin@example\.com/.test(await p.textContent("#rule-form .code-note")), "the rule form says it can't save, and who to ask, before typing");
+  await p.fill("#rule-form [name=name]", "Half a rule");
+  await p.fill("#rule-form [name=code]", "return v > 80");
+  await p.click("#rule-form button[type=submit]");
+  await p.waitForSelector("#rule-form-msg .error", { timeout: T });
+  check(/ask admin@example\.com/.test(await p.textContent("#rule-form-msg")), "the refusal names who can allow it");
+  await p.evaluate(() => { location.hash = "calcs/kpi"; });
+  await p.click("#calc-new");
+  check(/ask admin@example\.com/.test(await p.textContent("#calc-editor .code-note")), "the calc editor says so too");
+  await p.fill("#calc-form [name=name]", "Half a KPI");
+  await p.fill("#calc-form [name=expr]", "flow / sp");
+  await p.click("a[data-cview=series]");
+  await p.waitForSelector("#calc-draft-open", { timeout: T });
+  await shot("17-unsaved-kpi");
+  await p.reload();
+  await p.click("a[data-tab=alarms]");
+  await p.waitForSelector("#view-alarms:not([hidden])", { timeout: T });
+  check(await p.inputValue("#rule-form [name=name]") === "Half a rule" && await p.inputValue("#rule-form [name=code]") === "return v > 80",
+        "an unsaved rule is still there after leaving the page and loading it again");
+  await shot("18-unsaved-rule");
+  await signIn("admin@example.com", PASS);
+  await p.click("a[data-tab=alarms]");
+  await p.waitForSelector("#rule-form:not([hidden])", { timeout: T });
+  check(await p.inputValue("#rule-form [name=name]") === "" && !(await p.isVisible("#rule-form .code-note")), "another person doesn't get it, nor the note when they may save");
+  await signIn("plain@example.com", PASS);
+  await p.click("a[data-tab=calcs]");
+  await p.click("#calc-draft-open");
+  check(await p.inputValue("#calc-form [name=name]") === "Half a KPI" && await p.inputValue("#calc-form [name=expr]") === "flow / sp"
+        && await p.isVisible("#calc-restored"), "nor is an unsaved KPI lost, by signing out either");
+  await p.click("#calc-restored button");
+  check(await p.inputValue("#calc-form [name=name]") === "" && !(await p.isVisible("#calc-restored")), "until it is discarded");
+
   // 4. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API
   await signIn("viewer@example.com", PASS);
   check((await siteNames()).length === 2, "an unlimited viewer is shown both sites");

@@ -216,6 +216,8 @@
     for (const id of ["rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list"]) $(`#${id}`).replaceChildren();
     $("#key-value").value = "";  // a key just made is shown to who made it, not to who signs in next
     $("#key-new").hidden = true;
+    $("#rule-form").reset(); $("#rule-form").id.value = ""; $("#rule-form-msg").textContent = "";
+    $("#calc-editor").replaceChildren(); $("#calc-editor").hidden = true;
     $("#user-form").site.replaceChildren();
     resetPoints();  // the tree and chart were the last user's: their sites (item 8)
     showLogin();
@@ -241,8 +243,24 @@
     document.body.classList.toggle("is-admin", user.role === "admin");
     document.body.classList.toggle("is-editor", user.role === "admin" || user.role === "operator");
     document.body.classList.toggle("is-limited", Array.isArray(user.sites));  // limited to some sites (item 8)
+    $$(".code-note").forEach((el) => { el.textContent = codeNote(); el.hidden = !codeNote(); });
     route();
   }
+
+  // an admin who may not save code is told so in every code editor, before typing (#494); "" for one who may
+  const codeNote = () => (user && user.may_save_code === false ? `You can't save code here: ${user.code_refused}.` : "");
+  // an edit not saved yet outlives leaving the page, a reload and a sign-out (#494): kept in this browser tab, under
+  // the account that typed it. A null value forgets it.
+  function draft(name, value) {
+    const key = `baler.draft.${user.id}.${name}`;
+    try {
+      if (value === undefined) return JSON.parse(sessionStorage.getItem(key));
+      if (value === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, JSON.stringify(value));
+    } catch { /* no storage here (or it is full): the edit lasts as long as the page */ }
+    return null;
+  }
+  const typed = (f) => Object.fromEntries([...f.elements].filter((x) => x.name).map((x) => [x.name, x.type === "checkbox" ? x.checked : x.value]));
+  const retype = (f, was) => { for (const x of f.elements) if (x.name in was) x[x.type === "checkbox" ? "checked" : "value"] = was[x.name]; };
 
   // ------------------------------------------------------------ routing
   const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "password"];
@@ -2327,7 +2345,14 @@
     $("#rule-form").hidden = user.role !== "admin";
     $("#notify").hidden = user.role !== "admin";
     $("#rule-lib").hidden = user.role !== "admin";
-    if (user.role === "admin") loadLibrary();
+    if (user.role === "admin") {
+      loadLibrary();
+      const f = $("#rule-form"), was = draft("rule");
+      if (was && !f.name.value && !f.code.value) {
+        retype(f, was);
+        $("#rule-form-msg").textContent = `Your unsaved ${was.id ? `changes to rule ${was.id} are` : "rule is"} back. New clears the form.`;
+      }
+    }
     loadAlarms();
     const evq = (arg || "").startsWith("evidence?") ? new URLSearchParams(arg.slice(9)) : null;
     if (evq) openEvidence(evq); else loadFaults();
@@ -2811,8 +2836,10 @@
       `peak ${pk < 10 ? pk.toFixed(1) : Math.round(pk)} min, ${times(peakV)} the background`));
     return svg;
   }
+  $("#rule-form").addEventListener("input", (ev) => draft("rule", typed(ev.currentTarget)));
   function editRule(r) {
     const f = $("#rule-form");
+    draft("rule", null);
     f.id.value = r ? r.id : "";
     f.name.value = r ? r.name : "";
     f.filter.value = r ? r.filter || "" : "";
@@ -2847,6 +2874,7 @@
     try {
       const { data } = await api("POST", "/rules", body);
       if (data && data.id != null) f.id.value = data.id;
+      draft("rule", null);
       $("#rule-form-msg").replaceChildren(h("span", { class: "okc" }, "saved"));
       loadRules();
     } catch (e) {
@@ -3174,6 +3202,6 @@
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
   window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, fmtIso, plural,
-    role: () => (user || {}).role, me: () => user, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
+    role: () => (user || {}).role, me: () => user, codeNote, draft, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
   start();
 })();

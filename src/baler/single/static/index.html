@@ -158,6 +158,7 @@
       <span id="rule-lib-doc" class="muted small"></span>
     </div>
     <form id="rule-form" class="card admin-only" hidden>
+      <p class="warn small code-note" hidden></p>
       <input type="hidden" name="id">
       <div class="row wrap">
         <label class="grow">Name <input name="name" required></label>
@@ -230,6 +231,7 @@
     <p id="calc-capacity" class="card warn" role="alert" hidden></p>
     <p id="calc-intro" class="muted small"></p>
     <p class="small muted not-admin">Read-only: an admin adds and changes calculations, KPIs and rules, and their limits.</p>
+    <p id="calc-draft" class="small" hidden></p>
     <div id="calc-list"></div>
     <div id="calc-extra"></div>
     <section id="calc-editor" class="card" hidden></section>
@@ -393,6 +395,7 @@
       Schedules: <code>every 15min</code>, <code>every 1h</code>, <code>every 1day</code>, <code>daily 06:00</code> (UTC).</p>
     <p class="small muted not-admin">Read-only: an admin changes jobs and Haystack sources.</p>
     <form id="job-form" class="card admin-only">
+      <p class="warn small code-note" hidden></p>
       <input type="hidden" name="id">
       <div class="row wrap">
         <label class="grow">Name <input name="name" required maxlength="120" placeholder="AHU-1 supply/return delta"></label>
@@ -689,6 +692,7 @@
           <button type="button" id="from-axon" title="Turn the Axon in the editor into console Python">From Axon</button>
           <button type="button" id="fn-save">Save as function</button>
         </div>
+        <p class="warn small code-note" hidden></p>
         <textarea id="code" class="mono code" rows="10" spellcheck="false" placeholder="read_all('ahu')"></textarea>
         <div class="row wrap">
           <button type="button" id="run" class="primary">Run <span class="muted small">(Ctrl+Enter)</span></button>

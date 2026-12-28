@@ -373,7 +373,13 @@ def test_saving_code_needs_admin_and_the_grant_which_is_audited(srv):
     sid = uid(app, "second@example.com")
     second = tok(base, "second@example.com")
     r = call(base, second, "POST", "/script/functions", FN)
-    assert r.status_code == 403 and "code grant" in r.json()["error"]
+    me = call(base, second, "GET", "/auth/me").json()  # said before they type, and in the refusal, with who can allow it
+    assert me["may_save_code"] is False and me["code_refused"] == r.json()["error"]
+    assert call(base, admin, "GET", "/auth/me").json()["may_save_code"] is True
+    assert "code_refused" not in call(base, tok(base, "viewer@example.com"), "GET", "/auth/me").json()
+    given = call(base, second, "PATCH", f"/auth/users/{sid}", {"code": True})
+    assert given.status_code == 403 and "ask admin@example.com" in given.json()["error"]
+    assert r.status_code == 403 and "may save code" in r.json()["error"] and "admin@example.com" in r.json()["error"]
     assert call(base, second, "POST", "/script/run", {"code": "1"}).status_code not in (401, 403)  # the console: admin
     assert call(base, admin, "PATCH", f"/auth/users/{sid}", {"code": True}).json()["code"] is True
     second = tok(base, "second@example.com")  # the change ended their session
@@ -406,7 +412,7 @@ def test_a_key_saves_code_only_for_an_admin_with_the_grant(srv):
     wide = call(base, admin, "POST", "/auth/api-keys", {"name": "wide", "role": "admin"}).json()["key"]
     assert call(base, mine, "POST", "/script/functions", FN).status_code == 200
     r = call(base, wide, "POST", "/script/functions", FN)
-    assert r.status_code == 403 and "code grant" in r.json()["error"]
+    assert r.status_code == 403 and "may save code" in r.json()["error"] and "admin@example.com" in r.json()["error"]
     assert call(base, wide, "GET", "/auth/users").status_code == 200  # still an admin key otherwise
 
 
@@ -494,10 +500,10 @@ def test_only_a_holder_of_the_code_grant_can_act_as_one(srv):
         before = acc.get_user(hid)["password_hash"]
         for owner in (hid, "admin@example.com", "later@example.com"):  # nor one who may be given the grant later
             r = call(base, who, "POST", "/auth/api-keys", {"name": "borrowed", "role": "admin", "user": owner})
-            assert r.status_code == 403 and "code grant" in r.json()["error"], (owner, r.text)
+            assert r.status_code == 403 and "may save code" in r.json()["error"] and "admin@example.com" in r.json()["error"], (owner, r.text)
         for body in ({}, {"password": "another long password 1"}):
             r = call(base, who, "POST", f"/auth/users/{hid}/password", body)
-            assert r.status_code == 403 and "code grant" in r.json()["error"], r.text
+            assert r.status_code == 403 and "may save code" in r.json()["error"] and "admin@example.com" in r.json()["error"], r.text
         assert acc.get_user(hid)["password_hash"] == before
         assert call(base, who, "PATCH", f"/auth/users/{pid}", {"code": True}).status_code == 403
         assert call(base, who, "POST", "/script/functions", FN).status_code == 403

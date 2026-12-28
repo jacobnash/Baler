@@ -537,8 +537,18 @@ def _note_refusal(handler, app: App) -> None:
         print(f"audit of a refusal: {exc}", file=sys.stderr, flush=True)
 
 
-CODE_REFUSED = ("saving code (calc expressions, rule code, saved functions, jobs) needs the code grant as well as "
-                "admin: an admin gives it under Users")
+def _code_givers(app: App) -> str:
+    """Who can let an admin save code, to end a refusal with. Said to admins only: they can list the users."""
+    got = app.accounts.code_givers()
+    if not got:
+        return "no enabled account here may save code now"
+    more = f" or {len(got) - 3} more" if len(got) > 3 else ""
+    return f"ask {', '.join(got[:3]) if more else ' or '.join(got)}{more}"
+
+
+def code_refused(app: App) -> str:
+    return ("this account may not save code (calc expressions, rule code, saved functions, jobs). An admin who may save "
+            f"code can allow it on the Users page: {_code_givers(app)}")
 
 
 def require_code(handler, app: App) -> dict | None:
@@ -550,7 +560,7 @@ def require_code(handler, app: App) -> dict | None:
         send_json(handler, 403, {"error": (console and console.refusal(claims)) or "admins only"})
         return None
     if claims and not app.accounts.may_save_code(claims):
-        send_json(handler, 403, {"error": CODE_REFUSED})
+        send_json(handler, 403, {"error": code_refused(app)})
         return None
     return claims
 
@@ -679,7 +689,10 @@ def _core_routes(app: App) -> None:
             send_json(h, 200, {"apiKey": key.get("name"), "role": claims.get("role"), **_reach(app, claims)})
         elif claims:
             me = _public(app.accounts.get_user(claims["sub"]) or {})
-            send_json(h, 200, {**me, "must_change": bool(claims.get("must_change")), **_reach(app, claims)})
+            # an editor says before anything is typed that this admin can't save it, and who can allow it (#494)
+            code = {"may_save_code": app.accounts.may_save_code(claims), "code_refused": code_refused(app)} \
+                if claims.get("role") == "admin" else {}
+            send_json(h, 200, {**me, **code, "must_change": bool(claims.get("must_change")), **_reach(app, claims)})
 
     @app.route("POST", "/auth/logout")
     def logout(h, app, path, query, body):
@@ -746,7 +759,7 @@ def _core_routes(app: App) -> None:
             return
         req = json_body(h)
         if isinstance(req, dict) and req.get("code") is True and not app.accounts.may_save_code(claims):
-            send_json(h, 403, {"error": "only an admin who holds the code grant may give it"})
+            send_json(h, 403, {"error": f"only an admin who may save code can allow it: {_code_givers(app)}"})
             return
         try:
             if "sites" in req:
@@ -783,8 +796,8 @@ def _core_routes(app: App) -> None:
         password = _one_time_password() if one_time else given
         uid = path.rstrip("/").split("/")[-2]
         if (app.accounts.get_user(uid) or {}).get("code") and not app.accounts.may_save_code(claims):
-            send_json(h, 403, {"error": "this person may save code: only an admin who holds the code grant may reset "
-                                        "their password"})
+            send_json(h, 403, {"error": "this person may save code, so only an admin who may save code can reset "
+                                        f"their password: {_code_givers(app)}"})
             return
         try:
             found = app.accounts.set_password(uid, password, must_change=one_time or uid != claims["sub"])
@@ -894,8 +907,8 @@ def _core_routes(app: App) -> None:
                 # an admin key does what its person may, saving code included: now, or once they are given the grant
                 if (role == "admin" and found["role"] == "admin" and owner != app.accounts.person_of(claims)
                         and not app.accounts.may_save_code(claims)):
-                    send_json(h, 403, {"error": "only an admin who holds the code grant may make an admin key for another "
-                                                "admin: make it for yourself, or for nobody"})
+                    send_json(h, 403, {"error": "only an admin who may save code can make an admin key for another admin: "
+                                                f"make it for yourself or for nobody, or {_code_givers(app)}"})
                     return
             try:
                 from baler.single.edit import (

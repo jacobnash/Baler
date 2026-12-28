@@ -780,6 +780,12 @@ class SingleAccounts:
             got = conn.execute("SELECT user_id FROM api_keys WHERE id = ? AND revoked_at IS NULL", (uid,)).fetchone()
         return got[0] if got else None
 
+    def code_givers(self) -> list[str]:
+        """Who can let an admin save code: the enabled admins who may save it themselves, by email."""
+        with self.pool.connection() as conn:
+            return [r[0] for r in conn.execute("SELECT email FROM users WHERE role = 'admin' AND code = 1 AND disabled = 0"
+                                               " ORDER BY email")]
+
     def may_save_code(self, claims: dict | None) -> bool:
         """Saving calc expressions, rule code, saved functions and jobs: an admin with the code grant. An API key
         made for such an admin may; an install-wide key (made for no user) may not, whatever its role."""
