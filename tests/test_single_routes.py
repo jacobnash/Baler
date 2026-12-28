@@ -177,6 +177,7 @@ ACCESS = {
     ("POST", "/findings/{n}/(ack|assign|fixed|verify|wontfix|reopen|snooze|unsnooze|recompute)"): "operator",
     ("POST", "/findings/{n}/send"): "operator",
     ("GET", "/findings/{n}/links"): "operator",
+    ("GET", "/findings/{n}/links/{n}/message"): "operator",
     ("POST", "/findings/{n}/links/{n}/revoke"): "operator",
     ("GET", "/findings/export.xlsx"): "viewer",
     ("GET", "/findings/export.pdf"): "viewer",

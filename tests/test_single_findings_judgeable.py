@@ -403,6 +403,8 @@ NAMES_FINDINGS = {
     ("findings", "_create"): "a state writer (above)",
     ("findings", "_not_reporting"): "a state writer (above)", ("findings", "_occurred"): "a state writer (above)",
     ("findings", "_rule_as_judged"): "reads", ("findings", "_snoozes"): "snooze_until only",
+    ("findings", "_duplicated"): "reads (#406: the finding a won't-fix duplicates)",
+    ("findings", "_duplicates"): "reads (#406)", ("findings", "_ref_of"): "reads (#406)",
     ("findings", "_adopt"): "rule_id only (#396: its pack rule switched on again); never state or check_state",
     ("findings", "_recount"): "occurrences, silent and recurrences from its rows (#396); never state or check_state",
     ("findings", "act"): "a state writer (above)", ("findings", "edit"): "a state writer (above)",
@@ -595,6 +597,7 @@ NO_ANSWER = {
         "/dashboards/{id}", "/dashboards/{id}/data", "/dashboards/{id}/report")},
     "/sources/{id}/report": "a source's: the fixture has none (404)",
     "/findings/logo": "the PDF's logo: none uploaded (404)",
+    "/findings/{n}/links/{n}/message": "a hand-off link's message: the filled-in id is no link of this finding (404)",
     "/auth/users/{id}/access": "a person's: the fixture's ids are none (404). It gives a finding's number and title, no state",
     **{k: "the tagging workbench needs an equip or point id (404)" for k in (
         "/tagging/equip", "/tagging/point", "/tagging/workbench")},

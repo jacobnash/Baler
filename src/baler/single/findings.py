@@ -53,7 +53,10 @@ WORDS = {"new": "New", "acknowledged": "Acknowledged", "assigned": "Assigned",
          "recurred": "Recurred"}
 CLASSES = ("safety", "comfort", "energy", "equipment", "data")
 WONTFIX_REASONS = ("required operation or by design", "accepted by owner", "false finding (sensor or data)",
-                   "duplicate")
+                   "duplicate", "needs vendor", "controller offline")
+DUPLICATE = "duplicate"  # #406: closed for this reason, a finding names the one it duplicates (duplicate_of)
+# #484: what Assign needs besides a name, said on its form and in its refusal, in the form's own labels
+REACH = "Email or Phone is required: one of the two, to reach them"
 NOT_REPORTING = "data:not-reporting"
 MAX_SAMPLES = 2000     # a point's samples kept with a snapshot; more are averaged into stated buckets
 MAX_POINTS = 6         # points on a frozen chart
@@ -883,7 +886,8 @@ def _snap_points(app, fid: int) -> list[str]:
 COLS = ("id", "site", "number", "kind", "rule_id", "subject", "title", "equip_dis", "location", "class", "state",
         "snooze_until", "owner_name", "owner_email", "owner_phone", "due_at", "action", "measure", "correction",
         "wontfix_reason", "work_order", "first_seen", "last_seen", "occurring", "occurrences", "recurrences", "silent",
-        "fixed_at", "fixed_by", "check_state", "verified_at", "verified_by", "created_at", "created_by", "updated_at")
+        "fixed_at", "fixed_by", "check_state", "verified_at", "verified_by", "created_at", "created_by", "updated_at",
+        "duplicate_of")
 
 
 def _row(r) -> dict:
@@ -1926,19 +1930,42 @@ def _money(req: dict, key: str) -> float | None:
     return float(v)
 
 
-def _text(req: dict, key: str, limit: int = 2000, required: bool = False) -> str | None:
+def _text(req: dict, key: str, limit: int = 2000, required: bool = False, label: str | None = None) -> str | None:
+    """`label`: what the form calls the field, said in a refusal instead of its key (#484)."""
     v = req.get(key)
     if v is None or (isinstance(v, str) and not v.strip()):
         if required:
-            raise FindingError(f"{key} is required")
+            raise FindingError(f"{label or key} is required")
         return None
     if not isinstance(v, str):
-        raise FindingError(f"{key} must be text")
+        raise FindingError(f"{label or key} must be text")
     return v.strip()[:limit]
 
 
-def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = None) -> dict:
-    """A person's step on a finding. Raises FindingError (409 for a step the state doesn't allow)."""
+def _duplicated(app, f: dict, v, sc=None) -> dict:
+    """#406: the finding a won't-fix "duplicate" names: its number at the same site ("F-12" or 12), not itself,
+    and one the caller may see (`sc`: their scope; None, a caller inside Baler)."""
+    v = v.strip() if isinstance(v, str) else v  # " f-1 ", "F-1" and "1" all name F-1
+    n = v[2:] if isinstance(v, str) and v.upper().startswith("F-") else v
+    try:
+        n = int(str(n).strip()) if n is not None and not isinstance(n, bool) and str(n).strip() else None
+    except ValueError:
+        n = None
+    if n is None:
+        raise FindingError("Duplicate of is required: the number of the finding it duplicates, like F-12")
+    with app.pool.connection() as conn:
+        r = conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE site = ? AND number = ?", (f["site"], n)).fetchone()
+    other = _row(r) if r else None
+    if other is None or (sc is not None and not visible(sc, other)):
+        raise FindingError(f"Duplicate of: there is no finding F-{n} at this site", 404)
+    if other["id"] == f["id"]:
+        raise FindingError("Duplicate of names another finding, not this one")
+    return other
+
+
+def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = None, sc=None) -> dict:
+    """A person's step on a finding. Raises FindingError (409 for a step the state doesn't allow). `sc`: the caller's
+    scope, for a step that names another finding (won't fix: duplicate)."""
     now = now or time.time()
     f = load(app, fid)
     if f is None:
@@ -1956,17 +1983,19 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
     elif action == "assign":
         if st not in OPEN:
             raise FindingError(f"a {WORDS[st].lower()} finding isn't assigned", 409)
-        name = _text(req, "owner_name", 200, required=True)
-        upd = {"owner_name": name, "owner_email": _text(req, "owner_email", 200), "owner_phone": _text(req, "owner_phone", 60),
-               "due_at": _when(req["due"], "due", tz, True) if req.get("due") else f["due_at"]}
+        # #484: refusals in the words of the form's labels (Who, Email, Phone, Due), never the API's field names
+        name = _text(req, "owner_name", 200, required=True, label="Who")
+        upd = {"owner_name": name, "owner_email": _text(req, "owner_email", 200, label="Email"),
+               "owner_phone": _text(req, "owner_phone", 60, label="Phone"),
+               "due_at": _when(req["due"], "Due", tz, True) if req.get("due") else f["due_at"]}
         if not upd["owner_email"] and not upd["owner_phone"]:
-            raise FindingError("say how to reach the owner: owner_email or owner_phone")
+            raise FindingError(REACH)
         to = "assigned"
         detail = {"owner": name, "due": upd["due_at"], "how": _text(req, "how", 60) or "recorded"}
     elif action == "fixed":
         if st not in OPEN:
             raise FindingError(f"a {WORDS[st].lower()} finding can't be reported fixed", 409)
-        found, done = _text(req, "found", 2000), _text(req, "done", 2000, required=True)
+        found, done = _text(req, "found", 2000), _text(req, "done", 2000, required=True, label="What was done")
         by = _text(req, "by", 200) or actor["who"]
         upd = {"correction": _j({"at": now, "by": by, "recorded_by": actor["who"], "recorded_sub": actor.get("sub"),
                                  "found": found, "done": done, "cause": _text(req, "cause", 200),
@@ -2021,25 +2050,29 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
             raise FindingError(f"this finding is already {WORDS[st].lower()}", 409)
         reason = req.get("reason")
         if reason not in WONTFIX_REASONS:
-            raise FindingError("reason is one of: " + "; ".join(WONTFIX_REASONS))
+            raise FindingError("Reason is one of: " + "; ".join(WONTFIX_REASONS))
         if f["class"] == "safety" and actor.get("role") != "admin":
             raise FindingError("a health and safety finding is closed as won't fix by an admin only", 403)
-        upd = {"wontfix_reason": reason}
+        upd = {"wontfix_reason": reason, "duplicate_of": None}
         to = "wontfix"
         detail = {"reason": reason}
+        if reason == DUPLICATE:  # #406: names the other finding, which then says it has a duplicate
+            other = _duplicated(app, f, req.get("duplicate_of"), sc)
+            upd["duplicate_of"] = other["id"]
+            detail["duplicate_of"] = {"id": other["id"], "ref": f"F-{other['number']}"}
     elif action == "reopen":
         if st != "wontfix":
             raise FindingError("only a won't-fix finding is reopened", 409)
         if not note:
-            raise FindingError("say why it is reopened: note")
-        upd = {"wontfix_reason": None}
+            raise FindingError("Why is required: say why it is reopened")
+        upd = {"wontfix_reason": None, "duplicate_of": None}
         to = "new"
     elif action == "snooze":
         if f["class"] == "safety":
             raise FindingError("health and safety findings are never snoozed", 409)
         if st in CLOSED:
             raise FindingError(f"a {WORDS[st].lower()} finding isn't snoozed", 409)
-        until = _when(req.get("until"), "until", tz)
+        until = _when(req.get("until"), "The day", tz)
         if until <= now:
             raise FindingError("that date has already come: choose tomorrow or later")
         if until > now + 366 * 86400:
@@ -2336,12 +2369,102 @@ def snapshots(app, fid: int, with_series: bool = True, unlinked: bool = False) -
     return out
 
 
+FOUND, DONE = "What was found", "What was done"  # #483: a repair's two texts, as every surface labels them
+
+
+def repair_says(c: dict | None, note: str | None = None) -> list[list[str]]:
+    """#483: a repair's texts, each with its label: what was found and what was done (a correction, or the detail of
+    its "reported fixed" event); `note`, for an event stored without them, is what was done."""
+    c = c or {}
+    out = [[label, c[k]] for k, label in (("found", FOUND), ("done", DONE)) if c.get(k)]
+    return out or ([[DONE, note]] if note else [])
+
+
+NO_REASON = "reason not recorded"  # #482: a won't-fix closed without its reason stored
+
+
+def wontfix_words(f: dict) -> str | None:
+    """#482: why a won't-fix finding was closed, as every surface says it (the finding, the Closed list, both
+    exports): its stored reason, else NO_REASON. None for a finding not closed as won't fix."""
+    if f.get("state") != "wontfix":
+        return None
+    return f.get("wontfix_reason") or NO_REASON
+
+
+# #479: what a hand-off's email did, as every surface says it: "emailed" only when the mail layer accepted it
+NO_MAIL = "email is not set up on this server: pass the link and text on yourself"  # a send's stored error then
+NOT_EMAILED = "link made, not emailed"
+
+
+def delivery(detail: dict | None) -> dict:
+    """#479: a "sent" event's email, from what it stored (emailed, error; never stored again): {state, words}.
+    emailed: the mail layer accepted it; not_set_up: no mail server; failed: the mail layer refused it, with its
+    reason; not_recorded: an event that stored neither."""
+    d = detail or {}
+    if d.get("emailed") is True:
+        return {"state": "emailed", "words": "emailed"}
+    if "emailed" not in d:
+        return {"state": "not_recorded", "words": "link made, delivery not recorded"}
+    err = d.get("error") or ""
+    if err == NO_MAIL:
+        return {"state": "not_set_up", "words": f"{NOT_EMAILED} (email is not set up on this server)"}
+    if not err:  # not emailed, and no reason stored
+        return {"state": "failed", "words": NOT_EMAILED}
+    return {"state": "failed", "words": f"{NOT_EMAILED}: the email failed ({err})"}
+
+
+def sent_words(detail: dict | None) -> str:
+    """#479: a hand-off in one line, with its person: "emailed to Ann <ann@example.com>", "link made, not emailed
+    (email is not set up on this server) for Ann <ann@example.com>"."""
+    d = detail or {}
+    who = str(d.get("to") or "someone") + (" <" + str(d["email"]) + ">" if d.get("email") else "")
+    dv = delivery(d)
+    return f"emailed to {who}" if dv["state"] == "emailed" else f"{dv['words']}, for {who}"
+
+
+def wontfix_line(p: dict, sites: bool = False) -> str | None:
+    """#482, #406: a public() record's won't-fix reason in one line, with the finding it duplicates ("duplicate of
+    F-12"; `sites`: with its site's short name, as a list across sites numbers it)."""
+    dup = p.get("duplicate_of")
+    if not p.get("wontfix_words") or not dup:
+        return p.get("wontfix_words")
+    return f"{p['wontfix_words']} of {dup['site_ref' if sites else 'ref']}"
+
+
+def _says(action: str, note: str | None, detail: dict | None) -> list[list[str]]:
+    """What a history line records beyond its action and note, each part labelled, as the page, the spreadsheet and
+    the PDF print it: derived from what the event stored, never stored again."""
+    if action == "reported fixed":
+        return repair_says(detail, note)
+    if action == "won't fix":
+        dup = (detail or {}).get("duplicate_of") or {}
+        return [["Reason", (detail or {}).get("reason") or NO_REASON]] + (
+            [["Duplicate of", dup["ref"]]] if dup.get("ref") else [])
+    return []
+
+
+def says_text(e: dict) -> str:
+    """A history line's note and labelled parts as one text (the spreadsheet's and the PDF's Note)."""
+    parts = [f"{label}: {text}" for label, text in e.get("says") or []]
+    note = e.get("note")
+    if note and not any(text == note for _l, text in e.get("says") or []):
+        parts.append(note)
+    return "; ".join(parts)
+
+
 def history(app, fid: int) -> list[dict]:
     with app.pool.connection() as conn:
         rows = conn.execute("SELECT id, at, who, who_kind, action, from_state, to_state, note, detail FROM finding_events "
                             "WHERE finding_id = ? ORDER BY id", (fid,)).fetchall()
-    return [{"id": i, "at": at, "who": w, "who_kind": k, "action": a, "from": fr, "to": to, "note": n,
-             "detail": json.loads(d) if d else None} for i, at, w, k, a, fr, to, n, d in rows]
+    out = []
+    for i, at, w, k, a, fr, to, n, d in rows:
+        det = json.loads(d) if d else None
+        det_d = det if isinstance(det, dict) else None
+        out.append({"id": i, "at": at, "who": w, "who_kind": k, "action": a, "from": fr, "to": to, "note": n,
+                    "detail": det, "says": _says(a, n, det_d),
+                    # what the line says it did: a hand-off by what its email did (#479), never "sent" alone
+                    "what": delivery(det_d)["words"] if a == "sent" else a})
+    return out
 
 
 def data_gap(app, f: dict, now: float) -> dict | None:
@@ -2665,6 +2788,11 @@ def sentence(f: dict, tz: str, now: float) -> str:
 
 def state_word(f: dict, now: float) -> str:
     """§5.3 for a finding: fault now, fault not now, or its lifecycle state."""
+    if f["state"] == "wontfix" and f["kind"] != "manual":
+        # #406: closing is an action, never a claim about the equipment: "Won't fix", then what the data says, in
+        # the words the finding said open ("Won't fix; not judged since ...", "Won't fix; fault, not now")
+        w = state_word({**f, "state": "new"}, now)
+        return f"{WORDS['wontfix']}; {w[:1].lower()}{w[1:]}"
     j = _j_of(f)
     nn = f.get("not_now")  # #472: which of the four "not now" it is (fault_dates.not_now), never one phrase for all
     if f["kind"] == "data" and nn and f["state"] != "fixed":
@@ -2844,8 +2972,42 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
            "first_seen_local": local(f["first_seen"], tz), "last_seen_local": local(f["last_seen"], tz),
            "due_local": local(f["due_at"], tz), "snooze_local": local(f["snooze_until"], tz),
            "can_verify": f["state"] == "fixed" and j.ok and (f.get("check_state") or {}).get("status") in
-           ("ready", "manual")}
+           ("ready", "manual"),
+           "wontfix_words": wontfix_words(f),  # #482: why it was closed as won't fix
+           "duplicate_of": _ref_of(app, f["duplicate_of"], claims) if f.get("duplicate_of") else None,  # #406
+           # #483: the last repair reported, both its texts labelled
+           "repair": {"by": f["correction"].get("by"), "at_local": local(f["correction"].get("at"), tz),
+                      "says": repair_says(f["correction"])} if f.get("correction") else None}
     return _public_rest(app, f, claims, now, full, with_duration, out, tl, tz)
+
+
+HIDDEN_REF = "a finding you cannot open"  # #406: a duplicate's other finding, outside what the caller may see
+
+
+def _ref_of(app, fid: int, claims: dict | None = None) -> dict | None:
+    """#406: another finding as a link names it: {id, ref, site_ref}; one the caller may not see (`claims`, as
+    _duplicates filters) is named only as HIDDEN_REF, with no id or number."""
+    from baler.single import access
+
+    with app.pool.connection() as conn:
+        r = conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE id = ?", (fid,)).fetchone()
+    if r is None:
+        return None
+    g = _row(r)
+    if claims and not visible(access.scope(app, claims), g):
+        return {"id": None, "ref": HIDDEN_REF, "site_ref": HIDDEN_REF}
+    return {"id": g["id"], "ref": f"F-{g['number']}", "site_ref": f"{site_short(app, g['site'])} F-{g['number']}".strip()}
+
+
+def _duplicates(app, f: dict, claims: dict | None) -> list[dict]:
+    """#406: the findings closed as won't fix because they duplicate this one, that the caller may see."""
+    from baler.single import access
+
+    with app.pool.connection() as conn:
+        rows = [_row(r) for r in conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE duplicate_of = ? AND "
+                                              "state = 'wontfix' ORDER BY number", (f["id"],))]
+    sc = access.scope(app, claims) if claims else None
+    return [{"id": g["id"], "ref": f"F-{g['number']}", "title": g["title"]} for g in rows if sc is None or visible(sc, g)]
 
 
 def _from_history(app, fids: list[int]) -> dict[int, str]:
@@ -2968,6 +3130,12 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
         out["unlinked_evidence"] = [{k: x[k] for k in ("id", "kind", "at", "who", "checksum", "unlinked", "intact")}
                                     for x in snapshots(app, f["id"], with_series=False, unlinked=True)]
         out["history"] = [{**e, "at_local": local(e["at"], tz)} for e in history(app, f["id"])]
+        sent = [e for e in out["history"] if e["action"] == "sent"]
+        # #479: what the last hand-off's email did, in one line with its person ("emailed to ..." only if accepted)
+        out["handoff"] = {**delivery(sent[-1]["detail"]), "words": sent_words(sent[-1]["detail"]),
+                          "at_local": sent[-1]["at_local"], "by": sent[-1]["who"]} if sent else None
+        out["duplicates"] = _duplicates(app, f, claims)  # #406: the other side of "duplicate of"
+        out["wontfix_reasons"] = list(WONTFIX_REASONS)  # what the Won't fix dialog offers
         if with_duration:
             out["duration"] = duration(app, f, now)
     return out
@@ -3176,6 +3344,7 @@ def register(app) -> None:
         try:
             now = time.time()
             send_json(h, 200, with_costs(app, [public(app, act(app, f["id"], parts[2], json_body(h),
-                                                                actor_of(app, claims)), claims, now)], now)[0])
+                                                                actor_of(app, claims),
+                                                                sc=access.scope(app, claims)), claims, now)], now)[0])
         except FindingError as exc:
             send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})

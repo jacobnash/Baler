@@ -35,13 +35,18 @@
     return `daily ${m[1]} (UTC)${here && here !== `${m[1]} UTC` ? `, ${here}` : ""}`;
   }
 
-  // in-page dialogs (no native prompt/confirm/alert: they block the page and trip automation)
-  function uiDialog({ title, text, body = null, fields = [], ok = "OK", danger = false, cancel = "Cancel" }) {
+  // in-page dialogs (no native prompt/confirm/alert: they block the page and trip automation). `submit(values)`: done
+  // inside the dialog; what it throws is said in the dialog, which stays open with everything typed (#484), and what
+  // it returns is the dialog's answer. A field's `hint` is said under its label.
+  function uiDialog({ title, text, body = null, fields = [], ok = "OK", danger = false, cancel = "Cancel", submit = null }) {
     return new Promise((resolve) => {
       const d = document.getElementById("ui-dialog");
       const inputs = fields.map((f) => h("input", { name: f.name, value: f.value ?? "", placeholder: f.placeholder || "",
         readonly: !!f.readonly, class: f.mono ? "mono" : null, "data-field": f.name,
         type: f.type || null, min: f.min || null, required: !!f.required, autocomplete: f.type === "password" ? "new-password" : null }));
+      const refused = h("p", { class: "error small", id: "ui-dialog-error", role: "alert", hidden: true });
+      const values = () => Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value]));
+      let answer;
       // a password is masked, with a button to see what was typed
       const shows = (el) => h("button", { type: "button", class: "small", "data-show": el.name, "aria-pressed": "false", onclick: (ev) => {
         const on = el.type === "password";
@@ -51,14 +56,25 @@
       } }, "Show");
       const form = h("form", { method: "dialog", class: "ui-dialog" },
         title ? h("h3", {}, title) : null, text ? h("p", {}, text) : null, body,
-        fields.map((f, i) => [h("label", {}, f.label, h("br"), inputs[i]), f.type === "password" ? shows(inputs[i]) : null]).flat(),
+        fields.map((f, i) => [h("label", {}, f.label, h("br"), inputs[i], f.hint ? h("span", { class: "small muted", "data-hint": f.name }, h("br"), f.hint) : null),
+          f.type === "password" ? shows(inputs[i]) : null]).flat(),
+        refused,
         h("div", { class: "row" },
           h("button", { type: "submit", value: "ok", id: "ui-dialog-ok", class: danger ? "danger" : "primary" }, ok),
           // a dangerous yes or no opens on Cancel, so a stray Enter does nothing
           cancel ? h("button", { type: "button", id: "ui-dialog-cancel", autofocus: danger && !body && !fields.length, onclick: () => d.close("cancel") }, cancel) : null));
+      if (submit) form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const btn = form.querySelector("#ui-dialog-ok");
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try { answer = await submit(values()); d.close("ok"); }
+        catch (e) { refused.textContent = e.message; refused.hidden = false; }
+        finally { btn.disabled = false; }
+      });
       d.replaceChildren(form);
       d.returnValue = "";
-      d.onclose = () => resolve(d.returnValue === "ok" ? Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value])) : null);
+      d.onclose = () => resolve(d.returnValue !== "ok" ? null : submit ? answer : values());
       d.showModal();
       if (inputs[0]) { inputs[0].focus(); inputs[0].select(); }
     });

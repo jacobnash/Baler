@@ -19,11 +19,17 @@ with that owner and a due date, and the person gets:
 The link's address is the server's public one (BALER_PUBLIC_URL), never what a request says it is. With none set the
 email carries no link, and the sender is told.
 
+#479: the link's path and the text sent with it are held in the server's memory, never on disk, so an operator of
+the site can show and copy them again from the finding while the link works and the server runs; the address is
+built again from the public one, as the email's was.
+
 The same text is offered to copy (H4) for a site that pastes into its own system, and email is optional: with
-none configured, the link and text come back to the sender to pass on.
+none configured, the link and text come back to the sender to pass on. The finding says what the email did
+(#479, findings.delivery): "emailed" only when the mail layer accepted it, else "link made, not emailed" and why.
 
     POST /findings/<id>/send {name, email, due?, note?}      operator: assign, make a link, email it
-    GET  /findings/<id>/links                                 operator: the links (never their tokens)
+    GET  /findings/<id>/links                                 operator: the links and what each email did
+    GET  /findings/<id>/links/<n>/message                     operator: one working link's address and text again
     POST /findings/<id>/links/<n>/revoke                      operator
     GET  /f/<token>                                           the link holder's page
     POST /f/<token>/ack                                       the link holder has seen it
@@ -40,6 +46,7 @@ import logging
 import math
 import re
 import secrets
+import threading
 import time
 from html import escape
 from urllib.parse import parse_qs, urlsplit
@@ -278,17 +285,17 @@ def send(app, fid: int, req: dict, actor: dict, base: str | None, now: float | N
     from baler.single import findings_chart
 
     now = now or time.time()
-    name = fx._text(req, "name", 200, required=True)
-    email = fx._text(req, "email", 200, required=True)
+    name = fx._text(req, "name", 200, required=True, label="Name")  # #484: the form's labels
+    email = fx._text(req, "email", 200, required=True, label="Email")
     if not _EMAIL.match(email):
-        raise fx.FindingError("email is one address, like name@example.com")
+        raise fx.FindingError("Email is one address, like name@example.com")
     f = fx.load(app, fid)
     if f["state"] not in fx.OPEN:
         raise fx.FindingError(f"a {fx.WORDS[f['state']].lower()} finding isn't sent", 409)
     snap, frozen = fx.chart_for(app, f, now or time.time())  # #470: the most recent fault period
     png = findings_chart.png(snap) if snap and snap.get("series") else None  # before any change: it can't fail after
     f = fx.act(app, fid, "assign", {"owner_name": name, "owner_email": email, "due": req.get("due"),
-                                    "note": req.get("note"), "how": "sent by email and link"}, actor, now=now)
+                                    "note": req.get("note"), "how": "link made"}, actor, now=now)  # #479: no claim of email
     revoke_all(app, fid, actor, "sent to someone else", now)  # one holder at a time
     token, link = issue(app, fid, name, email, actor["who"], now)
     path = f"/f/{token}"
@@ -315,16 +322,59 @@ def send(app, fid: int, req: dict, actor: dict, base: str | None, now: float | N
             log.exception("findings: sending F-%s", f["number"])
             error = f"the email could not be built: {exc}"
     else:
-        error = "email is not set up on this server: pass the link and text on yourself"
+        error = fx.NO_MAIL
+    detail = {"to": name, "email": email, "link": link["id"], "emailed": emailed, "error": error,
+              # who sent it by name (edit._who: an API key by its name), and an address to tell them
+              # later only when they have one: never a key's or a device's subject id
+              "sender": actor.get("who"), "sender_email": _mailbox(app, actor), "expires_at": link["expires_at"]}
     with app.pool.connection() as conn:
-        fx.event(conn, fid, actor, "sent", f["state"], f["state"], note=f"to {name} <{email}>",
-                 detail={"to": name, "email": email, "link": link["id"], "emailed": emailed, "error": error,
-                         # who sent it by name (edit._who: an API key by its name), and an address to tell them
-                         # later only when they have one: never a key's or a device's subject id
-                         "sender": actor.get("who"), "sender_email": _mailbox(app, actor),
-                         "expires_at": link["expires_at"]}, now=now)
+        fx.event(conn, fid, actor, "sent", f["state"], f["state"], note=f"to {name} <{email}>", detail=detail, now=now)
+    with _HELD_LOCK:  # #479: to show again, in memory only (only the token's hash is stored)
+        held = _held(app)
+        held[link["id"]] = (path, body)
+        while len(held) > HELD_MAX:
+            held.pop(next(iter(held)))
     return {"finding": f, "link": link, "url": url, "path": path, "text": body, "emailed": emailed, "email_error": error,
-            "link_error": None if url else NO_ADDRESS}
+            "link_error": None if url else NO_ADDRESS, "delivery": fx.delivery(detail)}
+
+
+HELD_MAX = 2000  # links whose address and text this server holds to show again; the oldest go first
+_HELD_LOCK = threading.RLock()
+
+
+def _held(app) -> dict:
+    """#479: {link id: (its path, the text sent with it)} for the links this server made since it started:
+    held in memory, never written anywhere (H3: only a token's hash is stored)."""
+    with _HELD_LOCK:
+        got = getattr(app, "_handoff_held", None)
+        if got is None:
+            got = app._handoff_held = {}
+        return got
+
+
+def message(app, fid: int, lid: int, now: float | None = None) -> dict:
+    """#479: a link's address and the text sent with it, again: {url, text, delivery}. Only while it works (not
+    withdrawn, not expired) and this server holds them (it made the link since it started)."""
+    now = now or time.time()
+    with app.pool.connection() as conn:
+        row = conn.execute("SELECT revoked_at, expires_at FROM finding_links WHERE id = ? AND finding_id = ?",
+                           (lid, fid)).fetchone()
+    if row is None:
+        raise fx.FindingError("no such link", 404)
+    if row[0] is not None:
+        raise fx.FindingError("this link was withdrawn: send the finding again for a new one", 410)
+    if row[1] <= now:
+        raise fx.FindingError("this link has expired: send the finding again for a new one", 410)
+    got = _held(app).get(lid)
+    if got is None:
+        raise fx.FindingError("this link can't be shown again: only its fingerprint is stored, and Baler has "
+                              "restarted since it was made. Send the finding again for a new one", 410)
+    path, text_ = got
+    base = public_address()  # the address as send() is given it (#579): the server's public one, never the request's
+    url = base and base + path
+    sent = [e for e in fx.history(app, fid) if e["action"] == "sent" and (e["detail"] or {}).get("link") == lid]
+    return {"url": url, "path": path, "text": text_, "link_error": None if url else NO_ADDRESS,
+            "delivery": fx.delivery(sent[-1]["detail"] if sent else None)}
 
 
 def _mailbox(app, actor: dict) -> str | None:
@@ -432,8 +482,9 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
                      "</textarea></label><button type=\"submit\">Report it fixed</button></form>")
     elif f["state"] == "fixed":
         c = f["correction"] or {}
+        said = "".join(f"<br><b>{escape(label)}:</b> {escape(str(text))}" for label, text in fx.repair_says(c))  # #483
         parts.append(f"<div class=\"card\">Reported fixed on "
-                     f"{escape(fx.local(c.get('at'), tz) or '')}. " + (
+                     f"{escape(fx.local(c.get('at'), tz) or '')}.{said}<br>" + (
                          escape(_persists(j) + ".") if j.get("persists") else
                          "Baler is watching the data to confirm it stays fixed." if j["ok"] else
                          escape(_not_judged(j).capitalize() + ": " + j["clock"]) + (
@@ -484,16 +535,26 @@ def register(app) -> None:
         except fx.FindingError as exc:
             send_json(h, exc.status, {"error": str(exc)})
 
-    @app.route("GET", "/findings/", "/findings/{n}/links")
+    @app.route("GET", "/findings/", "/findings/{n}/links", "/findings/{n}/links/{n}/message")
     def get_links(h, app, path, query, body):
         claims = require(h, app, "operator")
         if not claims:
             return
-        f = found(h, claims, int(path.strip("/").split("/")[1]))
-        if f:
+        parts = path.strip("/").split("/")
+        f = found(h, claims, int(parts[1]))
+        if f and len(parts) == 5:  # #479: one link's address and text, again
+            try:
+                send_json(h, 200, message(app, f["id"], int(parts[3])))
+            except fx.FindingError as exc:
+                send_json(h, exc.status, {"error": str(exc)})
+        elif f:
             tz = fx.site_tz(app, f["site"] or None)
+            # #479: what each one's email did, from its "sent" event; and whether it can be shown again
+            sent = {(e["detail"] or {}).get("link"): e["detail"] for e in fx.history(app, f["id"]) if e["action"] == "sent"}
+            kept = _held(app)
             send_json(h, 200, [{**x, **{f"{k}_local": fx.local(x[k], tz) for k in ("created_at", "expires_at", "revoked_at",
-                                                                                 "last_used_at")}}
+                                                                                 "last_used_at")},
+                                "delivery": fx.delivery(sent.get(x["id"])), "can_show": x["id"] in kept}
                                for x in links(app, f["id"])])
 
     def holder_ok(h, path):

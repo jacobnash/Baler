@@ -115,6 +115,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('POST', '/findings/{n}/(ack|assign|fixed|verify|wontfix|reopen|snooze|unsnooze|recompute)'): (),
     ('POST', '/findings/{n}/send'): (),
     ('GET', '/findings/{n}/links'): (),
+    ('GET', '/findings/{n}/links/{n}/message'): (),
     ('POST', '/findings/{n}/links/{n}/revoke'): (),
     ('GET', '/findings/export.xlsx'): (),
     ('GET', '/findings/export.pdf'): (),

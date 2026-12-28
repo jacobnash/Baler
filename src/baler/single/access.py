@@ -272,6 +272,7 @@ ROUTES = {
     ("POST", "/findings/{n}/(ack|assign|fixed|verify|wontfix|reopen|snooze|unsnooze|recompute)"): SCOPED,
     ("POST", "/findings/{n}/send"): SCOPED,
     ("GET", "/findings/{n}/links"): SCOPED,
+    ("GET", "/findings/{n}/links/{n}/message"): SCOPED,  # #479: a working link shown again
     ("POST", "/findings/{n}/links/{n}/revoke"): SCOPED,
     ("GET", "/findings/export.xlsx"): SCOPED,
     ("GET", "/findings/export.pdf"): SCOPED,

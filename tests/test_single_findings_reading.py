@@ -906,7 +906,7 @@ def test_a_link_stops_when_the_finding_is_sent_again_or_closed_and_a_head_is_not
     second = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
                            json={"name": "Bob B", "email": "bob@b.example"}).json()
     assert requests.get(base + first["path"]).status_code == 410 and requests.get(base + second["path"]).status_code == 200
-    fx.act(app, alpha["id"], "wontfix", {"reason": "duplicate"}, OPERATOR)
+    fx.act(app, alpha["id"], "wontfix", {"reason": "accepted by owner"}, OPERATOR)  # #406: duplicate names another
     assert requests.get(base + second["path"]).status_code == 410
     assert [x["revoked_by"] for x in fh.links(app, alpha["id"])] == ["operator@example.com", OPERATOR["who"]]
 

@@ -609,6 +609,8 @@ COLUMNS_ADDED = [
     ("findings", "pack_rule", "TEXT"),
     # #396: an occurrence found in stored history that was still on where its replay stopped (alarms.REPLAY_END)
     ("finding_occurrences", "to_end", "INTEGER NOT NULL DEFAULT 0"),
+    # #406: a finding closed as won't fix, duplicate: the finding (its id, the same site) it duplicates. NULL: not one
+    ("findings", "duplicate_of", "INTEGER"),
     # #396: the occurrence row this one is part of (one fault: a live fault going on from a period found in
     # history, or periods a wider one bridged); NULL: an occurrence of its own, counted
     ("finding_occurrences", "folded_into", "INTEGER"),

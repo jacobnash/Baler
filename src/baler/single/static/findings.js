@@ -175,6 +175,7 @@
   // ------------------------------------------------------------ the findings list and one finding
   let STATE = "open";
   let HIDE_SNOOZED = false;
+  let REASON = "";  // #482: the list shows only the won't-fix ones closed for this reason
   async function findings(arg) {
     const [id, qs] = (arg || "").split("?");
     if (id && /^\d+$/.test(id)) return one(+id);
@@ -191,6 +192,12 @@
     if (system && STATE === "open") rows = rows.filter((f) => f.occurring);
     const snoozed = rows.filter((f) => f.snoozed).length;
     if (HIDE_SNOOZED) rows = rows.filter((f) => !f.snoozed);
+    // #482: the won't-fix ones by their reason, in the server's words
+    const reasons = [...new Set(rows.map((f) => f.wontfix_words).filter(Boolean))].sort();
+    if (REASON && !reasons.includes(REASON)) REASON = "";
+    if (REASON) rows = rows.filter((f) => f.wontfix_words === REASON);
+    const byReason = reasons.length ? h("select", { id: "findings-reason", onchange: (ev) => { REASON = ev.target.value; findings(arg); } },
+      h("option", { value: "" }, "Any won't-fix reason"), reasons.map((r) => h("option", { value: r, selected: r === REASON }, r))) : null;
     const sites = new Set(rows.map((f) => f.site)).size > 1;  // more than one site: the number carries the site's short name
     const pick = h("select", { id: "findings-state", onchange: (ev) => { STATE = ev.target.value; findings(arg); } },
       [["open", "Open"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => h("option", { value: v, selected: v === STATE }, l)));
@@ -206,6 +213,8 @@
         h("td", {}, sites ? f.site_ref : f.ref), h("td", {}, h("a", { href: `#findings/${f.id}` }, f.title), h("div", { class: "muted" }, f.location || "")),
         h("td", {}, f.class), h("td", { class: "finding-state", "data-state": f.state }, f.state_name,  // the stored state, then what the data says
           f.state_word !== f.state_name ? h("div", { class: "muted" }, f.state_word) : null,
+          f.wontfix_words ? h("div", { class: "finding-reason" }, `Reason: ${f.wontfix_words}`,
+            f.duplicate_of ? ` of ${sites ? f.duplicate_of.site_ref : f.duplicate_of.ref}` : "") : null,
           f.snoozed ? h("div", { class: "muted snoozed" }, `snoozed until ${f.snooze_local}`) : null), h("td", { class: "finding-start" }, f.start_words),
         h("td", {}, f.owner_name || ""), h("td", { class: f.overdue ? "warn" : "" }, f.due_local || "")))))
       : h("p", { class: "muted small" }, "No findings here.");
@@ -214,7 +223,7 @@
     const past = rows.filter((f) => f.from_history);
     const pastNote = past.length ? h("p", { class: "muted small", id: "findings-from-history" },
       `${past.length} of these ${rows.length} ${past.length === 1 ? "was" : "were"} found in stored history: read from history Baler already held, going back at most ${past[0].history_days} days (findings.new_since_days). Whether each is happening now is its state.`) : null;
-    box.replaceChildren(h("div", { class: "row wrap" }, h("h1", {}, system ? "System: data and connections" : "Findings"), pick, hide, exp, pdf, logo),
+    box.replaceChildren(h("div", { class: "row wrap" }, h("h1", {}, system ? "System: data and connections" : "Findings"), pick, byReason, hide, exp, pdf, logo),
       ...[system ? h("p", { class: "muted small" }, "Data and connection items; not counted as building faults. ", h("a", { href: "#findings" }, "All findings")) : null, pastNote, table]
         .filter(Boolean));  // replaceChildren writes a null as the text "null"
   }
@@ -304,16 +313,29 @@
       cs.status === "ready" ? `Ready to confirm: clear ${cs.days_clear} days with ${Math.round((cs.coverage || 0) * 100)}% coverage.` :
         cs.status === "manual" ? "Raised by hand: confirm once you have looked at the equipment." :
           cs.reason || `Waiting for data: ${cs.days_clear || 0} of ${cs.of} days clear.`) : null;
+    // what a history line records beyond its note, each part with its label (the server's words: findings.history)
+    const says = (parts) => (parts || []).map(([label, text]) => h("div", { class: "says" }, h("b", {}, `${label}: `), text));
     const hist = h("table", { class: "grid small", id: "finding-history" },
       h("thead", {}, h("tr", {}, ["When", "Who", "What", "Note"].map((x) => h("th", {}, x)))),
       h("tbody", {}, (f.history || []).map((e) => h("tr", {}, h("td", {}, e.at_local),
-        h("td", {}, e.who), h("td", {}, e.action, e.from !== e.to && e.to ? ` (${e.from || ""} → ${e.to})` : ""), h("td", {}, e.note || "")))));
+        h("td", {}, e.who), h("td", {}, e.what || e.action, e.from !== e.to && e.to ? ` (${e.from || ""} → ${e.to})` : ""),
+        h("td", {}, (e.says || []).some(([, t]) => t === e.note) ? "" : e.note || "", says(e.says))))));
+    // #483: both texts of the repair reported, labelled
+    const repair = f.repair ? h("section", { class: "card", id: "finding-repair" },
+      h("h2", { class: "sub" }, `Repair reported by ${f.repair.by || "someone"}${f.repair.at_local ? `, ${f.repair.at_local}` : ""}`), says(f.repair.says)) : null;
     const links = canAct() ? h("div", { id: "finding-links" }) : null;
     box.replaceChildren(...[
       h("p", { class: "small" }, h("a", { href: "#findings" }, "← Findings"), " · ", h("a", { href: "#today" }, "Today")),
       h("h1", {}, `${f.ref} ${f.title}`),
       h("p", { class: "muted" }, f.location || ""),
       h("p", {}, h("b", {}, f.state_word), " · ", f.sentence, f.snoozed ? ` · snoozed until ${f.snooze_local}` : ""),
+      // #482: why it was closed as won't fix
+      f.wontfix_words ? h("p", { id: "finding-wontfix" }, h("b", {}, "Won't fix, reason: "), f.wontfix_words,
+        f.duplicate_of ? [" of ", f.duplicate_of.id ? h("a", { href: `#findings/${f.duplicate_of.id}`, class: "duplicate-of" }, f.duplicate_of.ref)
+          : h("span", { class: "duplicate-of muted" }, f.duplicate_of.ref)] : null) : null,
+      // #406: the findings closed as duplicates of this one
+      (f.duplicates || []).length ? h("p", { id: "finding-duplicates" }, h("b", {}, "Has a duplicate: "),
+        f.duplicates.flatMap((d, i) => [i ? ", " : "", h("a", { href: `#findings/${d.id}` }, d.ref), ` ${d.title}`])) : null,
       // #396: found in stored history, and whether it is happening now
       f.from_history ? h("p", { class: "small muted", id: "finding-from-history" },
         `${f.from_history[0].toUpperCase()}${f.from_history.slice(1)} (stored history goes back at most ${f.history_days} days); ${(f.judgeable && f.judgeable.now_words) || (f.occurring ? "happening now" : "not on now")}.`) : null,
@@ -323,10 +345,13 @@
       // #396: stored history found later shows the fault went on after it was marked fixed (never reopens it)
       f.history_after_fix ? h("p", { class: "warn", id: "finding-after-fix" },
         `${f.history_after_fix[0].toUpperCase()}${f.history_after_fix.slice(1)}: the clear-period clock counts only from where that period ended.`) : null,
-      check,
+      check, repair,
       costLine(f.cost),
       f.action ? h("p", { class: "card" }, h("b", {}, "Check first: "), f.action) : null,
       f.owner_name ? h("p", { class: "small" }, `With ${f.owner_name}${f.owner_email ? ` <${f.owner_email}>` : ""}${f.due_local ? `, due ${f.due_local}` : ""}${f.overdue ? " (overdue)" : ""}`) : null,
+      // #479: what the last hand-off's email did; "emailed" only when the mail server accepted it
+      f.handoff ? h("p", { class: f.handoff.state === "emailed" ? "small" : "small warn", id: "finding-handoff" },
+        `${f.handoff.words}, by ${f.handoff.by} ${f.handoff.at_local}`) : null,
       canAct() ? actions(f) : h("p", { class: "muted small" }, "Read-only: an operator or admin can act on this finding."),
       liveBox, periods,
       h("section", { class: "card" }, h("div", { class: "row wrap" }, h("h2", { class: "sub" }, "Frozen evidence"), snapPick), chart, about,
@@ -344,19 +369,43 @@
     let ls;
     try { ({ data: ls } = await api("GET", `/findings/${f.id}/links`)); } catch (e) { el.textContent = e.message; return; }
     if (!ls.length) { el.replaceChildren(h("p", { class: "muted small" }, "None.")); return; }
-    el.replaceChildren(h("ul", { class: "small" }, ls.map((l) => h("li", {},
-      `${l.name}${l.email ? ` <${l.email}>` : ""}, sent by ${l.issued_by} ${l.created_at_local} · `,
+    // #479: each one by what its email did, never "sent" alone; a working one's link and text can be shown again
+    el.replaceChildren(h("ul", { class: "small" }, ls.map((l) => h("li", { "data-link": l.id },
+      `${l.name}${l.email ? ` <${l.email}>` : ""}, link made by ${l.issued_by} ${l.created_at_local} · `,
+      h("span", { class: (l.delivery || {}).state === "emailed" ? "delivery" : "delivery warn" }, (l.delivery || {}).words || ""), " · ",
       l.revoked_at ? `withdrawn by ${l.revoked_by} ${l.revoked_at_local}` : l.expires_at * 1000 < Date.now() ? `expired ${l.expires_at_local}` :
         [`works until ${l.expires_at_local}`, l.last_used_at ? `, last answered ${l.last_used_at_local}` : ", not answered yet", " ",
+          ...(l.can_show ? [h("button", { type: "button", class: "link", "data-show-link": l.id, onclick: () => showMessage(f, l) }, "Show link and message"), " "] : []),
           h("button", { type: "button", class: "link", onclick: async () => {
             try { await api("POST", `/findings/${f.id}/links/${l.id}/revoke`, {}); notify("Link withdrawn", "done"); one(f.id); } catch (e) { notify(e.message); }
           } }, "Withdraw")]))));
+  }
+
+  // the link and the text it went with, to copy and pass on (#479: when no email went out, or again later); with no
+  // public address the server says so and gives the link's path (#579)
+  function handText(out) {
+    const text = h("textarea", { rows: 10, readonly: true, class: "mono small", id: "send-text" }, out.text);
+    return h("div", {},
+      out.link_error ? h("p", { class: "warn small", id: "send-link" }, `${out.link_error} Until then, pass this link on yourself: ${location.origin}${out.path}`) : null,
+      h("p", { class: "small" }, "The same text, to paste into a work-order system:"), text,
+      h("p", { class: "small" }, h("button", { type: "button", onclick: () => { text.select(); navigator.clipboard && navigator.clipboard.writeText(out.text); } }, "Copy text")));
+  }
+
+  async function showMessage(f, l) {
+    let out;
+    try { ({ data: out } = await api("GET", `/findings/${f.id}/links/${l.id}/message`)); } catch (e) { notify(e.message); return; }
+    await uiDialog({ title: `The link for ${l.name}`, ok: "Done", cancel: null,
+      body: h("div", {}, h("p", { class: out.delivery.state === "emailed" ? "small" : "warn small" }, `${out.delivery.words[0].toUpperCase()}${out.delivery.words.slice(1)}.`),
+        out.url ? h("p", { class: "small mono", id: "send-url" }, out.url) : null, handText(out)) });
   }
 
   async function step(f, action, body) {
     try { await api("POST", `/findings/${f.id}/${action}`, body || {}); one(f.id); return true; }
     catch (e) { notify(e.message); return false; }
   }
+  // #484: a dialog's step is sent from inside it: a refusal is said there and the dialog keeps what was typed
+  const filled = (v) => Object.fromEntries(Object.entries(v).filter(([, x]) => x));
+  const inDialog = (f, action, body) => async (v) => { await api("POST", `/findings/${f.id}/${action}`, body ? body(v) : filled(v)); one(f.id); return true; };
 
   function actions(f) {
     const open = ["new", "acknowledged", "assigned", "recurred"].includes(f.state);
@@ -364,22 +413,18 @@
     return h("div", { class: "row wrap finding-actions" },
       f.state === "new" ? b("Acknowledge", () => step(f, "ack")) : null,
       open ? b("Send to…", () => sendDialog(f), "primary") : null,
-      open ? b("Assign", async () => {
-        const v = await uiDialog({ title: "Assign", fields: [{ name: "owner_name", label: "Who" }, { name: "owner_email", label: "Email" },
-          { name: "owner_phone", label: "or phone" }, { name: "due", label: "Due (YYYY-MM-DD)" }], ok: "Assign" });
-        if (v) step(f, "assign", Object.fromEntries(Object.entries(v).filter(([, x]) => x)));
-      }) : null,
-      open ? b("Report fixed", async () => {
-        const v = await uiDialog({ title: "Report it fixed", fields: [{ name: "found", label: "What was found" }, { name: "done", label: "What was done" },
-          { name: "by", label: "By (if not you)" }], ok: "Report fixed" });
-        if (v) step(f, "fixed", Object.fromEntries(Object.entries(v).filter(([, x]) => x)));
-      }) : null,
+      open ? b("Assign", () => uiDialog({ title: "Assign", text: "Who it is with, and how to reach them: an email or a phone number is needed.",
+        fields: [{ name: "owner_name", label: "Who (needed)", required: true },
+          { name: "owner_email", label: "Email", hint: "this or a phone number is needed" },
+          { name: "owner_phone", label: "Phone", hint: "this or an email is needed" }, { name: "due", label: "Due (YYYY-MM-DD, optional)" }],
+        ok: "Assign", submit: inDialog(f, "assign") })) : null,
+      open ? b("Report fixed", () => uiDialog({ title: "Report it fixed",
+        fields: [{ name: "found", label: "What was found" }, { name: "done", label: "What was done (needed)", required: true },
+          { name: "by", label: "By (if not you)" }], ok: "Report fixed", submit: inDialog(f, "fixed") })) : null,
       f.can_verify ? b("Confirm verified", () => step(f, "verify"), "primary") : null,
       !["verified", "wontfix"].includes(f.state) ? b("Won't fix", () => wontfix(f)) : null,
-      f.state === "wontfix" ? b("Reopen", async () => {
-        const v = await uiDialog({ title: "Reopen", fields: [{ name: "note", label: "Why" }], ok: "Reopen" });
-        if (v) step(f, "reopen", v);
-      }) : null,
+      f.state === "wontfix" ? b("Reopen", () => uiDialog({ title: "Reopen", fields: [{ name: "note", label: "Why (needed)", required: true }],
+        ok: "Reopen", submit: inDialog(f, "reopen") })) : null,
       open && f.class !== "safety" && !f.snoozed ? b("Snooze", async () => {
         // days in the site's zone, as the server reads the date; a snooze ends as its day starts, so tomorrow is the first
         const ymd = BalerChart.wall(Date.now(), f.tz).slice(0, 10);
@@ -391,20 +436,23 @@
           .flatMap(([label, n]) => [h("button", { type: "button", "data-snooze": day(n), onclick: (ev) => {
             if (ev.detail > 1) return; // the second click of a double-click on Snooze lands here
             ev.target.form.elements.until.value = day(n); ev.target.form.querySelector("#ui-dialog-ok").click(); } }, `${label}, ${word(n)}`), " "]);
-        const v = await uiDialog({ title: "Snooze until", ok: "Snooze", body: h("p", {}, quick),
-          fields: [{ name: "until", label: "or another day", type: "date", min: day(1), required: true }] });
-        if (v) step(f, "snooze", v);
+        await uiDialog({ title: "Snooze until", ok: "Snooze", body: h("p", {}, quick),
+          fields: [{ name: "until", label: "or another day", type: "date", min: day(1), required: true }], submit: inDialog(f, "snooze") });
       }) : null,
       f.snoozed ? b("Unsnooze", () => step(f, "unsnooze")) : null,
       b("Recompute", () => step(f, "recompute"), "link"));
   }
 
   async function wontfix(f) {
-    const reasons = ["required operation or by design", "accepted by owner", "false finding (sensor or data)", "duplicate"];
-    const sel = h("select", { name: "reason" }, reasons.map((r) => h("option", { value: r }, r)));
+    const sel = h("select", { name: "reason" }, (f.wontfix_reasons || []).map((r) => h("option", { value: r }, r)));
     const note = h("input", { name: "note", placeholder: "note (optional)" });
-    const v = await uiDialog({ title: "Close as won't fix", body: h("div", {}, h("label", {}, "Reason ", sel), h("br"), note), ok: "Won't fix", danger: true });
-    if (v) step(f, "wontfix", { reason: sel.value, note: note.value || undefined });
+    // #406: a duplicate names the finding it duplicates
+    const dup = h("input", { name: "duplicate_of", placeholder: "F-12" });
+    const dupBox = h("label", { id: "wontfix-duplicate", hidden: true }, "Duplicate of (needed: its number) ", dup);
+    sel.addEventListener("change", () => { dupBox.hidden = sel.value !== "duplicate"; });
+    await uiDialog({ title: "Close as won't fix", body: h("div", {}, h("label", {}, "Reason ", sel), h("br"), dupBox, h("br"), note), ok: "Won't fix", danger: true,
+      submit: inDialog(f, "wontfix", () => ({ reason: sel.value, note: note.value || undefined,
+        duplicate_of: sel.value === "duplicate" ? dup.value : undefined })) });
   }
 
   // where the link opens is an admin's setting (Users page)
@@ -415,19 +463,14 @@
       const s = Object.fromEntries((await api("GET", "/settings")).data.map((x) => [x.key, x.value]));
       opens = ` The link works for ${s.findings.link_days} days and opens ${LINK_OPENS[s.repair_links]}.`;
     } catch (e) { notify(e.message); return; }
-    const v = await uiDialog({ title: `Send ${f.ref} to someone`, text: `They get an email with everything needed, and a link to this one finding.${opens}`,
-      fields: [{ name: "name", label: "Name" }, { name: "email", label: "Email" }, { name: "due", label: "Due (YYYY-MM-DD, optional)" },
-        { name: "note", label: "Note (optional)" }], ok: "Send" });
-    if (!v) return;
-    let out;
-    try { ({ data: out } = await api("POST", `/findings/${f.id}/send`, Object.fromEntries(Object.entries(v).filter(([, x]) => x)))); }
-    catch (e) { notify(e.message); return; }
-    const text = h("textarea", { rows: 10, readonly: true, class: "mono small", id: "send-text" }, out.text);
-    await uiDialog({ title: out.emailed ? `Sent to ${v.name}` : "Not emailed: pass it on yourself", ok: "Done", cancel: null,
-      body: h("div", {}, out.email_error ? h("p", { class: "warn small" }, out.email_error) : null,
-        out.link_error ? h("p", { class: "warn small", id: "send-link" }, `${out.link_error} Until then, pass this link on yourself: ${location.origin}${out.path}`) : null,
-        h("p", { class: "small" }, "The same text, to paste into a work-order system:"), text,
-        h("p", { class: "small" }, h("button", { type: "button", onclick: () => { text.select(); navigator.clipboard && navigator.clipboard.writeText(out.text); } }, "Copy text")))});
+    let v;
+    const out = await uiDialog({ title: `Send ${f.ref} to someone`, text: `They get an email with everything needed, and a link to this one finding.${opens}`,
+      fields: [{ name: "name", label: "Name (needed)", required: true }, { name: "email", label: "Email (needed)", required: true },
+        { name: "due", label: "Due (YYYY-MM-DD, optional)" }, { name: "note", label: "Note (optional)" }], ok: "Send",
+      submit: async (typed) => { v = typed; return (await api("POST", `/findings/${f.id}/send`, filled(typed))).data; } });
+    if (!out) return;
+    await uiDialog({ title: out.emailed ? `Emailed to ${v.name}` : "Link made, not emailed: pass it on yourself", ok: "Done", cancel: null,
+      body: h("div", {}, out.email_error ? h("p", { class: "warn small" }, out.email_error) : null, handText(out)) });
     one(f.id);
   }
 
