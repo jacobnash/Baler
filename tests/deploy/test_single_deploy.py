@@ -143,6 +143,12 @@ def old_site_running(box):
     return box.ct()[:2] == ["true", "oldimage"]
 
 
+def test_the_container_is_given_the_address_links_start_with(box):
+    (box.stub / "new.healthy").touch()
+    assert box.deploy().returncode == 0
+    assert "-e BALER_PUBLIC_URL=https://timberdoodle.nash.engineering " in box.log()
+
+
 def test_happy_path(box):
     (box.stub / "new.healthy").touch()
     r = box.deploy()

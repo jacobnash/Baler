@@ -26,6 +26,7 @@ BIND=${BIND:-127.0.0.1}
 PORT=${PORT:-8080}
 MEMORY=${MEMORY:-2g}
 TRUSTED_PROXIES=${TRUSTED_PROXIES:-172.17.0.1}
+PUBLIC_URL=${PUBLIC_URL:-https://timberdoodle.nash.engineering}  # the links in emails start with it
 CODE_CONFINEMENT=${CODE_CONFINEMENT:-refuse}
 KEEP=${KEEP:-10}                  # newest backups always kept (and everything newer than KEEP_DAYS)
 KEEP_DAYS=${KEEP_DAYS:-14}
@@ -119,7 +120,7 @@ start_container() {  # <image> <seccomp-file> <commit>
   run docker run -d --init --name "$NAME" --restart unless-stopped --memory "$MEMORY" --memory-swap "$MEMORY" \
     --ulimit nofile=65536:524288 --security-opt "seccomp=$2" \
     -p "$BIND:$PORT:8080" -e BALER_DEMO_LIVE=1 -e BALER_MQTT_PORT=0 -e "BALER_CODE_CONFINEMENT=$CODE_CONFINEMENT" \
-    -e "BALER_TRUSTED_PROXIES=$TRUSTED_PROXIES" -v "$DATA_DIR:/data" --label "baler.commit=$3" "$1"
+    -e "BALER_TRUSTED_PROXIES=$TRUSTED_PROXIES" -e "BALER_PUBLIC_URL=$PUBLIC_URL" -v "$DATA_DIR:/data" --label "baler.commit=$3" "$1"
 }
 
 wait_healthy() {

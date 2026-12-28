@@ -146,7 +146,7 @@ def test_an_unknown_method_is_a_405_where_the_path_exists(served):
 # test now). "public": no login; "never": refused to every role (commands go through guarded writes). A new
 # route fails test_every_route_is_in_the_access_table until it is added here with its role.
 ACCESS = {
-    ("POST", "/script/run"): "admin",
+    ("POST", "/script/run"): "code",
     ("POST", "/script/axon"): "admin",
     ("GET", "/script/confinement"): "admin",
     ("GET", "/script/reference"): "admin",
@@ -184,6 +184,7 @@ ACCESS = {
     ("POST", "/findings/logo"): "admin",
     ("DELETE", "/findings/logo"): "admin",
     ("GET", "/f/{id}"): "public",
+    ("POST", "/f/{id}/ack"): "public",
     ("POST", "/f/{id}/fixed"): "public",
     ("GET", "/morning"): "viewer",
     ("GET", "/morning/notes"): "viewer",
@@ -239,6 +240,7 @@ ACCESS = {
     ("DELETE", "/records"): "admin",  # deliberate: was operator until 2026-12-24 (config delete)
     ("POST", "/records/bulk"): "operator",
     ("GET", "/records/edits"): "viewer",
+    ("GET", "/records/search"): "viewer",
     ("GET", "/records/units"): "viewer",
     ("GET", "/records/templates"): "viewer",
     ("POST", "/records/templates"): "operator",
@@ -270,7 +272,7 @@ ACCESS = {
     ("GET", "/energy/(tariffs|baseline)"): "viewer",
     ("GET", "/kpis"): "viewer",
     ("GET", "/kpis/peak"): "viewer",
-    ("POST", "/energy/(tariffs|sites)"): "admin",
+    ("POST", "/energy/(tariffs|sites|limits)"): "admin",
     ("DELETE", "/energy/tariffs/{id}"): "admin",
     ("GET", "/dashboards"): "viewer",
     ("GET", "/dashboards/_/(choices|kpis)"): "viewer",

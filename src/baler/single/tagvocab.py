@@ -218,6 +218,31 @@ def _concepts(text: str | None) -> set[str]:
     return out
 
 
+ASKED_WORDS = 8  # a search reads this many different words; a kind of point is never named in more
+
+
+def asked_kind(text: str | None) -> set[str]:
+    """The markers of the kind of point or equipment a person asked for in words ("room pressure": zone, pressure;
+    "hot water supply temp": hot, water, leaving, temp), or none when any of the words isn't one that names a kind
+    (a number, "defrost")."""
+    asked = list(dict.fromkeys((text or "").split()))
+    if len(asked) > ASKED_WORDS or any(len(w) > 30 for w in asked):  # no kind's name, and slow to take apart
+        return set()
+    # "pumps" is pump: taken apart as it stands it would be pump and s (status)
+    asked = [w[:-1] if w.lower() not in LEXICON and w.lower().endswith("s") and w[:-1].lower() in LEXICON else w
+             for w in asked]
+    words = [w for w in tokens(" ".join(asked)) if w not in STOP]
+    if not all(w in LEXICON for w in words):
+        return set()
+    got = {c for w in words for c in LEXICON[w]}
+    # water is supplied leaving the plant and returns entering it; a condenser's the other way (cws, cwr above)
+    supply, back = (("discharge", "return") if "water" not in got else
+                    ("entering", "leaving") if "condenser" in got else ("leaving", "entering"))
+    says = {"@supply": supply, "@return": back, "@setpoint": "sp", "@command": "cmd", "@status": "run", "@static": None}
+    got = {says.get(c, c) for c in got} - {None}
+    return set() if any(c.startswith("@") for c in got) else got
+
+
 def equip_evidence(etype: str, name: str | None, point_names=()) -> list[str]:
     """What an equip of this type carries, from evidence only: its name first (CHWP-1, HWB-2, EF-3); failing
     that, its points' names, when they point one way only. No evidence, or evidence both ways: nothing."""
@@ -295,6 +320,7 @@ def _pack_points() -> list[tuple[str, str, str | None, str]]:
 QUANTITY = {"temp", "humidity", "pressure", "flow", "co2", "speed", "power", "energy", "volt", "pf", "current", "load",
             "rate"}
 FUNCTION = {"sensor", "cmd", "sp"}
+ONE_OF = FUNCTION | {"synthetic"}  # what a point is: exactly one of these
 STATE = {"run", "enable", "occupied", "alarm"}
 SECTION = {"discharge", "return", "mixed", "outside", "exhaust", "zone", "leaving", "entering", "inlet"}
 PART = {"fan", "valve", "damper", "filter", "pump", "compressor", "reheat"}

@@ -7,6 +7,7 @@
                                      go too with cascade=1 (without it, 409 and the count)
     POST   /records/bulk             the same edit on every match of a filter (or a list of ids); dry_run counts
     GET    /records/edits?id=        a record's edit history, newest first
+    GET    /records/search?q=        records by the words in their names; none: points of that kind, by their tags
     GET    /records/units            the unit names a number may be followed by, in tags typed as text
     GET    /records/templates        equipment templates: built in, and saved from an existing equip
     POST   /records/templates        save one from an equip {from: id, name}
@@ -22,6 +23,7 @@ import json
 import re
 import threading
 import time
+import unicodedata
 import uuid
 
 from baler import haystack_api as ha
@@ -189,11 +191,11 @@ def children(app, uri: str) -> list[str]:
 
 def forget(app, uris: list[str]) -> dict:
     """Drop what points at deleted records by id outside the graph: dashboard
-    scopes, tariff and weather assignments, pull checkpoints; open alarms on
+    scopes, tariff and weather assignments, baseline limits, pull checkpoints; open alarms on
     them are cleared. The graph side (Ref tags, brickHasPart) goes with
     record_edit.delete_record. Returns the counts, for the log and the tests."""
     gone = set(uris)
-    hit = {"dashboards": 0, "site_tariffs": 0, "weather_sites": 0, "checkpoints": 0, "alarms": 0}
+    hit = {"dashboards": 0, "site_tariffs": 0, "baseline_limits": 0, "weather_sites": 0, "checkpoints": 0, "alarms": 0}
     now = time.time()
     with app.pool.connection() as conn, conn.transaction():
         for did, scope in conn.execute("SELECT id, scope FROM dashboards").fetchall():
@@ -202,7 +204,7 @@ def forget(app, uris: list[str]) -> dict:
             if kept != {k: sc.get(k) or [] for k in ("sites", "equips")}:
                 conn.execute("UPDATE dashboards SET scope = ? WHERE id = ?", (json.dumps(kept), did))
                 hit["dashboards"] += 1
-        for table, col in (("site_tariffs", "site_ref"), ("weather_sites", "site_uri")):
+        for table, col in (("site_tariffs", "site_ref"), ("baseline_limits", "site_ref"), ("weather_sites", "site_uri")):
             for (v,) in conn.execute(f"SELECT {col} FROM {table}").fetchall():
                 if ha.ref_to_uri(str(v)) in gone:
                     conn.execute(f"DELETE FROM {table} WHERE {col} = ?", (v,))
@@ -218,10 +220,58 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-") or "x"
 
 
+# ------------------------------------------------------------ search
+
+SEARCH_MAX = 500
+
+
+def _fold(text) -> str:
+    return unicodedata.normalize("NFKC", str(text)).casefold()  # CO₂ is found by co2
+
+
+def search(app, text: str, sc) -> dict:
+    """The caller's records whose name holds every word of `text`, in any order and case, a part of a word counting
+    (#410). With none, the points and equipment tagged as the kind the words name. {rows, more,
+    by: "name" or "kind", none}: `none` says what was looked through when there is nothing, naming only sites in the caller's scope `sc`."""
+    import openhay as oh
+
+    from baler.single import access
+    from baler.single import tagvocab as tv
+
+    words = list(dict.fromkeys(_fold(text).split()))[:tv.ASKED_WORDS]  # each is looked for in every record
+    recs = app.backend.read_filter("id", None)
+    if access.limited(sc):
+        recs = [r for r in recs if sc.allows(ha.ref_to_uri(r["id"].id))]
+    # "meters" finds "Meter 1"
+    forms = [(w, w[:-1]) if len(w) > 3 and w.endswith("s") else (w,) for w in words]
+
+    def named(r) -> bool:
+        name = _fold(f"{r.get('dis') or ''} {r.get('navName') or ''}")
+        return all(any(x in name for x in f) for f in forms)
+
+    by, hits = "name", [r for r in recs if named(r)]
+    kind = tv.asked_kind(text)
+    if not hits and kind:
+        by, hits = "kind", [r for r in recs if kind <= r.keys()]
+    hits.sort(key=lambda r: ("site" not in r, "point" in r, _fold(r.get("dis") or ""), r["id"].id))
+    none = None
+    if not hits:
+        sites = [str(r.get("dis") or r["id"].id) for r in recs if "site" in r]
+        where = sites[0] if len(sites) == 1 else f"any of your {len(sites)} sites" if sites else "any site you can see"
+        points = sum("point" in r for r in recs)
+        rooms = any("space" in r or "room" in r for r in recs)
+        kinds = "sites, equipment, rooms and points" if rooms else "sites, equipment and points"
+        none = (f'Nothing on {where} has "{text}" in its name' + (f", or is tagged as that ({tv.plain(kind)})" if kind else "")
+                + f". Searched {len(recs)} record{'' if len(recs) == 1 else 's'} ({kinds}), {points} of them points.")
+    rows = app.backend.read_ids([oh.Ref(r["id"].id) for r in hits[:SEARCH_MAX]], sc)
+    return {"rows": [json.loads(r.hayson()) for r in rows if r is not None], "more": len(hits) > SEARCH_MAX,
+            "by": by, "none": none}
+
+
 # ------------------------------------------------------------ templates
 
 def _builtin_templates() -> list[dict]:
-    from baler.single import demo
+    from baler.single import demo, demo_sites
 
     def spec(name, markers, points):
         return {"id": f"builtin:{_slug(name)}", "name": name, "builtin": True,
@@ -229,6 +279,7 @@ def _builtin_templates() -> list[dict]:
                 "points": [{"key": k, "dis": d, "kind": kind, "unit": unit, "his": True,
                             "tags": {m: True for m in mk.split()}} for k, d, kind, unit, mk in points]}
     return [spec("Air handler", "ahu airHandlingEquip", demo.AHU),
+            spec("Rooftop unit", "rtu", demo_sites.RTU),
             spec("VAV box with reheat", "vav terminalUnit airTerminalUnit", demo.VAV),
             spec("Chiller", "chiller", demo.CHILLER),
             spec("Chilled water pump", "pump chilled water", demo.PUMP),
@@ -536,6 +587,17 @@ def register(app) -> None:
             out.append({"ts": ts, "action": action, "detail": d, "tz": tz,
                         **({} if claims.get("role") == "viewer" else {"by": by})})
         send_json(h, 200, out)
+
+    @app.route("GET", "/records/search")
+    def find(h, app, path, query, body):
+        claims = require(h, app, "viewer")
+        if not claims:
+            return
+        text = " ".join((query.get("q") or [""])[0].split())
+        if not text or len(text) > 200:
+            send_json(h, 400, {"error": "q is the words to look for, up to 200 characters"})
+            return
+        send_json(h, 200, search(app, text, access.scope(app, claims)))
 
     @app.route("GET", "/records/units")
     def unit_names(h, app, path, query, body):

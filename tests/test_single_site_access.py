@@ -412,6 +412,12 @@ def test_records_edits_and_ingest(two):
     r = call(env, "operator", "POST", "/records/bulk", {"filter": "point", "set": {"x": True}, "dry_run": True})
     assert r.json()["matched"] == 1
     assert call(env, "viewer", "GET", "/records/edits?id=" + quote(REF["zulu"])).json() == []
+    # the search (#410): alpha's records, and an empty answer that names and counts alpha's only
+    got = call(env, "viewer", "GET", "/records/search?q=dat").json()
+    assert [r["dis"] for r in got["rows"]] == ["Alpha AHU-1 DAT"]
+    got = call(env, "viewer", "GET", "/records/search?q=zulu").json()
+    assert got["rows"] == [] and "Nothing on Alpha Campus" in got["none"] and "Zulu Campus" not in got["none"]
+    assert len(call(env, "wide", "GET", "/records/search?q=zulu").json()["rows"]) == 4
     assert call(env, "viewer", "GET", f"/ingest/history?point={quote(TOPIC['zulu'])}").status_code == 404
     assert len(call(env, "viewer", "GET", f"/ingest/history?point={quote(TOPIC['alpha'])}&start=0").json()) == 30
 

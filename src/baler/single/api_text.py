@@ -44,7 +44,8 @@ ROUTES = {
     "GET /docs/api": "This page: every route the server answers, by area. No sign-in needed.",
     # signing in, users and keys
     "GET /health": "Whether the server is running, its version, and counts of users, points and readings. No sign-in needed.",
-    "GET /auth/setup": "{needsSetup}: true until the first admin is created. No sign-in needed.",
+    "GET /auth/setup": "{needsSetup, banner?}: needsSetup is true until the first admin is created; banner is the text an "
+                       "admin set to show before sign-in (the setting login_banner). No sign-in needed.",
     "POST /auth/login": "{email, password}: sign in. The answer carries the token to send with every other request. After "
                         "several wrong passwords the next try has to wait.",
     "POST /auth/logout": "End this session. An API key is revoked by an admin instead.",
@@ -112,9 +113,11 @@ ROUTES = {
     "GET /findings/logo": "The logo printed on the PDF.",
     "POST /findings/logo": "{png: base64}: set the logo printed on the PDF. A PNG of at most 300 KB and 600 pixels. Admins only.",
     "DELETE /findings/logo": "Remove the logo printed on the PDF. Admins only.",
-    "GET /f/*": "The page a finding's link opens, for someone with no account. It works on the building's network only. Opening it "
-                "acknowledges a new finding.",
-    "POST /f/*/fixed": "{done, found?}: the repair, reported from that page, as a form or JSON. The building's network only.",
+    "GET /f/*": "The page a finding's link opens, for someone with no account. Opening it changes nothing. "
+                "Outside the building's network an admin's setting decides: it is refused (the default), it leads to signing in, "
+                "or it opens there too.",
+    "POST /f/*/ack": "The person with the link has seen the finding: a new one is acknowledged. Open where the page is.",
+    "POST /f/*/fixed": "{done, found?}: the repair, reported from that page, as a form or JSON. Open where the page is.",
     "GET /findings/*/links": "The links made for a finding: to whom and when, never the links themselves. Operators and admins.",
     "POST /findings/*/links/*/revoke": "Stop a link working. Operators and admins.",
     "POST /findings/*/send": "{name, email, due?, note?}: assign the finding and email its link to that person. Operators and admins.",
@@ -135,6 +138,8 @@ ROUTES = {
     "POST /energy/tariffs": "Create a tariff, or change the one with that id. Admins only.",
     "DELETE /energy/tariffs/*": "Delete a tariff. Admins only.",
     "POST /energy/sites": "{site, tariff_id}: choose a site's tariff; null for none. Admins only.",
+    "POST /energy/limits": "{site, cv_rmse_pct, nmbe_pct, source, reason}: the model-fit limits a site's programme requires of its "
+                           "baselines, and the document they are from; both limits null for the defaults. Admins only.",
     "GET /energy/baseline": "A site's use over a period against what its baseline period and the weather predict.",
     "GET /calendar": "The calendar entries, for one site (?site=) or all you reach.",
     "POST /calendar": "{site, from, to?, kind: closed or holiday, label?}, or a list of them: add entries. Dates are "
@@ -149,7 +154,7 @@ ROUTES = {
     "DELETE /jobs/*": "Delete a job. Admins only.",
     "POST /jobs/*/run": "Run a job now. Admins only.",
     "GET /jobs/*/runs": "A job's last runs: when, how long and the result.",
-    "POST /script/run": "{code, format: full or summary}: run Python against the live data and answer with the result. Admins only.",
+    "POST /script/run": "{code, format: full or summary}: run Python against the live data and answer with the result. Admins who may save code.",
     "POST /script/axon": "{axon} -> {python, status: converted, partial or failed, unmapped, error}: the same expression in Python; "
                          "unmapped names the functions left to convert by hand. Nothing is run. Admins only.",
     "GET /script/confinement": "Which limits on what saved code can do are active here, and why any is not. Admins only.",
@@ -203,6 +208,9 @@ ROUTES = {
     **{f"{m} /connectors/bacnet/api/write": "Always refused. Send commands with POST /writes, which checks and records them."
        for m in ("POST", "PATCH", "DELETE")},
     # records, tagging, pages, commands
+    "GET /records/search": "?q=: the records you may see whose name holds every word, in any order and case; when there are none, "
+                           "points and equipment tagged as that kind. The first 8 different words are read. "
+                           "{rows, more, by: name or kind, none: what was searched, when nothing was found}.",
     "DELETE /records/templates/*": "Delete a saved equipment template. Operators and admins.",
     "GET /tagging/saved-templates": "The saved tagging templates: for a type of equipment, which point names get which tags.",
     "POST /tagging/saved-templates": "{name, type, rows: [{match, markers}]}: save one; {name, delete: true}: delete it. Operators "

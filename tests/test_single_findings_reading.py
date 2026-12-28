@@ -50,6 +50,7 @@ def _no_mail_server(monkeypatch):
     for k in ("BALER_SMTP_HOST", "BALER_SMTP_PORT", "BALER_SMTP_FROM", "BALER_SMTP_TLS", "BALER_SMTP_USER",
               "BALER_SMTP_PASSWORD"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("BALER_PUBLIC_URL", "https://baler.example.org")  # what a link's address is made from
 
 
 class _Smtp(socketserver.StreamRequestHandler):
@@ -129,7 +130,7 @@ def test_send_assigns_and_emails_a_message_complete_on_its_own_with_the_chart_an
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["emailed"] and out["finding"]["state"] == "assigned" and out["finding"]["owner_name"] == "Tom Tech"
-    assert out["url"].startswith(base + "/f/") and "Tom Tech" not in out["url"]
+    assert out["url"].startswith("https://baler.example.org/f/") and "Tom Tech" not in out["url"]
     _wait(sink)
     msg = email.message_from_string(sink[0], policy=email.policy.default)
     assert msg["To"] == "tom@acme.example" and "AHU-1" in msg["Subject"] and "2027-01-08" in msg["Subject"]
@@ -218,7 +219,7 @@ def test_the_link_shows_one_finding_and_its_only_write_is_the_fixed_form(app, se
     fx.act(app, zulu["id"], "ack", {}, OPERATOR, now=NOW)
     out = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
                         json={"name": "Tom Tech", "email": "tom@acme.example"}).json()
-    page = requests.get(out["url"])
+    page = requests.get(base + out["path"])
     assert page.status_code == 200
     for k, v in (("Content-Security-Policy", "default-src 'none'"), ("Referrer-Policy", "no-referrer"),
                  ("X-Frame-Options", "DENY"), ("Cache-Control", "no-store")):
@@ -230,7 +231,7 @@ def test_the_link_shows_one_finding_and_its_only_write_is_the_fixed_form(app, se
     g = fx.load(app, alpha["id"])
     assert g["state"] == "assigned"  # sent made it assigned; opening is "seen", not a step back
     # the form: only found and done count; nothing else of the record is reachable
-    r = requests.post(out["url"] + "/fixed", data={"found": "linkage slipped", "done": "re-clamped the linkage",
+    r = requests.post(base + out["path"] + "/fixed", data={"found": "linkage slipped", "done": "re-clamped the linkage",
                                                    "state": "verified", "class": "safety", "owner_name": "Mallory",
                                                    "by": "Mallory"})
     assert r.status_code == 200 and "recorded as fixed" in r.text
@@ -239,12 +240,12 @@ def test_the_link_shows_one_finding_and_its_only_write_is_the_fixed_form(app, se
     assert g["correction"]["done"] == "re-clamped the linkage"
     ev = fx.history(app, alpha["id"])[-1]
     assert (ev["action"], ev["who"], ev["who_kind"]) == ("reported fixed", "Tom Tech", "link")
-    again = requests.post(out["url"] + "/fixed", data={"done": "again"})
+    again = requests.post(base + out["path"] + "/fixed", data={"done": "again"})
     assert again.status_code == 409 and fx.load(app, alpha["id"])["state"] == "fixed"
     assert fx.load(app, zulu["id"])["state"] == "acknowledged"  # the other site untouched
 
 
-def test_opening_a_new_findings_link_counts_as_seen(app):  # noqa: F811 - fixtures
+def test_saying_a_new_findings_link_was_seen_counts_as_seen(app):  # noqa: F811 - fixtures
     alpha, _z = _two_sites(app)
     token, _link = fh.issue(app, alpha["id"], "Tom Tech", None, "operator@example.com")
     from baler.single.app import make_server
@@ -252,13 +253,13 @@ def test_opening_a_new_findings_link_counts_as_seen(app):  # noqa: F811 - fixtur
     srv = make_server(app, "127.0.0.1", 0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        r = requests.get(f"http://127.0.0.1:{srv.server_address[1]}/f/{token}")
+        r = requests.post(f"http://127.0.0.1:{srv.server_address[1]}/f/{token}/ack")
     finally:
         srv.shutdown()
     assert r.status_code == 200
     g = fx.load(app, alpha["id"])
     ev = fx.history(app, alpha["id"])[-1]
-    assert g["state"] == "acknowledged" and (ev["who"], ev["note"]) == ("Tom Tech", "opened the link")
+    assert g["state"] == "acknowledged" and (ev["who"], ev["note"]) == ("Tom Tech", "from the link")
 
 
 def test_a_link_stops_working_once_withdrawn_or_expired_and_a_guess_finds_nothing(app, served):  # noqa: F811 - fixtures
@@ -266,22 +267,22 @@ def test_a_link_stops_working_once_withdrawn_or_expired_and_a_guess_finds_nothin
     alpha, _z = _two_sites(app)
     out = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
                         json={"name": "Tom Tech", "email": "tom@acme.example"}).json()
-    assert requests.get(out["url"]).status_code == 200
+    assert requests.get(base + out["path"]).status_code == 200
     lid = out["link"]["id"]
     # expired
     with app.pool.connection() as conn:
         conn.execute("UPDATE finding_links SET expires_at = ? WHERE id = ?", (time.time() - 1, lid))
-    r = requests.get(out["url"])
-    assert r.status_code == 410 and "expired" in r.text and "AHU-1" not in r.text
-    assert requests.post(out["url"] + "/fixed", data={"done": "x"}).status_code == 410
+    r = requests.get(base + out["path"])
+    assert r.status_code == 410 and "doesn't work here" in r.text and "AHU-1" not in r.text
+    assert requests.post(base + out["path"] + "/fixed", data={"done": "x"}).status_code == 410
     with app.pool.connection() as conn:
         conn.execute("UPDATE finding_links SET expires_at = ? WHERE id = ?", (time.time() + D, lid))
     # withdrawn
     r = requests.post(f"{base}/findings/{alpha['id']}/links/{lid}/revoke", headers=h["operator"], json={})
     assert r.status_code == 200 and r.json()["revoked_by"] == "operator@example.com"
-    r = requests.get(out["url"])
-    assert r.status_code == 410 and "withdrawn" in r.text
-    assert requests.post(out["url"] + "/fixed", data={"done": "x"}).status_code == 410
+    r = requests.get(base + out["path"])
+    assert r.status_code == 410 and "doesn't work here" in r.text
+    assert requests.post(base + out["path"] + "/fixed", data={"done": "x"}).status_code == 410
     assert fx.load(app, alpha["id"])["state"] == "assigned"
     assert fx.history(app, alpha["id"])[-1]["action"] == "link withdrawn"
     # a guess
@@ -295,15 +296,15 @@ def test_the_link_answers_only_on_the_building_network(app, served, monkeypatch)
     out = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
                         json={"name": "Tom Tech", "email": "tom@acme.example"}).json()
     monkeypatch.setenv("BALER_TRUSTED_PROXIES", "127.0.0.1")  # as behind the site's own proxy
-    r = requests.get(out["url"], headers={"X-Forwarded-For": "8.8.8.8"})
-    assert r.status_code == 403 and "building network" in r.text and "AHU-1" not in r.text
-    assert requests.post(out["url"] + "/fixed", data={"done": "x"}, headers={"X-Forwarded-For": "8.8.8.8"}).status_code == 403
-    assert requests.get(out["url"], headers={"X-Forwarded-For": "10.1.2.3"}).status_code == 200
+    r = requests.get(base + out["path"], headers={"X-Forwarded-For": "8.8.8.8"})
+    assert r.status_code == 410 and "building network" in r.text and "AHU-1" not in r.text
+    assert requests.post(base + out["path"] + "/fixed", data={"done": "x"}, headers={"X-Forwarded-For": "8.8.8.8"}).status_code == 410
+    assert requests.get(base + out["path"], headers={"X-Forwarded-For": "10.1.2.3"}).status_code == 200
     assert fx.load(app, alpha["id"])["state"] == "assigned"
     # a proxy forwarded it, and no proxy is trusted: the connecting address says nothing; refused
     monkeypatch.delenv("BALER_TRUSTED_PROXIES")
-    r = requests.get(out["url"], headers={"X-Forwarded-For": "10.1.2.3"})
-    assert r.status_code == 403 and "AHU-1" not in r.text
+    r = requests.get(base + out["path"], headers={"X-Forwarded-For": "10.1.2.3"})
+    assert r.status_code == 410 and "AHU-1" not in r.text
     for ip, ok in (("2001::1", False), ("198.18.0.1", False), ("10.0.0.1", True), ("192.168.1.9", True), ("172.16.4.4", True), ("127.0.0.1", True),
                    ("fe80::1", True), ("::ffff:192.168.0.2", True), ("fd00::1", True), ("8.8.8.8", False),
                    ("2001:4860::8888", False), ("::ffff:8.8.8.8", False), ("?", False), ("", False)):
@@ -900,17 +901,17 @@ def test_a_link_stops_when_the_finding_is_sent_again_or_closed_and_a_head_is_not
     alpha, _z = _two_sites(app)
     first = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
                           json={"name": "Ann A", "email": "ann@a.example"}).json()
-    assert requests.head(first["url"]).status_code == 200 and fx.load(app, alpha["id"])["state"] == "assigned"
+    assert requests.head(base + first["path"]).status_code == 200 and fx.load(app, alpha["id"])["state"] == "assigned"
     second = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
                            json={"name": "Bob B", "email": "bob@b.example"}).json()
-    assert requests.get(first["url"]).status_code == 410 and requests.get(second["url"]).status_code == 200
+    assert requests.get(base + first["path"]).status_code == 410 and requests.get(base + second["path"]).status_code == 200
     fx.act(app, alpha["id"], "wontfix", {"reason": "duplicate"}, OPERATOR)
-    assert requests.get(second["url"]).status_code == 410
+    assert requests.get(base + second["path"]).status_code == 410
     assert [x["revoked_by"] for x in fh.links(app, alpha["id"])] == ["operator@example.com", OPERATOR["who"]]
 
 
-def test_opening_a_new_finding_twice_at_once_is_seen_once(app, monkeypatch):  # noqa: F811 - fixtures
-    """Both opens read the finding as new before either writes: the interleaving is forced, not hoped for."""
+def test_a_new_finding_seen_twice_at_once_is_seen_once(app, monkeypatch):  # noqa: F811 - fixtures
+    """Both requests read the finding as new before either writes: the interleaving is forced, not hoped for."""
     alpha, _z = _two_sites(app)
     token, _l = fh.issue(app, alpha["id"], "Tom Tech", None, "x")
     from baler.single.app import make_server
@@ -926,10 +927,10 @@ def test_opening_a_new_finding_twice_at_once_is_seen_once(app, monkeypatch):  # 
     monkeypatch.setattr(fh, "by_token", read_then_wait)
     srv = make_server(app, "127.0.0.1", 0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{srv.server_address[1]}/f/{token}"
+    url = f"http://127.0.0.1:{srv.server_address[1]}/f/{token}/ack"
     codes = []
     try:
-        ts = [threading.Thread(target=lambda: codes.append(requests.get(url, timeout=30).status_code)) for _ in range(2)]
+        ts = [threading.Thread(target=lambda: codes.append(requests.post(url, timeout=30).status_code)) for _ in range(2)]
         for t in ts:
             t.start()
         for t in ts:

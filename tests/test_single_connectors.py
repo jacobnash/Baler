@@ -64,6 +64,15 @@ def test_the_standard_image_includes_the_bacnet_driver_at_a_fixed_version():
                      (root / "pyproject.toml").read_text(), re.MULTILINE)
 
 
+def test_ci_installs_the_driver_the_live_tests_need():
+    """#617: they skip where it is missing, so CI passed without running them."""
+    ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+    unit = ci.split("  unit-shard:\n", 1)[1].split("\n  unit:\n", 1)[0]
+    before = unit.split('- run: pytest -m "not integration"', 1)[0]
+    assert "^bacnet = " in before and "import windrow.api, windrow.mock_device, bacpypes3" in before
+    assert '"BALER_WINDROW_PYTHON=' in before and '"WINDROW_PYTHON=' in before  # both names the tests read
+
+
 def test_only_reads_and_connection_changes_go_through_baler():
     assert connectors.allowed("GET", "connections") == "operator"
     assert connectors.allowed("GET", "connections/abc/alarms") == "operator"
@@ -149,7 +158,7 @@ def test_settings_are_an_admins_and_checked(node):
     assert got[0] == ("op@example.com", "POST discover", False, "admins only"), got
     assert ("admin@example.com", "settings", False, "the request body isn't valid JSON") in got
     assert ("op@example.com", "settings", False, "admins only") in got
-    assert ("admin@example.com", "settings", False, "pick the network interface Windrow speaks BACnet on first") in got
+    assert ("admin@example.com", "settings", False, "pick the network interface for BACnet first") in got
     refused = next(r for r in rows if r["who"] == "op@example.com" and r["action"] == "settings")
     assert refused["detail"] == {"enabled": True, "address": "127.0.0.1/8"}  # what was tried, too
 
@@ -218,6 +227,30 @@ def test_a_connection_that_receives_alarms_is_moved_stopped_and_switched_off_und
     assert conn("DELETE").ok
     assert rows()[:3] == [("receive alarms", "off", True, None), ("receive alarms", "on", True, "tuned"),
                           ("receive alarms", "off", True, "noisy")]
+
+
+def test_the_audit_names_the_site_and_the_connection_and_a_mapping_is_in_it(node, monkeypatch):
+    """#506: what was stopped is named, not "a connection"; equipment put on a site is recorded; each row about
+    equipment gives its site; a search for one address keeps the address."""
+    from baler import record_edit
+    from baler.ingest import topic_prefix_to_equip_uri
+
+    app, base, hdr = node
+    _sent, held = _driver(app, monkeypatch)
+    api = base + "/connectors/bacnet/api/"
+    record_edit.create_record(app.store, "site", "urn:site:hq", {"dis": "HQ", "tags": {"tz": "New_York"}})
+    equip = str(topic_prefix_to_equip_uri("fbf/local/ahu-1"))
+    record_edit.create_record(app.store, "equip", equip, {"dis": "AHU-1", "tags": {}})
+    held["c1"] = {"id": "c1", "topic_prefix": "fbf/local/ahu-1", "device_address": "10.0.0.5"}
+    r = requests.post(base + "/connectors/map", headers=hdr(), json={"equip": equip, "site": "urn:site:hq"})
+    assert r.status_code == 200, r.text
+    assert requests.delete(api + "connections/c1", headers=hdr()).status_code == 200
+    requests.post(api + "discover", headers=hdr(), json={"address": "10.0.0.5"})
+    rows = requests.get(base + "/connectors/audit", headers=hdr()).json()["rows"]
+    by = {r["action"]: r for r in rows}
+    assert (by["DELETE connections/c1"]["target"], by["DELETE connections/c1"]["site"]) == ("fbf/local/ahu-1", "HQ")
+    assert (by["map"]["who"], by["map"]["equip"], by["map"]["site"]) == ("admin@example.com", "AHU-1", "HQ")
+    assert by["POST discover"]["detail"] == {"address": "10.0.0.5"} and by["POST discover"]["site"] is None
 
 
 def test_turning_commands_off_ends_receiving_alarms_even_if_the_driver_is_silent_then(node, monkeypatch):
@@ -459,6 +492,38 @@ def test_receiving_a_controllers_alarms_follows_the_command_switch(node, monkeyp
     assert requests.patch(base + "/connectors/bacnet/api/connections/c2", headers=hdr(), json={"forward_alarms": False, "reason": "done"}).ok
 
 
+def test_an_existing_connection_starts_receiving_alarms_under_the_command_switch(node, monkeypatch):
+    """#620, what the row's Receive alarms sends: refused with commands off, without a reason and to an operator; each
+    refusal and the start are in the write audit, on the equipment; turning commands on starts nothing by itself."""
+    app, base, hdr = node
+    sent, held = _driver(app, monkeypatch)
+    monkeypatch.setattr(app.windrow, "restart", lambda: None)
+    assert requests.post(base + "/connectors/bacnet", headers=hdr(), json={"address": "127.0.0.1/8"}).ok
+    held["c1"] = {"id": "c1", "topic_prefix": "fbf/local/ahu-1", "device_address": "10.0.0.5", "forward_alarms": False}
+    start = lambda who="admin@example.com", **more: requests.patch(
+        base + "/connectors/bacnet/api/connections/c1", headers=hdr(who), json={"forward_alarms": True, **more})
+    switch = lambda on: requests.post(base + "/writes/sites", headers=hdr(), json={"site": "local", "enabled": on, "reason": "season"})
+    rows = lambda: [(a["who"], a["action"], a["value"], a["ok"], a["reason"]) for a in requests.get(
+        base + "/writes/audit", headers=hdr(), params={"point": "urn:equip:fbf/local/ahu-1"}).json()]
+    admin = "admin@example.com"
+
+    r = start(reason="panel alarms")
+    assert r.status_code == 403 and "commands are off" in r.json()["error"] and sent == [], r.text
+    assert switch(True).ok and sent == [] and held["c1"]["forward_alarms"] is False
+    for body in ({}, {"reason": "  "}):
+        r = start(**body)
+        assert r.status_code == 400 and "say why" in r.json()["error"] and sent == [], r.text
+    assert start("op@example.com", reason="panel alarms").status_code == 403 and sent == []
+    assert start(reason="panel alarms").ok and held["c1"]["forward_alarms"] is True
+    assert sent == [("PATCH", "connections/c1", {"forward_alarms": True})]
+    assert rows() == [(admin, "receive alarms", "on", True, "panel alarms"), (admin, "refused", "receive alarms", False, None),
+                      (admin, "refused", "receive alarms", False, None), (admin, "refused", "receive alarms", False, "panel alarms")]
+    # commands off ends it, and on again leaves it off until it is asked for
+    assert switch(False).ok and held["c1"]["forward_alarms"] is False
+    assert switch(True).ok and held["c1"]["forward_alarms"] is False
+    assert start(reason="panel alarms").ok and held["c1"]["forward_alarms"] is True
+
+
 @pytest.mark.skipif(not HAVE_WINDROW, reason="Windrow isn't installed here")
 def test_bacnet_end_to_end_through_windrow_run_by_baler(node, tmp_path):
     from baler import record_edit
@@ -585,7 +650,7 @@ def test_the_connectors_page_in_a_browser(node, tmp_path):
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr + "\n".join(app.windrow.log)
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 20, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 24, r.stdout
     finally:
         dev.terminate()
         dev.wait(10)

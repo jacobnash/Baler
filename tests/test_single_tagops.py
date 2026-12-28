@@ -178,6 +178,32 @@ def test_a_point_is_taken_off_its_equip_previewed_audited_and_undone(app):
     assert not tagchanges.preview(app, ops)["errors"]
 
 
+def test_the_change_list_names_the_site_of_each_change(app):
+    """#506: every entry names its site, an undo too (the site of what it undid)."""
+    record_edit.create_record(app.store, "site", "urn:site:t/other", {"dis": "Other", "tags": {"tz": "New_York"}})
+    record_edit.create_record(app.store, "equip", "urn:equip:t/x", {"dis": "X", "tags": {}}, "urn:site:t/other")
+    made = tagchanges.apply(app, tagops.equips_from_pattern(app, _site_id(app), "//main/b1/f1/<vav>/")[0], WHO, "main")
+    tagchanges.apply(app, [{"op": "tags", "id": "urn:equip:t/x", "set": {"fan": True}}], WHO, "other")
+    tagchanges.undo(app, made["id"], WHO)
+    assert [c["sites"] for c in tagchanges.history(app)] == [["Main"], ["Other"], ["Main"]]
+
+
+def test_equipment_with_no_kind_is_offered_the_one_its_name_says(app):
+    """#574: AHU-1 with no kind is offered Air handler; one with a kind, or a name that says none, is offered nothing.
+    Each kind comes with the tags setting it writes. And a rooftop unit is one of the built-in templates."""
+    from baler.single import edit
+
+    for name, tags in (("AHU-1", {}), ("Thing", {}), ("RTU-2", {"rtu": True})):
+        record_edit.create_record(app.store, "equip", "urn:equip:t/" + name, {"dis": name, "tags": tags}, SITE)
+    d = tagops.site_equips(app, _site_id(app))
+    assert {e["dis"]: (e["type"], e["likely"]) for e in d["equips"]} == {
+        "AHU-1": (None, "ahu"), "Thing": (None, None), "RTU-2": ("rtu", None)}
+    assert next(t["markers"] for t in d["types"] if t["type"] == "ahu") == ["ahu", "airHandlingEquip"]
+    rtu = next(t for t in edit.templates(app) if t["name"] == "Rooftop unit")
+    made = edit.stamp(app, rtu, SITE, "t/rtu-9", "RTU-9", {})
+    assert made and next(e for e in tagops.site_equips(app, _site_id(app))["equips"] if e["dis"] == "RTU-9")["type"] == "rtu"
+
+
 def test_move_by_pattern_onto_none_takes_points_off_their_equips(app):
     site = _site_id(app)
     tagchanges.apply(app, tagops.equips_from_pattern(app, site, "//main/b1/f1/<vav>/")[0], WHO)
@@ -245,7 +271,7 @@ def test_one_small_site_is_tagged_end_to_end_from_the_page(tmp_path):
                "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
         r = subprocess.run(["node", str(script)], env=env, capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(x.startswith("ok ") for x in r.stdout.splitlines()) == 26, r.stdout
+        assert sum(x.startswith("ok ") for x in r.stdout.splitlines()) == 28, r.stdout
         snap = tagbase.snapshot(app, with_stats=False)
         eqs = {e["dis"]: e for e in snap["equips"].values()}
         pts = {p["name"]: p for p in snap["points"].values()}

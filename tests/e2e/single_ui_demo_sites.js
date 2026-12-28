@@ -21,7 +21,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("a[data-tab=points]");
   await p.waitForSelector("#view-points:not([hidden])", { timeout: T });
   await p.click("a[data-tab=energy]");
-  await p.waitForFunction(() => /^pastMonth \(/.test(document.querySelector("#en-msg").textContent), null, { timeout: T });
+  await p.waitForFunction(() => /^past 30 days \(/.test(document.querySelector("#en-msg").textContent), null, { timeout: T });
   await p.selectOption("#en-range", "pastWeek");
   await Promise.all([p.waitForResponse((r) => r.url().includes("/energy?range=pastWeek"), { timeout: T }), p.click("#en-show")]);
   await p.waitForFunction(() => document.querySelector("#en-msg").textContent !== "loading…", null, { timeout: T });

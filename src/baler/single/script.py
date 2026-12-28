@@ -16,8 +16,8 @@ wall-clock limits, and reads/writes only through the data calls below,
 which this process answers from the stores. Calcs, rules, jobs and dashboard
 tiles run sandboxed (baler.single.sandbox: no secrets in the environment, an
 empty directory of their own, no network); the console keeps the server's
-environment. Admin-only: neither is a security boundary (see runner's
-docstring).
+environment. Running code in the console needs the code grant, as saving it does
+(app.require_code): neither worker is a security boundary (see runner's docstring).
 """
 
 from __future__ import annotations
@@ -566,7 +566,7 @@ class Console:
             if got is not None and got.get("last") in got["by"]:  # an old point a suspected row is about
                 got["by"][got["last"]]["rows"].extend(rows)
             with app.pool.connection() as conn:
-                return hist.write_point_values(conn, rows)
+                return hist.write_point_values(conn, rows, script=True)
         if op == "energy_inputs":  # a script's energy(): the Energy page's own program, run in the worker
             from baler.single import energy
 
@@ -685,7 +685,7 @@ def _rehome(app, name: str, w: dict) -> None:
             link_point_to_equip(app.store, uri, URIRef(w["owner"]))
     # the run's own values, moved: written as the run's (its starter's writer), else as this script snapshot's
     with app.pool.connection() as conn, hist.own(f"script snapshot {name}"):
-        hist.write_point_values(conn, [(str(uri), *r[1:]) for r in w["rows"]])
+        hist.write_point_values(conn, [(str(uri), *r[1:]) for r in w["rows"]], script=True)
 
 
 def _old_topic(name: str, owner: str | None, kpi: bool) -> str:
@@ -784,7 +784,7 @@ def register(app) -> None:
 
     @app.route("POST", "/script/run")
     def run(h, app, path, query, body):
-        claims = require(h, app, "admin")
+        claims = require_code(h, app)  # it runs any code, so it needs what saving code needs (#611)
         if not claims:
             return
         req = json_body(h)

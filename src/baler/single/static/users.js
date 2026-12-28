@@ -57,7 +57,7 @@
       h("td", {}, u.disabled ? "disabled" : u.must_change ? "must choose a password" : "active"),
       h("td", { class: "small", "data-sites-of": u.email }, sitesText(u),
         limitable(u) ? [" ", h("button", { type: "button", class: "link small", "data-act": "sites", onclick: () => pickSites(u) }, "change")] : null),
-      h("td", { class: "small" }, u.role === "admin" ? h("label", { title: "may save calc expressions, rule code, saved functions and jobs" },
+      h("td", { class: "small" }, u.role === "admin" ? h("label", { title: "may save calc expressions, rule code, saved functions and jobs, and use the Console" },
         h("input", { type: "checkbox", "data-code-of": u.email, checked: !!u.code, disabled: !u.code && !mayGive,
           onchange: (ev) => grantCode(u, ev.target) }), " may save code",
         !u.code && !mayGive ? h("div", { class: "muted code-why" }, `You can't allow this: only an admin who may save code can (${givers.join(", ") || "no account here now"}).`) : null) : ""),
@@ -97,8 +97,13 @@
   // saving code is its own grant: asked, because it is audited and signs them out
   async function grantCode(u, box) {
     const on = box.checked;
-    const sure = await askConfirm(on ? `Let ${u.email} save calc expressions, rule code, saved functions and jobs? It goes in the audit, and signs them out.`
-      : `Stop ${u.email} saving code? It goes in the audit, and signs them out.`, on ? "Grant" : "Take away");
+    let keys = "";
+    if (on) try {  // an admin key made for them earlier, by whoever, can do it too from then on (#611)
+      const theirs = (await api("GET", "/auth/api-keys")).data.filter((k) => k.user_id === u.id && k.role === "admin" && k.state === "active");
+      if (theirs.length) keys = ` Whoever holds an admin API key made for them can then do the same: ${theirs.map((k) => `${k.name} (made by ${k.created_by || "not known"})`).join(", ")}. Revoke any you don't know on the API keys page first.`;
+    } catch (e) { notify(e.message); box.checked = false; return; }
+    const sure = await askConfirm(on ? `Let ${u.email} save calc expressions, rule code, saved functions and jobs, and run code in the Console?${keys} It goes in the audit, and signs them out.`
+      : `Stop ${u.email} saving code and using the Console? It goes in the audit, and signs them out.`, on ? "Grant" : "Take away");
     if (!sure) { box.checked = !on; return; }
     change(u, { code: on }, () => { box.checked = !on; });
   }
@@ -186,8 +191,8 @@
   // what a password must be and how sign-ins are held: what always applies, in the server's words, and what an admin sets
   async function loadRules() {
     const ok = latest("rules"), f = $("#sign-in-rules");
-    let row;
-    try { row = (await api("GET", "/settings")).data.find((s) => s.key === "sign_in"); } catch (e) { if (ok()) $("#sign-in-msg").textContent = e.message; return; }
+    let row, links;
+    try { const { data } = await api("GET", "/settings"); [row, links] = ["sign_in", "repair_links"].map((k) => data.find((s) => s.key === k)); } catch (e) { if (ok()) $("#sign-in-msg").textContent = e.message; return; }
     if (!ok()) return;
     $("#sign-in-always").replaceChildren(...row.rules.map((t) => h("p", {}, t)));
     for (const [k, v] of Object.entries(row.value)) f[k].value = v;
@@ -198,6 +203,33 @@
       try { await api("PATCH", "/settings", { sign_in }); notify("Sign-in rules saved.", "done"); } catch (e) { $("#sign-in-msg").textContent = e.message; return; }
       loadRules();
     };
+    const g = $("#repair-links");
+    g.reach.value = links.value;
+    $("#repair-links-note").textContent = links.note;
+    g.onsubmit = async (ev) => {
+      ev.preventDefault();
+      $("#repair-links-msg").textContent = "";
+      try { await api("PATCH", "/settings", { repair_links: g.reach.value }); notify("Repair links saved.", "done"); } catch (e) { $("#repair-links-msg").textContent = e.message; }
+    };
+  }
+
+  // the text everyone sees before signing in (#552)
+  async function loadBanner() {
+    const ok = latest("banner"), f = $("#banner-form"), msg = $("#banner-msg");
+    const draw = () => { $("#banner-preview").textContent = f.text.value.trim() || "(no message)"; };
+    let row;
+    msg.textContent = "";
+    try { row = (await api("GET", "/settings")).data.find((s) => s.key === "login_banner"); } catch (e) { if (ok()) msg.textContent = e.message; return; }
+    if (!ok()) return;
+    f.text.value = row.value;
+    draw();
+    f.oninput = draw;
+    const save = async (login_banner, said) => {
+      try { await api("PATCH", "/settings", { login_banner }); notify(said, "done"); } catch (e) { msg.textContent = e.message; return; }
+      loadBanner();
+    };
+    f.onsubmit = (ev) => { ev.preventDefault(); save(f.text.value, f.text.value.trim() ? "Message saved." : "Message cleared."); };
+    $("#banner-clear").onclick = () => save("", "Message cleared.");
   }
 
   async function loadSessions() {
@@ -217,10 +249,15 @@
     loadSessions();
   }
 
-  // a session opened with a one-time password: choose a new one before anything else
-  function mustChange(done) {
+  // your own password: `me`, from the account page; without it, a session opened with a one-time password, which
+  // chooses a new one before anything else
+  function ownPassword(done, me) {
     const f = $("#password-form");
     f.reset();
+    $("#password-title").textContent = me ? "Your account" : "Choose your password";
+    $("#password-why").textContent = me ? `You are signed in as ${me.email} (${me.role}). Changing your password signs you out everywhere else.`
+      : "The password you signed in with was set by an admin, or has expired. Choose your own to go on.";
+    $("#password-submit").textContent = me ? "Change password" : "Set password";
     $("#password-msg").textContent = "";
     f.onsubmit = async (ev) => {
       ev.preventDefault();
@@ -228,6 +265,7 @@
       try {
         const { data } = await api("POST", "/auth/password", { current: f.current.value, new: f.new.value });
         f.reset();
+        if (me) notify("Your password is changed.", "done");
         done(data);
       } catch (e) { $("#password-msg").textContent = e.message; }
     };
@@ -272,8 +310,9 @@
     if (!box.dataset.wired) { box.dataset.wired = "1"; box.addEventListener("toggle", () => { if (box.open) loadAudit(); }); $("#user-signins-event").addEventListener("change", loadAudit); }
     load();
     loadRules();
+    loadBanner();
     loadSessions();
   }
 
-  window.BalerUsers = { enter, mustChange, sites: () => SITES, loadSites };
+  window.BalerUsers = { enter, ownPassword, sites: () => SITES, loadSites };
 })();
