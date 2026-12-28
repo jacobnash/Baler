@@ -405,6 +405,12 @@ def locked(exc: BaseException) -> bool:
     return isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc) or "busy" in str(exc))
 
 
+def failed(exc: BaseException, operational: bool = False) -> bool:
+    """Whether `exc` is SQLite's at all (locked, full disk, damaged file ...); `operational`: only what the database's
+    surroundings caused, as its lock or its disk. For a write that gives way whatever stopped it."""
+    return isinstance(exc, sqlite3.OperationalError if operational else sqlite3.Error)
+
+
 # #396: the rows a rule finding held before its rows said how each was counted. They add up to its counts (every
 # row was counted once, in occurrences or, once it was won't-fix, in silent), so the newest `silent` rows were the
 # silent ones, the newest of the rest its `recurrences` (a recurrence comes after a fix), the next `occurrences -

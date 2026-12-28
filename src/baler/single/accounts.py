@@ -19,7 +19,6 @@ import math
 import os
 import re
 import secrets
-import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
@@ -29,7 +28,7 @@ import jwt as pyjwt
 
 from baler import auth
 from baler.scope import _BEARER, EVERYTHING, claims_from_header
-from baler.single import passwords
+from baler.single import db, passwords
 from baler.single.throttle import KEEP, WHO, Throttle
 
 ORG_ID = "single"
@@ -384,7 +383,9 @@ class SingleAccounts:
         with self.throttle.writing(LOST_WRITE_MS) as conn:
             try:
                 yield conn
-            except sqlite3.Error as exc:
+            except Exception as exc:
+                if not db.failed(exc):
+                    raise
                 print(f"sessions: not recorded this time: {exc}", flush=True)
 
     def touch(self, claims: dict, handler) -> None:
