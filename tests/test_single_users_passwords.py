@@ -140,6 +140,13 @@ def test_a_password_an_admin_types_for_someone_else_must_be_replaced(srv):  # no
     assert call(base, key, "GET", "/alarms").status_code == 200  # an API key is not affected
     row = next(c for c in changes(base, admin) if c["event"] == "password reset")
     assert row["target"] == "viewer@example.com" and row["after"] == {"one_time_password": False, "must_change": True}
+    # an admin who has yet to choose a password isn't told who may save code (#494): the names come after it
+    call(base, admin, "POST", "/auth/users", {"email": "new-admin@example.com", "role": "admin", "password": NEW})
+    t = tok(base, "new-admin@example.com", NEW)
+    me = call(base, t, "GET", "/auth/me")
+    assert me.json()["must_change"] is True and "code_refused" not in me.json()
+    t = call(base, t, "POST", "/auth/password", {"current": NEW, "new": PW}).json()["token"]
+    assert "admin@example.com" in call(base, t, "GET", "/auth/me").json()["code_refused"]
 
 
 def test_an_admins_own_reset_and_a_devices_password_are_not_forced(srv):  # noqa: F811

@@ -691,7 +691,7 @@ def _core_routes(app: App) -> None:
             me = _public(app.accounts.get_user(claims["sub"]) or {})
             # an editor says before anything is typed that this admin can't save it, and who can allow it (#494)
             code = {"may_save_code": app.accounts.may_save_code(claims), "code_refused": code_refused(app)} \
-                if claims.get("role") == "admin" else {}
+                if claims.get("role") == "admin" and not claims.get("must_change") else {}  # their names: not yet
             send_json(h, 200, {**me, **code, "must_change": bool(claims.get("must_change")), **_reach(app, claims)})
 
     @app.route("POST", "/auth/logout")

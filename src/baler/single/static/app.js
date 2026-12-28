@@ -199,9 +199,11 @@
     return why[0].toUpperCase() + why.slice(1);
   }
   $("#logout").addEventListener("click", async () => {
+    forgetDrafts();
     try { await api("POST", "/auth/logout"); } catch { /* token may be gone already */ }
     lapsed = "";
     signedOut();
+    forgetDrafts();  // and what was typed while the server answered
     location.hash = "";
   });
   // the session is over, by the button, by itself or by an admin: the sign-in form, and nothing of theirs left behind
@@ -249,8 +251,8 @@
 
   // an admin who may not save code is told so in every code editor, before typing (#494); "" for one who may
   const codeNote = () => (user && user.may_save_code === false ? `You can't save code here: ${user.code_refused}.` : "");
-  // an edit not saved yet outlives leaving the page, a reload and a sign-out (#494): kept in this browser tab, under
-  // the account that typed it. A null value forgets it.
+  // an edit not saved yet outlives leaving the page, a reload and a session that ends by itself (#494): kept in this
+  // browser tab, under the account that typed it, until they log out or someone else signs in. A null value forgets it.
   function draft(name, value) {
     const key = `baler.draft.${user.id}.${name}`;
     try {
@@ -258,6 +260,14 @@
       if (value === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, JSON.stringify(value));
     } catch { /* no storage here (or it is full): the edit lasts as long as the page */ }
     return null;
+  }
+  const drafts = (kind) => { try { return Object.keys(sessionStorage).filter((k) => k.startsWith(`baler.draft.${user.id}.${kind}`))
+    .map((k) => k.slice(`baler.draft.${user.id}.`.length)).sort(); } catch { return []; } };
+  // it can hold code, which not every account is shown: all of them go, but those of the account `keep`
+  function forgetDrafts(keep) {
+    try {
+      for (const k of Object.keys(sessionStorage)) if (k.startsWith("baler.draft.") && !(keep && k.startsWith(`baler.draft.${keep}.`))) sessionStorage.removeItem(k);
+    } catch { /* no storage here */ }
   }
   const typed = (f) => Object.fromEntries([...f.elements].filter((x) => x.name).map((x) => [x.name, x.type === "checkbox" ? x.checked : x.value]));
   const retype = (f, was) => { for (const x of f.elements) if (x.name in was) x[x.type === "checkbox" ? "checked" : "value"] = was[x.name]; };
@@ -2353,18 +2363,15 @@
     $("#rule-form").hidden = user.role !== "admin";
     $("#notify").hidden = user.role !== "admin";
     $("#rule-lib").hidden = user.role !== "admin";
-    if (user.role === "admin") {
-      loadLibrary();
-      const f = $("#rule-form"), was = draft("rule");
-      if (was && !f.name.value && !f.code.value) {
-        retype(f, was);
-        $("#rule-form-msg").textContent = `Your unsaved ${was.id ? `changes to rule ${was.id} are` : "rule is"} back. New clears the form.`;
-      }
-    }
+    if (user.role === "admin") loadLibrary();
     loadAlarms();
     const evq = (arg || "").startsWith("evidence?") ? new URLSearchParams(arg.slice(9)) : null;
     if (evq) openEvidence(evq); else loadFaults();
-    loadRules();
+    loadRules().then(() => {  // an unsaved rule comes back into an empty form
+      const f = $("#rule-form"), find = (k) => rules.find((r) => `rule.${r.id}` === k);
+      const k = user && user.role === "admin" && !f.id.value && !f.name.value && !f.code.value && drafts("rule.").find((x) => x === "rule.new" || find(x));
+      if (k) editRule(find(k) || null, false);
+    });
     loadPacks();
     if (user.role === "admin") loadNotify();
     stopAlarmTimer();
@@ -2856,10 +2863,12 @@
       `peak ${pk < 10 ? pk.toFixed(1) : Math.round(pk)} min, ${times(peakV)} the background`));
     return svg;
   }
-  $("#rule-form").addEventListener("input", (ev) => draft("rule", typed(ev.currentTarget)));
-  function editRule(r) {
+  // each rule keeps its own unsaved edit, with the rule as it was when the typing began: a rule carries no version
+  let ruleBase = "";
+  const ruleKey = () => `rule.${$("#rule-form").id.value || "new"}`;
+  $("#rule-form").addEventListener("input", (ev) => draft(ruleKey(), { base: ruleBase, fields: typed(ev.currentTarget) }));
+  function editRule(r, scroll = true) {
     const f = $("#rule-form");
-    draft("rule", null);
     f.id.value = r ? r.id : "";
     f.name.value = r ? r.name : "";
     f.filter.value = r ? r.filter || "" : "";
@@ -2876,10 +2885,18 @@
       `Installing the pack again on ${fmtEpoch(gone.ts)} replaced this rule's code. `,
       h("button", { type: "button", class: "rule-restore", onclick: () => { f.code.value = gone.code; f.code.focus(); } },
         "Put the replaced code back in the editor")));
+    ruleBase = JSON.stringify(typed(f));
+    const key = ruleKey(), was = draft(key);
+    if (was) {
+      retype(f, was.fields);
+      $("#rule-form-msg").replaceChildren(`Your unsaved ${r ? `changes to rule ${r.id} are` : "rule is"} back${r && was.base !== ruleBase ? "; the rule has been changed since you began them" : ""}. `,
+        h("button", { type: "button", id: "rule-draft-drop", onclick: () => { draft(key, null); editRule(r); } }, "Discard"));
+      ruleBase = was.base;
+    }
     $("#rule-test-out").replaceChildren();
-    f.scrollIntoView({ block: "nearest" });
+    if (scroll) f.scrollIntoView({ block: "nearest" });
   }
-  $("#rule-new").addEventListener("click", () => editRule(null));
+  $("#rule-new").addEventListener("click", () => { if (!$("#rule-form").id.value) draft("rule.new", null); editRule(null); });
   $("#rule-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const f = ev.target;
@@ -2891,10 +2908,12 @@
   // a moved rule with a version waiting to be accepted: 409 naming it; replacing it is the person's choice
   async function saveRule(f, body) {
     changing("rules");
+    const key = ruleKey();
     try {
       const { data } = await api("POST", "/rules", body);
       if (data && data.id != null) f.id.value = data.id;
-      draft("rule", null);
+      draft(key, null);
+      ruleBase = JSON.stringify(typed(f));
       $("#rule-form-msg").replaceChildren(h("span", { class: "okc" }, "saved"));
       loadRules();
     } catch (e) {
@@ -3213,6 +3232,7 @@
     if (!localStorage.getItem(TOKEN)) { showLogin(); return; }
     try {
       const { data } = await api("GET", "/auth/me");
+      forgetDrafts(data.id);
       loggedIn(data);
     } catch (e) {
       if (e.status !== 401) { await showLogin(); $("#login-error").textContent = `Could not open your account: ${e.message}. Reload the page to try again.`; }
@@ -3222,6 +3242,6 @@
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
   window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, fmtIso, plural,
-    role: () => (user || {}).role, me: () => user, codeNote, draft, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
+    role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
   start();
 })();

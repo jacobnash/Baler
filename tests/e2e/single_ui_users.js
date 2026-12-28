@@ -252,25 +252,79 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.fill("#calc-form [name=name]", "Half a KPI");
   await p.fill("#calc-form [name=expr]", "flow / sp");
   await p.click("a[data-cview=series]");
-  await p.waitForSelector("#calc-draft-open", { timeout: T });
+  await p.waitForSelector(".calc-draft-open", { timeout: T });
   await shot("17-unsaved-kpi");
   await p.reload();
   await p.click("a[data-tab=alarms]");
-  await p.waitForSelector("#view-alarms:not([hidden])", { timeout: T });
+  await p.waitForFunction(() => document.querySelector("#rule-form").name.value, null, { timeout: T });
   check(await p.inputValue("#rule-form [name=name]") === "Half a rule" && await p.inputValue("#rule-form [name=code]") === "return v > 80",
         "an unsaved rule is still there after leaving the page and loading it again");
   await shot("18-unsaved-rule");
-  await signIn("admin@example.com", PASS);
+  {
+  // a session that ends by itself keeps the edits for the same person (each calc its own), and for nobody else
+  const unsaved = () => p.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("baler.draft.")).length);
+  const call = (method, path, body) => p.evaluate(async ([m, u, x]) => (await fetch(u, { method: m, body: x && JSON.stringify(x),
+    headers: { Authorization: "Bearer " + localStorage.getItem("baler.token"), "Content-Type": "application/json" } })).json(), [method, path, body]);
+  async function ended() {
+    await call("DELETE", `/auth/sessions/${(await call("GET", "/auth/sessions")).find((x) => x.current).id}`);
+    await p.evaluate(() => { location.hash = location.hash === "#findings" ? "today" : "findings"; });
+    await p.waitForSelector("#view-login:not([hidden])", { timeout: T });
+  }
+  await p.route("**/dashboards/_/kpis", (r) => r.fulfill({ json: ["Occupied hours"] }));
+  await p.click("a[data-tab=calcs]");
+  await p.waitForSelector("#calc-draft:not([hidden]) .calc-draft-open", { timeout: T });
+  await p.click("#calc-new");  // a computed point, beside the KPI begun before
+  await p.fill("#calc-form [name=name]", "Half a point");
+  await p.evaluate(() => { location.hash = "calcs/kpi"; });
+  await p.click("[data-draft='calc.new-kpi'] .calc-draft-open");
+  await p.selectOption("#calc-form [name=rollup]", "weighted");
+  await p.waitForSelector("#calc-form [name=weight] option[value='kpi:Occupied hours']", { state: "attached", timeout: T });
+  await p.selectOption("#calc-form [name=weight]", "kpi:Occupied hours");
+  await ended();
+  check(await unsaved() === 3, "a session ended elsewhere keeps the unsaved rule and both calcs");
+  await signIn("plain@example.com", PASS, "#logout:not([hidden])");
+  await p.click("a[data-tab=alarms]");
+  await p.waitForFunction(() => document.querySelector("#rule-form").name.value === "Half a rule", null, { timeout: T });
+  await p.click("a[data-tab=calcs]");
+  await p.waitForSelector("[data-draft='calc.new-series']", { timeout: T });
+  await p.click("[data-draft='calc.new-kpi'] .calc-draft-open");
+  check(await p.inputValue("#calc-form [name=name]") === "Half a KPI" && await p.inputValue("#calc-form [name=expr]") === "flow / sp"
+        && await p.inputValue("#calc-form [name=weight]") === "kpi:Occupied hours" && await p.isVisible("#calc-restored"),
+        "they are there for the same person, the KPI's weight too");
+  await p.click("#calc-restored button");
+  check(await p.inputValue("#calc-form [name=name]") === "" && !(await p.isVisible("#calc-restored")) && await unsaved() === 2, "until each is discarded");
+  await p.unroute("**/dashboards/_/kpis");
+  await ended();
+  await signIn("admin@example.com", PASS, "#logout:not([hidden])");
   await p.click("a[data-tab=alarms]");
   await p.waitForSelector("#rule-form:not([hidden])", { timeout: T });
-  check(await p.inputValue("#rule-form [name=name]") === "" && !(await p.isVisible("#rule-form .code-note")), "another person doesn't get it, nor the note when they may save");
-  await signIn("plain@example.com", PASS);
-  await p.click("a[data-tab=calcs]");
-  await p.click("#calc-draft-open");
-  check(await p.inputValue("#calc-form [name=name]") === "Half a KPI" && await p.inputValue("#calc-form [name=expr]") === "flow / sp"
-        && await p.isVisible("#calc-restored"), "nor is an unsaved KPI lost, by signing out either");
-  await p.click("#calc-restored button");
-  check(await p.inputValue("#calc-form [name=name]") === "" && !(await p.isVisible("#calc-restored")), "until it is discarded");
+  check(await unsaved() === 0 && await p.inputValue("#rule-form [name=name]") === "" && !(await p.isVisible("#rule-form .code-note")),
+        "another account signing in finds none, nor the note when they may save");
+
+  // each rule keeps its own edit; one changed by someone else since is said when the edit comes back
+  const rule = { filter: "point", code: "latest > 80", severity: "warning", enabled: false };
+  const ra = await call("POST", "/rules", { ...rule, name: "Rule A" }), rb = await call("POST", "/rules", { ...rule, name: "Rule B" });
+  await p.reload();
+  const edit = (name) => p.click(`#rule-list .rule:has(b:text-is("${name}")) button:text-is("Edit")`);
+  const said = () => p.textContent("#rule-form-msg");
+  await edit("Rule A"); await p.fill("#rule-form [name=code]", "latest > 81");
+  await edit("Rule B"); await p.fill("#rule-form [name=code]", "latest > 82");
+  await edit("Rule A");
+  const back = [await p.inputValue("#rule-form [name=code]"), await said()];
+  await call("POST", "/rules", { ...rule, id: ra.id, name: "Rule A", code: "latest > 90" });
+  await p.reload();
+  await p.waitForSelector("#rule-list .rule", { timeout: T });
+  await edit("Rule A");
+  const since = [await p.inputValue("#rule-form [name=code]"), await said()];
+  await edit("Rule B");
+  const other = [await p.inputValue("#rule-form [name=code]"), await said()];
+  check(ra.id && rb.id && back[0] === "latest > 81" && !/changed since/.test(back[1]) && since[0] === "latest > 81" && /changed since/.test(since[1])
+        && other[0] === "latest > 82" && !/changed since/.test(other[1]), `each rule keeps its own edit, and says if the rule changed: ${JSON.stringify([back, since, other])}`);
+  const two = await unsaved();
+  await p.click("#logout");
+  await p.waitForSelector("#view-login:not([hidden])", { timeout: T });
+  check(two === 2 && await unsaved() === 0, "Log out forgets every unsaved edit");
+  }
 
   // 4. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API
   await signIn("viewer@example.com", PASS);
