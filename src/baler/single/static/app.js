@@ -260,13 +260,37 @@
     $("#tls-info").replaceChildren(...rows.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", { class: k === "SHA-256 fingerprint" ? "mono" : "" }, v))));
   }
 
+  // a new key starts as the least one: viewer, for the signed-in admin, 90 days, no site chosen (#596)
+  function checkKeyForm() {
+    const f = $("#key-form"), every = $("[data-every-site]", f), boxes = $$("[data-site]", f), admin = f.role.value === "admin";
+    f.days.disabled = f.never.checked;
+    if (!every) return;
+    for (const b of boxes) b.disabled = every.checked || admin;
+    every.setCustomValidity(every.checked || (!admin && boxes.some((b) => b.checked)) ? ""
+      : admin ? "An admin key reaches every site: tick Every site, or choose another role." : "Tick at least one site, or Every site.");
+  }
+  $("#key-form").addEventListener("change", checkKeyForm);
+  async function keyForm() {
+    const f = $("#key-form"), ok = latest("key-form");
+    try {
+      const [{ data }] = await Promise.all([api("GET", "/auth/users"), window.BalerUsers.loadSites()]);
+      if (!ok()) return;
+      const was = f.dataset.by === user.id ? f.user.value : user.id;  // what this admin had chosen, else themselves
+      f.user.replaceChildren(...data.filter((u) => u.role !== "device").map((u) => h("option", { value: u.id }, u.email)),
+        h("option", { value: "nobody" }, "nobody"));  // people, not devices
+      f.user.value = was;
+      const ticked = f.dataset.by === user.id ? $$("#key-sites input:checked").map((b) => b.value) : [];
+      const box = (v, attrs, ...text) => h("label", {}, h("input", { type: "checkbox", value: v, checked: ticked.includes(v), ...attrs }), " ", ...text);
+      $("#key-sites").replaceChildren("Sites:", box("all", { "data-every-site": "1" }, h("b", {}, "Every site")),
+        ...window.BalerUsers.sites().map((s) => box(s.uri, { "data-site": s.dis }, s.dis)));
+      f.dataset.by = user.id;
+      checkKeyForm();
+    } catch (e) { if (ok()) $("#key-msg").textContent = e.message; }
+  }
+
   async function enterKeys() {
     loadTls();
-    api("GET", "/auth/users").then(({ data }) => {  // who a key can be for: people, not devices
-      const sel = $("#key-form").user, was = sel.value;
-      sel.replaceChildren(h("option", { value: "" }, "nobody (every site)"),
-        ...data.filter((u) => u.role !== "device").map((u) => h("option", { value: u.id, selected: u.id === was }, u.email)));
-    }).catch(() => {});
+    await keyForm();  // first: it reads the sites' names, which the list shows
     const list = $("#key-list");
     const ok = latest("keys");
     let keys;
@@ -276,13 +300,16 @@
     if (!keys.length) { list.innerHTML = '<p class="muted small">No keys yet.</p>'; return; }
     const t = document.createElement("table");
     t.className = "grid";
-    t.innerHTML = "<thead><tr><th>Name</th><th>Role</th><th>For user</th><th>Created</th><th>Expires</th><th>State</th><th></th></tr></thead>";
+    t.innerHTML = "<thead><tr><th>Name</th><th>Role</th><th>For</th><th>Sites</th><th>Created</th><th>Expires</th><th>State</th><th></th></tr></thead>";
+    const siteName = (uri) => (window.BalerUsers.sites().find((s) => s.uri === uri) || {}).dis || uri;
+    const warn = (text) => h("span", { class: "warn" }, text);
     const tb = document.createElement("tbody");
     for (const k of keys) {
-      const tr = document.createElement("tr");
-      for (const v of [k.name, k.role, k.user || "", fmtWhen(k.created_at), k.expires_at ? fmtWhen(k.expires_at) : "never",
-                       k.revoked_at ? `revoked ${fmtWhen(k.revoked_at)}` : "active"]) {
-        const td = document.createElement("td"); td.textContent = v; tr.append(td);
+      const tr = h("tr", { "data-key": k.name });
+      for (const v of [k.name, k.role, k.user || warn("nobody"), k.sites === "all" ? "every site" : k.sites.map(siteName).join(", ") || "no site",
+                       fmtWhen(k.created_at), k.expires_at ? fmtWhen(k.expires_at) : warn("never"),
+                       k.revoked_at ? `revoked ${fmtWhen(k.revoked_at)}` : k.state]) {
+        tr.append(h("td", {}, v));
       }
       const td = document.createElement("td");
       if (!k.revoked_at) {
@@ -304,16 +331,20 @@
     ev.preventDefault();
     const f = ev.target;
     $("#key-msg").textContent = "";
-    const body = { name: f.name.value.trim(), role: f.role.value };
-    if (f.days.value) body.expires_in_days = Number(f.days.value);
-    if (f.user.value) body.user = f.user.value;
+    const every = $("[data-every-site]", f).checked;
+    const body = { name: f.name.value.trim(), role: f.role.value, expires_in_days: f.never.checked ? "never" : Number(f.days.value),
+      sites: every ? "all" : $$("[data-site]:checked", f).map((b) => b.value) };
+    if (f.user.value !== "nobody") body.user = f.user.value;
+    if (every && !(await askConfirm(`Give "${body.name}" every site${body.user ? ` ${f.user.selectedOptions[0].textContent} reaches` : ", and any added later"}? It goes in the audit.`,
+      "Create key for every site"))) return;
     changing("keys");
     try {
       const { data } = await api("POST", "/auth/api-keys", body);
+      f.reset();  // the next key starts from the defaults again; before the key is shown, whose box is in the form
+      delete f.dataset.by;
       $("#key-value").value = data.key;
       $("#key-new").hidden = false;
       $("#key-value").select();
-      f.name.value = ""; f.days.value = "";
       enterKeys();
     } catch (e) { $("#key-msg").textContent = e.message; }
   });

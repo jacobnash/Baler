@@ -76,7 +76,7 @@ def _main(argv=None) -> int:
     k.add_argument("--data", default=os.environ.get("BALER_DATA", "baler-data"))
     k.add_argument("--name", help="create: what the key is for")
     k.add_argument("--role", default="viewer", help="create: admin, operator or viewer")
-    k.add_argument("--expires-days", type=float, help="create: default never")
+    k.add_argument("--expires-days", default=90, help='create: how long it works, default 90; "never" for no expiry')
     k.add_argument("--id", help="revoke: the key's id (from list)")
     i = sub.add_parser("import-records")
     i.add_argument("--data", default=os.environ.get("BALER_DATA", "baler-data"))

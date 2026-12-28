@@ -74,6 +74,8 @@ def _sites(raw) -> list | None:
 
 
 _COLS = "id, org_id, email, password_hash, role, display_name, created_at, disabled, must_change, sites, code"
+DEFAULT_KEY_DAYS = 90  # an API key's life when its maker doesn't say (#596)
+NEVER = "never"  # what a request sends as `expires_in_days` for a key with no expiry
 UNLIMITED_ROLES = ("admin", "device")  # admins see every site; a device's reach is its MQTT name (mqtt.TopicAcl)
 RANK = {"viewer": 0, "operator": 1, "admin": 2}
 # what a session whose password must be changed first may still do (a one-time password, set by an admin)
@@ -98,6 +100,25 @@ def forged(header: str | None) -> bool:
     except pyjwt.PyJWTError:
         return True
     return False
+
+
+EXPIRED_KEY = "this API key has expired: ask an admin for a new one"
+
+
+def expired_key(header: str | None) -> bool:
+    """An API key of ours (its signature is checked) past its expiry: its holder is told so, not "log in first"."""
+    m = _BEARER.match(header or "")
+    try:
+        got = pyjwt.decode(m.group(1), os.environ.get("BALER_JWT_SECRET", ""), algorithms=["HS256"],
+                           options={"verify_exp": False}) if m else {}
+    except pyjwt.PyJWTError:
+        return False
+    return got.get("kind") == "api_key" and key_state(got.get("exp"), None) == "expired"
+
+
+def key_state(expires_at: float | None, revoked_at: float | None) -> str:
+    """What an API key's row says of it: active, expired or revoked."""
+    return "revoked" if revoked_at else "expired" if expires_at and expires_at <= time.time() else "active"
 
 
 @functools.lru_cache(maxsize=4)
@@ -297,6 +318,7 @@ class SingleAccounts:
             return True
         if self.claims(header) is not None:
             return True
+        handler.refused_because = EXPIRED_KEY if expired_key(header) else None
         self.note_bad_token(handler)
         return False
 
@@ -518,28 +540,42 @@ class SingleAccounts:
     # 12-hour session would cut off overnight. The scale profile's model (auth.issue_api_key_token):
     # a signed token of kind api_key, shown once and never stored; the row keeps its jti.
     def create_api_key(self, name: str, role: str, created_by: str | None = None,
-                       expires_in_days: float | None = None, user_id: str | None = None) -> tuple[str, dict]:
-        """`user_id`: the user the key is for. It then takes that user's sites (looked up at each request), and is
-        good only while the user is enabled with at least the key's role. Without one, an install-wide key."""
+                       expires_in_days: float | str = DEFAULT_KEY_DAYS, user_id: str | None = None,
+                       sites: list | None = None) -> tuple[str, dict]:
+        """`expires_in_days`: a number, or NEVER. `user_id`: the user the key is for. It then never reaches more than
+        that user's sites (looked up at each request), and is good only while the user is enabled with at least the
+        key's role. `sites`: the site URIs it is given (checked by the caller, access.sites_to_give), None for every
+        site its user has now, or with no user every site; what it is given is kept with the key (#596)."""
         name = (name or "").strip()
         if not name or len(name) > 100:
             raise ValueError("a key needs a name (up to 100 characters)")
         if role not in KEY_ROLES:
             raise ValueError(f"role must be one of {', '.join(KEY_ROLES)}")
-        if expires_in_days is not None and not 0 < float(expires_in_days) <= 3650:
-            raise ValueError("expires_in_days must be between 0 and 3650")
+        try:
+            days = None if expires_in_days == NEVER else float(expires_in_days)
+        except (TypeError, ValueError):
+            days = 0.0
+        if days is not None and not 0 < days <= 3650:
+            raise ValueError(f'expires_in_days must be between 0 and 3650, or "{NEVER}"')
+        if sites is not None and role == "admin":
+            raise ValueError("an admin key reaches every site: choose viewer or operator to limit it to some")
         if user_id is not None:
             owner = self.get_user(user_id) if isinstance(user_id, str) else None
             if owner is None or owner["role"] == DEVICE:
                 raise ValueError("user: no such user (a key is for a person's account, not a device)")
             if RANK[role] > RANK[owner["role"]]:
                 raise ValueError(f"a key for {owner['email']} can't have more than their role ({owner['role']})")
+            if owner["sites"] is not None:
+                if set(sites or ()) - set(owner["sites"]):
+                    raise ValueError(f"a key for {owner['email']} can't reach a site they can't")
+                sites = owner["sites"] if sites is None else sites
         kid, jti, now = str(uuid.uuid4()), uuid.uuid4().hex, time.time()
-        exp = int(now + float(expires_in_days) * 86400) if expires_in_days else None
+        exp = int(now + days * 86400) if days else None
         with self.pool.connection() as conn:
             try:
-                conn.execute("INSERT INTO api_keys (id, name, role, jti, created_at, created_by, expires_at, user_id)"
-                             " VALUES (?,?,?,?,?,?,?,?)", (kid, name, role, jti, now, created_by, exp, user_id))
+                conn.execute("INSERT INTO api_keys (id, name, role, jti, created_at, created_by, expires_at, user_id,"
+                             " sites) VALUES (?,?,?,?,?,?,?,?,?)", (kid, name, role, jti, now, created_by, exp, user_id,
+                                                                    json.dumps("all" if sites is None else sorted(sites))))
             except Exception as exc:  # sqlite3.IntegrityError
                 raise ValueError(str(exc)) from exc
         token = auth.issue_api_key_token({"id": kid, "org_id": ORG_ID, "role": role, "site_ids": [], "jti": jti,
@@ -557,12 +593,20 @@ class SingleAccounts:
         return f'API key "{row[0]}"' + (f" ({row[1]})" if row[1] else "")
 
     def list_api_keys(self) -> list[dict]:
+        """Every key, newest first. `sites`: what it reaches now, "all" or a list of site URIs; `state`: key_state."""
+        from baler.single.access import EVERY_SITE, key_sites
+
+        def reach(r):
+            got = key_sites(r[2], r[9], r[7], r[10], r[11])
+            return EVERY_SITE if got is None else list(got)
+
         with self.pool.connection() as conn:
             rows = conn.execute("SELECT k.id, k.name, k.role, k.created_at, k.created_by, k.expires_at, k.revoked_at,"
-                                " k.user_id, u.email FROM api_keys k LEFT JOIN users u ON u.id = k.user_id"
+                                " k.user_id, u.email, k.sites, u.role, u.sites FROM api_keys k LEFT JOIN users u ON u.id = k.user_id"
                                 " ORDER BY k.created_at DESC").fetchall()
         return [{"id": r[0], "name": r[1], "role": r[2], "created_at": r[3], "created_by": r[4],
-                 "expires_at": r[5], "revoked_at": r[6], "user_id": r[7], "user": r[8]} for r in rows]
+                 "expires_at": r[5], "revoked_at": r[6], "user_id": r[7], "user": r[8],
+                 "sites": reach(r), "state": key_state(r[5], r[6])} for r in rows]
 
     def revoke_api_key(self, key_id: str) -> bool:
         with self.pool.connection() as conn:

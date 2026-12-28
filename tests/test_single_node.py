@@ -432,9 +432,16 @@ def test_api_key_cli(tmp_path):
     made = cli("create", "--name", "grafana", "--role", "viewer", "--expires-days", "30")
     assert made.returncode == 0, made.stderr
     assert made.stdout.strip().splitlines()[-1].count(".") == 2  # the JWT, on the last line
-    kid = json.loads(cli("list").stdout)[0]["id"]
+    row = json.loads(cli("list").stdout)[0]
+    kid = row["id"]
+    assert 29 * 86400 < row["expires_at"] - row["created_at"] < 31 * 86400
+    assert cli("create", "--name", "plain").returncode == 0  # not said: 90 days
+    assert cli("create", "--name", "forever", "--expires-days", "never").returncode == 0
+    rows = {k["name"]: k for k in json.loads(cli("list").stdout)}
+    assert 89 * 86400 < rows["plain"]["expires_at"] - rows["plain"]["created_at"] < 91 * 86400
+    assert rows["forever"]["expires_at"] is None and rows["plain"]["sites"] == "all"
     assert cli("revoke", "--id", kid).returncode == 0
-    assert json.loads(cli("list").stdout)[0]["revoked_at"] is not None
+    assert {k["name"]: k["revoked_at"] is not None for k in json.loads(cli("list").stdout)}["grafana"]
     assert cli("revoke", "--id", "nope").returncode == 1
 
 

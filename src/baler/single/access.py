@@ -9,8 +9,9 @@ Haystack, mapped from Windrow and computed by calcs (an output hangs off its tar
 belong to the site their target does. A record that belongs to no site is outside every limited user's
 reach.
 
-Who is limited: viewers and operators with sites set, and the API keys made for them (a key takes its
-user's sites, looked up at each request, so narrowing the user narrows the key at once). Admins are never
+Who is limited: viewers and operators with sites set, and API keys. A key reaches the sites it was given when it
+was made, and of those only what its user reaches (looked up at each request, so narrowing the user narrows the
+key at once); one made before keys recorded their sites (#596) keeps its user's, or every site. Admins are never
 limited: they manage users and code, whose reach is the whole install anyway.
 
 What a limited user is told about the rest: nothing. A record of another site reads as missing (404 or
@@ -126,16 +127,31 @@ def _row_sites(raw) -> tuple | None:
     return tuple(sorted(str(s) for s in got)) if isinstance(got, list) else ()
 
 
+def key_sites(role: str, given: str | None, user_id: str | None, user_role: str | None,
+              user_sites: str | None) -> tuple | None:
+    """The sites an API key reaches, from its row and its user's: those it was given that its user reaches too.
+    None is every site."""
+    if role == "admin":
+        return None
+    own = None if given is None or given == json.dumps(EVERY_SITE) else _row_sites(given)
+    if user_id is None or user_role == "admin":
+        return own
+    theirs = _row_sites(user_sites) if user_role else ()  # no such user any more: nothing
+    if own is None or theirs is None:
+        return theirs if own is None else own
+    return tuple(s for s in own if s in theirs)
+
+
 def caller_sites(app, claims: dict | None) -> tuple | None:
     """The sites a caller is limited to, or None for every site (admins, unlimited users, no caller)."""
     if not claims or claims.get("role") == "admin":
         return None
     with app.pool.connection() as conn:
         if claims.get("kind") == "api_key":
-            row = conn.execute("SELECT u.sites, u.role FROM api_keys k JOIN users u ON u.id = k.user_id "
-                               "WHERE k.jti = ?", (claims.get("jti"),)).fetchone()
-        else:
-            row = conn.execute("SELECT sites, role FROM users WHERE id = ?", (claims.get("sub"),)).fetchone()
+            row = conn.execute("SELECT k.role, k.sites, k.user_id, u.role, u.sites FROM api_keys k "
+                               "LEFT JOIN users u ON u.id = k.user_id WHERE k.jti = ?", (claims.get("jti"),)).fetchone()
+            return key_sites(*row) if row else None  # no such key: refused before this (accounts.revoked)
+        row = conn.execute("SELECT sites, role FROM users WHERE id = ?", (claims.get("sub"),)).fetchone()
     if row is None or row[1] == "admin":
         return None
     return _row_sites(row[0])
@@ -206,6 +222,18 @@ def check_sites(app, sites) -> list[str] | None:
         if missing:
             raise ValueError(f"not a site: {missing[0]}")
     return uris
+
+
+def sites_to_give(app, claims: dict, req: dict) -> list[str] | None:
+    """The sites a new key is given: `sites` as check_sites reads it, never more than its creator's own. Left out,
+    the creator's own."""
+    mine = caller_sites(app, claims)
+    if "sites" not in req:
+        return None if mine is None else list(mine)
+    asked = check_sites(app, req["sites"])
+    if mine is not None and (asked is None or set(asked) - set(mine)):
+        raise ValueError("a key can't reach a site its creator can't")
+    return asked
 
 
 def all_sites(app) -> list[dict]:

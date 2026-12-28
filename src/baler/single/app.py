@@ -44,11 +44,14 @@ from baler import hisquery
 from baler.http_handler_base import PAGING_HEADERS, maybe_gzip
 from baler.single import access
 from baler.single.accounts import (
+    DEFAULT_KEY_DAYS,
+    EXPIRED_KEY,
     MUST_CHANGE_ALLOWED,
     LastAdmin,
     SingleAccounts,
     client_ip,
     ensure_jwt_secret,
+    expired_key,
 )
 from baler.single.db import Pool
 from baler.single.graph import LocalStore
@@ -471,7 +474,7 @@ def require(handler, app: App, role: str | None = None) -> dict | None:
             too_many(handler, wait)
             return None
         app.accounts.note_bad_token(handler)
-        send_json(handler, 401, {"error": "log in first"})
+        send_json(handler, 401, {"error": EXPIRED_KEY if expired_key(handler.headers.get("Authorization")) else "log in first"})
         return None
     if claims.get("must_change") and urlsplit(handler.path).path not in MUST_CHANGE_ALLOWED:
         send_json(handler, 403, {"error": "choose a new password first (POST /auth/password): "
@@ -799,8 +802,10 @@ def _core_routes(app: App) -> None:
 
     @app.route("POST", "/auth/api-keys")
     def add_api_key(h, app, path, query, body):
-        """{name, role, expires_in_days?, user?} -> 201 {key, ...}: the key is shown this once. `user` (an id or
-        email): the user it is for; it takes that user's sites and stops when they can no longer sign in."""
+        """{name, role?, sites?, expires_in_days?, user?} -> 201 {key, ...}: the key is shown this once. `role`: viewer
+        unless said. `sites`: a list of site ids, or "all" for every site (null and [] are refused); left out, those
+        its creator reaches. `expires_in_days`: 90 unless said, or "never". `user` (an id or email): the user it is
+        for; it never reaches more than their sites, and stops when they can no longer sign in."""
         claims = require(h, app, "admin")
         if claims:
             req = json_body(h)
@@ -819,7 +824,8 @@ def _core_routes(app: App) -> None:
 
                 token, meta = app.accounts.create_api_key(text(req, "name"), text(req, "role", "viewer"),
                                                           who_is(app, claims) or claims.get("sub"),
-                                                          req.get("expires_in_days"), owner)
+                                                          req.get("expires_in_days", DEFAULT_KEY_DAYS), owner,
+                                                          access.sites_to_give(app, claims, req))
             except (ValueError, TypeError) as exc:
                 send_json(h, 400, {"error": str(exc)})
                 return

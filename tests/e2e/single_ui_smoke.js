@@ -91,15 +91,45 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
 
     // 6. API keys: made once, works as a Bearer token, refused once revoked
     await p.click("#tab-keys");
+    // it starts as the least key: viewer, for a named person, 90 days, no site chosen (#596)
+    await p.waitForSelector("#key-form [data-site]", { timeout: T });
+    const start = await p.$eval("#key-form", (f) => [f.role.value, f.user.selectedOptions[0].textContent.includes("@"), f.days.value, f.never.checked,
+      f.querySelectorAll("#key-sites input:checked").length].join());
+    check(start === "viewer,true,90,false,0", `a new key starts as viewer, a person, 90 days, no site (${start})`);
     await p.fill("#key-form input[name=name]", "smoke key");
-    await p.selectOption("#key-form select[name=role]", "viewer");
     await p.click("#key-form button[type=submit]");
+    const every = p.locator("#key-form [data-every-site]");
+    check(/at least one site/.test(await every.evaluate((x) => x.validationMessage)) && await p.isHidden("#key-new"), "no site chosen: no key is made, and it says why");
+    if (SHOTS) await p.waitForTimeout(600);  // the browser fades its message in
+    if (SHOTS) await p.screenshot({ path: SHOTS + "keys-1-new-form.png" });
+    await every.check();
+    await p.click("#key-form button[type=submit]");
+    await p.waitForSelector("#ui-dialog-ok:has-text('every site')", { timeout: T });
+    if (SHOTS) await p.screenshot({ path: SHOTS + "keys-2-every-site-confirm.png" });
+    await p.click("#ui-dialog-cancel");
+    check(await p.isHidden("#key-new"), "every site not confirmed: no key is made");
+    await p.click("#key-form button[type=submit]");
+    await p.click("#ui-dialog-ok:has-text('every site')");
     await p.waitForSelector("#key-new:not([hidden])", { timeout: T });
     const key = await p.inputValue("#key-value");
+    // one for one site, for nobody, that never expires: each is marked
+    await p.waitForFunction(() => document.querySelector("#key-form").name.value === "" && document.querySelector("#key-form").user.value
+      && !document.querySelector("#key-sites input:checked"), null, { timeout: T });
+    await p.fill("#key-form input[name=name]", "one site key");
+    await p.locator("#key-form [data-site]").first().check();
+    await p.check("#key-form [name=never]");
+    await p.selectOption("#key-form [name=user]", "nobody");
+    const siteDis = await p.locator("#key-form [data-site]").first().getAttribute("data-site");
+    await p.click("#key-form button[type=submit]");
+    const one = p.locator('#key-list tr[data-key="one site key"]');
+    await one.waitFor({ timeout: T });
+    check((await one.textContent()).includes(siteDis) && (await one.locator(".warn").allTextContents()).join() === "nobody,never",
+      "the list names the key's site, and marks no owner and no expiry");
+    if (SHOTS) await p.screenshot({ path: SHOTS + "keys-3-list.png" });
     // from outside the page: the 401 is the point, not a page error
     const status = async (k) => (await p.request.get(BASE + "/auth/me", { headers: { Authorization: "Bearer " + k } })).status();
     check(await status(key) === 200, "a new API key authenticates");
-    await p.click("#key-list button[data-revoke]");
+    await p.click('#key-list tr[data-key="smoke key"] button[data-revoke]');
     await p.click("#ui-dialog-ok");
     await p.waitForFunction(() => /revoked/.test(document.querySelector("#key-list").textContent), null, { timeout: T });
     check(await status(key) === 401, "the revoked key is refused at once");

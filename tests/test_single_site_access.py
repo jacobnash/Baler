@@ -587,3 +587,79 @@ def test_tag_suggestions_are_scoped_to_the_callers_sites(two, monkeypatch):
     with app.pool.connection() as conn:
         assert conn.execute("SELECT outcome FROM tag_suggestions WHERE key = 'zulu-key'").fetchone()[0] is None
     assert call(env, "wide", "POST", "/tagging/suggestions/reject", {"key": "zulu-key"}).status_code == 200
+
+
+def _key(env, name, who="admin", **body):
+    """A new key by POST /auth/api-keys, usable as `name` in call(); its row as the answer gives it."""
+    r = call(env, who, "POST", "/auth/api-keys", {"name": name, **body})
+    assert r.status_code == 201, r.text
+    env["tok"][name] = r.json()["key"]
+    return r.json()
+
+
+def _sites_read(env, who):
+    text = call(env, who, "GET", "/api/read?filter=site").text.lower()
+    return {s for s in SITE if s in text}
+
+
+def test_a_key_made_with_only_a_name_is_the_least_one(two):
+    """#596: a client that says nothing more gets a viewer key for 90 days with its creator's sites, on record."""
+    env, app = two, two["app"]
+    k = _key(env, "plain")
+    assert k["role"] == "viewer" and k["sites"] == "all" and k["user"] is None
+    assert abs(k["expires_at"] - time.time() - 90 * 86400) < 60
+    with app.pool.connection() as conn:
+        assert conn.execute("SELECT sites FROM api_keys WHERE id = ?", (k["id"],)).fetchone()[0] == '"all"'
+    k = _key(env, "for operator", user="operator@example.com")  # its person's sites, kept with the key
+    assert k["sites"] == [SITE["alpha"]] and _sites_read(env, "for operator") == {"alpha"}
+
+
+def test_no_expiry_and_every_site_are_said_never_left_empty(two):
+    env = two
+    assert _key(env, "forever", expires_in_days="never", sites="all")["expires_at"] is None
+    for bad in ({"expires_in_days": None}, {"expires_in_days": 0}, {"expires_in_days": "soon"}, {"sites": None}, {"sites": []},
+                {"sites": ["urn:equip:nope"]}):
+        r = call(env, "admin", "POST", "/auth/api-keys", {"name": "bad", **bad})
+        assert r.status_code == 400, (bad, r.text)
+    assert "bad" not in {k["name"] for k in call(env, "admin", "GET", "/auth/api-keys").json()}
+
+
+def test_a_key_reaches_only_the_sites_it_was_given_and_never_more_than_its_person(two):
+    env, app = two, two["app"]
+    k = _key(env, "one site", sites=[SITE["alpha"]])  # for nobody
+    assert k["sites"] == [SITE["alpha"]] and _sites_read(env, "one site") == {"alpha"}
+    assert call(env, "one site", "GET", "/jobs").status_code == 403  # limited, as a person is
+    _key(env, "admin's alpha", user="admin@example.com", sites=[SITE["alpha"]])  # less than its person reaches
+    assert _sites_read(env, "admin's alpha") == {"alpha"}
+    for body, why in (({"user": "operator@example.com", "sites": [SITE["zulu"]]}, "can't reach a site they can't"),
+                      ({"user": "viewer@example.com", "role": "operator"}, "more than their role"),
+                      ({"role": "admin", "sites": [SITE["alpha"]]}, "admin key reaches every site")):
+        r = call(env, "admin", "POST", "/auth/api-keys", {"name": "too much", **body})
+        assert r.status_code == 400 and why in r.json()["error"], r.text
+    # its person moved to another site: the key does not follow them there
+    uid = app.accounts.create_user("moved@example.com", PW, "viewer", sites=[SITE["alpha"]])["id"]
+    _key(env, "moved", user=uid)
+    assert call(env, "admin", "PATCH", f"/auth/users/{uid}", {"sites": [SITE["zulu"]]}).status_code == 200
+    assert _sites_read(env, "moved") == set()
+    # a creator limited to some sites (none can make keys today) could give only those
+    limited = {"role": "operator", "sub": app.accounts.get_user_by_email("operator@example.com")["id"]}
+    assert access.sites_to_give(app, limited, {}) == [SITE["alpha"]]
+    for sites in ("all", [SITE["zulu"]]):
+        with pytest.raises(ValueError, match="its creator can't"):
+            access.sites_to_give(app, limited, {"sites": sites})
+
+
+def test_keys_made_before_keys_recorded_their_sites_reach_what_they_did(two):
+    env, app = two, two["app"]
+    _key(env, "old for nobody", sites=[SITE["alpha"]])
+    uid = app.accounts.create_user("oldkey@example.com", PW, "viewer", sites=[SITE["alpha"]])["id"]
+    _key(env, "old for a person", user=uid)
+    with app.pool.connection() as conn:  # as such a key's row is
+        conn.execute("UPDATE api_keys SET sites = NULL, expires_at = NULL WHERE name LIKE 'old for %'")
+    assert _sites_read(env, "old for nobody") == {"alpha", "zulu"}
+    assert _sites_read(env, "old for a person") == {"alpha"}
+    app.accounts.update_user(uid, {"sites": [SITE["zulu"]]})
+    assert _sites_read(env, "old for a person") == {"zulu"}  # it still follows its person
+    with app.pool.connection() as conn:  # a stored list that can't be read: nothing, never everything
+        conn.execute("UPDATE api_keys SET sites = '{' WHERE name = 'old for nobody'")
+    assert _sites_read(env, "old for nobody") == set()

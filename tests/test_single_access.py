@@ -417,6 +417,12 @@ def test_api_keys_keep_their_role_expire_and_revoke_at_once(make):
     assert status(short, "/rules") == 200 and meta["expires_at"]
     time.sleep(3.1)
     assert status(short, "/rules") == 401 and status(short, "/api/about") == 401
+    auth = {"Authorization": f"Bearer {short}"}
+    assert "this API key has expired" in requests.get(base + "/rules", headers=auth, timeout=10).json()["error"]
+    assert "this API key has expired" in requests.get(base + "/api/about", headers=auth, timeout=10).headers["X-Haystack-Error"]
+    assert "expired" not in requests.get(base + "/rules", headers={"Authorization": f"Bearer {viewer['key']}"}, timeout=10).text
+    states = {k["name"]: k["state"] for k in requests.get(base + "/auth/api-keys", headers=admin, timeout=10).json()}
+    assert states == {"kiosk": "revoked", "short": "expired"}
     assert app.accounts.throttle.wait(th.Throttle.token_keys("127.0.0.1")) == 0
 
 
