@@ -16,6 +16,7 @@
       <a href="#today" data-tab="today">Today</a>
       <a href="#findings" data-tab="findings">Findings</a>
       <a href="#alarms" data-tab="alarms">Alarms</a>
+      <a href="#inhand" data-tab="inhand">In hand</a>
     </div>
     <div role="group" aria-label="Look closer">
       <a href="#points" data-tab="points">Points</a>
@@ -615,6 +616,15 @@
         Xeto. Baler doesn't need it.</p>
       <div id="tag-changes"></div>
     </section>
+  </section>
+
+  <!-- In hand: what has been left overridden, site by site -->
+  <section id="view-inhand" class="view" hidden>
+    <h1>In hand or overridden</h1>
+    <p class="muted small">Points a person is holding away from their schedule or program: every level Baler commands, and every point its
+      controller says is held at priority 1 to 5, 7 or 8. The controller does not say who set it. Levels 9 to 16 set outside Baler are left out: controllers' own
+      programs and schedules write there.</p>
+    <div id="inhand-list"></div>
   </section>
 
   <!-- API keys (admins): for unattended clients that a 12-hour login would cut off -->

@@ -239,7 +239,7 @@
     // nothing of the last user's edit tools, nor of the Users view (who exists, which sites, the audit), stays
     const d = document.getElementById("ui-dialog");
     if (d.open) d.close("cancel");
-    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "audit-list", "system-body", "security-body", "key-list", "history", "out", "run-info"]) $(`#${id}`).replaceChildren();
+    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "audit-list", "system-body", "security-body", "inhand-list", "key-list", "history", "out", "run-info"]) $(`#${id}`).replaceChildren();
     lastResult = null;
     $("#key-value").value = "";  // a key just made is shown to who made it, not to who signs in next
     $("#key-new").hidden = true;
@@ -303,7 +303,7 @@
   const retype = (f, was) => { for (const x of f.elements) if (x.name in was) x[x.type === "checkbox" ? "checked" : "value"] = was[x.name]; };
 
   // ------------------------------------------------------------ routing
-  const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "audit", "system", "security", "password"];
+  const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "audit", "system", "security", "inhand", "password"];
   function showView(name) {
     for (const v of views) $(`#view-${v}`).hidden = v !== name;
     $$("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === name));
@@ -346,7 +346,7 @@
       name = "today"; args = "";
     }
     showView(name);
-    const enter = { today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter(), audit: () => window.BalerAdmin.audit(), system: () => window.BalerAdmin.system(), security: () => window.BalerAdmin.security() };
+    const enter = { today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter(), audit: () => window.BalerAdmin.audit(), system: () => window.BalerAdmin.system(), security: () => window.BalerAdmin.security(), inhand: () => window.BalerAdmin.inHand() };
     if (Object.hasOwn(enter, name)) enter[name](args);  // name is one of `views` already: never an inherited property
   }
   window.addEventListener("hashchange", route);

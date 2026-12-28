@@ -1,4 +1,4 @@
-// The admins' pages over the whole server: the audit, the system, and security and network. Built with h() only: nothing a user typed, or the server
+// The admins' pages over the whole server: the audit, the system, and security and network. And what is in hand, for all. Built with h() only: nothing a user typed, or the server
 // sent, goes into innerHTML.
 (function () {
   "use strict";
@@ -127,5 +127,23 @@
       card("Compared with", ...s.basis.map((b) => line(false, h("b", {}, b.name), ` ${b.says}`))));
   }
 
-  window.BalerAdmin = { audit, system, security };
+  // ------------------------------------------------------------ in hand (#399): any role, their own sites
+  const forHowLong = (s) => { const m = Math.max(0, Math.floor((Date.now() / 1000 - s) / 60)); return m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} days`; };
+  async function inHand() {
+    const ok = latest("inhand"), box = $("#inhand-list");
+    let sites;
+    try { sites = (await api("GET", "/writes/in-hand")).data; } catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error small" }, e.message)); return; }
+    if (!ok()) return;
+    box.replaceChildren(...sites.map((s) => h("div", { class: "card", "data-inhand-site": s.dis }, h("h2", { class: "sub" }, `${s.dis} (${s.points.length})`),
+      s.points.length ? grid(null, ["Unit", "Point", "Value", "Priority", "Since", "For", "Set by", "Why", "Until"], s.points.map((p) => [p.equip, p.dis || p.point,
+        typeof p.value === "number" ? String(Math.round(p.value * 100) / 100) : String(p.value), `${p.level}: ${p.meaning}`, `${p.since_known ? "" : "at or before "}${when(p.since, p.tz)}`,
+        `${p.since_known ? "" : "at least "}${forHowLong(p.since)}`, p.by === "baler" ? `Baler, by ${p.who || "not known"}` : "at the controller, by whom is not known", p.reason,
+        p.by === "baler" ? (p.expires_at ? when(p.expires_at, p.tz) : "until released") : ""]))
+        : h("p", { class: "muted small" }, s.reporting ? "Nothing is in hand." : "Baler holds nothing here."),
+      s.reporting ? h("p", { class: "muted small" }, `${UI.plural(s.reporting, "point")} here ${s.reporting === 1 ? "says" : "say"} what is commanding ${s.reporting === 1 ? "it" : "them"}, as last reported. Overrides on other points can't be seen.`)
+        : h("p", { class: "small warn" }, "We can't see overrides at this site: no point here reports what is commanding it. One made at a controller would not show."))));
+    if (!sites.length) box.append(h("p", { class: "muted small" }, "No sites yet."));
+  }
+
+  window.BalerAdmin = { audit, system, security, inHand };
 })();

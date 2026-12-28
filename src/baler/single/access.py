@@ -335,6 +335,7 @@ ROUTES = {
     ("POST", "/writes"): SCOPED,
     ("GET", "/writes"): SCOPED,
     ("GET", "/writes/(sites|active|audit)"): SCOPED,
+    ("GET", "/writes/in-hand"): SCOPED,
     ("GET", "/schedules"): SCOPED,
     ("GET", "/schedules/writes"): SCOPED,
     ("POST", "/schedules"): SCOPED,

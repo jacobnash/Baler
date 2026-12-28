@@ -173,6 +173,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('GET', '/weather'): (),
     ('GET', '/writes'): (),
     ('GET', '/writes/(sites|active|audit)'): (),
+    ('GET', '/writes/in-hand'): (),
     ('PATCH', '/auth/users/{id}'): (),
     ('PATCH', '/connectors/bacnet/api/connections/{id}'): (),
     ('PATCH', '/connectors/bacnet/api/connections/{id}/credential'): (),

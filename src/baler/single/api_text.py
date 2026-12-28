@@ -79,6 +79,8 @@ ROUTES = {
     "GET /security": "Each security control with its value, every port with its direction, what is listening and connected now, every "
                      "destination this server can call out to, and where data is stored. No secret is in it. Admins only.",
     "GET /security.csv": "The same as a CSV file. Admins only.",
+    "GET /writes/in-hand": "What has been left in hand, by site: each point held at a manual priority, with its value, since when, and "
+                           "who by where that is known. reporting is how many of the site's points say what is commanding them.",
     # readings
     "POST /ingest/ingest": "The same as POST /ingest.",
     "GET /ingest/history": "A point's readings, [{ts, value}], from start up to end, all in epoch seconds. If a calculated "

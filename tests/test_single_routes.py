@@ -286,6 +286,7 @@ ACCESS = {
     ("POST", "/writes/sites"): "admin",
     ("GET", "/writes"): "viewer",
     ("GET", "/writes/(sites|active|audit)"): "viewer",
+    ("GET", "/writes/in-hand"): "viewer",
     ("GET", "/writes/keys"): "admin",  # the keys Baler signs Windrow commands with (baler.single.command_keys)
     ("POST", "/writes/keys"): "admin",
     ("POST", "/writes/keys/revoke"): "admin",
