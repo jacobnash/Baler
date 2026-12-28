@@ -198,6 +198,8 @@ def forget(app, uris: list[str]) -> dict:
     hit = {"dashboards": 0, "site_tariffs": 0, "baseline_limits": 0, "weather_sites": 0, "checkpoints": 0, "alarms": 0}
     now = time.time()
     with app.pool.connection() as conn, conn.transaction():
+        for u in gone:
+            conn.execute("DELETE FROM site_contacts WHERE site_uri = ?", (u,))  # people's details go with their building
         for did, scope in conn.execute("SELECT id, scope FROM dashboards").fetchall():
             sc = json.loads(scope or "{}")
             kept = {k: [x for x in (sc.get(k) or []) if ha.ref_to_uri(str(x)) not in gone] for k in ("sites", "equips")}

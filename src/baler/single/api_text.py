@@ -17,6 +17,7 @@ AREAS = {
     "committee": "One printed page about the buildings for people who don't run them.",
     "evidence": "A point's record against its limits: each time it went outside them, the notes on it, and a page to print.",
     "exports": "Downloads in open formats: readings as CSV, and one site or everything as a zip file.",
+    "contacts": "Who to call about a building, by trade.",
     "faults": "Fault history: when each rule found a fault, on which equipment.",
     "fieldconn": "Connections that are read on a schedule: SQL, OPC UA, SNMP and oBIX.",
     "findings": "Findings: a fault being followed up, with an owner, a due date, a state and a history. Numbered per site.",
@@ -241,6 +242,9 @@ ROUTES = {
                             "or a site's type, number and address, and how many of its points have readings.",
     "GET /records/faults": "?id=: every finding on a unit, newest first: what was found and done, whether it held, how often it came back "
                            "and how many days in a row.",
+    "GET /contacts": "Who to call, by trade, for one site (?site=) or all you reach. For people signed in, never an API key.",
+    "POST /contacts": "{site, trade, name, company?, phone?, email?, note?, id?}: add a contact, or change the one with that id. Operators and admins.",
+    "DELETE /contacts/*": "Remove a contact. Operators and admins, for the sites they reach.",
     "GET /records/search": "?q=: the records you may see whose name holds every word, in any order and case; when there are none, "
                            "points and equipment tagged as that kind. The first 8 different words are read. "
                            "{rows, more, by: name or kind, none: what was searched, when nothing was found}.",

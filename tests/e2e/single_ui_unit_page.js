@@ -52,6 +52,18 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await shot(p, "unit");
     await p.click("#unit-upstream a");
     await p.waitForFunction(() => /Alpha AHU-1/.test((document.querySelector("#unit-card h2") || {}).textContent), null, { timeout: T });
+    // a building's contacts (#565)
+    await p.fill("#search", "alpha campus"); await p.press("#search", "Enter");
+    await p.click('#tree .node:has-text("Alpha Campus")');
+    await p.waitForSelector("#contact-add", { timeout: T });
+    check(/Waiting for data: 2 of 7 points/.test(await p.textContent("#site-waiting")), "a site says what it waits for: " + await p.textContent("#site-waiting"));
+    check((await p.locator("#rec-copy-site").count()) === 0, "a person limited to some sites is not offered a copy");
+    await p.click("#contact-add");
+    await p.fill("#contact-trade", "HVAC"); await p.fill("#contact-name", "Sam <b>Lee</b>"); await p.fill("#contact-phone", "555 0100");
+    await p.click("#ui-dialog-ok");
+    await p.waitForSelector("#contacts", { timeout: T });
+    check(/Sam <b>Lee<\/b>/.test(await p.textContent("#contacts")), "a contact, its name as typed");
+    await shot(p, "contacts");
     check(!external.length, "no request to another origin " + external.join());
     check(!errs.length, "no page errors " + errs.join("; "));
     console.log("ok all steps");

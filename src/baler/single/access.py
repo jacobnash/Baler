@@ -226,6 +226,19 @@ def check_sites(app, sites) -> list[str] | None:
     return uris
 
 
+def the_sites(app, sc, refs) -> list[str]:
+    """The URIs of the sites a request names (refs or URIs), each one the caller reaches: NotFound otherwise, for one
+    that is not there in the same words as for one elsewhere."""
+    if not isinstance(refs, list) or not refs or not all(isinstance(r, str) and r.strip() for r in refs):
+        raise NotFound("no such site")
+    if limited(sc) and not all(sc.allows_site(r) for r in refs):
+        raise NotFound("no such site")
+    try:
+        return check_sites(app, refs)
+    except ValueError:
+        raise NotFound("no such site") from None
+
+
 def sites_to_give(app, claims: dict, req: dict) -> list[str] | None:
     """The sites a new key is given: `sites` as check_sites reads it, never more than its creator's own. Left out,
     the creator's own."""
@@ -314,6 +327,9 @@ ROUTES = {
     ("GET", "/records/units"): GLOBAL,
     ("GET", "/records/summary"): SCOPED,
     ("GET", "/records/faults"): SCOPED,
+    ("GET", "/contacts"): SCOPED,
+    ("POST", "/contacts"): SCOPED,
+    ("DELETE", "/contacts/{n}"): SCOPED,
     ("GET", "/records/templates"): GLOBAL,
     ("POST", "/records/templates"): GLOBAL,
     ("DELETE", "/records/templates/{id}"): GLOBAL,

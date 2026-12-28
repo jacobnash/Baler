@@ -88,7 +88,8 @@
     return h("section", { class: "card", id: "site-card" }, h("h2", { class: "sub" }, s.dis),
       s.points && wait ? h("p", { class: "warn small", id: "site-waiting" }, s.with_readings ? `Waiting for data: ${wait} of ${plural(s.points, "point")} have no reading yet.`
         : `Waiting for data: none of its ${plural(s.points, "point")} has a reading yet.`) : "",
-      facts(r, SITE_FACTS, s.facts, "The building type is what it is compared by, and a hospital's or a laboratory's airflow is treated as set by code. Words such as Office, K-12 School, Hospital, Laboratory, Retail Store."));
+      facts(r, SITE_FACTS, s.facts, "The building type is what it is compared by, and a hospital's or a laboratory's airflow is treated as set by code. Words such as Office, K-12 School, Hospital, Laboratory, Retail Store."),
+      h("div", { id: "site-more" }));
   }
 
   async function show(r) {
@@ -100,7 +101,8 @@
     try { s = await ask("/records/summary", idOf(r)); } catch (e) { if (mine() && e.status !== 401) box.replaceChildren(h("p", { class: "error small" }, e.message)); return; }
     if (!mine()) return;
     box.replaceChildren(s.kind === "site" ? drawSite(r, s) : drawUnit(r, s));
-    if (s.kind === "equip") faults(idOf(r), mine);
+    if (s.kind === "site") window.BalerSites.more(r, $("#site-more"));
+    else faults(idOf(r), mine);
     if (window.innerWidth <= 760) box.scrollIntoView({ block: "start" });
   }
   window.BalerUnits = { show, clear: () => { shown++; $("#unit-summary").replaceChildren(); } };
