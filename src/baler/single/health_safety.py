@@ -1261,6 +1261,24 @@ def decide(app, rule: dict, force: bool = False) -> tuple[str, str]:
         return state, why
 
 
+def waiting(app) -> str:
+    """What a rule "not checked yet" waits for, and when (#502): the background worker, its queue and its budget."""
+    import math
+    import threading
+
+    if not isinstance(getattr(app, "_hs_wake", None), threading.Event):
+        return ("it waits for the background check, which is not running on this node: it runs when the server "
+                "runs its background work")
+    try:
+        ahead = len(_due(app))
+    except Exception:  # noqa: BLE001 - the queue could not be read: the budget alone
+        ahead = 1
+    mins = max(1, math.ceil(max(1, ahead) * BUDGET_S / 60))
+    return (f"it waits for the background check, which tries each rule against the reference rules, one rule at a "
+            f"time, up to {BUDGET_S:g} s each; {ahead} rule{'' if ahead == 1 else 's'} to check, so within about "
+            f"{mins} min")
+
+
 def request(app, rule: dict) -> None:
     """Ask the background worker for `rule`'s decision (a judging path that found none, a rule saved). Never runs
     anything here."""

@@ -81,6 +81,11 @@ REFERENCE: list[dict] = [
      "summary": "Is this equipment short cycling? Starts per hour and typical on/off times, or why the trend "
                 "can't tell.",
      "example": "short_cycling(read('fan and run and sensor'), 'pastWeek')"},
+    {"name": "held", "call": "held(cond, minutes)", "axon": None,
+     "summary": "True where cond (true/false on a time index) has been true without a break for at least minutes; "
+                "unknown counts as false. The same in rules and computed points.",
+     "example": "t = pd.date_range('2026-06-01', periods=4, freq='15min', tz='UTC')\n"
+                "held(pd.Series([True, True, True, False], index=t), 30)"},
     {"name": "fn", "call": "fn.<name>(...)", "axon": None,
      "summary": "Saved functions (Save as function), called as fn.name(...); Axon calls a func record by name.",
      "example": "[n for n in dir(fn) if not n.startswith('_')]"},

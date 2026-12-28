@@ -31,8 +31,17 @@
       $("#calc-new").addEventListener("click", () => openEditor(null, SHAPE[C.view] ? C.view : "series"));
       $("#calc-refresh").addEventListener("click", () => load());
     }
-    $("#calc-new").hidden = !admin();
+    // closed before anything is fetched, and New offered once the examples are here: a New calc pressed while the
+    // page loads opens with them, and stays open
+    $("#calc-editor").hidden = true;
+    $("#calc-explain").hidden = true;
+    if (!C.hints) {  // each shape's examples, from the table the tests run (code_places.HINTS, #503)
+      $("#calc-new").hidden = true;
+      try { const { data } = await api("GET", "/calcs/hints"); C.hints = data.hints; C.testDays = data.test_days; } catch { C.hints = {}; }
+    }
     const [first, qs] = (arg || "").split("?");
+    if (first !== "explain") C.view = SHAPE[first] || first === "library" ? first : "series";
+    $("#calc-new").hidden = !admin();
     if (first === "explain") {  // #calcs/explain?calc=&target=&at= (a KPI's mark), or &period=
       const q = new URLSearchParams(qs || "");
       let c = null;
@@ -44,10 +53,7 @@
       explain(Number(q.get("calc")), { target: q.get("target"), at: q.get("at"), period: q.get("period"), day: q.get("day") });
       return;
     }
-    C.view = SHAPE[first] || first === "library" ? first : "series";
     showViewTabs();
-    $("#calc-editor").hidden = true;
-    $("#calc-explain").hidden = true;
     await load();
   }
   function showViewTabs() {
@@ -279,6 +285,7 @@
     $("#calc-explain").hidden = true;
     const d = c ? c.definition : { shape: shape || "series", name: "", targets: "", inputs: {}, expr: "", params: {} };
     const sh = d.shape;
+    const hint = (C.hints || {})[sh] || {};  // the examples shown are this shape's, and each one runs in it
     const head = h("div", { class: "row wrap" }, h("h2", { class: "sub grow", id: "calc-editor-title" }, c ? `${c.name} (calc ${c.id})` : `New ${sh === "kpi" ? "KPI" : sh === "periods" ? "rule" : "computed point"}`),
       h("button", { type: "button", onclick: () => { box.hidden = true; showDraft(); } }, "Close"));
     const status = c ? h("p", { class: "calc-status-line" }, trustMarks(c), stateBadge(c.status), " ", h("span", { class: "calc-says" }, c.status.says),
@@ -298,14 +305,14 @@
       name: h("input", { name: "name", value: d.name || "", required: true }),
       description: h("input", { name: "description", value: d.description || "" }),
       shape: h("select", { name: "shape", disabled: !!c }, Object.keys(SHAPE).map((s) => h("option", { value: s, selected: s === sh }, { series: "series (a computed point)", kpi: "kpi (a value a day)", periods: "periods (a rule)" }[s]))),
-      targets: h("input", { name: "targets", class: "mono", value: d.targets || "", placeholder: sh === "periods" ? "points the rule reads, e.g. discharge and air and temp" : "vav and equip, or id==@an-equip" }),
-      inputs: h("textarea", { name: "inputs", class: "mono code short", rows: 3, placeholder: "flow = discharge and air and flow and sensor\nsp = discharge and air and flow and sp" }),
-      expr: h("textarea", { name: "expr", class: "mono code", rows: 5, spellcheck: "false", placeholder: "flow / sp * 100" }),
+      targets: h("input", { name: "targets", class: "mono", value: d.targets || "", placeholder: hint.targets ? `e.g. ${hint.targets}` : "" }),
+      inputs: h("textarea", { name: "inputs", class: "mono code short", rows: 3, placeholder: hint.inputs || "" }),
+      expr: h("textarea", { name: "expr", class: "mono code", rows: 5, spellcheck: "false", placeholder: hint.expr || "" }),
       interval: h("select", { name: "interval" }, ["", "1min", "5min", "15min", "30min", "1h", "1day"].map((x) => h("option", { value: x, selected: (d.interval || "") === x }, x || "as the inputs come"))),
       fold: h("select", { name: "fold" }, ["", "mean", "sum", "max", "min", "last", "expr"].map((x) => h("option", { value: x, selected: (d.fold || "") === x }, x === "expr" ? "expr (the expression folds)" : x || "(none)"))),
       unit: h("input", { name: "unit", value: d.unit || "", style: "width:7em" }),
       precision: h("input", { name: "precision", type: "number", min: 0, max: 6, value: d.precision ?? "", style: "width:5em" }),
-      params: h("textarea", { name: "params", class: "mono code short", rows: 2, placeholder: '{"min_ratio": {"type": "number", "unit": "%", "default": 50}}' }),
+      params: h("textarea", { name: "params", class: "mono code short", rows: 2, placeholder: hint.params || "" }),
       rollup: h("select", { name: "rollup" }, ["sum", "mean", "weighted", "ratio", "area_mean", "worst", "min", "max", "latest", "none"].map((x) => h("option", { selected: ((d.kpi || {}).rollup || "sum") === x }, x))),
       better: h("select", { name: "better" }, ["lower", "higher"].map((x) => h("option", { selected: ((d.kpi || {}).better || "lower") === x }, x))),
       // a percentage KPI is bounded unless its calc says no (#412)
@@ -318,7 +325,9 @@
       band: h("input", { name: "band", type: "number", step: "any", value: ((d.params || {}).goal_band || {}).default ?? ((d.kpi || {}).goal || {}).band ?? "", style: "width:6em" }),
       partial: h("select", { name: "partial" }, ["exclude", "include", "prorate"].map((x) => h("option", { selected: ((d.quality || {}).partial || "exclude") === x }, x))),
       note: h("input", { name: "note", placeholder: "what changed and why (kept with the version)" }),
-      days: h("select", { name: "days" }, [["1", "last day"], ["7", "last 7 days"]].map(([v, t]) => h("option", { value: v }, t))),
+      // the days a Test may run over, as the server takes them for this shape (calcs.TEST_DAYS, via GET /calcs/hints)
+      days: h("select", { name: "days" }, [["1", "last day"], ["7", "last 7 days"], ["30", "last 30 days"]]
+        .filter(([v]) => Number(v) <= ((C.testDays || {})[sh] || 7)).map(([v, t]) => h("option", { value: v }, t))),
     };
     f.inputs.value = inputsText(d.inputs);
     f.expr.value = d.expr || "";
@@ -412,6 +421,7 @@
             const got = await uiDialog({ title: "Save over a failed sample", text: "It waits to be accepted (a new calc is saved switched off). Why is the code right?", fields: [{ name: "reason", label: "Reason" }], ok: "Save anyway" });
             if (got && got.reason.trim()) save({ override: true, reason: got.reason.trim() });
           } }, "Save anyway…")] : null,
+          tried && tried.page ? [" ", h("a", { href: tried.page, id: "calc-tried-explain" }, "Explain what it tried")] : null,
           pend ? [" ", h("button", { type: "button", id: "calc-replace", onclick: () => save({ replace: true }) }, "Replace the pending version")] : null);
       }
     }
@@ -429,10 +439,14 @@
       field("Parameters (JSON) ", f.params),
       field("Note ", f.note),
       h("div", { class: "row wrap" },
-        h("button", { type: "button", id: "calc-test", onclick: test }, "Test"), h("label", {}, "over ", f.days),
+        // testing code not saved needs the grant to save code (#611): off for an admin without it, saying why
+        h("button", { type: "button", id: "calc-test", onclick: test, disabled: !!UI.codeNote(), title: UI.codeNote() || null }, "Test"),
+        h("label", {}, "over ", f.days),
         h("button", { type: "submit", class: "primary", id: "calc-save" }, c ? "Save a new version" : "Save"),
         msg),
       out);
+    // a new calc's shape chosen: its own form, with its own examples (a rule has no Inputs, a series no Roll-up)
+    if (!c) f.shape.addEventListener("change", () => { const name = f.name.value; UI.draft(key, null); openEditor(null, f.shape.value); const n = $("#calc-form [name=name]"); if (n) n.value = name; });
     form.addEventListener("input", () => UI.draft(key, { id: c ? c.id : null, shape: sh, version: c ? c.version : null, fields: UI.typed(form) }));
     if (was) {
       const w = was.fields.weight;  // a KPI to weigh by is listed only once the server has answered: it is there first
@@ -447,8 +461,22 @@
     box.scrollIntoView({ block: "start" });
   }
   function showTest(el, r) {
-    if (r.shape === "periods") {
-      put(el, h("p", { class: r.ok ? "okc" : "error", id: r.ok ? "calc-test-ok" : "calc-test-error" }, r.ok ? r.says : r.error));
+    if (r.shape === "periods") {  // the rule over the period chosen, every unit: what it judged and what it could not
+      const s = (x, d = "") => String(x == null ? d : x);
+      const cov = r.covered && typeof r.covered === "object" ? r.covered : {};
+      const v = r.verdict && typeof r.verdict === "object" ? r.verdict : {};
+      const judged = Array.isArray(v.judged) ? v.judged : [], nj = Array.isArray(v.not_judged) ? v.not_judged : [];
+      put(el, r.ok ? null : h("p", { class: "error", id: "calc-test-error" }, s(r.error, "failed")),
+        cov.says ? h("p", { class: "small", id: "calc-test-covered" }, s(cov.says)) : null,
+        cov.short ? h("p", { class: "warn small", id: "calc-test-short" }, s(cov.short)) : null,
+        r.ok ? h("div", { id: "calc-test-ok" }, (Array.isArray(v.says) ? v.says : []).map((x, i) => h("p", { class: i ? "small warn" : "small okc" }, s(x)))) : null,
+        judged.length ? h("table", { class: "grid small", id: "calc-test-judged" }, h("tbody", {},
+          h("tr", {}, h("th", {}, "judged"), h("th", {}, "site"), h("th", {}, "in fault"), h("th", {}, "hours")),
+          judged.slice(0, 50).map((x) => h("tr", {}, h("td", {}, s(x.dis)), h("td", {}, s(x.site_dis)), h("td", {}, x.fault ? "yes" : "no"),
+            h("td", { class: "num" }, x.hours == null ? "" : s(x.hours)))))) : null,
+        nj.length ? h("table", { class: "grid small", id: "calc-test-not-judged" }, h("tbody", {},
+          h("tr", {}, h("th", {}, "not judged"), h("th", {}, "site"), h("th", {}, "why")),
+          nj.slice(0, 50).map((x) => h("tr", {}, h("td", {}, s(x.dis)), h("td", {}, s(x.site_dis)), h("td", {}, s(x.why, "not judged")))))) : null);
       return;
     }
     if (!r.ok) {

@@ -564,16 +564,19 @@ def code_refused(app: App) -> str:
             f"An admin who may save code can allow it on the Users page: {_code_givers(app)}")
 
 
-def require_code(handler, app: App) -> dict | None:
-    """Saving code, or running it in the Console: an admin with the code grant (accounts.may_save_code), or None after a 401/403. A non-admin is
-    told which confinement layers are missing when the setting code_confinement is "refuse" (script.Console.refusal)."""
+def require_code(handler, app: App, testing: bool = False) -> dict | None:
+    """Saving code, running it in the Console, or running code not saved (`testing`, #611): an admin with the code
+    grant (accounts.may_save_code), or None after a 401/403. A non-admin is told which confinement layers are missing
+    when the setting code_confinement is "refuse" (script.Console.refusal)."""
     claims = require(handler, app)
     if claims and claims.get("role") != "admin":  # as require(.., "admin") answers, or why code is refused here
         console = getattr(app, "console", None)
         send_json(handler, 403, {"error": (console and console.refusal(claims)) or "admins only"})
         return None
     if claims and not app.accounts.may_save_code(claims):
-        send_json(handler, 403, {"error": code_refused(app)})
+        refused = code_refused(app)
+        send_json(handler, 403, {"error": f"Testing code needs the permission to save code: {refused}" if testing
+                                 else refused})
         return None
     return claims
 

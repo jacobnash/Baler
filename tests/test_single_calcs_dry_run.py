@@ -37,7 +37,9 @@ def n_versions(app):
 def test_a_new_calc_whose_expression_fails_on_its_data_is_refused_at_save(app):
     V.write(app, "s1.ahu1.dat", *[(V.T0 + k * V.M, 55.0 + k) for k in range(4)])
     V.write(app, "s1.ahu1.datsp", (V.T0, 55.0))
-    with pytest.raises(calcs.CalcError, match=r"tried on urn:equip:\S+, \d{4}-\d\d-\d\d \d\d:\d\d UTC to .*: .*NameError.*nope"):
+    # #503: the target by name, and a name error says the names the calc has
+    with pytest.raises(calcs.CalcError, match=r"tried on (?!urn:)[^,]+, \d{4}-\d\d-\d\d \d\d:\d\d UTC to .*: .*NameError.*nope"
+                                              r".*its inputs \(dat, sp\).*press Save anyway"):
         calcs.save(app, {**SPREAD, "expr": "dat - nope"}, WHO)
     assert n_versions(app) == 0
 
@@ -195,7 +197,7 @@ def test_the_rule_form_says_what_was_tried_and_saves_anyway_with_a_reason_in_a_b
                                                        "PASS": "sample-pass-1", "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=180, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 4, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 5, r.stdout
         assert calcs.calc_audit(papp, rc)[0]["action"] == "saved-over-sample"
     finally:
         srv.shutdown()

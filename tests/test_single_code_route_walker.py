@@ -82,7 +82,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('GET', '/docs/api.json'): (),
     ('GET', '/auth/users'): (),
     ('GET', '/calcs'): (),
-    ('GET', '/calcs/(untracked|storage|deleted|audit|capacity)'): (),
+    ('GET', '/calcs/(untracked|storage|deleted|audit|capacity|hints)'): (),
     ('GET', '/calcs/library'): (),
     ('GET', '/calcs/{n}'): (),
     ('GET', '/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs)'): BOTH,  # explain: recomputes a sample
@@ -212,7 +212,8 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('POST', '/auth/users'): (),
     ('POST', '/auth/users/{id}/password'): (),
     ('POST', '/calcs'): (),
-    ('POST', '/calcs/(bind|test)'): (),
+    ('POST', '/calcs/bind'): (),
+    ('POST', '/calcs/test'): (),
     ('POST', '/calcs/deleted/{n}/restore'): (),
     ('POST', '/calcs/mixed/acknowledge'): (),
     ('POST', '/calcs/mixed/decide'): (),

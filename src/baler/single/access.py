@@ -300,7 +300,7 @@ ROUTES = {
     ("GET", "/jobs/{id}/runs"): REFUSED_KIND,
     # calcs: the definitions are shared, their targets, outputs and explanations are per site
     ("GET", "/calcs"): SCOPED,
-    ("GET", "/calcs/(untracked|storage|deleted|audit|capacity)"): SCOPED,
+    ("GET", "/calcs/(untracked|storage|deleted|audit|capacity|hints)"): SCOPED,
     ("GET", "/calcs/{n}"): SCOPED,
     ("GET", "/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs)"): SCOPED,
     ("GET", "/calcs/{n}/versions/{n}"): SCOPED,

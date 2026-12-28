@@ -34,6 +34,7 @@ the same list with `source: "controller"` (controller_alarm).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 import uuid
@@ -41,7 +42,7 @@ from datetime import datetime, timedelta, timezone
 
 from baler import hisquery as _hq  # record ids into filters: _hq.ref
 from baler.single import fault_dates as _fd
-from baler.single import fault_validity
+from baler.single import fault_validity, rule_verdict
 from baler.single import (
     health_safety as _hs,  # clinical, lab and collection spaces: no energy advice
 )
@@ -1380,7 +1381,7 @@ def holds_past(code: str, lookback_min: int) -> str | None:
             m = n.args[1]
             if isinstance(m, ast.Constant) and isinstance(m.value, (int, float)) and m.value > lookback_min:
                 return (f"held(..., {m.value:g}) needs {m.value:g} minutes of history before each moment, and the "
-                        f"lookback is {lookback_min}: make lookback_min at least {m.value:g}")
+                        f"lookback is {lookback_min}: make Lookback (min) at least {m.value:g}")
     return None
 
 
@@ -1389,25 +1390,26 @@ def parse_rule(app, req: dict) -> dict:
     A rule saved before keeps its form and lookback when the request leaves them out, so an
     edit can't quietly turn a whole-period rule into an hourly one."""
     if not all(isinstance(req.get(k, ""), str) for k in ("name", "filter", "code")):
-        raise ValueError("a rule's name, filter and code are text")
+        raise ValueError("a rule's Name, Filter and Code are text")
     name, flt, code = str(req.get("name", "")).strip(), str(req.get("filter", "")).strip(), str(req.get("code", ""))
     sev = req.get("severity", "warning")
     if not name or not flt or not code.strip() or sev not in SEVERITIES:
-        raise ValueError(f"a rule needs name, filter, code and severity ({', '.join(SEVERITIES)})")
+        raise ValueError(f"a rule needs a Name, a Filter, Code and a Severity ({', '.join(SEVERITIES)})")
     try:
         compile(code, "<rule>", "exec")
     except SyntaxError as exc:
-        raise ValueError(f"SyntaxError: {exc}") from None
+        raise ValueError(f"Code: SyntaxError: {exc.msg} (line {exc.lineno})") from None
     cost = req.get("cost_per_hour")
     if cost in ("", None):
         cost = None
     elif not isinstance(cost, (int, float)) or isinstance(cost, bool) or cost < 0:
-        raise ValueError("cost_per_hour is a number, 0 or more (blank for none)")
+        raise ValueError("Cost per hour is a number, 0 or more (blank for none)")
     old = next((r for r in rules(app) if str(r["id"]) == str(req.get("id"))), {}) if req.get("id") else {}
     form = req.get("form") or old.get("form") or "window"
     look = req.get("lookback_min") or old.get("lookback_min") or 60
     if form not in ("window", "frame") or not isinstance(look, int) or not 1 <= look <= 60 * 1440:
-        raise ValueError("form is window or frame; lookback_min is 1 to 86400 (60 days)")
+        raise ValueError("Runs on is a window of recent data or the whole period; Lookback (min) is 1 to 86400 "
+                         "(60 days)")
     if form == "frame" and holds_past(code, look):
         raise ValueError(holds_past(code, look))
     return {"name": name, "filter": flt, "code": code, "severity": sev, "cost_per_hour": cost, "form": form,
@@ -1585,7 +1587,7 @@ def replays_done(app, rule_ids, end: float, site: str | None = None) -> None:
 
 
 def backfill(app, rule: dict, start: float, end: float, step_s: int = 3600, site: str | None = None,
-             present: bool | None = None) -> dict:
+             present: bool | None = None, judge: bool = False) -> dict:
     """Replay `rule` and store its intervals as alarms marked backfilled:
     they show in fault history and its cost, never in the alarm list, and
     are never notified. Replaces the rule's earlier backfill in the period.
@@ -1650,9 +1652,13 @@ def backfill(app, rule: dict, start: float, end: float, step_s: int = 3600, site
             _replays_done(conn, [rule["id"]], end, time.time(), site, min(began, end))
     if site is None and end >= time.time() - 3600:  # it reaches now: what it could not judge is said so
         record_judgement(app, rule, res)
-    return {"ok": True, "stored": n, "replaced": removed, **{k: res[k] for k in (
+    out = {"ok": True, "stored": n, "replaced": removed, **{k: res[k] for k in (
         "steps", "points", "errors", "first_error", "seconds", "still_matching")}, "not_judged": len(
         [x for x in (res.get("not_judged_points") or {}).values() if x.get("now")])}
+    if judge:  # what it judged, by unit, as the rule's test says it (#471); every period found stays stored
+        v = rule_verdict.verdict(app, rule, res, start, end)
+        out["faults"], out["verdict"] = history_verdict(app, rule, res["intervals"], v, start, end)
+    return out
 
 
 def evaluate(app, rule: dict, now: datetime | None = None) -> dict:
@@ -1712,6 +1718,48 @@ def record_judgement(app, rule: dict, res: dict, now: float | None = None) -> in
         conn.executemany("INSERT OR REPLACE INTO rule_judgement (rule_id, point_uri, judged, reason, detail, share, at) "
                          "VALUES (?,?,?,?,?,?,?)", rows)
     return len(nj)
+
+
+def history_verdict(app, rule: dict, intervals: list, v: dict, start: float, end: float) -> tuple[dict, dict]:
+    """(fault history, verdict) of a replay's intervals [[point id, a, b, msg]] over [start, end): the faults on the
+    units it judged only (rule_verdict.judged_rows), so its counts and hours are of judged units (#471)."""
+    from baler import haystack_api as ha
+    from baler.single import faults
+
+    rows = rule_verdict.judged_rows(app, v, [(str(rule.get("id")), ha.ref_to_uri(p), a, b, 1)
+                                             for p, a, b, _ in intervals])
+    got = faults.summarize(app, rows, start, end, {str(rule.get("id")): rule})
+    return got, rule_verdict.with_hours(v, got)
+
+
+def worded(rule: dict, res: dict) -> dict:
+    """`res` with its error as the form says it (#503): a name the code doesn't have names the names it has, as
+    code_places tells them for the rule's form."""
+    from baler.single import code_places
+
+    place = "rule_frame" if (rule.get("form") or "window") == "frame" else "rule_window"
+    if isinstance(res, dict) and not res.get("ok", True) and res.get("error"):
+        res["error"] = code_places.name_error(place, res["error"])
+    if isinstance(res, dict) and res.get("first_error"):  # some steps failed: the first one's words
+        res["first_error"] = code_places.name_error(place, res["first_error"])
+    return res
+
+
+def run_says(res: dict) -> list[str]:
+    """Run now in words (#502): the faults it opened and cleared, then what it judged (its verdict's own words)."""
+    if not res.get("ok"):
+        return [f"Run now failed: {res.get('error') or 'the rule did not run'}. Nothing was opened or cleared"]
+    a = res.get("applied") or {}
+    o, c = int(a.get("opened") or 0), int(a.get("cleared") or 0)
+    first = (f"Run now: opened {o} fault{'' if o == 1 else 's'}, cleared {c}" if o or c
+             else "Run now: nothing changed, no fault opened or cleared")
+    return [first, *((res.get("verdict") or {}).get("says") or [])]
+
+
+def run_verdict(app, rule: dict, res: dict, at: float) -> dict:
+    """What a run now (its test) judged, by unit (rule_verdict)."""
+    look = int(rule.get("lookback_min") or 60) * 60
+    return rule_verdict.verdict(app, rule, res, at - look, at)
 
 
 def judgement(app) -> list[dict]:
@@ -1980,11 +2028,15 @@ def register(app) -> None:
             from baler.single import rule_packs
 
             gone = rule_packs.replaced(app)  # code a pack re-install replaced: kept, offered back in the editor
+            wait = None
             for r in out:
                 state, why = _hs.decision(app, r)  # read only (round 7 review, H-A): the rule's page says it
                 r["health_safety"] = {"state": state, "reason": why}
                 if state == _hs.UNDECIDED:
-                    r["health_safety"]["says"] = f"health and safety check undecided: {why}"
+                    if why == _hs.NOT_CHECKED:  # #502: what it waits for, and when (read once a page)
+                        wait = wait or _hs.waiting(app)
+                    r["health_safety"]["says"] = (f"health and safety check undecided: {why}"
+                                                  + (f": {wait}" if why == _hs.NOT_CHECKED else ""))
                 if r.get("calc_id") in open_:
                     r["not_judged"] = open_[r["calc_id"]]
                 if gone.get(str(r["id"])):
@@ -2081,9 +2133,16 @@ def register(app) -> None:
     def test_or_run(h, app, path, query, body):
         """POST /rules/<id>/test: evaluate now, change nothing.
         POST /rules/<id>/run: evaluate now and open/clear alarms.
-        POST /rules/to-calcs saves calc expressions: admin and the code grant."""
+        POST /rules/to-calcs saves calc expressions, and POST /rules/history-test runs code that is not saved: each
+        admin and the code grant (#611). The rest run a saved rule's code: admins."""
         parts = path.strip("/").split("/")
-        if not (require_code(h, app) if parts == ["rules", "to-calcs"] else require(h, app, "admin")):
+        if parts == ["rules", "to-calcs"]:
+            allowed = require_code(h, app)
+        elif parts == ["rules", "history-test"]:
+            allowed = require_code(h, app, testing=True)
+        else:
+            allowed = require(h, app, "admin")
+        if not allowed:
             return
         if parts == ["rules", "to-calcs"]:  # move rules (all, or {"ids": [...]}) to periods calcs
             from baler.single import calc_periods
@@ -2118,7 +2177,20 @@ def register(app) -> None:
                 send_json(h, 409, {"error": f"this rule runs as calc {found[0]['calc_id']}: the engine keeps its "
                                             "periods up to date over its history; change it there"})
                 return
-            send_json(h, 200, {"ok": True, "calc": calc_engine.tick(app, only=int(found[0]["calc_id"]))})
+            t0 = time.time()
+            ran = calc_engine.tick(app, only=int(found[0]["calc_id"]))
+            # #502: what it judged now, from the same answer its Test gives, and the faults this run opened and cleared
+            res = evaluate(app, found[0])
+            if res.get("ok"):
+                res["verdict"] = run_verdict(app, found[0], res, t0)
+            with app.pool.connection() as conn:
+                opened, cleared = conn.execute(
+                    "SELECT count(*) FILTER (WHERE opened_at >= ?), count(*) FILTER (WHERE cleared_at >= ?) FROM alarms "
+                    "WHERE rule_id = ? AND backfilled = 0", (t0 - 1, t0 - 1, found[0]["id"])).fetchone()
+            out = {"ok": bool(res.get("ok")), "calc": ran, "applied": {"opened": opened, "cleared": cleared},
+                   "verdict": res.get("verdict"), "error": res.get("error")}
+            out["says"] = run_says(out)
+            send_json(h, 200, worded(found[0], out))
             return
         if parts == ["rules", "history-test"] or (len(parts) == 3 and parts[2] == "backfill"):
             _over_history(h, app, parts)
@@ -2132,12 +2204,18 @@ def register(app) -> None:
             return
         at = time.time()
         recording = parts[2] == "run" and not found[0].get("calc_id")
+        from baler.single import script
+
         try:
-            res = evaluate(app, found[0])
+            with script.testing() if parts[2] == "test" else contextlib.nullcontext():  # Test now writes nothing (#611)
+                res = evaluate(app, found[0])
             if res["ok"]:
                 matches = res["matches"]
                 if parts[2] == "run":
                     res["applied"] = apply(app, found[0], matches, judged=res)
+                res["verdict"] = run_verdict(app, found[0], res, at)
+                if parts[2] == "run":  # #502: never silent: what it opened and cleared, and what it judged
+                    res["says"] = run_says(res)
                 res.pop("ids", None)
                 res["matches"] = [{"point_ref": k, "point_dis": k,
                                    "message": v if isinstance(v, str) else found[0]["name"]} for k, v in matches.items()]
@@ -2148,15 +2226,16 @@ def register(app) -> None:
             raise
         if recording:
             record_run(app, found[0]["id"], at, None if res["ok"] else res.get("error") or "the rule failed")
+        res = worded(found[0], res)
+        if parts[2] == "run" and not res.get("ok"):
+            res["says"] = run_says(res)
         send_json(h, 200, res)
 
     def _over_history(h, app, parts):
         """POST /rules/history-test {filter, code, name?, cost_per_hour?, days=30, step_min=60}:
         an unsaved rule over the past `days`, as fault history; stores nothing.
         POST /rules/<id>/backfill {days | start, end, step_min}: a saved rule's
-        past faults stored as backfilled alarms."""
-        from baler.single import faults
-
+        past faults stored as backfilled alarms. Each answers what it judged, by unit ("verdict": rule_verdict)."""
         req = json_body(h) if h.headers.get("Content-Length") not in (None, "0") else {}
         try:
             step_s = int(float(req.get("step_min", 60)) * 60)
@@ -2181,19 +2260,20 @@ def register(app) -> None:
             except ValueError as exc:
                 send_json(h, 400, {"error": str(exc)})
                 return
-            res = replay(app, rule, start, end, step_s=step_s)
-            if res["ok"]:
-                from baler import haystack_api as ha
+            from baler.single import script
 
-                rows = [("test", ha.ref_to_uri(p), a, b, 1) for p, a, b, _ in res.pop("intervals")]
-                res["faults"] = faults.summarize(app, rows, start, end, {"test": rule})
-            send_json(h, 200, res)
+            with script.testing():  # a test writes nothing, whatever its code asks (#611)
+                res = replay(app, rule, start, end, step_s=step_s)
+            if res["ok"]:
+                v = rule_verdict.verdict(app, rule, res, start, end)
+                res["faults"], res["verdict"] = history_verdict(app, rule, res.pop("intervals"), v, start, end)
+            send_json(h, 200, worded(rule, res))
             return
         found = [r for r in rules(app) if r["id"] == parts[1]]
         if not found:
             send_json(h, 404, {"error": "no such rule"})
             return
-        send_json(h, 200, backfill(app, found[0], start, end, step_s=step_s))
+        send_json(h, 200, worded(found[0], backfill(app, found[0], start, end, step_s=step_s, judge=True)))
 
     @app.route("GET", "/alarms")
     def get_alarms(h, app, path, query, body):

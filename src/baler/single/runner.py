@@ -118,6 +118,22 @@ class _Api:
 
         self.np, self.pd, self.tz = np, pd, tz
 
+    def held(self, cond, minutes):
+        """True where `cond` (a Series or DataFrame of true/false on a time index) has been true without a break
+        for at least `minutes`; unknown counts as false. The frame rules' held (alarms.FRAME_HELPERS), here for
+        every place code runs (#504: code_places)."""
+        pd, np = self.pd, self.np
+        one = isinstance(cond, pd.Series)
+        c = (cond.to_frame() if one else cond).fillna(False).astype(bool)
+        if len(c.index) and len(c.columns):
+            v = c.values
+            tt = np.array([x.timestamp() for x in c.index])
+            prev = np.vstack([np.zeros((1, v.shape[1]), bool), v[:-1]])
+            began = pd.DataFrame(np.where(v & ~prev, tt[:, None], np.nan), index=c.index,
+                                 columns=c.columns).ffill().values
+            c = pd.DataFrame(v & ((tt[:, None] - began) >= minutes * 60), index=c.index, columns=c.columns)
+        return c.iloc[:, 0] if one else c
+
     def read_all(self, filter: str):
         """Records matching a Haystack filter, as a DataFrame (one row each,
         `id` and `dis` first, markers as True, refs as their id)."""
@@ -611,6 +627,9 @@ def _run(job: dict) -> dict:
         if callable(fns_ns.get(name)):
             setattr(fns, name, fns_ns[name])
     ns["fn"] = fns
+    # their sources, for a computed point's expression, which defines them again with its own names as their
+    # globals (calc_engine._CALC, #504)
+    ns["__fn_sources__"] = dict(job.get("functions") or {})
     ns.update(job.get("vars") or {})
     code = job["code"]
     buf = io.StringIO()

@@ -169,6 +169,7 @@ def _no_leaked_site_prefixes(request):
 SLOW_FILES = {
     "tests/test_gateway_auth.py": 50.0,  # waits out the gateway's 30 s revocation poll
     "tests/test_restore_drill.py": 40.0,
+    "tests/test_single_rule_authoring.py": 55.0,  # measured locally (45 s, before the Recalculate browser check): each place's runtime walked, browser checks
     "tests/test_restore_drill_offsite.py": 45.0,  # source stack, backup + upload, drill from the bucket  # measured locally (38 s): two scratch stacks, backup, restore, compare
     "tests/test_haystack_conformance.py": 17.0,
     "tests/test_schema_upgrade.py": 10.0,  # measured locally: scratch databases, one per release built by its own code

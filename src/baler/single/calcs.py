@@ -31,6 +31,7 @@ its parameters):
     GET    /calcs/untracked           points a script wrote once: candidates to make calcs
     GET    /calcs/storage             what staging and kept values hold, all calcs
     GET    /calcs/capacity            is the node full: passes that ran out of time
+    GET    /calcs/hints               each shape's example code for the form, and the names its code has
     GET    /calcs/deleted             operators and admins: deleted calcs
     GET    /calcs/audit               operators and admins: every calc's change trail (?calc=<n>: one)
     POST   /calcs                     admin with the code grant: a new calc, or a new version of one ({id, ...})
@@ -74,7 +75,7 @@ PARTIAL = ("exclude", "include", "prorate")
 NAME = re.compile(r"^[a-z_][A-Za-z0-9_]*$")
 # names an expression may not take for an input or parameter: they mean something already
 RESERVED = {"result", "his", "points", "pd", "np", "math", "params", "sib", "site_oat", "occupied", "local_hour",
-            "held", "stale", "silent", "reversals", "changes", "covered"}
+            "held", "stale", "silent", "reversals", "changes", "covered", "fn", "rise_days"}
 
 
 LAG_S = 60  # a periods calc judges a moment this long after it: readings stamped just before it have come in
@@ -100,6 +101,17 @@ def number_ok(v, lo: float = -MAX_NUMBER, hi: float = MAX_NUMBER) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi and math.isfinite(v)
 
 
+# The most days a Test runs over, by shape: POST /calcs/test takes these, and the form offers what GET /calcs/hints
+# gives from here (a rule, 30 days as the Alarms test; a computed point's or KPI's preview, a week) (#503)
+TEST_DAYS = {"series": 7, "kpi": 7, "periods": 30}
+
+
+# A field's name as the Calculations form labels it: what an error says, so it names something on the form (#503)
+LABELS = {"name": "Name", "description": "Description", "shape": "Shape", "targets": "Targets", "expr": "Expression",
+          "inputs": "Inputs", "params": "Parameters (JSON)", "interval": "Interval", "fold": "Fold", "unit": "Unit",
+          "precision": "Decimals", "note": "Note", "reason": "Reason"}
+
+
 def text_field(req: dict, key: str, required: bool = False, what: str | None = None, strip: bool = True) -> str:
     """Field `key` of `req` as text, stripped ("" when left out or null); CalcError, in plain words, for anything
     else (an object, a number) or text past its limit (TEXT_LIMITS). `strip` False: as given (a field a stored
@@ -109,9 +121,9 @@ def text_field(req: dict, key: str, required: bool = False, what: str | None = N
     if v is None:
         v = ""
     if not isinstance(v, str) or len(v.strip() if strip else v) > limit:  # measured as kept (as require_reason)
-        raise CalcError(f"{what or key} is text, up to {limit} characters")
+        raise CalcError(f"{what or LABELS.get(key, key)} is text, up to {limit} characters")
     if required and not v.strip():
-        raise CalcError(f"{what or key} is needed")
+        raise CalcError(f"{what or LABELS.get(key, key)} is needed")
     return v.strip() if strip else v
 
 
@@ -130,7 +142,7 @@ def choice(req: dict, key: str, among, default=None):
     if v is None or v == "":
         return default
     if not isinstance(v, str) or v not in among:
-        raise CalcError(f"{key} is one of {', '.join(among)}")
+        raise CalcError(f"{LABELS.get(key, key)} is one of {', '.join(among)}")
     return v
 
 
@@ -140,7 +152,7 @@ def mapping(req: dict, key: str, what: str) -> dict:
     if v is None:
         return {}
     if not isinstance(v, dict):
-        raise CalcError(f"{key} is {what}")
+        raise CalcError(f"{LABELS.get(key, key)} is {what}")
     return v
 
 
@@ -301,7 +313,8 @@ def parse(req: dict) -> dict:
          "shape": choice(req, "shape", SHAPES, "series"), "targets": text_field(req, "targets"),
          "expr": text_field(req, "expr")}
     if not d["name"] or not d["targets"] or not d["expr"]:
-        raise CalcError("a calc needs name, targets (a filter) and expr")
+        raise CalcError("a calc needs a Name, Targets (a filter) and an Expression"
+                        + (" (Code)" if d["shape"] == "periods" else ""))
     text_field(req, "note")
     text_field(req, "reason")  # the reason to save over a failed sample
     for k in ("replace", "override"):
@@ -312,40 +325,43 @@ def parse(req: dict) -> dict:
         try:
             compile(d["expr"], "<calc>", "exec")
         except SyntaxError as exc:
-            raise CalcError(f"expr: SyntaxError: {exc.msg} (line {exc.lineno})") from None
+            raise CalcError(f"{'Code' if d['shape'] == 'periods' else 'Expression'}: SyntaxError: {exc.msg} "
+                            f"(line {exc.lineno})") from None
         if d["shape"] != "periods" and not re.search(r"^result\s*=", d["expr"], re.MULTILINE):
-            raise CalcError("an expression of several statements ends by setting result = ...")
+            raise CalcError("an Expression of several lines ends by setting result = ...")
     ins = {} if req.get("inputs") is None else req["inputs"]
     if d["shape"] == "periods":  # a rule: targets are its points, its code reads them as `his` (calc_periods)
         if ins != {}:
-            raise CalcError("a periods calc reads its targets' points as his: no inputs (yet)")
+            raise CalcError("a rule (periods) has no Inputs: its code reads the points its filter matches as his, "
+                            "and another point of the same unit with sib('<filter>')")
     elif not isinstance(ins, dict) or not ins:
-        raise CalcError("inputs: at least one, as {name: filter}")
+        raise CalcError("Inputs: at least one, a line each as name = filter")
     d["inputs"] = {k: _input(k, v) for k, v in ins.items()}
-    ps = mapping(req, "params", "{name: {type, default, ...}}")
+    ps = mapping(req, "params", 'a JSON object: {"name": {"type": "number", "default": 5}, ...}')
     d["params"] = {k: _param(k, v) for k, v in ps.items()}
     clash = set(d["inputs"]) & set(d["params"])
     if clash:
-        raise CalcError(f"{', '.join(sorted(clash))}: both an input and a parameter")
+        raise CalcError(f"{', '.join(sorted(clash))}: both an input and a parameter (Inputs and Parameters): "
+                        "rename one")
     try:
         iv = choice(req, "interval", INTERVALS, "1day" if d["shape"] == "kpi" else None)
     except CalcError:
-        raise CalcError(f"interval is one of {', '.join(INTERVALS)}, or none") from None
+        raise CalcError(f"Interval is one of {', '.join(INTERVALS)}, or as the inputs come") from None
     if d["shape"] == "kpi" and iv != "1day":
-        raise CalcError("a kpi is one value per site-local day: interval 1day")
+        raise CalcError("a KPI is one value per site-local day: Interval 1day")
     d["interval"] = iv
     raw = [k for k, v in d["inputs"].items() if "all" in v or "energy" in v]
     d["fold"] = choice(req, "fold", FOLDS, "expr" if raw else "mean")
     if raw and d["fold"] != "expr":  # a frame of points, or whole days: no one interval to fold them onto
-        raise CalcError(f"{', '.join(raw)}: an all or energy input is given as it is: fold expr, and the "
-                        "expression folds it")
+        raise CalcError(f"{', '.join(raw)}: an all or energy input is given as it is: Fold expr, and the "
+                        "Expression folds it")
     pick = choice(req, "pick", PICKS, None)
     if pick:  # kept out unless given: a calc saved before it is unchanged
         d["pick"] = pick
     d["unit"] = units.name(text_field(req, "unit", strip=False)) or None
     prec = req.get("precision")
     if prec is not None and (not isinstance(prec, int) or isinstance(prec, bool) or not 0 <= prec <= 6):
-        raise CalcError("precision is 0 to 6 decimals (leave it out: the finest of the inputs')")
+        raise CalcError("Decimals is 0 to 6 (leave it blank: the finest of the inputs')")
     d["precision"] = prec
     reach = req.get("reach")
     if reach not in (None, ""):
@@ -409,7 +425,7 @@ def parse(req: dict) -> dict:
         k = mapping(req, "kpi", "{rollup, better, normalise, area_unit, dd_base, goal}")
         if not isinstance(k.get("rollup", "sum"), str) or k.get("rollup", "sum") not in ROLLUPS \
                 or not isinstance(k.get("better", "lower"), str) or k.get("better", "lower") not in ("lower", "higher"):
-            raise CalcError(f"kpi: rollup one of {', '.join(ROLLUPS)}; better lower or higher")
+            raise CalcError(f"Roll-up is one of {', '.join(ROLLUPS)}; Better is lower or higher")
         # not given: sum, except for a quantity that doesn't add (a %, a temperature, a pressure: no_sum below),
         # whose days and sites are averaged
         rollup = k.get("rollup", kpi_rollup.decide(None, d["unit"])[0])
@@ -1832,7 +1848,10 @@ def save(app, req: dict, who: str, _rollback_of: int | None = None) -> dict:
                 conn.execute("UPDATE calcs SET enabled = 0 WHERE id = ?", (cid,))
         else:
             v = conn.execute("SELECT max(version) FROM calc_versions WHERE calc_id = ?", (cid,)).fetchone()[0] + 1
-            stored = conn.execute("SELECT 1 FROM calc_spans WHERE calc_id = ? LIMIT 1", (cid,)).fetchone()
+            # values stored: its spans, or a run that wrote some (#619: a calc whose spans were cleared to compute it
+            # again, energy.recompute_days, still has its values; an edit waits to be accepted as any other)
+            stored = conn.execute("SELECT 1 FROM calc_spans WHERE calc_id = ? UNION ALL SELECT 1 FROM calc_runs "
+                                  "WHERE calc_id = ? AND rows > 0 LIMIT 1", (cid, cid)).fetchone()
             state = "pending" if stored or unsampled else "current"
             if state == "pending":
                 same = check_pending(conn, cid, req.get("replace") is True, d)
@@ -2158,6 +2177,24 @@ def switch(app, cid: int, on: bool, who: str, reason: str | None = None) -> dict
     return get(app, cid)
 
 
+def _restored_energy(conn, cid: int) -> None:
+    """A restored calc of a site's daily energy is computed again in full (#619): its kept spans may have been cut
+    on the meter points' clock before #614 (energy.recompute_days sees only live calcs), and the engine would add
+    days cut on the site's after them. As recompute_days: its spans go, and what its versions staged or kept is
+    staged again. In the caller's transaction."""
+    from baler.single import calc_versions
+
+    vs = [v for v, d in conn.execute("SELECT version, definition FROM calc_versions WHERE calc_id = ?", (cid,))
+          if any(isinstance(x, dict) and "energy" in x for x in (json.loads(d).get("inputs") or {}).values())]
+    if not vs:
+        return
+    targets = [t for (t,) in conn.execute("SELECT DISTINCT target FROM calc_spans WHERE calc_id = ?", (cid,))]
+    conn.execute("DELETE FROM calc_spans WHERE calc_id = ?", (cid,))
+    if targets:
+        calc_versions.stage_again(conn, cid, "restored: energy days are cut on the site's clock (#614): computed "
+                                  "again", targets, "", tuple(vs))
+
+
 def restore(app, cid: int, who: str | None = None, reason: str | None = None) -> dict:
     """A deleted calc back as it was: its versions, parameters, spans and staged values, and its runs, checks and
     spans not judged under their own ids, which no other record has been given since (#426). A calc deleted before
@@ -2185,6 +2222,7 @@ def restore(app, cid: int, who: str | None = None, reason: str | None = None) ->
             for row in rows:
                 conn.execute(f"INSERT INTO {t} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", row)
         conn.execute("DELETE FROM calc_trash WHERE id = ?", (cid,))
+        _restored_energy(conn, cid)
         audit_calc(conn, cid, "restore", who, {"new_ids": new_ids} if new_ids else None, before=None,
                    after={"name": kept["calcs"][1][0][kept["calcs"][0].index("name")]}, reason=reason)
     return get(app, cid)
@@ -2246,13 +2284,20 @@ def register(app) -> None:
         return {**c, "definition": d}
 
     @app.route("GET", "/calcs")
-    @app.route("GET", "/calcs/", "/calcs/(untracked|storage|deleted|audit|capacity)", "/calcs/{n}",
+    @app.route("GET", "/calcs/", "/calcs/(untracked|storage|deleted|audit|capacity|hints)", "/calcs/{n}",
                 "/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs)", "/calcs/{n}/versions/{n}")
     def get_calcs(h, app, path, query, body):
         claims = require(h, app)
         if not claims:
             return
         parts = path.rstrip("/").split("/")
+        if len(parts) == 3 and parts[2] == "hints":  # the form's examples for each shape, each one runnable (#503)
+            from baler.single import code_places
+
+            send_json(h, 200, {"hints": code_places.HINTS, "test_days": TEST_DAYS,
+                               "names": {s: code_places.names(p) for s, p in
+                                         (("series", "series"), ("kpi", "series"), ("periods", "rule_frame"))}})
+            return
         sc = access.scope(app, claims)
         if access.limited(sc):
             _limited_get(h, app, parts, query, claims, sc)
@@ -2478,13 +2523,15 @@ def register(app) -> None:
             send_json(h, 409, {"error": str(exc)})
 
     @app.route("POST", "/calcs")
-    @app.route("POST", "/calcs/", "/calcs/(bind|test)", "/calcs/{n}/(check|params|judge-again|switch)", "/calcs/deleted/{n}/restore", "/calcs/{n}/versions/{n}/(accept|reject|rollback)")
+    @app.route("POST", "/calcs/", "/calcs/bind", "/calcs/test", "/calcs/{n}/(check|params|judge-again|switch)", "/calcs/deleted/{n}/restore", "/calcs/{n}/versions/{n}/(accept|reject|rollback)")
     def post_calc(h, app, path, query, body):
         # saving an expression (a new calc or version, a restore, accepting or rolling back a version) is code:
-        # admin and the code grant. Parameters, checks and switching on or off stay with admins.
+        # admin and the code grant, and so is testing one, code that is not saved (#611). Parameters, checks and
+        # switching on or off stay with admins.
         p = path.rstrip("/")
         saves_code = p == "/calcs" or p.startswith("/calcs/deleted/") or "/versions/" in p
-        claims = require_code(h, app) if saves_code else require(h, app, "admin")
+        claims = require_code(h, app, testing=p == "/calcs/test") if saves_code or p == "/calcs/test" \
+            else require(h, app, "admin")
         if not claims:
             return
         req = json_body(h)
@@ -2507,9 +2554,14 @@ def register(app) -> None:
                 if bid is not None and get(app, bid) is None:
                     raise NotFound(f"no calc {bid}")
                 days = req.get("days", 1)
-                if not number_ok(days, 0.04, 7):
-                    raise CalcError("days is a number of days to try it over, 7 at most")
-                send_json(h, 200, test_run(app, d, bid, text_field(req, "target") or None, days))
+                most = TEST_DAYS.get(d["shape"], 7)
+                if not number_ok(days, 0.04, most):
+                    raise CalcError(f"Test over: a number of days, {most} at most for this shape")
+                from baler.single import script
+
+                with script.testing():  # a test writes nothing, whatever its code asks (#611)
+                    answer = test_run(app, d, bid, text_field(req, "target") or None, days)
+                send_json(h, 200, answer)
                 return
             parts = path.rstrip("/").split("/")
             from baler.single.edit import (
