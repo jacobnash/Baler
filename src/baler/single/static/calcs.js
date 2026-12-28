@@ -509,30 +509,74 @@
     try { ({ data: t } = await api("GET", `/calcs/${c.id}/params`)); } catch (e) { put(el, h("p", { class: "muted small" }, e.message)); return; }
     const names = t.params.map((p) => p.name);
     if (!names.length) { put(el, h("h3", {}, "Parameters"), h("p", { class: "muted small" }, "This calc declares no parameters.")); return; }
+    const byName = Object.fromEntries(t.params.map((p) => [p.name, p]));
+    const shown = (v) => (v == null ? "–" : String(v));
+    const where = (o) => (o.scope === "portfolio" ? "every site" : o.scope === "equipType" ? `equip type ${o.ref}`
+      : o.scope === "site" ? (o.dis || o.ref) : `${o.dis || o.ref}${o.site_dis ? ` (${o.site_dis})` : ""}`);
+    // every override, with its site, the default beside it, who set it and when: one saved as 0 by a cleared box
+    // (#467) looks like any other, so each one is listed and can be removed
+    const remove = (o) => h("button", { type: "button", class: "override-remove", onclick: async () => {
+      const why = await reasonFor(`Remove the override of ${o.param} for ${where(o)}`);
+      if (why === null) return;
+      try {
+        await api("POST", `/calcs/${c.id}/params`, { param: o.param, scope: o.scope, ref: o.scope === "portfolio" ? null : o.ref, clear: true, reason: why || undefined });
+        notify(`Removed: ${where(o)} is back on the default ${o.param} (${shown(o.default)}).`, "done");
+      } catch (e) { notify(e.message); }
+      params(c, el);
+    } }, "Remove");
+    const overrides = t.overrides.length ? h("table", { class: "grid small", id: "calc-overrides" },
+      h("thead", {}, h("tr", {}, ["Parameter", "Where", "Site", "Value", "Default", "Set by", "When", "Reason", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, t.overrides.map((o) => h("tr", { "data-param": o.param, "data-scope": o.scope, "data-ref": o.ref },
+        h("td", {}, o.param), h("td", { class: "override-where" }, o.gone ? `${o.ref} (no longer in the model)`
+          : { site: "the whole site", equip: o.dis || o.ref, equipType: `equip type ${o.ref}`, portfolio: "every site" }[o.scope]),
+        h("td", { class: "override-site" }, o.site_dis || "–"),
+        h("td", { class: "num override-value" }, shown(o.value)), h("td", { class: "num override-default" }, shown(o.default)),
+        h("td", {}, o.who || "?"), h("td", {}, fmtEpoch(o.at)), h("td", {}, o.reason || ""),
+        h("td", {}, admin() ? remove(o) : null)))))
+      : h("p", { class: "muted small", id: "calc-overrides-none" }, "No overrides: every target uses the defaults.");
     const form = admin() ? (() => {
       const param = h("select", { name: "param" }, names.map((n) => h("option", {}, n)));
-      const scope = h("select", { name: "scope" }, ["equip", "equipType", "site", "portfolio"].map((s) => h("option", {}, s)));
-      const ref = h("input", { name: "ref", placeholder: "the equip or site id (e.g. @ahu-1), or a marker for equip type", class: "mono" });
-      const value = h("input", { name: "value", style: "width:8em" });
+      const scope = h("select", { name: "scope" }, ["site", "equip", "equipType", "portfolio"].map((s) => h("option", {}, s)));
+      const twice = new Set(t.sites.map((s) => s.dis).filter((n, i, all) => all.indexOf(n) !== i));  // two sites of one name: and their ids
+      const site = h("select", { name: "site" }, t.sites.map((s) => h("option", { value: s.id }, twice.has(s.dis) ? `${s.dis} (${s.id})` : s.dis)));
+      const ref = h("input", { name: "ref", placeholder: "the equip's id (e.g. @ahu-1), or a marker for equip type", class: "mono", hidden: true });
+      const text = h("input", { name: "value", style: "width:8em" });
+      const yesNo = h("select", { name: "value-bool", hidden: true }, h("option", {}, "true"), h("option", {}, "false"));
       const reason = h("input", { name: "reason", placeholder: "why" });
-      const m = h("span", { class: "small" });
+      const m = h("span", { class: "small error", id: "calc-param-msg" });
+      const kind = () => (byName[param.value] || {}).type;
+      const sync = () => {
+        site.hidden = scope.value !== "site";
+        ref.hidden = !["equip", "equipType"].includes(scope.value);
+        yesNo.hidden = kind() !== "bool";
+        text.hidden = kind() === "bool";
+      };
+      param.onchange = sync;
+      scope.onchange = sync;
+      sync();
       return h("form", { class: "row wrap", id: "calc-param-form", onsubmit: async (ev) => {
         ev.preventDefault();
-        const p = t.params.find((x) => x.name === param.value) || {};
-        const val = p.type === "number" ? Number(value.value) : p.type === "bool" ? value.value === "true" : value.value;
+        m.textContent = "";
+        const typed = text.value.trim();
+        if (kind() !== "bool" && !typed) { m.textContent = "Give a value. A blank is not 0 (type 0 for 0); to go back to the default, remove the override."; return; }
+        // a plain decimal number (1e3 too) goes as a number; anything else ("0x10", "abc") exactly as typed, for the
+        // server to refuse in words: Number() would read "0x10" as 16
+        const plain = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(typed) && Number.isFinite(Number(typed));
+        const val = kind() === "bool" ? yesNo.value === "true" : ["number", "duration"].includes(kind()) && plain ? Number(typed) : text.value;
+        const where = scope.value === "portfolio" ? null : scope.value === "site" ? site.value : ref.value.trim().replace(/^@/, "");
         try {
-          await api("POST", `/calcs/${c.id}/params`, { param: param.value, scope: scope.value, ref: scope.value === "portfolio" ? null : ref.value.replace(/^@/, ""), value: val, reason: reason.value });
+          await api("POST", `/calcs/${c.id}/params`, { param: param.value, scope: scope.value, ref: where, value: val, reason: reason.value });
           params(c, el);
         } catch (e) { m.textContent = e.message; }
-      } }, h("label", {}, "Set ", param), h("label", {}, "for ", scope), ref, h("label", {}, "to ", value), reason,
+      } }, h("label", {}, "Set ", param), h("label", {}, "for ", scope), site, ref, h("label", {}, "to ", text, yesNo), reason,
         h("button", { type: "submit" }, "Set override"), m);
     })() : null;
     put(el, h("h3", {}, "Parameters and their effective values"),
       h("table", { class: "grid small", id: "calc-effective" },
-        h("thead", {}, h("tr", {}, ["Target", ...names].map((x) => h("th", {}, x)))),
-        h("tbody", {}, t.rows.map((r) => h("tr", { "data-target": r.target }, h("td", {}, r.dis),
+        h("thead", {}, h("tr", {}, ["Target", "Site", ...names].map((x) => h("th", {}, x)))),
+        h("tbody", {}, t.rows.map((r) => h("tr", { "data-target": r.target }, h("td", {}, r.dis), h("td", { class: "calc-row-site" }, r.site_dis || "–"),
           names.map((n) => { const v = r.values[n] || {}; return h("td", { title: v.source || "" }, `${v.value ?? "–"}`, h("div", { class: "muted small" }, v.source || "")); }))))),
-      form);
+      h("h3", {}, "Overrides"), overrides, form);
   }
   async function runs(c, el) {
     let rs;

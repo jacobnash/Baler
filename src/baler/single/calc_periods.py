@@ -694,8 +694,10 @@ def run(app, cid: int, d: dict, now_ms: int | None = None, deadline: float | Non
         if deadline is not None and time.time() > deadline and i:
             behind = True
             break
+        # a batch judged every point with the defaults (prepare() leaves out a calc with overrides): an override
+        # set since it ran makes its answer another value's, so the calc is judged alone with what it has now (#467)
         res = _batched(app, pre, cid, (a, b), marks, uris, d, ident) if len(spans) == 1 and stage is None and \
-            not failing else None
+            not failing and not pv else None
         if res is None:  # not batched, stale, or failed in the batch: alone (a group at a time)
             # (a version judged beside the live one takes no part answers: a chunk that fails is its failure)
             res = _judge(app, rule, a, b, step, [(o if o is None else [u for u in o if u not in held], p)

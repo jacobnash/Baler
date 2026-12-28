@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+import unicodedata
 
 from baler.single import calcs
 from baler.single.calcs import CalcError, NotFound
@@ -263,12 +264,32 @@ def _reason(reason) -> str | None:
     return reason or None
 
 
+BLANK = ("{param}: give a value. A blank is not 0 (type 0 for 0); to put it back on the rule's default, remove "
+         "the override")
+
+
+_INVISIBLE = set("\u115f\u1160\u2800\u3164\uffa0")  # fillers that draw as nothing but are letters or symbols
+
+
+def _blank(text: str) -> bool:
+    """Nothing to see: spaces, and characters that draw as nothing (zero-width space, joiners, marks, fillers)."""
+    return all(ch.isspace() or ch in _INVISIBLE or unicodedata.category(ch) in ("Cc", "Cf", "Zs", "Zl", "Zp")
+               for ch in text)
+
+
 def set_override(app, cid: int, param: str, scope: str, ref: str | None, value, who: str,
                  reason: str | None = None) -> dict:
+    """Set one override. A blank value (none, or only spaces) is refused, never taken as 0 or false (#467): the
+    form sent a cleared box as 0 and the live rule judged with it at once."""
     reason = _reason(reason)
     d, ref = _check(app, cid, param, scope, ref)
+    if value is None or (isinstance(value, str) and _blank(value)):
+        raise CalcError(BLANK.format(param=param))
     calcs.check_value(param, d["params"][param], value)
     out = _change(app, cid, d, param, scope, ref, value, who, reason, clear=False)
+    if not out.get("unchanged") and value == d["params"][param].get("default"):
+        out["note"] += (f". {value} is the rule's default: this override keeps it at {value} if the default changes "
+                        "later; remove the override to follow the default")
     _retry(app, cid)
     return out
 
@@ -353,7 +374,9 @@ def table(app, cid: int) -> dict:
     vals = {t: {k: v["value"] for k, v in row.items() if v["source"] is not None} for t, row in eff.items()}
     st = _status(app, cid, d, list(ctx), vals)
 
-    names = {str(r["id"].id): r.get("dis") or str(r["id"].id) for r in app.backend.read_filter("site or equip", None)}
+    recs = app.backend.read_filter("site or equip", None)
+    names = {str(r["id"].id): str(r.get("dis") or r["id"].id) for r in recs}
+    site_of = {str(r["id"].id): str(r["id"].id) if "site" in r else _ref(r.get("siteRef")) for r in recs}
 
     def src(o, conflict=None):
         if conflict:
@@ -367,12 +390,30 @@ def table(app, cid: int) -> dict:
         when = time.strftime("%b %d", time.gmtime(o["at"]))
         return f"{where}, set by {o['who'] or '?'}, {when}" + (f": {o['reason']}" if o.get("reason") else "")
 
-    rows = [{"target": t, "dis": ctx[t]["dis"], "equip": ctx[t]["equip"], "site": ctx[t]["site"], "status": st[t],
+    rows = [{"target": t, "dis": ctx[t]["dis"], "equip": ctx[t]["equip"], "site": ctx[t]["site"],
+             "site_dis": names.get(ctx[t]["site"] or "", ctx[t]["site"]), "status": st[t],
              "values": {k: {"value": v["value"], "source": src(v["source"], v.get("conflict")),
                             "overridden": v["source"] is not None, **({"conflict": v["conflict"]} if v.get("conflict") else {})}
                         for k, v in eff[t].items()}}
-            for t in sorted(ctx, key=lambda u: str(ctx[u]["dis"]))]
+            for t in sorted(ctx, key=lambda u: (str(ctx[u]["dis"]), str(names.get(ctx[u]["site"] or "", ""))))]
+    # every override as it is stored, with where it applies by name, its site, and the default beside it (#467):
+    # an override saved as 0 by a cleared box looks like any other, so each one is shown for an admin to check
+    # `site` None: it holds no site (portfolio, equip type), or, for a site or an equip, its site can't be worked
+    # out (the record was deleted, or has no siteRef): `gone` says the record is no longer in the model. A
+    # site-limited caller is shown a site or equip override only when its site is one of theirs (calcs.py)
+    site_ids = {str(r["id"].id) for r in recs if "site" in r}
+    listed = []
+    for o in ovs:
+        everywhere = o["scope"] in ("portfolio", "equipType")
+        site = None if everywhere else site_of.get(o["ref"])
+        site = site if site in site_ids else None
+        listed.append({**o, "dis": names.get(o["ref"], o["ref"]) if not everywhere else o["ref"],
+                       "gone": not everywhere and o["ref"] not in names,
+                       "site": site, "site_dis": names.get(site, site) if site else None,
+                       "default": d.get("params", {}).get(o["param"], {}).get("default")})
+    sites = sorted({x["site"] for x in ctx.values() if x["site"]}, key=lambda i: (names.get(i, i).lower(), i))
     return {"id": cid, "name": c["name"], "version": c["version"], "settings": _settings(d),
             "params": [{"name": k, **p} for k, p in d.get("params", {}).items()],
-            "overrides": ovs, "rows": rows, "conflict_rule": CONFLICT_RULE,
+            "overrides": listed, "sites": [{"id": i, "dis": names.get(i, i)} for i in sites],
+            "rows": rows, "conflict_rule": CONFLICT_RULE,
             "counts": {s: sum(1 for r in rows if r["status"] == s) for s in sorted({r["status"] for r in rows})}}

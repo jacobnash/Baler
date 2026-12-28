@@ -96,7 +96,8 @@ TEXT_LIMITS = {"name": 200, "description": 2000, "targets": 2000, "expr": 20000,
 
 def number_ok(v, lo: float = -MAX_NUMBER, hi: float = MAX_NUMBER) -> bool:
     """A JSON number (not a boolean), finite, within lo..hi."""
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi
+    # the range first: an integer of hundreds of digits compares exactly, where isfinite() raises OverflowError
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi and math.isfinite(v)
 
 
 def text_field(req: dict, key: str, required: bool = False, what: str | None = None, strip: bool = True) -> str:
@@ -2333,7 +2334,16 @@ def register(app) -> None:
             from baler.single import calc_params
 
             tab = calc_params.table(app, cid)
-            send_json(h, 200, {**tab, "rows": [r for r in tab["rows"] if sc.allows(r["target"])]})
+            # an override at a site or on an equip of another site is left out, as that site's rows are; one for
+            # the whole portfolio or an equip type holds no site (#467)
+            # the whole portfolio or an equip type holds no site (#467). A site or equip override whose site
+            # can't be worked out (its record deleted, or no siteRef) is left out: it fails closed
+            rows = [r for r in tab["rows"] if sc.allows(r["target"])]
+            send_json(h, 200, {**tab, "rows": rows, "sites": [s for s in tab["sites"] if sc.allows_site(s["id"])],
+                               "overrides": [o for o in tab["overrides"] if o["scope"] in ("portfolio", "equipType")
+                                             or (o["site"] is not None and sc.allows_site(o["site"]))],
+                               "counts": {s: sum(1 for r in rows if r["status"] == s)
+                                          for s in sorted({r["status"] for r in rows})}})
             return
         # explain and quality: of one target of the caller's sites (the only one, when the calc has just one there)
         target = (query.get("target") or [""])[0] or None

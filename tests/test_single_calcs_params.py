@@ -417,3 +417,271 @@ def test_the_quick_pack_rules_keep_their_shorter_step_when_moved_to_calcs():
                 "form": "frame", "lookback_min": r["lookback_min"], "pack_rule": k}
         assert calc_periods._from_rule(rule)["step"] == r["step"]
         assert calc_periods._from_rule({**rule, "code": r["code"] + " & True"})["step"] == 900  # edited: the default
+
+
+# ------------------------------------------------------------------ #467: a cleared box, removing, every override shown
+
+def test_a_blank_value_is_refused_in_plain_words_never_stored_as_0(app):
+    cid = offset(app)
+    for blank in (None, "", "   "):
+        with pytest.raises(CalcError, match=r"give a value\. A blank is not 0 \(type 0 for 0\)"):
+            calc_params.set_override(app, cid, "gain", "site", "s1", blank, WHO)
+    for bad, says in (("abc", "is a number"), ("0", "is a number"), (float("nan"), "is a number"),
+                      (float("inf"), "is a number"), (-1, "outside"), (11, "outside")):
+        with pytest.raises(CalcError, match=says):
+            calc_params.set_override(app, cid, "gain", "site", "s1", bad, WHO)
+    assert calc_params.audit(app, cid) == [] and calc_params.table(app, cid)["overrides"] == []
+    out = calc_params.set_override(app, cid, "gain", "site", "s1", 0, WHO, "typed 0 on purpose")  # min 0: allowed
+    assert out["value"] == 0 and [o["value"] for o in calc_params.table(app, cid)["overrides"]] == [0]
+    # the default itself: kept as an override, and said so
+    out = calc_params.set_override(app, cid, "gain", "site", "s2", 1, WHO)
+    assert "is the rule's default: this override keeps it at 1 if the default changes later" in out["note"]
+
+
+def test_removing_an_override_puts_the_site_back_on_the_default_and_the_audit_says_who_when_and_why(app):
+    cid = offset(app)
+    calc_params.set_override(app, cid, "gain", "site", "s1", 2, WHO, "sensors read half")
+    calc_params.set_override(app, cid, "gain", "site", "s1", 3, WHO, "a third")
+    out = calc_params.clear_override(app, cid, "gain", "site", "s1", "other@example.com", "back to normal")
+    assert (out["before"], out["value"], out["targets"]) == (3, None, 2)
+    rows = calc_params.table(app, cid)["rows"]
+    assert {(r["site_dis"], r["values"]["gain"]["value"], r["values"]["gain"]["source"]) for r in rows} == {
+        ("S1", 1, "default"), ("S2", 1, "default")}
+    got = [(a["before"], a["after"], a["who"], a["reason"]) for a in calc_params.audit(app, cid)]
+    assert got == [(3, None, "other@example.com", "back to normal"), (2, 3, WHO, "a third"),
+                   (None, 2, WHO, "sensors read half")]
+    assert all(a["ts"] > 0 for a in calc_params.audit(app, cid))
+    trail = [(a["action"], a["before"], a["after"], a["who"], a["reason"]) for a in calcs.calc_audit(app, cid)
+             if a["action"].startswith("override")]
+    assert trail[0] == ("override-cleared", 3, None, "other@example.com", "back to normal")
+
+
+def test_the_table_lists_every_override_with_its_site_value_default_who_and_when(app):
+    cid = offset(app)
+    calc_params.set_override(app, cid, "gain", "site", "s2", 0, WHO, None)  # as a cleared box stored it on main
+    calc_params.set_override(app, cid, "gain", "equip", "s1.ahu2", 2, WHO, "reads half")
+    calc_params.set_override(app, cid, "gain", "equipType", "ahu", 3, WHO)
+    t = calc_params.table(app, cid)
+    got = [(o["param"], o["scope"], o["dis"], o["site_dis"], o["value"], o["default"], o["who"], o["at"] > 0)
+           for o in t["overrides"]]
+    assert got == [("gain", "site", "S2", "S2", 0, 1, WHO, True), ("gain", "equip", "S1.AHU2", "S1", 2, 1, WHO, True),
+                   ("gain", "equipType", "ahu", None, 3, 1, WHO, True)]
+    assert [s["dis"] for s in t["sites"]] == ["S1", "S2"]  # the sites the form offers, by name
+    assert [(r["dis"], r["site_dis"]) for r in t["rows"]] == [("S1.AHU1", "S1"), ("S1.AHU2", "S1"), ("S2.AHU1", "S2")]
+
+
+def test_an_override_set_while_a_shared_batch_was_judging_is_not_mixed_into_it(app):
+    # prepare() judges calcs with no overrides together, with the defaults; an override set before the calc's own
+    # pass used that answer and stored it as judged with the override: never judged again (#467)
+    from baler.single import calc_periods
+
+    for e in ("s1.vav1", "s1.vav2"):
+        zat(app, e, [72.0, 72.0, 72.0, 72.0])
+    a = calcs.save(app, WARM, WHO)["id"]
+    b = calcs.save(app, {**WARM, "name": "cold", "expr": "his < limit - 10"}, WHO)["id"]
+    calc_engine.tick(app, ms(3, Q, 120))
+    zat(app, "s1.vav2", [72.0, 72.0, 72.0, 72.0, 78.0])  # over 75, not over 80
+    items = [(c, calcs.get(app, c)["definition"]) for c in (a, b)]
+    pre = calc_periods.prepare(app, items, ms(4, Q, 120))
+    assert pre  # judged together
+    calc_params.set_override(app, a, "limit", "equip", "s1.vav2", 80, WHO, "reads high")
+    for c, d in items:
+        calc_periods.run(app, c, d, ms(4, Q, 120), None, pre)
+    assert faults(app, a) == []  # judged with 80 throughout, not 75 for the new step
+    calc_engine.tick(app, ms(4, Q, 180))
+    assert faults(app, a) == []
+
+
+def _serve(app, roles):
+    import threading
+
+    import requests
+
+    from baler.single import access
+    from baler.single.app import make_server
+
+    site = {s["dis"]: s["uri"] for s in access.all_sites(app)}
+    for who, (role, sites) in roles.items():
+        app.accounts.create_user(who, "correct-horse-9", role, sites=[site[s] for s in sites] if sites else None)
+    srv = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def hdr(who):
+        t = requests.post(base + "/auth/login", json={"email": who, "password": "correct-horse-9"}).json()["token"]
+        return {"Authorization": "Bearer " + t, "Content-Type": "application/json"}
+    return srv, base, hdr
+
+
+def test_the_route_refuses_a_blank_or_wrong_value_and_removes_with_a_reason(app):
+    import requests
+
+    cid = offset(app)
+    srv, base, hdr = _serve(app, {"admin@example.com": ("admin", None)})
+    try:
+        a = hdr("admin@example.com")
+        url = f"{base}/calcs/{cid}/params"
+        body = '{"param": "gain", "scope": "site", "ref": "s1", "reason": "r", "value": %s}'
+        for raw, says in (('""', "A blank is not 0"), ('"  "', "A blank is not 0"), ("null", "A blank is not 0"),
+                          ('"abc"', "is a number"), ("1e309", "is a number"), ("NaN", "is a number"),
+                          ("-1", "outside"), ('"5"', "is a number")):
+            r = requests.post(url, headers=a, data=body % raw)
+            assert r.status_code == 400 and says in r.json()["error"], (raw, r.text)
+        r = requests.post(url, headers=a, json={"param": "gain", "scope": "site", "ref": "nowhere", "value": 2})
+        assert r.status_code == 400 and "no site 'nowhere'" in r.json()["error"]
+        r = requests.post(url, headers=a, json={"param": "limit", "scope": "site", "ref": "s1", "value": 2})
+        assert r.status_code == 400 and "no parameter 'limit'" in r.json()["error"]
+        assert calc_params.audit(app, cid) == []
+        assert requests.post(url, headers=a, json={"param": "gain", "scope": "site", "ref": "s1", "value": 0}).status_code == 200
+        site_id = calc_params.table(app, cid)["overrides"][0]["ref"]
+        app_settings = requests.patch(f"{base}/settings", headers=a, json={"reason_required": {"override": True}})
+        assert app_settings.status_code == 200, app_settings.text
+        r = requests.post(url, headers=a, json={"param": "gain", "scope": "site", "ref": site_id, "clear": True})
+        assert r.status_code == 400 and "requires a reason" in r.json()["error"]
+        r = requests.post(url, headers=a, json={"param": "gain", "scope": "site", "ref": site_id, "clear": True,
+                                                "reason": "a cleared box saved it as 0"})
+        assert r.status_code == 200 and r.json()["before"] == 0
+        assert calc_params.audit(app, cid)[0]["reason"] == "a cleared box saved it as 0"
+        assert requests.get(url, headers=a).json()["overrides"] == []
+    finally:
+        srv.shutdown()
+
+
+def test_who_may_set_and_see_overrides_viewers_never_operators_only_their_sites_rows(app):
+    import requests
+
+    cid = offset(app)
+    calc_params.set_override(app, cid, "gain", "site", "s1", 2, WHO, "s1 only")
+    calc_params.set_override(app, cid, "gain", "equip", "s2.ahu1", 3, WHO, "s2 only")
+    calc_params.set_override(app, cid, "gain", "equipType", "ahu", 4, WHO, "everywhere")
+    srv, base, hdr = _serve(app, {"admin@example.com": ("admin", None), "viewer@example.com": ("viewer", None),
+                                  "op@example.com": ("operator", None), "op1@example.com": ("operator", ["S1"]),
+                                  "op2@example.com": ("operator", ["S2"])})
+    try:
+        url = f"{base}/calcs/{cid}/params"
+        body = {"param": "gain", "scope": "site", "ref": "s1", "value": 5, "reason": "try"}
+        for who in ("viewer@example.com", "op@example.com", "op1@example.com"):
+            assert requests.post(url, headers=hdr(who), json=body).status_code == 403
+            assert requests.post(url, headers=hdr(who), json={**body, "clear": True}).status_code == 403
+        assert requests.get(url, headers=hdr("viewer@example.com")).status_code == 403
+        seen = {}
+        for who in ("op1@example.com", "op2@example.com", "op@example.com", "admin@example.com"):
+            t = requests.get(url, headers=hdr(who)).json()
+            seen[who] = (sorted(o["reason"] for o in t["overrides"]), [s["dis"] for s in t["sites"]],
+                         sorted({r["site_dis"] for r in t["rows"]}))
+        assert seen["op1@example.com"] == (["everywhere", "s1 only"], ["S1"], ["S1"])
+        assert seen["op2@example.com"] == (["everywhere", "s2 only"], ["S2"], ["S2"])
+        every = (["everywhere", "s1 only", "s2 only"], ["S1", "S2"], ["S1", "S2"])
+        assert seen["op@example.com"] == every and seen["admin@example.com"] == every
+        assert requests.post(url, headers=hdr("admin@example.com"), json=body).status_code == 200
+    finally:
+        srv.shutdown()
+
+
+def test_the_overrides_on_the_calculations_page_in_a_browser(app):
+    """tests/e2e/single_ui_calc_overrides.js"""
+    import os
+    import subprocess
+    import time
+    from pathlib import Path
+
+    from baler.haystack_import import import_records
+
+    if subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False).returncode:
+        pytest.skip("Playwright isn't available to node")
+    cid = offset(app)
+    calc_params.set_override(app, cid, "gain", "site", "s1", 0, WHO)  # as a cleared box stored it before #467
+    with app.pool.connection() as conn:  # as an override of an equip deleted since is left
+        conn.execute("INSERT INTO calc_params (calc_id, param, scope, scope_ref, value, who, at, reason) VALUES "
+                     "(?, 'gain', 'equip', 'urn:equip:haystack:site:gone.ahu', '5', ?, ?, NULL)",
+                     (cid, WHO, time.time() + 1))
+    # a second site named S2, with an air handler: the picker tells the two apart
+    import_records(app.store, [oh.from_hayson(r) for r in (
+        {**_rec("s3", site=True, tz="Toronto"), "dis": "S2"}, _rec("s3.ahu1", equip=True, ahu=True, siteRef="@s3"))],
+        "site")
+    srv, base, _hdr = _serve(app, {"admin@example.com": ("admin", None)})
+    try:
+        script = Path(__file__).resolve().parent / "e2e" / "single_ui_calc_overrides.js"
+        r = subprocess.run(["node", str(script)], env={**os.environ, "BASE": base, "PASS": "correct-horse-9",
+                                                       "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
+                           capture_output=True, text=True, timeout=180, check=False)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 11, r.stdout
+    finally:
+        srv.shutdown()
+    assert calc_params.audit(app, cid)[0]["reason"] == "a cleared box saved it as 0"
+
+
+# ------------------------------------------------------------------ #467 review: the site filter fails closed
+
+def test_an_override_whose_site_cannot_be_worked_out_is_hidden_from_a_limited_operator_and_an_admin_removes_it(app):
+    # an equip deleted, an equip with no siteRef, a site deleted: each override's site is unknown. It was shown to
+    # an operator limited to another site (equip id, value, who and the reason); now only an admin sees it
+    import requests
+
+    from baler.haystack_import import import_records
+
+    cid = offset(app)
+    import_records(app.store, [oh.from_hayson(_rec("loose.ahu", equip=True, ahu=True))], "site")  # no siteRef
+    calc_params.set_override(app, cid, "gain", "equip", "s2.ahu1", 3, "boss@example.com", "SECRET equip")
+    calc_params.set_override(app, cid, "gain", "equip", "loose.ahu", 4, "boss@example.com", "SECRET loose")
+    calc_params.set_override(app, cid, "gain", "site", "s2", 5, "boss@example.com", "SECRET site")
+    calc_params.set_override(app, cid, "gain", "site", "s1", 6, WHO, "mine")
+    srv, base, hdr = _serve(app, {"admin@example.com": ("admin", None), "op1@example.com": ("operator", ["S1"])})
+    try:
+        a, op = hdr("admin@example.com"), hdr("op1@example.com")
+        url = f"{base}/calcs/{cid}/params"
+        ids = {o["reason"]: o["ref"] for o in calc_params.table(app, cid)["overrides"]}
+        for rid in (ids["SECRET equip"], ids["SECRET site"]):  # the equip, then its site with what is left there
+            r = requests.delete(f"{base}/records", headers=a, params={"id": rid, "cascade": "1"})
+            assert r.status_code == 200, r.text
+        r = requests.get(url, headers=op)
+        assert r.status_code == 200 and "SECRET" not in r.text and "boss" not in r.text, r.text
+        assert [o["reason"] for o in r.json()["overrides"]] == ["mine"]
+        t = requests.get(url, headers=a).json()
+        got = {o["reason"]: (o["site"], o["gone"]) for o in t["overrides"]}
+        assert got == {"SECRET equip": (None, True), "SECRET loose": (None, False), "SECRET site": (None, True),
+                       "mine": (ids["mine"], False)}
+        for o in t["overrides"]:
+            if o["reason"].startswith("SECRET"):
+                r = requests.post(url, headers=a, json={"param": "gain", "scope": o["scope"], "ref": o["ref"],
+                                                        "clear": True, "reason": "no longer in the model"})
+                assert r.status_code == 200, r.text
+        assert [o["reason"] for o in requests.get(url, headers=a).json()["overrides"]] == ["mine"]
+    finally:
+        srv.shutdown()
+
+
+def test_a_limited_operator_counts_only_the_targets_they_see(app):
+    import requests
+
+    cid = offset(app)
+    calc_params.set_override(app, cid, "gain", "equip", "s2.ahu1", 3, WHO)  # S2's target: recomputing
+    srv, base, hdr = _serve(app, {"op1@example.com": ("operator", ["S1"]), "admin@example.com": ("admin", None)})
+    try:
+        assert requests.get(f"{base}/calcs/{cid}/params", headers=hdr("op1@example.com")).json()["counts"] == {"ok": 2}
+        assert requests.get(f"{base}/calcs/{cid}/params", headers=hdr("admin@example.com")).json()["counts"] == {
+            "ok": 2, "recomputing": 1}
+    finally:
+        srv.shutdown()
+
+
+def test_invisible_text_is_blank_and_a_huge_integer_is_refused_in_words(app):
+    import json
+
+    import requests
+
+    cid = offset(app)
+    for blank in ("\\u200b", " \\u200b\\u200d\\ufeff ", "\\u3164", "\\u00a0\\u2060"):
+        with pytest.raises(CalcError, match="A blank is not 0"):
+            calc_params.set_override(app, cid, "gain", "site", "s1", json.loads(f'"{blank}"'), WHO)
+    with pytest.raises(CalcError, match="is a number"):
+        calc_params.set_override(app, cid, "gain", "site", "s1", 10 ** 400, WHO)
+    srv, base, hdr = _serve(app, {"admin@example.com": ("admin", None)})
+    try:
+        r = requests.post(f"{base}/calcs/{cid}/params", headers=hdr("admin@example.com"),
+                          data='{"param": "gain", "scope": "site", "ref": "s1", "value": 1%s}' % ("0" * 400))
+        assert r.status_code == 400 and "is a number" in r.json()["error"], r.text
+    finally:
+        srv.shutdown()
+    assert calc_params.audit(app, cid) == []
