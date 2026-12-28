@@ -179,14 +179,39 @@ def _problem(app, f: dict) -> str:
     return desc or f["title"].split(": ", 1)[-1]
 
 
+def _not_judged(j: dict) -> str:
+    """What someone outside is told of a finding that can't be judged: since when, never why. The reason can hold the
+    rule's name and its error, which can name another site's points."""
+    return f"not judged since {j['since_local']}" if j.get("since_local") else "not judged right now"
+
+
+def _persists(j: dict) -> str | None:
+    """The sentence for a fault still on since the fix, its reason left out as _not_judged does."""
+    said = j.get("persists")
+    if not said or j["ok"]:
+        return said
+    return said.rpartition(", not yet cleared")[0] + f", not yet cleared ({_not_judged(j)})"
+
+
+def _now_words(f: dict) -> str:
+    """Whether it is happening now, for the email and the link's page (`f` through findings.public)."""
+    from baler.single import fault_dates
+
+    j, nn = f["judgeable"], f.get("not_now")
+    if j.get("persists"):
+        return _persists(j)
+    if (nn["state"] == fault_dates.CANNOT_CHECK) if nn else not (j["ok"] or j["on"]):
+        return _not_judged(j)
+    return j["now_words"]
+
+
 def text(app, f: dict, link_url: str | None, sender: str, expires: float | None, now: float | None = None) -> str:
     """H2 and H4: the hand-off as plain text, complete on its own."""
     now = now or time.time()
     if "state_word" not in f:  # the stored record: the words every other surface uses come from public()
         f = fx.public(app, f, None, now)
     tz = fx.site_tz(app, f["site"] or None)
-    j = f["judgeable"]  # judgeable(), through public()
-    now_word = j["now_words"]  # a fault still on since the fix: its one PERSISTS sentence
+    now_word = _now_words(f)  # a fault still on since the fix: its one PERSISTS sentence
     lines = [f"{f['equip_dis']} - {f['location'] or 'location not recorded'}",
              _problem(app, f),
              (f"{f['start_words'][0].upper()}{f['start_words'][1:]}; {now_word}"
@@ -378,7 +403,7 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
     if "state_word" not in f:
         f = fx.public(app, f, None)
     j = f["judgeable"]  # judgeable(), through public()
-    w = j["now_words"].replace("happening now", "happening right now", 1)
+    w = _now_words(f).replace("happening now", "happening right now", 1)
     now_word = "" if j.get("persists") else escape(w[0].upper() + w[1:] + ".")  # PERSISTS: the fixed card says it
     where = fx.location_of(app, fx._records(app, [f["subject"]]).get(f["subject"]), "")  # floor and room, not the site
     parts = [f"<h1>{escape(f['equip_dis'] or '')}</h1>",
@@ -409,9 +434,9 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
         c = f["correction"] or {}
         parts.append(f"<div class=\"card\">Reported fixed on "
                      f"{escape(fx.local(c.get('at'), tz) or '')}. " + (
-                         escape(j["persists"] + ".") if j.get("persists") else
+                         escape(_persists(j) + ".") if j.get("persists") else
                          "Baler is watching the data to confirm it stays fixed." if j["ok"] else
-                         escape(j["words"][0].upper() + j["words"][1:] + ": " + j["clock"]) + (
+                         escape(_not_judged(j).capitalize() + ": " + j["clock"]) + (
                              "" if j["restarts"] else " until its data comes back, then it restarts") + ".") + "</div>")
     else:
         parts.append(f"<div class=\"card\">{escape(fx.WORDS[f['state']])}.</div>")

@@ -318,6 +318,40 @@ def test_links_are_rate_limited_by_address_and_by_what_they_begin_with(app, serv
     assert [r[1] for r in rows] == ["8.8.8.8"] and good[:8] not in str(rows)
 
 
+@pytest.mark.parametrize("state", ["assigned", "fixed", "cleared"])
+def test_a_failing_rule_says_nothing_of_itself_outside(app, served, state):  # noqa: F811 - fixtures
+    """A rule's error can name another site's points: the page and the email say since when, never why."""
+    base, h = served
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE rules SET description = 'Heating and cooling run together' WHERE id = 'r-hc'")
+    alpha, _z = _two_sites(app)
+    _mode(base, h, "link")
+    path = _send(base, h, alpha["id"])["path"]
+    if state == "fixed":
+        assert _post(base + path + "/fixed", OUTSIDE, data={"done": "x"}).status_code == 200
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE rule_runs SET error = ? WHERE key = 'r-hc'", ("KeyError: '@zulu.ahu1.oat'",))
+        if state == "cleared":
+            conn.execute("UPDATE alarms SET cleared_at = opened_at + 60")
+            conn.execute("UPDATE findings SET occurring = 0")
+    f = fx.public(app, fx.load(app, alpha["id"]), None)
+    assert "zulu.ahu1.oat" in f["judgeable"]["words"] and "Error" in f["judgeable"]["words"]  # signed in: why
+    page = _get(base + path, OUTSIDE)
+    assert page.status_code == 200
+    mail = fh.text(app, fx.load(app, alpha["id"]), PUBLIC + path, "operator@example.com", None)
+    for said in (page.text, mail, fh._html_email(app, f, mail, None)):
+        assert "not judged" in said.lower(), said
+        for never in ("zulu", "Error", "failed", "AHU heating and cooling at once"):
+            assert never not in said, (never, said)
+
+
+def test_a_fault_still_on_after_the_fix_says_nothing_of_why_it_is_not_judged():
+    j = {"ok": False, "on": True, "since_local": None, "words": "not judged: R: failed: KeyError: '@zulu.x'",
+         "persists": "Marked fixed 2026-12-23 07:00 EST; fault still showing on AHU-1 valve, not yet cleared (not judged: R: failed: KeyError: '@zulu.x')"}
+    assert fh._now_words({"judgeable": j}) == ("Marked fixed 2026-12-23 07:00 EST; fault still showing on AHU-1 valve, "
+                                               "not yet cleared (not judged right now)")
+
+
 def test_the_setting_the_send_box_and_the_sign_in_in_a_browser(app, served):  # noqa: F811 - fixtures
     """tests/e2e/single_ui_repair_links.js"""
     if subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False).returncode:
