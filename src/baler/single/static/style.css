@@ -232,7 +232,7 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
 #ui-dialog h3 { margin: 0 0 .5rem; }
 #ui-dialog label { display: block; margin: .5rem 0; }
 #ui-dialog input { width: 100%; box-sizing: border-box; }
-#ui-dialog:has(.op-preview, .like-pick, .relabel-review) { max-width: 60rem; }
+#ui-dialog:has(.op-preview, .like-pick, .relabel-review, .person-access) { max-width: 60rem; }
 #ui-dialog .op-preview { max-height: 60vh; overflow: auto; }
 #ui-dialog input[type=checkbox] { width: auto; }
 #ui-dialog .row { justify-content: flex-end; gap: .5rem; margin-top: .75rem; }

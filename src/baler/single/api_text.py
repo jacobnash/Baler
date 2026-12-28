@@ -25,6 +25,7 @@ AREAS = {
     "kpis": "KPIs over a period, by site and for all sites, against their goals.",
     "mutes": "Muting a fault for a while, with the reason.",
     "notify": "Who is told about alarms, by webhook or email, and after how long.",
+    "person_access": "What one person still holds, and ending all of it.",
     "rule_library": "Ready-made rules to add and then change like any other.",
     "rule_packs": "Ready-made rules grouped by equipment type, switched on together and run over the history already stored.",
     "script": "The Python console and its saved functions.",
@@ -69,6 +70,11 @@ ROUTES = {
                    "kept. Admins only.",
     "POST /system/update-check": "Ask GitHub for the newest release now: its number, notes and commit. Nothing about this server "
                                  "is sent, and Baler never asks by itself. Admins only.",
+    "GET /auth/users/*/access": "What one person still holds: API keys, open sessions, repair links they sent or were sent (with "
+                                "their expiry), and their last sign-in. Never a key, a link or a session id. Admins only.",
+    "POST /auth/users/*/end-access": "End everything that person holds in one step: the account is disabled, its sessions end, its API "
+                                     "keys are revoked and its repair links withdrawn. Refused for the last admin and for the last "
+                                     "admin who may save code. Recorded. Admins only.",
     # readings
     "POST /ingest/ingest": "The same as POST /ingest.",
     "GET /ingest/history": "A point's readings, [{ts, value}], from start up to end, all in epoch seconds. If a calculated "

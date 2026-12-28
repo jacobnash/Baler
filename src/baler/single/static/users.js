@@ -63,6 +63,7 @@
         !u.code && !mayGive ? h("div", { class: "muted code-why" }, `You can't allow this: only an admin who may save code can (${givers.join(", ") || "no account here now"}).`) : null) : ""),
       h("td", { class: "small" }, when(u.created_at)),
       h("td", { class: "row" },
+        u.role === "device" ? null : h("button", { type: "button", "data-act": "access", onclick: () => personAccess(u) }, "Access"),
         h("button", { type: "button", "data-act": "toggle", onclick: () => change(u, { disabled: !u.disabled }) }, u.disabled ? "Enable" : "Disable"),
         h("button", { type: "button", "data-act": "password", onclick: () => resetPassword(u) }, "Reset password"),
         h("button", { type: "button", class: "danger", "data-act": "delete", onclick: () => remove(u) }, "Delete"))));
@@ -150,6 +151,31 @@
       else notify(`New password set for ${u.email}. They must choose their own at their next sign-in.`, "done");
     } catch (e) { notify(e.message); }
     load();
+  }
+
+  // everything one person still holds, and one button to end it all (#555)
+  async function personAccess(u) {
+    let a;
+    try { a = (await api("GET", `/auth/users/${encodeURIComponent(u.id)}/access`)).data; } catch (e) { notify(e.message); return; }
+    const part = (title, heads, rows, none) => [h("h4", {}, `${title} (${rows.length})`), rows.length ? h("table", { class: "grid small wrap-cells" },
+      h("thead", {}, h("tr", {}, heads.map((x) => h("th", {}, x)))), h("tbody", {}, rows.map((r) => h("tr", {}, r.map((c) => h("td", {}, c || "")))))) : h("p", { class: "muted small" }, none)];
+    const keyRow = (k) => [k.name, k.role, k.expires_at ? when(k.expires_at) : "never", k.state];
+    const body = h("div", { class: "person-access" },
+      h("p", {}, a.last_sign_in ? `Last sign-in: ${when(a.last_sign_in.ts)}${a.last_sign_in.ip ? ` from ${a.last_sign_in.ip}` : ""}.` : "No sign-in is recorded.",
+        a.user.disabled ? " The account is disabled." : ""),
+      part("Open sessions", ["Signed in", "Last used", "From"], a.sessions.map((s) => [when(s.started), when(s.seen), s.ip]), "None."),
+      part("API keys", ["Name", "Role", "Expires", "State"], a.keys.map(keyRow), "None."),
+      part("Repair links", ["Finding", "", "Sent to", "Expires"], a.links.map((l) => [l.finding, l.title, `${l.to} <${l.email || "no address"}>`, when(l.expires_at)]), "None that still work."),
+      a.keys_made_for_others.length ? [...part("Keys they made for others or for nobody", ["Name", "Role", "Expires", "State", "For"], a.keys_made_for_others.map((k) => [...keyRow(k), k.user || "nobody"]), ""),
+        h("p", { class: "small warn" }, "These are not ended here, because other things may run on them. If this person may have kept a copy, revoke them on the API keys page.")] : null);
+    if ((await uiDialog({ title: `What ${u.email} still holds`, body, ok: "End all access", danger: true, cancel: "Close" })) === null) return;
+    if (!(await askConfirm(`End all access of ${u.email}? The account is disabled, and their sessions, API keys and repair links stop working at once. Keys and links can't be brought back. It goes in the audit.`, "End all access"))) return;
+    try {
+      const { data } = await api("POST", `/auth/users/${encodeURIComponent(u.id)}/end-access`);
+      notify(`Ended for ${u.email}: ${UI.plural(data.sessions, "session")}, ${UI.plural(data.api_keys.length, "API key")}, ${UI.plural(data.repair_links.length, "repair link")}. The account is disabled.`, "done");
+    } catch (e) { notify(e.message); }
+    load();
+    loadSessions();
   }
 
   async function remove(u) {

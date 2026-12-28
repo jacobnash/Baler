@@ -349,6 +349,8 @@ ACCESS = {
     ("POST", "/audit/forwarding/test"): "admin",
     ("GET", "/system"): "admin",
     ("POST", "/system/update-check"): "admin",
+    ("GET", "/auth/users/{id}/access"): "admin",
+    ("POST", "/auth/users/{id}/end-access"): "admin",
     ("GET", "/auth/sessions"): "admin",
     ("DELETE", "/auth/sessions/{id}"): "admin",
     ("GET", "/auth/me"): "viewer",
