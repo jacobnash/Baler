@@ -12,7 +12,8 @@ result says the controller accepted it (baler.point_write.Commander).
          null value is refused, never read as a relinquish)
     GET  /writes?point=@id      Baler's priority array for it, the route, the audit
     GET  /writes/active         every level Baler holds, soonest expiry first
-    GET  /writes/audit?point=&limit=   who wrote what, when, why, and what came back
+    GET  /writes/audit?point=&limit=   who wrote what, when, why, and what came back; via=write leaves the mutes
+                                       out, site= is one connector's command switch and settings
     GET  /schedules?equip=@id   the schedules and calendars on its controller, read now
     POST /schedules {equip, object, weekly?, exceptions?, default?, minutes?, reason}   operator
     POST /schedules/revert {id}   put a schedule back as it was before Baler's write
@@ -1380,8 +1381,12 @@ def register(app) -> None:
             if point:
                 q, args = q + " WHERE (target = ? OR target LIKE ?)", (ha.ref_to_uri(point), ha.ref_to_uri(point) + " %")
             via = arg(query, "via")
-            if via:  # via=mute: the mutes of fault periods, kept beside the writes (mutes.py)
-                q, args = q + (" AND" if point else " WHERE") + " via = ?", (*args, via)
+            if via:  # via=mute: the mutes of fault periods, kept beside the writes (mutes.py); via=write: all but those
+                q, args = q + (" AND" if args else " WHERE") + (" via IS NOT ?" if via == "write" else " via = ?"), \
+                    (*args, "mute" if via == "write" else via)
+            conn_site = arg(query, "site")
+            if conn_site:  # when a connector's command switch and settings changed, by whom and why
+                q, args = q + (" AND" if args else " WHERE") + " target = ?", (*args, f"site:{conn_site}")
             with app.pool.connection() as conn:
                 rows = conn.execute(q + " ORDER BY id DESC" + ("" if lim else " LIMIT ?"),
                                     args if lim else (*args, limit)).fetchall()
@@ -1402,6 +1407,14 @@ def register(app) -> None:
                     d[k] = None if d[k] is None else json.loads(d[k])
                 d["ok"] = bool(d["ok"])
                 out.append(d)
+            # what each row is about, by name: a point or equipment, or the sites a switch reaches
+            uris = sorted({t.split(" ", 1)[0] for d in out if (t := str(d["target"] or "")).startswith("urn:")})
+            recs = app.backend.read_ids([oh.Ref(ha.uri_to_ref(u)) for u in uris]) if uris else []
+            of = {u: _dis(r) for u, r in zip(uris, recs)}
+            for t in {str(d["target"]) for d in out if str(d["target"] or "").startswith("site:")}:
+                of[t] = ", ".join(x["dis"] for x in app.writes.described(t[5:], sc)["serves"]) or None
+            for d in out:
+                d["dis"] = of.get(d["target"]) or of.get(str(d["target"] or "").split(" ", 1)[0])
             send_json(h, 200, out)
             return
         point = arg(query, "point")

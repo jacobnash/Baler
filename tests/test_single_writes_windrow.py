@@ -315,4 +315,4 @@ def test_commands_and_schedules_in_a_browser(live):
     env = {**os.environ, "BASE": base, "PASS": "correct-horse-9", "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
     r = subprocess.run(["node", str(script)], env=env, capture_output=True, text=True, timeout=300, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 30, r.stdout
+    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 33, r.stdout

@@ -213,7 +213,7 @@
     // nothing of the last user's edit tools, nor of the Users view (who exists, which sites, the audit), stays
     const d = document.getElementById("ui-dialog");
     if (d.open) d.close("cancel");
-    for (const id of ["rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list"]) $(`#${id}`).replaceChildren();
+    for (const id of ["write-audit-list", "rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list"]) $(`#${id}`).replaceChildren();
     $("#key-value").value = "";  // a key just made is shown to who made it, not to who signs in next
     $("#key-new").hidden = true;
     $("#user-form").site.replaceChildren();
@@ -1270,7 +1270,7 @@
           h("label", {}, h("input", { name: "alarms", type: "checkbox", disabled: !st.enabled, onchange: (e) => { f.alarmsWhy.required = e.target.checked; } }), " Receive the controller's alarms"),
           h("label", {}, "Why ", h("input", { name: "alarmsWhy", size: 24, disabled: !st.enabled }))),
         h("p", { class: "small warn", id: "learn-alarms-note" }, "This changes the controller: this server is added to its lists of who is told of alarms. " +
-          "So it needs commands to be on, and why, and it goes in the write audit. Without it, nothing is written to the controller."),
+          "So it needs commands to be on, and why, and it goes in the ", writeAuditLink(), ". Without it, nothing is written to the controller."),
         st.enabled ? null : commandsNote(st, alarmsBox)].filter(Boolean));
     }
     f.onsubmit = async (e) => {
@@ -1794,17 +1794,61 @@
     $("#ctl-panel").replaceChildren();
     if (r.point && r.writable) pointControl(r);
     else if (r.equip && r.windrowSite) scheduleControl(r);
+    else if (r.site) siteCommands(r);
   }
   const muteText = (a) => `period ${(a.value || {}).period} (${(a.value || {}).rule || ""}) until ${fmtEpoch(a.expires_at)}`;
-  function auditTable(rows) {
+  // the write audit has one place, on Alarms; every mention of it links there (from a dialog, in a new tab)
+  const writeAuditLink = (tab = true) => h("a", { href: "#alarms/audit", class: "to-write-audit", ...(tab ? { target: "_blank" } : { onclick: openWriteAudit }) }, "write audit");
+  async function openWriteAudit() {
+    const box = $("#write-audit"), ok = latest("write-audit");
+    box.open = true;
+    let rows;
+    try { ({ data: rows } = await api("GET", "/writes/audit?via=write&limit=200")); } catch (e) { if (ok()) $("#write-audit-list").textContent = e.message; return; }
+    if (!ok()) return;
+    const t = auditTable(rows, true);
+    t.id = "write-audit-table";
+    $("#write-audit-list").replaceChildren(rows.length ? t : h("p", { class: "muted" }, "No command has been sent and no command switch changed yet."));
+    box.scrollIntoView({ block: "start" });
+  }
+  // a change to a connector's command settings, in words
+  function switchChange(a) {
+    if (a.action === "enable") return "commands turned on";
+    if (a.action === "disable") return "commands turned off";
+    const word = { require_reason: "ask for a real reason", high_levels: "levels 1-7", life_safety: "life-safety levels",
+      operator_min: "operators' lowest level", operator_max: "operators' highest level" }, say = (v) => (v === true ? "on" : v === false ? "off" : String(v));
+    return Object.keys(word).filter((k) => a.value && a.before && a.value[k] !== a.before[k]).map((k) => `${word[k]}: ${say(a.value[k])}`).join(", ") || a.action;
+  }
+  // when a connector's commands were turned on and off, by whom and why (nothing for an account limited to some sites)
+  function switchHistory(st) {
+    const box = h("div", { class: "ctl-switch" });
+    if (st && !Array.isArray(user.sites)) api("GET", `/writes/audit?limit=50&site=${encodeURIComponent(st.site)}`).then(({ data: rows }) => {
+      if (rows.length) box.append(h("details", {}, h("summary", {}, `Commands turned on and off (${rows.length})`), h("table", { class: "grid small" },
+        h("tr", {}, ...["when", "who", "what", "why"].map((x) => h("th", {}, x))),
+        ...rows.map((a) => h("tr", { class: a.ok ? "" : "fails" }, h("td", {}, fmtEpoch(a.ts)), h("td", {}, a.who || ""),
+          h("td", {}, a.ok ? switchChange(a) : `refused: ${a.error || ""}`), h("td", {}, a.reason || "")))),
+        isEditor() ? h("p", {}, "Every command and switch: ", writeAuditLink(false)) : null));
+      else box.append(h("p", { class: "small muted" }, "Commands have never been turned on here."));
+    }).catch(() => {});
+    return box;
+  }
+  // a site's record: the switch of each connector that carries commands to its equipment, and its history
+  async function siteCommands(r) {
+    const ok = latest("ctl");
+    let got;
+    try { got = (await api("GET", "/writes/sites")).data.filter((st) => (st.serves || []).some((x) => x.id === refVal(r.id))); } catch { return; }
+    if (P.shown !== r || !ok() || !got.length) return;
+    ctlCard("Commands to this site's equipment", ...got.flatMap((st) => [commandsNote(st, () => siteCommands(r)), switchHistory(st)]).filter(Boolean));
+  }
+  function auditTable(rows, of = false) {
     return h("table", { class: "grid small", id: "ctl-audit" },
-      h("tr", {}, ...["when", "who", "from", "what", "level", "value", "why", "result"].map((x) => h("th", {}, x))),
+      h("tr", {}, ...["when", "who", "from", ...(of ? ["on"] : []), "what", "level", "value", "why", "result"].map((x) => h("th", {}, x))),
       ...rows.map((a) => h("tr", { class: a.ok ? "" : "fails" },
         h("td", {}, fmtEpoch(a.ts)), h("td", {}, a.who || ""),
         h("td", { class: "small" }, [a.ip, a.via === "haystack" ? "Haystack" : a.via === "mute" ? "" : a.via ? "UI" : ""].filter(Boolean).join(" · ")),
-        h("td", {}, a.action),
+        of ? h("td", {}, a.dis || a.target || "") : null,
+        h("td", {}, (a.target || "").startsWith("site:") && a.ok ? switchChange(a) : a.action),
         h("td", {}, a.level == null ? "" : String(a.level)), h("td", { class: "mono" }, a.via === "mute" ? muteText(a)
-          : a.value == null ? "relinquish" : shortVal(a.value)),
+          : /^(site|route):/.test(a.target || "") ? "" : a.value && typeof a.value === "object" ? "schedule" : a.value == null ? "relinquish" : shortVal(a.value)),
         h("td", {}, a.reason || ""),
         h("td", {}, a.ok ? (a.result && "present_value" in a.result ? `controller reads ${shortVal(a.result.present_value)}` : "ok")
           : `failed: ${a.error || ""}`))));
@@ -1822,8 +1866,8 @@
     if (st.hard_off) return h("p", { class: "small warn", id: "ctl-off" }, "Commands are switched off on this server (BALER_WRITES=off).");
     const flip = (on) => async () => {
       const got = await uiDialog({ title: `${on ? "Turn on" : "Turn off"} commands for ${where}`,
-        text: on ? `Operators and admins will be able to command the points and schedules this connector reaches: ${where}. Why? It goes in the audit.`
-          : `Nothing new can be commanded at ${where}; what is held can still be relinquished or put back. Why?`,
+        text: on ? [`Operators and admins will be able to command the points and schedules this connector reaches: ${where}. Why? `, "It goes in the ", writeAuditLink(), "."]
+          : [`Nothing new can be commanded at ${where}; what is held can still be relinquished or put back. Why? `, "It goes in the ", writeAuditLink(), "."],
         ok: on ? "Turn on" : "Turn off", danger: !on, fields: [{ name: "reason", label: "Reason", value: "" }] });
       if (!got) return;
       changing("ctl");
@@ -1839,8 +1883,8 @@
     const reasonRule = async () => {
       const on = !st.require_reason;
       const got = await uiDialog({ title: on ? `Ask for a real reason at ${where}` : `Stop asking for a real reason at ${where}`,
-        text: on ? "Commands from the UI will need a few words on what and why (at least 10 characters). Haystack pointWrite is recorded with its key and address instead. Why? It goes in the audit."
-          : "Any reason will do again. Why? It goes in the audit.",
+        text: on ? ["Commands from the UI will need a few words on what and why (at least 10 characters). Haystack pointWrite is recorded with its key and address instead. Why? It goes in the ", writeAuditLink(), "."]
+          : ["Any reason will do again. Why? It goes in the ", writeAuditLink(), "."],
         ok: on ? "Ask for it" : "Stop asking", fields: [{ name: "reason", label: "Reason", value: "" }] });
       if (!got) return;
       changing("ctl");
@@ -1901,7 +1945,7 @@
     async function send(body, title, confirmed = false) {
       let reason = body.reason;
       if (reason == null) {
-        const got = await uiDialog({ title, text: "Why? It goes in the audit with the write.", ok: "Relinquish",
+        const got = await uiDialog({ title, text: ["Why? It goes in the ", writeAuditLink(), "."], ok: "Relinquish",
           fields: [{ name: "reason", label: "Reason", value: "" }] });
         if (!got) return;
         reason = got.reason;
@@ -1954,6 +1998,7 @@
         ? `Through Windrow (connector "${st.route.site}", instance ${st.route.instance}). A timed write is relinquished when it runs out; level 8 is the manual operator's.`
         : `Not reachable for commands: ${(st.route && st.route.error) || "no route"}.`),
       routed ? commandsNote(st.site, () => pointControl(r)) : null,
+      routed ? switchHistory(st.site) : null,
       h("p", { id: "ctl-now" }, now.join("")),
       ...warnings.map((w) => h("p", { class: "small warn ctl-warn" }, w)),
       lv,
@@ -2388,6 +2433,9 @@
     loadAlarms();
     const evq = (arg || "").startsWith("evidence?") ? new URLSearchParams(arg.slice(9)) : null;
     if (evq) openEvidence(evq); else loadFaults();
+    const wa = $("#write-audit");
+    wa.ontoggle = () => { if (wa.open && !$("#write-audit-table")) openWriteAudit(); };
+    if (isEditor() && (arg === "audit" || wa.open)) openWriteAudit();
     loadRules();
     loadPacks();
     if (user.role === "admin") loadNotify();
@@ -2499,7 +2547,7 @@
     let rows;
     try { ({ data: rows } = await api("GET", "/writes/audit?via=mute&limit=100")); } catch (e) { return; }
     if (!ok()) return;
-    $("#mute-audit summary").textContent = `Mute audit (${rows.length}), beside the write audit`;
+    $("#mute-audit summary").replaceChildren(`Mute audit (${rows.length}); commands are in the `, writeAuditLink(false));
     $("#mute-audit-list").replaceChildren(auditTable(rows));
     $("#mute-audit-list table").id = "mute-audit-table";
   }

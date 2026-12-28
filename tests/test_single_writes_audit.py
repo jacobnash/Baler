@@ -108,6 +108,20 @@ def test_haystack_point_write_is_audited_with_its_caller_and_address(site):  # n
     assert (ok["who"], ok["ip"], ok["via"], ok["value"]) == ("op@example.com", "127.0.0.1", "haystack", 69)
 
 
+def test_the_switch_has_a_history_of_its_own_and_the_write_audit_leaves_the_mutes_out(site):  # noqa: F811
+    """#491: when a site's commands were turned on and off, by whom and why."""
+    app, base, hdr, _ = site
+    admin = hdr("admin@example.com")
+    assert requests.post(base + "/writes/sites", headers=admin, json={"site": "site-a", "enabled": False, "reason": "season over"}).ok
+    app.writes.audit("op@example.com", "mute", SP, value={"period": 1}, by={"key": None, "ip": None, "via": "mute"})
+    read = lambda **q: requests.get(base + "/writes/audit", headers=hdr(), params=q).json()
+    assert [(a["action"], a["who"], a["reason"]) for a in read(site="site-a")] == [
+        ("disable", "admin@example.com", "season over"), ("enable", "admin@example.com", "commissioning done")]
+    assert read(site="site-b") == []
+    assert {a["action"] for a in read(via="write")} >= {"enable", "disable"} and "mute" not in {a["action"] for a in read(via="write")}
+    assert [(a["action"], a["dis"]) for a in read(via="mute")] == [("mute", "AHU-1 Zone Setpoint")]
+
+
 def test_a_site_can_ask_for_a_real_reason(site):  # noqa: F811
     import openhay as oh
 

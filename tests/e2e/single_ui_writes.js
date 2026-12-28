@@ -60,6 +60,24 @@ let p;
   await p.click("#ui-dialog-ok");
   await p.waitForSelector("#ctl-write", { timeout: T });
   check(await p.locator("#ctl-levels").count() > 0, "an admin turned commands on for site-a");
+  // #491: the card says who turned commands on and why, and leads to the one write audit
+  await p.click(".ctl-switch summary");
+  const flips = await p.textContent(".ctl-switch table");
+  check(flips.includes("commands turned on") && flips.includes("admin@example.com") && flips.includes("commissioning signed off"),
+    "the Command card shows when commands were turned on, by whom and why");
+  await shot("switch-history");
+  await p.click(".ctl-switch .to-write-audit");
+  await p.waitForSelector("#view-alarms:not([hidden]) #write-audit-table", { timeout: T });
+  await p.waitForSelector("#mute-audit .to-write-audit", { timeout: T });  // its own request
+  const wa = await p.textContent("#write-audit-table");
+  check(wa.includes("Harbor Point Tower, Pier 9") && wa.includes("commissioning signed off") && await p.locator("#mute-audit .to-write-audit").count() === 1,
+    "the write audit on Alarms has it too, by the sites it affects, and the mute audit links there");
+  await shot("write-audit");
+  await p.click("a[data-tab=points]");
+  await open("Harbor Point Tower", "site");
+  await p.waitForSelector(".ctl-switch details", { timeout: T });
+  check((await p.textContent("#ctl-panel")).includes("Commands turned on and off"), "the site's own record shows its command switch and history");
+  await shot("site-switch");
   await login("op@example.com");
 
   // the setpoint: write 65 at level 8 for an hour, then relinquish it
@@ -98,7 +116,7 @@ let p;
     if (back !== 72) await p.waitForTimeout(500);
   }
   check(!(await p.locator("#ctl-levels .lvl-8").count()) && back === 72, "relinquished: level 8 is empty and the controller is back at 72");
-  await p.click("#ctl-panel details summary");
+  await p.click('#ctl-panel summary:text-matches("^Audit")');
   const audit = await p.textContent("#ctl-audit");
   check(audit.includes("browser check") && audit.includes("done checking") && audit.includes("relinquish"),
     "the audit has the write and the relinquish, with why");
@@ -156,7 +174,7 @@ let p;
   await p.fill("#ui-dialog [data-field=reason]", "back to any reason");
   await p.click("#ui-dialog-ok");
   await p.waitForSelector('#ctl-reason-rule:has-text("Ask for a real reason")', { timeout: T });
-  await p.click("#ctl-panel details summary");
+  await p.click('#ctl-panel summary:text-matches("^Audit")');
   const trail = await p.textContent("#ctl-audit");
   check(trail.includes("refused") && trail.includes("asks for a real reason"), "the refused attempt is in the point's audit");
   await login("op@example.com");
