@@ -24,6 +24,13 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const shot = async (p, name) => { if (SHOTS) await p.screenshot({ path: SHOTS + name + ".png", fullPage: true }); };
   try {
     const p = await signIn("operator@example.com");
+    // the page's last scripts come slower than its account: the page still opens
+    const late = (r) => setTimeout(() => r.continue(), 1500);
+    for (const s of ["**/inspections.js", "**/findings.js"]) await p.route(s, late);
+    await p.reload();
+    await p.waitForSelector("#view-today:not([hidden])", { timeout: 15000 });
+    check(!errs.length, "a page whose scripts are slow still opens " + errs.join("; "));
+    await p.unroute("**/inspections.js"); await p.unroute("**/findings.js");
     await p.click("a[data-tab=points]");
     // where it is, recorded through the page (#532)
     await p.fill("#search", "vav-1"); await p.press("#search", "Enter");

@@ -3987,5 +3987,5 @@
   window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, saveCsv, openRecord, reloadTree: loadTree, refOf, isEditor, fmtEpoch, fmtIso, plural, priced,
     role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER,
     readAll, refVal, switchSites, switchHistory, switchChange, writeAuditLink, changing, latest };
-  start();
+  document.addEventListener("DOMContentLoaded", start);  // every page's own script is in by then: a quick answer can't run ahead of one
 })();

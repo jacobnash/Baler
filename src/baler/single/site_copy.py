@@ -27,7 +27,7 @@ _ONE_SITE = {"area", "shortName", "buildingNumber", "yearBuilt", "weatherSimulat
 _STRUCTURE = {"site", "equip", "point", "his", "cur", "kind", "unit"}
 _NOT_COPIED = ["readings", "location, floor area and time zone", "controller addresses and connections",
                "what makes a point commandable, and its write limits", "each unit's floor, room, make, model and serial number",
-               "contacts and inspections", "who may see the site", "settings made for the old site alone in a rule or calculation"]
+               "contacts and inspections", "days confirmed open, and the energy budget", "who may see the site", "settings made for the old site alone in a rule or calculation"]
 
 
 _SECRET = re.compile(r"(?i)passw|secret|token|credential|username|api_?key")
