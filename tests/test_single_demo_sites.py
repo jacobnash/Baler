@@ -132,7 +132,7 @@ def test_the_portfolio_in_a_browser(app):
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=180, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 4, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 9, r.stdout
     finally:
         srv.shutdown()
 

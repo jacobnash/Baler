@@ -327,12 +327,12 @@
       <label>Sites <select id="en-sites" multiple size="3" title="none selected = every site"></select></label>
       <label>Period <select id="en-range"><option>yesterday</option><option value="pastWeek">past 7 days</option>
         <option value="pastMonth" selected>past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option><option value="thisYear">this year so far</option></select></label>
+      <label>Area in <select id="en-area"><option value="">each site's own unit</option><option value="ft2">ft²</option><option value="m2">m²</option></select></label>
       <button type="button" id="en-show" class="primary">Show</button>
       <span id="en-msg" class="small muted"></span>
     </div>
     <div id="en-table"></div>
     <div class="chart" id="en-chart"></div>
-    <div id="en-legend" class="legend small"></div>
     <h2 class="sub">KPIs</h2>
     <div id="en-kpis"></div>
 
@@ -366,7 +366,7 @@
       <b>Holiday</b>: run as a weekend day. Baselines read them (a closed week isn't a saving), time-of-use weekday rates
       don't apply on them, and rules that look at occupied hours count them as unoccupied.</p>
     <div class="row wrap"><label>Site <select id="cal-site"></select></label><span id="cal-msg" class="small muted"></span></div>
-    <p class="small muted not-admin">Read-only: an admin changes closed days and holidays.</p>
+    <p class="small muted not-editor">Read-only: an operator or admin changes closed days and holidays.</p>
     <div id="cal-list"></div>
     <form id="cal-form" class="card" hidden>
       <div class="row wrap">

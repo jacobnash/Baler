@@ -56,6 +56,12 @@ async function login(b, email) {
   await v.waitForSelector('#cal-table tr[data-cal="Family Day"]', { timeout: T });
   check(await v.$eval("#cal-form", (f) => f.hidden), "a viewer has no form");
   check(!(await v.$('#cal-table button.del')), "and no Delete");
+  // an operator keeps the calendar too (#560)
+  const o = await login(b, "operator@example.com");
+  await o.selectOption("#cal-site", { label: "Riverside Hospital" });
+  await o.waitForSelector('#cal-table tr[data-cal="Family Day"] button.del', { timeout: T });
+  check(await o.isVisible("#cal-form") && !(await o.isVisible("#view-energy .not-editor")), "an operator has the form and Delete");
+  await o.close();
   // a second admin tab still shows "Family Day" after the first deleted it (#437): its Delete removes nothing,
   // says so, and lists what is there now
   const q = await login(b, "admin@example.com");

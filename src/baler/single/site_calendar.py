@@ -39,15 +39,19 @@ def _date(v, what: str) -> dt.date:
         raise ValueError(f"{what} is a date, YYYY-MM-DD: {v!r} isn't one") from None
 
 
-def clean(app, req: dict) -> dict:
-    """An entry from a request, checked: {site, from, to?, kind, label?}; `to` defaults to `from`."""
+def clean(app, req: dict, sc=None) -> dict:
+    """An entry from a request, checked: {site, from, to?, kind, label?}; `to` defaults to `from`.
+    `sc`: the caller's scope; a site outside it reads as one that isn't there."""
+    from baler.single import access
+
     if not isinstance(req, dict):
         raise TypeError("a calendar entry is {site, from, to, kind, label}")
     site = req.get("site")
     if not isinstance(site, str) or not site.strip():
         raise ValueError("site is required: the site's id")
     site = site.strip()
-    if site not in {r["id"].id for r in app.backend.read_filter("site", 5000)}:
+    if site not in {r["id"].id for r in app.backend.read_filter("site", 5000)} or (
+            access.limited(sc) and not sc.allows_site(site)):
         raise ValueError(f"no such site: {site}")
     a = _date(req.get("from"), "from")
     b = _date(req.get("to") if req.get("to") not in (None, "") else req.get("from"), "to")
@@ -64,9 +68,9 @@ def clean(app, req: dict) -> dict:
     return {"site": site, "from": a.isoformat(), "to": b.isoformat(), "kind": kind, "label": (label or "").strip()[:200]}
 
 
-def add(app, entries: list[dict], who: str | None) -> list[dict]:
+def add(app, entries: list[dict], who: str | None, sc=None) -> list[dict]:
     """Checks every entry first: one bad entry adds none of them."""
-    rows = [clean(app, e) for e in entries]
+    rows = [clean(app, e, sc) for e in entries]
     out = []
     with app.pool.connection() as conn, conn.transaction():
         for r in rows:
@@ -123,7 +127,8 @@ def off_days(app, sites: list[str]) -> dict[str, list[str]]:
 
 
 def register(app) -> None:
-    from baler.single.app import json_body, require, send_json
+    from baler.single import access
+    from baler.single.app import client_ip, json_body, require, send_json
 
     with app.pool.connection() as conn:
         create(conn)
@@ -132,8 +137,6 @@ def register(app) -> None:
     def get_cal(h, app, path, query, body):
         claims = require(h, app)
         if claims:
-            from baler.single import access
-
             sc = access.scope(app, claims)
             site = (query.get("site") or [""])[0] or None
             if access.limited(sc) and site is not None and not sc.allows_site(site):
@@ -146,7 +149,7 @@ def register(app) -> None:
 
     @app.route("POST", "/calendar")
     def post_cal(h, app, path, query, body):
-        claims = require(h, app, "admin")
+        claims = require(h, app, "operator")  # those who run the building know when it is shut (#560)
         if not claims:
             return
         req = json_body(h, allow_list=True)
@@ -158,17 +161,31 @@ def register(app) -> None:
             from baler.single.edit import (
                 _who as who_is,  # a key by its name, never its id
             )
-            send_json(h, 200, {"added": add(app, items, who_is(app, claims) or claims.get("sub"))})
+            who = who_is(app, claims) or claims.get("sub")
+            added = add(app, items, who, access.scope(app, claims))
+            for r in added:
+                app.accounts.record(who, client_ip(h), "calendar entry added", r["site"], None, r)
+            send_json(h, 200, {"added": added})
         except (ValueError, TypeError) as exc:
             send_json(h, 400, {"error": str(exc)})
 
     @app.route("DELETE", "/calendar/", "/calendar/{n}")
     def del_cal(h, app, path, query, body):
-        if not require(h, app, "admin"):
+        claims = require(h, app, "operator")
+        if not claims:
             return
         tail = path.rstrip("/").rsplit("/", 1)[1]
         if not tail.isdigit():
             send_json(h, 400, {"error": "DELETE /calendar/<entry id>"})
             return
-        ok = delete(app, int(tail))
+        sc = access.scope(app, claims)
+        # one at a site the caller can't reach reads as one that isn't there
+        was = next((r for r in entries(app) if r["id"] == int(tail)
+                    and (not access.limited(sc) or sc.allows_site(r["site"]))), None)
+        ok = was is not None and delete(app, was["id"])
+        if ok:
+            from baler.single.edit import _who as who_is
+
+            app.accounts.record(who_is(app, claims) or claims.get("sub"), client_ip(h), "calendar entry deleted",
+                                was["site"], was, None)
         send_json(h, 200 if ok else 404, {"deleted": ok} if ok else {"deleted": False, "error": "no such entry"})

@@ -817,3 +817,25 @@ def test_a_connector_path_baler_does_not_pass_on_is_audited(two):
         other = "/connectors/bacnet/api/(a path Baler doesn't pass on), as " + role
         assert {("change refused", "POST " + other), ("change refused", "DELETE " + other), ("view refused", "GET " + other),
                 ("change refused", f"POST /connectors/bacnet/api/write, as {role}")} <= got, got
+
+
+def test_an_operator_keeps_the_calendar_of_their_sites_only(two):
+    """#560: added and removed with the change in the audit; another site reads as one that isn't there."""
+    env = two
+    entry = {"from": "2026-07-01", "to": "2026-07-03", "kind": "closed", "label": "Refit"}
+    assert call(env, "viewer", "POST", "/calendar", {**entry, "site": SITE["alpha"]}).status_code == 403
+    for body in ({**entry, "site": SITE["zulu"]}, [{**entry, "site": SITE[s]} for s in ("alpha", "zulu")]):
+        no = call(env, "operator", "POST", "/calendar", body)
+        assert no.status_code == 400 and no.json()["error"].startswith("no such site")
+    rows = call(env, "admin", "GET", "/calendar").json()
+    assert not any(r["label"] == "Refit" for r in rows)  # nothing of the mixed list either
+    zulu = next(r["id"] for r in rows if r["site"] == SITE["zulu"])
+    assert call(env, "operator", "DELETE", f"/calendar/{zulu}").status_code == 404
+    assert zulu in {r["id"] for r in call(env, "admin", "GET", "/calendar").json()}
+    got = call(env, "operator", "POST", "/calendar", {**entry, "site": SITE["alpha"]})
+    assert got.status_code == 200, got.text
+    assert call(env, "operator", "DELETE", f"/calendar/{got.json()['added'][0]['id']}").status_code == 200
+    gone, added = env["app"].accounts.changes(2)
+    assert (added["event"], added["actor"], added["target"], added["after"]["label"]) == (
+        "calendar entry added", "operator@example.com", SITE["alpha"], "Refit")
+    assert gone["event"] == "calendar entry deleted" and gone["before"]["label"] == "Refit"

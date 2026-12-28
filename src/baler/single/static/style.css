@@ -113,7 +113,9 @@ textarea.code { width: 100%; tab-size: 4; resize: vertical; }
 .chart-zone { position: absolute; bottom: 3px; font: 11px/14px system-ui, sans-serif; pointer-events: none;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .legend { display: flex; flex-wrap: wrap; gap: .25rem .9rem; margin: .3rem 0; font-size: .85em; }
-.legend .sw { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: .3rem; }
+.legend svg.line { vertical-align: middle; margin-right: .3rem; }
+.chart > .legend { margin: 0; padding: .3rem .4rem 0; }
+.chart > .legend:empty { display: none; }
 .legend button, .legend button:hover:not(:disabled) { padding: 0 .3rem; border: none; background: none; color: var(--muted); }
 .tip { position: fixed; z-index: 10; pointer-events: none; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
   padding: .3rem .5rem; font-size: 12px; box-shadow: 0 2px 6px rgba(0,0,0,.2); white-space: nowrap; }
@@ -123,6 +125,10 @@ table.grid th, table.grid td { border-bottom: 1px solid var(--border-subtle); pa
 table.grid th { background: var(--bg-subtle); position: sticky; top: 0; font-size: 12px; font-weight: 600;
   color: var(--muted); border-bottom-color: var(--border); padding-top: .4rem; padding-bottom: .4rem; }
 table.grid tr:not(.kpi-head):hover td { background: var(--bg-hover); }
+#en-table .scroll { overflow-x: auto; }
+th button.sort, th button.sort:hover:not(:disabled) { padding: 0; border: none; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+th[aria-sort=ascending] .sort::after { content: " ▲"; }
+th[aria-sort=descending] .sort::after { content: " ▼"; }
 table.grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.grid td { white-space: nowrap; }
 .alarms-on { white-space: normal; }  /* the warning wraps inside the card */

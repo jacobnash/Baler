@@ -134,6 +134,16 @@ def test_kwh_cost_and_normalisation_per_site_and_portfolio(live):
     assert r1["cost_note"].startswith("demand and fixed charges are billed by calendar month")
     assert r1["currency"] == "USD" and r1["tariff"] == "Commercial TOU"
     assert r1["area"] == 120000.0 and r1["kwh_per_area"] == pytest.approx(r1["kwh"] / 120000.0, rel=1e-3)
+    # #558: the same figure in either unit; a site with no area (or one without a unit) has none
+    assert r1["kwh_per_ft2"] == pytest.approx(r1["kwh"] / 120000.0, rel=1e-3)
+    assert r1["kwh_per_m2"] == pytest.approx(r1["kwh"] / (120000.0 * 0.09290304), rel=1e-3)
+    assert e["totals"]["kwh_per_m2"] == pytest.approx(
+        (r1["kwh"] + r2["kwh"]) / ((r1["area"] + r2["area"]) * 0.09290304), rel=1e-3)
+    from baler.single import energy
+
+    assert energy._area_in({"area": None, "area_unit": None, "kwh": 5.0}, "m²") is None
+    assert energy._area_in({"area": 10.0, "area_unit": None, "kwh": 5.0}, "m²") is None
+    assert energy._area_in({"area": 10.0, "area_unit": "kW", "kwh": 5.0}, "m²") is None
     assert r1["dd_base"] == 65.0 and r1["hdd"] == pytest.approx(sum(max(65 - _temp(d), 0) for d in range(14, 28)), abs=0.5)
     assert r2["hdd"] is None  # no weather there
     assert e["totals"]["kwh"] == pytest.approx(r1["kwh"] + r2["kwh"], abs=0.2)
