@@ -31,7 +31,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cd /openhay/crates/openhay-py \
     && maturin build --release --interpreter python3 --out /wheels
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 WORKDIR /app
 # The build this image is: GET /health and the UI header report it (BALER_VERSION, "dev" if unset).
 #   docker build --build-arg BALER_VERSION=$(git rev-parse --short HEAD) -f docker/single.Dockerfile .
