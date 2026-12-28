@@ -286,7 +286,14 @@
     $("#menu").setAttribute("aria-expanded", String(open));
   }
   $("#menu").addEventListener("click", () => menu(!$("#top").classList.contains("menu-open")));
-  $("#tabs").addEventListener("click", () => menu(false));  // the page it is on already, too
+  $("#tabs").addEventListener("click", () => {  // the page it is on already, too
+    if (!$("#top").classList.contains("menu-open")) return;
+    menu(false);
+    $("main").focus({ preventScroll: true });  // the link that had the focus is gone
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && $("#top").classList.contains("menu-open")) { menu(false); $("#menu").focus(); }
+  });
   function route() {
     if (!user) { showLogin(); return; }
     const [hashName, ...rest] = location.hash.replace("#", "").split("/");
