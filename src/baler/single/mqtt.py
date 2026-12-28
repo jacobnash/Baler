@@ -238,7 +238,7 @@ class ClientLoop:
                     self.sel.register(sock, events)
                 elif key.events != events:
                     self.sel.modify(sock, events)
-            except (ValueError, OSError, KeyError):  # a socket already closed: nothing to watch
+            except (ValueError, OSError, KeyError, AttributeError):  # a socket, or (no map) the selector, already closed
                 pass
 
     def connect(self, host: str, port: int) -> ClientLoop:
