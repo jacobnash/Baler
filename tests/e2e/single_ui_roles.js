@@ -104,6 +104,27 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await login("viewer@example.com");
     await p.evaluate((id) => { location.hash = "dash/" + id; }, DASH);
     await p.waitForSelector(".tile-faults .evidence-link", { timeout: T });
+    // #498: at 1440 pixels no tile cuts its table off, with long names and costs in two currencies
+    await p.setViewportSize({ width: 1440, height: 900 });
+    await p.route("**/dashboards/*/data*", async (route) => {
+      const res = await route.fetch(), v = await res.json(), faults = v.tiles[0].data;
+      const long = "Riverside Regional Hospital and Medical Centre, North Campus";
+      faults.rows = [{ ...faults.rows[0], rule: "Heating and cooling at the same time in one air handler", equip_dis: "Air handling unit 12, operating theatres",
+        site_dis: long, cost: 1234567.89, currency: "CAD", evidence: null }, { ...faults.rows[0], site_dis: long, evidence: null, cost: 5, cost_counted_elsewhere: true,
+        cost_shared_with: ["Outside air damper hunting"], cost_shared_hours: 12 }, ...faults.rows];
+      v.tiles.push({ type: "energy", title: "Energy", data: { kind: "energy", totals: { kwh: 98765432, cost: null, cost_by_currency: { CAD: { cost: 1 }, USD: { cost: 2 } } },
+        sites: ["CAD", "USD"].map((currency) => ({ dis: long, kwh: 12345678.9, cost: 1234567.89, currency, doubtful: true })) } },
+      { type: "table", title: "Table", data: { kind: "table", columns: ["dis", "siteRef", "equipRef", "note"], rows: [[long, long, long, long]] } });
+      await route.fulfill({ response: res, json: v });
+    });
+    await p.evaluate(() => document.querySelector("#dash-apply").click());
+    await p.waitForSelector(".tile-energy table", { timeout: T });
+    const cut = await p.$$eval("#dash-tiles .tile", (l) => l.flatMap((t) => [...t.querySelectorAll("td")]
+      .filter((c) => c.getBoundingClientRect().right > t.getBoundingClientRect().right + 1).map((c) => `${t.className}: ${c.textContent}`)));
+    if (SHOTS) await p.screenshot({ path: SHOTS + "dashboard-1440.png", fullPage: true });
+    check(!cut.length && /1,234,567.89 CAD/.test(await p.textContent(".tile-faults")), `at 1440 pixels every column of every tile is in view: ${JSON.stringify(cut)}`);
+    await p.unroute("**/dashboards/*/data*");
+    await p.setViewportSize({ width: 1280, height: 860 });
     await p.click(".tile-faults .evidence-link >> nth=0");
     await p.waitForSelector("#view-alarms:not([hidden])", { timeout: T });
     await p.waitForSelector("#evidence-verdict", { timeout: T });
