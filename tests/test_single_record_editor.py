@@ -123,7 +123,10 @@ def test_a_template_leaves_the_units_own_site_time_zone_and_controller_behind(sr
     app, base, h, _ = srv
     vav = _read(base, h, 'bid=="s1.ahu1.vav02"')[0]
     own = {"tz": "New_York", "geoCity": "Boston", "bacnetDeviceName": "RTU-2", "modbusAddress": 7, "serialNumber": "X1",
-           "ipAddress": "192.0.2.7"}
+           "ipAddress": "192.0.2.7", "axSlotPath": "slot:/Drivers/RTU2", "n4HistoryId": "/BOS/RTU2", "stationName": "BOS",
+           "hostName": "jace-bos", "host": "192.0.2.8", "uri": "ip:192.0.2.8", "url": "http://192.0.2.8", "busAddress": 4,
+           "mstpMac": 12, "networkNumber": 2001, "controllerIp": "192.0.2.9", "device_id": "3456", "timezone": "New_York",
+           "password": "not-a-real-one"}
     assert requests.patch(base + "/records", headers=h, json={"id": "@" + vav["id"]["val"], "set": {**own, "stage": 2}}).ok
     tpl = requests.post(base + "/records/templates", headers=h, json={"from": "@" + vav["id"]["val"], "name": "Clean"}).json()
     assert not set(own) & set(tpl["equip"]) and tpl["equip"]["stage"] == 2 and tpl["equip"]["vav"] is True

@@ -2241,6 +2241,8 @@
     const name = h("input", { id: "rec-equip-name", placeholder: "e.g. AHU-5", size: 24 });
     const tags = h("input", { id: "rec-equip-tags", placeholder: "blank equip: tags, e.g. ahu", size: 30 });
     const go = h("button", { type: "button", class: "primary", id: "rec-equip-create" }, "Create");
+    // a parent with no time zone of its own: the server's (BALER_TZ), as creating it uses
+    const zone = parent.tz ? `${parent.tz}, from ${dis(parent)}` : `${(await hay("about").catch(() => ({ grid: {} }))).grid.rows?.[0]?.tz || "the server's"}, as ${dis(parent)} has none`;
     const on = parent.site ? "" : parent.siteRef ? `, on site ${parent.siteRef.dis || (await readAll(`id==@${refVal(parent.siteRef)}`).catch(() => ({ rows: [] }))).rows.map(dis)[0] || refVal(parent.siteRef)}` : ", on no site";
     if (!shown()) return;
     const msg = panel(`New equipment ${parent.site ? "on site" : "under"} ${dis(parent)}${on}`, h("label", {}, "Template ", tpl), h("label", {}, "Name ", name),
@@ -2248,7 +2250,7 @@
     willSave(msg, () => {
       const t = templateCache.find((x) => x.id === tpl.value);
       if (!t) return tagWords(parseTags(tags.value));
-      return `${tagWords(t.equip) || "no tags"}; time zone ${parent.tz || "UTC"}, from ${dis(parent)}; ${plural(t.points.length, "point")}: ${t.points.map((x) => x.dis).join(", ")}`;
+      return `${tagWords(t.equip) || "no tags"}; time zone ${zone}; ${plural(t.points.length, "point")}: ${t.points.map((x) => x.dis).join(", ")}`;
     });
     go.addEventListener("click", async () => {
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }

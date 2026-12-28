@@ -247,9 +247,10 @@ def templates(app) -> list[dict]:
 _KEEP = {"dis", "id", "equipRef", "siteRef", "navId", "curVal", "curStatus", "hisStart", "hisEnd", "mod",
          "writeVal", "brickClass", "brickHasPart", "brickFeeds", "airRef", "bid", "tz", "curErr"}
 # what belongs to the one unit a template was saved from: where it is, and which controller it is on
-_ONE_UNIT = re.compile(r"(?:geo|bacnet|modbus|windrow|obix|opcua|snmp|sql|haystack|knx|sedona|niagara|mqtt)[A-Z]\w*"
-                       r"|(?i:serial(?:num(?:ber)?)?|(?:ip|mac)(?:addr(?:ess)?)?|slotpath"
-                       r"|(?:device|controller)(?:id|name|instance|addr(?:ess)?|uri))")
+_ONE_UNIT = re.compile(r"(?:geo|bacnet|modbus|windrow|obix|opcua|snmp|sql|haystack|knx|sedona|niagara|ax|n4|mqtt)[A-Z]\w*"
+                       r"|(?i:serial(?:num(?:ber)?)?|(?:ip|mac)(?:addr(?:ess)?)?|slotpath|(?:station|host)name|host|uri|url"
+                       r"|busaddress|mstpmac|networknumber|timezone|password"
+                       r"|(?:device|controller)_?(?:id|ip|name|instance|addr(?:ess)?|uri))")
 
 
 def _general(tpl: dict) -> dict:
