@@ -376,7 +376,8 @@ def test_the_top_list_is_five_safety_never_capped_ranked_with_the_reason(app):  
     top = m["top"]
     assert len(top) == 5 and m["top_of"]["of"] == 7
     # the fault happening now leads (#387); the six raised by hand follow, and the two the cap holds back are counted
-    assert top[0]["equip_dis"] == "AHU-1" and top[0]["chip"].endswith(("/day", "/day est"))
+    # (#476 review H4: the chip is the past week's cost a day, and says so)
+    assert top[0]["equip_dis"] == "AHU-1" and top[0]["chip"].endswith(("/day, past week", "/day, past week est"))
     assert top[0]["state_word"] == "Fault now" and {x["chip"] for x in top[1:]} == {"no tariff"}
     assert m["top_of"]["left_out"] == {"now": 0, "by_hand": 2, "not_judged": 0, "not_now": 0}
     assert "safety first" in m["top_of"]["rule"]

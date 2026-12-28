@@ -36,6 +36,9 @@ to the equipment, and every figure shows its working.
 
 from __future__ import annotations
 
+import math
+import weakref
+
 import numpy as np
 
 from baler import hisquery as _hq  # record ids into filters: _hq.ref
@@ -116,6 +119,103 @@ MODELS: dict[str, tuple[list, str]] = {
 }
 
 
+# #476: the faults that are a unit running when it should be off. Their cost counts only the fault's hours outside
+# the unit's schedule as Baler knows it: its own occupancy sensor (`occupied and sensor`, 0 = unoccupied), and the
+# site calendar's closed days and holidays (off all day). With no occupancy sensor no schedule is known: the cost is
+# a range, from the calendar's off hours alone (Baler has no default occupied hours to count the rest by) to every
+# hour, never one figure. (The rules themselves are unchanged: they still say whether the fault exists.)
+OFF_SCHEDULE = frozenset({"ahu_fan_24h", "rtu_fan_24h"})
+OCCUPANCY = "occupied and sensor"
+# In those models a seasonal stream (cooling, heating) is priced only for the share of the priced time the unit's own
+# signal shows it on; with no such signal it is left out, and said so. Never a tenth of the cooling in December.
+SEASON = {"cool": ("cool and cmd", "cooling"), "heat": ("heat and cmd", "heating")}
+ON_ABOVE = 0.5  # a command reading above this is on (a 0/1 status, or a valve open more than half a percent)
+# #476 review H1: an occupancy or command reading as the point stores it: a number, a bool, or one of these words
+# (an enum point's own state names count when they are one of them). Anything else is no data, never a guess.
+WORDS = {"occupied": True, "unoccupied": False, "on": True, "off": False, "true": True, "false": False,
+         "active": True, "inactive": False}
+LOOK_S = 7 * 86400  # read this far before a span too: the reading in force at its start, and the gaps validity measures
+
+
+def state_of(v, enum: list | None = None) -> bool | None:
+    """On (True), off (False) or no data (None) for one stored reading: a number above ON_ABOVE is on (an enum
+    point's number is its state's index, read by the state's name); a bool as it is; WORDS by name."""
+    if v is None or isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        if not math.isfinite(v):
+            return None
+        if enum:
+            i = int(v)
+            return WORDS.get(enum[i].strip().lower()) if i == v and 0 <= i < len(enum) else None
+        return v > ON_ABOVE
+    if isinstance(v, str):
+        s = v.strip().lower()
+        if s in WORDS:
+            return WORDS[s]
+        try:
+            x = float(s)
+        except ValueError:
+            return None
+        return state_of(x, enum)
+    return None
+
+
+def _minus(spans: list, cuts: list) -> list[list[float]]:
+    """The parts of spans (sorted, merged) outside cuts (sorted, merged)."""
+    out = []
+    for a, b in spans:
+        x = a
+        for c, d in cuts:
+            if d <= x or c >= b:
+                continue
+            if c > x:
+                out.append([x, c])
+            x = max(x, d)
+        if x < b:
+            out.append([x, b])
+    return out
+
+
+def _clip(spans: list, cuts: list) -> list[list[float]]:
+    """The parts of spans (sorted, merged) that lie inside cuts (sorted, merged), as merged [a, b] lists."""
+    out, j = [], 0
+    for a, b in spans:
+        while j < len(cuts) and cuts[j][1] <= a:
+            j += 1
+        k = j
+        while k < len(cuts) and cuts[k][0] < b:
+            x, y = max(a, cuts[k][0]), min(b, cuts[k][1])
+            if y > x:
+                out.append([x, y])
+            k += 1
+    return out
+
+
+def _merged(spans) -> list[list[float]]:
+    out: list[list[float]] = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def _runs(starts, ends) -> list[list[float]]:
+    """_merged for spans given as sorted start and end arrays (numpy)."""
+    if not len(starts):
+        return []
+    ends = np.maximum.accumulate(ends)
+    brk = np.nonzero(starts[1:] > ends[:-1])[0]
+    return [[float(x), float(y)] for x, y in zip(np.concatenate([starts[:1], starts[brk + 1]]),
+                                                np.concatenate([ends[brk], ends[-1:]]))]
+
+
+def _hours(spans) -> float:
+    return sum(b - a for a, b in spans) / 3600
+
+
 # Power units the unit database doesn't hold, each stated (never read from a letter: MBH is the US trade's thousand
 # Btu/h, kBtu/h the same quantity). "ton" alone is a mass in the database and is not taken for a refrigeration ton.
 _KW_EXTRA = {"kBtu/h": 0.29307107, "MBH": 0.29307107}
@@ -161,19 +261,40 @@ def _kind(rec: dict) -> str | None:
     return None
 
 
+_SHARED: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # app -> what the graph gave, until it changes
+
+
+def _shared(app) -> dict:
+    """The equipment records and their points a Pricer read, kept until the graph next changes (#478: the findings
+    list prices every finding on each read; the records and points don't change between reads)."""
+    gen = (id(app.store), getattr(app.store, "generation", None))
+    got = _SHARED.get(app)
+    if got is None or got["gen"] != gen or gen[1] is None:
+        got = {"gen": gen, "recs": {}, "points": {}}
+        try:
+            _SHARED[app] = got
+        except TypeError:  # an app that can't be weakly referenced: nothing shared
+            pass
+    return got
+
+
 class Pricer:
-    """Costs per hour for fault rows, with their working. One per summary: it caches
-    equipment, their points and tariffs."""
+    """Costs per hour for fault rows, with their working. One per summary: it caches tariffs; the equipment and
+    their points are kept for the app until the graph changes (_shared)."""
 
     def __init__(self, app):
         from baler.single import energy
 
         self.app = app
         self._tariffs = energy.tariff_for_sites
-        self._recs: dict = {}
+        shared = _shared(app)
+        self._recs: dict = shared["recs"]
         self._offs: dict = {}
-        self._points: dict = {}
+        self._points: dict = shared["points"]
         self._tariff: dict = {}
+        self._his: dict = {}  # point -> (from, to, times s, values): readings read for the spans asked (prefetch)
+        self._st: dict = {}  # point -> (from, to, on spans, off spans): states() over all the readings read
+        self._vset: tuple | None = None
 
     def _rec(self, ref: str) -> dict:
         if ref not in self._recs:
@@ -250,6 +371,226 @@ class Pricer:
             self._offs[site] = sorted(site_calendar.days(self.app, site))
         return self._offs[site]
 
+    def calendar(self, site: str | None) -> dict:
+        """The site calendar's days, {"YYYY-MM-DD": {"kind", "label"}} (closed wins over holiday)."""
+        if not site:
+            return {}
+        key = ("days", site)
+        if key not in self._offs:
+            from baler.single import site_calendar
+
+            self._offs[key] = site_calendar.days(self.app, site)
+        return self._offs[key]
+
+    def tzinfo(self, site: str | None):
+        """The site's zone (its tz tag), else UTC."""
+        import datetime as dt
+        import zoneinfo
+
+        import openhay as oh
+
+        rec = self._rec(site) if site else {}
+        try:
+            z = oh.haystack_tz(str(rec.get("tz"))) if rec.get("tz") else "UTC"
+            return z if isinstance(z, dt.tzinfo) else zoneinfo.ZoneInfo(str(getattr(z, "key", z)))
+        except Exception:  # noqa: BLE001 - an unknown zone: UTC
+            return dt.timezone.utc
+
+    def closed_in(self, site: str | None, spans: list) -> tuple[list[list[float]], list[dict]]:
+        """The parts of spans on the site calendar's closed days and holidays (whole local days), and those days:
+        [{"date", "kind", "label"}]."""
+        import datetime as dt
+
+        cal = self.calendar(site)
+        if not cal or not spans:
+            return [], []
+        tz = self.tzinfo(site)
+        day = dt.datetime.fromtimestamp(spans[0][0], tz).date()
+        last = dt.datetime.fromtimestamp(spans[-1][1], tz).date()
+        cuts, days = [], []
+        while day <= last:
+            e = cal.get(day.isoformat())
+            if e:
+                a = dt.datetime.combine(day, dt.time(), tz).timestamp()
+                b = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(), tz).timestamp()
+                if _clip(spans, [[a, b]]):
+                    cuts.append([a, b])
+                    days.append({"date": day.isoformat(), "kind": e["kind"], "label": e.get("label")})
+            day += dt.timedelta(days=1)
+        return _clip(spans, cuts), days
+
+    def _validity(self) -> tuple[float, float]:
+        """(factor, floor s): the site's `validity` setting, the one the "Sensor not reporting" rule judges by."""
+        if self._vset is None:
+            from baler.single import site_settings, validity
+
+            v = site_settings.get(self.app, "validity") or {}
+            self._vset = (float(v.get("factor", validity.FACTOR)),
+                          float(v.get("floor_minutes", validity.FLOOR_S / 60)) * 60)
+        return self._vset
+
+    def _is_cov(self, pid: str) -> bool:
+        rec = self._rec(pid)
+        return any(str(rec.get(t)).lower() == "cov" for t in ("hisMode", "hisInterpolate")) \
+            or rec.get("cov") is not None
+
+    def _mates(self, pid: str) -> list[str]:
+        """The other points of a change-of-value point's equipment (it holds while they report: validity)."""
+        eq = getattr(self._rec(pid).get("equipRef"), "id", None)
+        return [p for p in self._equip_points(eq, "his") if p != pid] if eq else []
+
+    def prefetch(self, wants: list[tuple[str, float, float]]) -> None:
+        """Read, together, each point's readings over [a - LOOK_S, b) for wants [(point, a, b)], and a
+        change-of-value point's equipment's (#476 review M4: a page of fan faults read each one's occupancy and
+        cooling command one point, and one query, at a time)."""
+        from baler import haystack_api as ha
+        from baler.single import history
+
+        need: dict = {}
+
+        def want(p, a, b):
+            lo, hi = a - LOOK_S, b
+            got = self._his.get(p)
+            if got and got[0] <= lo and got[1] >= hi:
+                return
+            cur = need.get(p)
+            need[p] = (min(lo, cur[0]), max(hi, cur[1])) if cur else (lo, hi)
+
+        for p, a, b in wants:
+            want(p, a, b)
+            if self._is_cov(p):
+                for m in self._mates(p):
+                    want(m, a, b)
+        if not need:
+            return
+        uris = {ha.ref_to_uri(p): p for p in need}
+        with self.app.pool.connection() as conn:
+            got = history.read_many(conn, {u: (int(need[p][0] * 1000), int(need[p][1] * 1000) + 1)
+                                           for u, p in uris.items()})
+        for u, p in uris.items():
+            ts, vals = got.get(u, (np.empty(0, np.int64), []))
+            self._his[p] = (need[p][0], need[p][1], np.asarray(ts, float) / 1000, list(vals))
+
+    def _series(self, pid: str, a: float, b: float) -> tuple[np.ndarray, list]:
+        """The point's readings (not null) over [a - LOOK_S, b): times s, values as stored."""
+        got = self._his.get(pid)
+        if not got or got[0] > a - LOOK_S or got[1] < b:
+            self.prefetch([(pid, a, b)])
+            got = self._his[pid]
+        t, v = got[2], got[3]
+        keep = [i for i, x in enumerate(v) if x is not None and a - LOOK_S <= t[i] < b]
+        return t[keep], [v[i] for i in keep]
+
+    def _reporting(self, pids: list[str], a: float, b: float) -> list[list[float]]:
+        """When these points, taken as one stream, have a reading that stands (validity's polled rule)."""
+        from baler.single import validity
+
+        t = np.unique(np.concatenate([self._series(p, a, b)[0] for p in pids])) if pids else np.empty(0)
+        if not len(t):
+            return []
+        factor, floor = self._validity()
+        ends = np.minimum(validity.held_until(t, factor, floor), np.append(t[1:], np.inf))
+        return _merged([[x, y] for x, y in zip(t.tolist(), ends.tolist())])
+
+    def states(self, pid: str, a: float, b: float) -> tuple[list, list]:
+        """(on spans, off spans) inside [a, b] by the point's readings: each reading (state_of) stands until the
+        next one, and no longer than the "Sensor not reporting" rule calls it valid (validity.held_until: the same
+        setting); a change-of-value point's beyond its own allowance while its equipment reports. Time in neither is
+        no data: before the first reading, past a reading's validity, or a reading that can't be read. Worked out
+        once over all the readings read for the point (a fault, then its past week: one pass), then clipped."""
+        got, c = self._his.get(pid), self._st.get(pid)
+        if not c or c[0] > a or c[1] < b:
+            lo, hi = (got[0] + LOOK_S, got[1]) if got and got[0] + LOOK_S <= a and got[1] >= b else (a, b)
+            c = self._st[pid] = (lo, hi, *self._states(pid, lo, hi))
+        return _clip([[a, b]], c[2]), _clip([[a, b]], c[3])
+
+    def _states(self, pid: str, a: float, b: float) -> tuple[list, list]:
+        from baler.single import validity
+
+        t, vals = self._series(pid, a, b)
+        if not len(t):
+            return [], []
+        rec = self._rec(pid)
+        enum = [x for x in str(rec.get("enum")).split(",")] if isinstance(rec.get("enum"), str) else None
+        factor, floor = self._validity()
+        cov = self._is_cov(pid)
+        nxt = np.append(t[1:], np.inf)
+        ends = np.minimum(validity.held_until(t, factor, floor, cov), nxt)
+        if not cov and enum is None:  # numbers (and bools): state_of for all of them at once
+            try:
+                v = np.asarray(vals, dtype=float)
+            except (TypeError, ValueError):  # words among them: one by one below
+                v = None
+            if v is not None:
+                ok, up = np.isfinite(v), v > ON_ABOVE
+                return (_clip([[a, b]], _runs(t[ok & up], ends[ok & up])),
+                        _clip([[a, b]], _runs(t[ok & ~up], ends[ok & ~up])))
+        mates = self._reporting(self._mates(pid), a, b) if cov and bool((ends < nxt).any()) else []
+        on, off = [], []
+        for x, e, n, v in zip(t.tolist(), ends.tolist(), nxt.tolist(), vals):
+            s = state_of(v, enum)
+            if s is None:
+                continue
+            seg = [[x, e]] + (_clip([[e, min(n, b)]], mates) if cov and n > e else [])
+            (on if s else off).extend(seg)
+        return _clip([[a, b]], _merged(on)), _clip([[a, b]], _merged(off))
+
+    def signal(self, equip: str | None, flt: str, spans: list) -> dict | None:
+        """The first of the equip's points matching `flt` with a reading over the spans: {"point" (its name), "on",
+        "off"} (spans inside `spans`), or None."""
+        if not equip or not spans:
+            return None
+        a, b = spans[0][0], spans[-1][1]
+        for pid in self._equip_points(equip, flt):
+            on, off = self.states(pid, a, b)
+            on, off = _clip(spans, on), _clip(spans, off)
+            if on or off:
+                return {"point": str(self._rec(pid).get("dis") or pid), "on": on, "off": off}
+        return None
+
+    def schedule(self, equip: str | None, site: str | None, spans: list) -> dict:
+        """#476: the fault's spans by the unit's schedule as Baler knows it. The site calendar's closed days and
+        holidays are off all day, whatever the sensor reads; the rest by the unit's occupancy sensor (off: outside
+        the schedule). {"priced": the spans known to be outside it, "in_schedule": known inside it, "unknown": no
+        occupancy data (no sensor, before its first reading, past a reading's validity, an unreadable reading),
+        "closed": the calendar's days, "sensor": its name or None, "source": words}."""
+        cal_spans, closed = self.closed_in(site, spans)
+        rest = _minus(spans, cal_spans)
+        occ = self.signal(equip, OCCUPANCY, rest) if rest else None
+        unocc, inside = (occ["off"], occ["on"]) if occ else ([], [])
+        unknown = _minus(rest, _merged(unocc + inside))
+        days = ", ".join(f"{d['date']} ({d['kind']}{': ' + d['label'] if d.get('label') else ''})" for d in closed)
+        cal = (f"the site calendar's off days ({days}), priced in full whatever the sensor reads" if closed
+               else "the site calendar (no day of this period marked closed)")
+        src = (f"the unit's occupancy sensor ({occ['point']}) and {cal}" if occ else
+               f"{cal}; the unit has no occupancy sensor with readings (Baler has no default occupied hours)")
+        return {"priced": _merged(cal_spans + unocc), "in_schedule": inside, "unknown": unknown, "closed": closed,
+                "sensor": occ["point"] if occ else None, "source": src}
+
+    @staticmethod
+    def _wall(secs, zone):
+        """Local wall-clock seconds of UTC epoch seconds, when the zone's offset is one over them all (most faults:
+        no clock change inside); None otherwise."""
+        import datetime as dt
+        import zoneinfo
+
+        if not len(secs):
+            return secs
+        try:
+            tz = zone if isinstance(zone, dt.tzinfo) else zoneinfo.ZoneInfo(str(getattr(zone, "key", zone)))
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+            return None
+        offs = {dt.datetime.fromtimestamp(int(x), tz).utcoffset() for x in (secs.min(), secs.max())}
+        if len(offs) != 1:
+            return None
+        off = int(next(iter(offs)).total_seconds())
+        # one offset at both ends need not mean none between (a span over a whole summer): checked at each day
+        days = np.arange(int(secs.min()), int(secs.max()) + 1, 86400)
+        if len(days) > 1 and any(int(dt.datetime.fromtimestamp(int(x), tz).utcoffset().total_seconds()) != off
+                                 for x in days):
+            return None
+        return secs + off
+
     def elec_rate(self, t: dict, site: str | None, spans: list) -> tuple[float | None, str, str | None]:
         """The electricity rate over a fault's spans: (rate, how it was read, what is left unpriced). With
         time-of-use periods (review M8: a TOU-only tariff costed nothing), each quarter hour of the fault at the
@@ -260,40 +601,94 @@ class Pricer:
         tou = t.get("tou") or []
         if not tou or not spans:
             return flat, "", None
-        import openhay as oh
-        import pandas as pd
+        total = sum(b - a for a, b in spans)
+        if total <= 0:
+            return flat, "", None
+        priced, known = self.rate_integral(site, spans, t)
+        if known <= 0:
+            return None, "", "electricity: not costed, no time-of-use period or energy_rate covers the fault's hours"
+        share = known / total
+        left = None if share >= 1 - 1e-12 else (f"electricity: {1 - share:.0%} of the fault's hours fall outside "
+                                                f"every time-of-use period and the tariff has no energy_rate: not costed")
+        # the hours with no rate add nothing, and are said so; the mean times the hours is the integral, exactly
+        return priced / total, f"time-of-use, the mean over the fault's hours in {self._zone(site)} time", left
 
-        zone = "UTC"
+    def _zone(self, site: str | None):
+        import openhay as oh
+
         rec = self._rec(site) if site else {}
         try:
-            zone = oh.haystack_tz(str(rec.get("tz"))) if rec.get("tz") else "UTC"
+            z = oh.haystack_tz(str(rec.get("tz"))) if rec.get("tz") else "UTC"
         except Exception:  # noqa: BLE001 - an unknown zone: UTC, said in the basis
-            zone = "UTC"
-        idx = pd.DatetimeIndex([])
+            z = "UTC"
+        return getattr(z, "key", z)
+
+    def rate_integral(self, site: str | None, spans: list, t: dict | None = None) -> tuple[float, float]:
+        """(the electricity rate integrated over the spans, in rate x seconds; the seconds that have a rate): each
+        stretch of time at the rate in force in it, cut at every local midnight and time-of-use boundary (#476 review
+        M1: not one mean rate over a fault's quarter hours, which charged another fault's peak hours to it)."""
+        import datetime as dt
+        import zoneinfo
+
+        t = self.tariff(site) if t is None else t
+        flat = float(t.get("energy_rate") or 0) or None
+        tou = t.get("tou") or []
+        spans = [[a, b] for a, b in spans if b > a]
+        if not spans:
+            return 0.0, 0.0
+        if not tou:
+            s = sum(b - a for a, b in spans)
+            return ((flat or 0.0) * s, s if flat else 0.0)
+        try:
+            tz = zoneinfo.ZoneInfo(str(self._zone(site)))
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+            tz = dt.timezone.utc
+        mins = sorted({0} | {int(v.split(":")[0]) * 60 + int(v.split(":")[1]) for p in tou for v in (p["from"], p["to"])})
+        d0 = dt.datetime.fromtimestamp(spans[0][0], tz).date() - dt.timedelta(days=1)
+        d1 = dt.datetime.fromtimestamp(spans[-1][1], tz).date() + dt.timedelta(days=1)
+        cuts, d = [], d0
+        while d <= d1:
+            cuts += [dt.datetime(d.year, d.month, d.day, m // 60, m % 60, tzinfo=tz).timestamp() for m in mins if m < 1440]
+            d += dt.timedelta(days=1)
+        cuts = np.unique(np.asarray(cuts, float))
+        lo, hi = [], []
         for a, b in spans:
-            idx = idx.append(pd.date_range(pd.Timestamp(a, unit="s", tz="UTC").ceil("15min"),
-                                           pd.Timestamp(b, unit="s", tz="UTC"), freq="15min", inclusive="left"))
-        if not len(idx):
-            idx = pd.DatetimeIndex([pd.Timestamp(spans[0][0], unit="s", tz="UTC")])
-        loc = idx.tz_convert(zone)
-        rate = np.full(len(loc), flat if flat is not None else np.nan)
-        m = loc.hour * 60 + loc.minute
+            inner = cuts[(cuts > a) & (cuts < b)]
+            edges = np.concatenate(([a], inner, [b]))
+            lo.append(edges[:-1])
+            hi.append(edges[1:])
+        lo, hi = np.concatenate(lo), np.concatenate(hi)
+        rate = self._rates(np.floor((lo + hi) / 2).astype(np.int64), site, t)
+        has = ~np.isnan(rate)
+        return float(np.sum(np.where(has, rate, 0.0) * (hi - lo))), float(np.sum((hi - lo)[has]))
+
+    def _rates(self, secs: np.ndarray, site: str | None, t: dict) -> np.ndarray:
+        """The electricity rate in force at each of `secs` (epoch seconds), NaN where none is: time of use in the
+        site's local time, a site calendar's closed day or holiday a weekend day (as energy._rate has it)."""
+        import pandas as pd
+
+        flat = float(t.get("energy_rate") or 0) or None
+        tou = t.get("tou") or []
+        zone = self._zone(site)
+        ns = secs.astype(np.int64) * 10**9
+        wall = self._wall(secs, zone)
+        if wall is None:  # the zone's offset changes inside the spans (a clock change): pandas, stamp by stamp
+            loc = pd.DatetimeIndex(ns.view("M8[ns]")).tz_localize("UTC").tz_convert(zone)
+            wall = loc.tz_localize(None).asi8 // 10**9  # local wall-clock seconds
+        rate = np.full(len(wall), flat if flat is not None else np.nan)
+        m = (wall % 86400) // 60
+        day = wall // 86400
+        wd = (day + 3) % 7  # 1970-01-01 was a Thursday: Monday is 0
         off = self._off(site)
-        offm = loc.strftime("%Y-%m-%d").isin(off) if off else np.zeros(len(loc), bool)
+        offm = np.isin(day, [(np.datetime64(d) - np.datetime64("1970-01-01")).astype(int) for d in off]) if off \
+            else np.zeros(len(wall), bool)
         for p in tou:
             days = p.get("days", "all")
-            wd = loc.day_of_week
             dm = ((wd < 5) & ~offm) if days == "weekdays" else ((wd >= 5) | offm) if days == "weekends" else (wd >= 0)
             x, y = (int(v.split(":")[0]) * 60 + int(v.split(":")[1]) for v in (p["from"], p["to"]))
             tm = (m >= x) & (m < y) if x < y else (m >= x) | (m < y)
             rate[np.asarray(dm & tm)] = float(p["rate"])
-        known = ~np.isnan(rate)
-        if not known.any():
-            return None, "", "electricity: not costed, no time-of-use period or energy_rate covers the fault's hours"
-        mean = float(rate[known].mean()) * known.mean()  # the hours with no rate add nothing, and are said so
-        left = None if known.all() else (f"electricity: {1 - known.mean():.0%} of the fault's hours fall outside "
-                                         f"every time-of-use period and the tariff has no energy_rate: not costed")
-        return mean, f"time-of-use, the mean over the fault's hours in {getattr(zone, 'key', zone)} time", left
+        return rate
 
     def per_hour(self, rule_key: str | None, equip: str | None, site: str | None, spans: list) -> dict | None:
         """{cost_per_hour, basis, currency} for a pack rule's fault on an equip, or None (no model)."""
@@ -310,6 +705,9 @@ class Pricer:
         elec, elec_how, elec_left = self.elec_rate(t, site, spans)
         gas = float(t.get("gas_rate") or 0) or None
         total, parts, sized, unpriced, by_stream, unrated = 0.0, [], 0, [], {}, 0
+        left_out: list[str] = []  # #476: seasonal parts left out (no signal to show their season)
+        seasonal: dict = {}  # #476: stream -> (its command's filter, its word), priced only while that reads on
+        coef: dict = {}  # stream -> (kW of electricity or fuel per hour of fault, "elec" or "gas"): the rate apart
         if elec_left and elec is not None and any(st != "heat" for st, _ in streams):
             unpriced.append(elec_left)  # part of the hours: the rest is priced, and the cost is partial
         kind = _kind(self._rec(equip)) if equip else None
@@ -322,7 +720,11 @@ class Pricer:
                 continue
             note = f"{'gas ' if stream == 'heat' else ''}{rate:.4g} {cur or ''}/kWh".replace(" /", "/") + (
                 f" ({elec_how})" if stream != "heat" and elec_how else "")
-            if isinstance(frac, tuple):
+            if rule_key in OFF_SCHEDULE and stream in SEASON:  # #476: only in its season: the caller (off_schedule)
+                # prices it only over the time the unit's own command reads on
+                f, fnote = frac, f"{frac:.0%} while its {SEASON[stream][1]} command reads on"
+                seasonal[stream] = SEASON[stream]
+            elif isinstance(frac, tuple):
                 flt, fallback = frac
                 m = self._mean(equip, flt, spans) if equip else None
                 f, fnote = ((max(0.0, min(m, 100.0)) / 100, f"{m:.0f}% measured") if m is not None
@@ -346,6 +748,8 @@ class Pricer:
                 parts.append(f"{stream} {snote} × {fnote} × {note}")
             total += c
             by_stream[stream] = by_stream.get(stream, 0.0) + c
+            k0 = coef.get(stream, (0.0, None))[0]
+            coef[stream] = (k0 + c / rate, "gas" if stream == "heat" else "elec")
         parts += unpriced
         basis = f"{what}: " + "; ".join(parts)
         # not costed: by why each stream wasn't (review round 2: a fault partly unpriced and partly unsized was
@@ -365,5 +769,58 @@ class Pricer:
         # streams: the cost per hour on each energy stream, so faults on the same equipment at the same time
         # don't count the same stream twice (faults.summarize)
         return {"cost_per_hour": round(total, 2), "exact_per_hour": total, "basis": basis, "currency": cur,
-                "streams": by_stream,
+                "streams": by_stream, "coef": coef, **({"seasonal": seasonal} if seasonal else {}),
+                **({"left_out": left_out} if left_out else {}),
                 **({"partial": "; ".join(unpriced)} if unpriced else {})}
+
+    def stream_cost(self, site: str | None, coef: tuple, spans: list) -> float:
+        """One energy stream's cost over spans: its kW (coef) at the rate in force in each stretch of them."""
+        kw, kind = coef
+        if kind == "gas":
+            return kw * float(self.tariff(site).get("gas_rate") or 0) * _hours(spans)
+        return kw * self.rate_integral(site, spans)[0] / 3600
+
+    def off_schedule(self, rule_key: str, equip: str | None, site: str | None, intervals: list) -> dict | None:
+        """#476: a fault of a unit running when it should be off, priced only over its time outside the unit's
+        schedule (schedule()): each part, fan and the seasonal one, over its own time at the rate in force then
+        (#476 review H2, H3, M1). A seasonal part (cooling) counts only the time its command reads on (held as
+        validity holds a reading); time its command has no reading is left out of it and said. Hours with no
+        occupancy data are neither priced nor called inside the schedule: with any, the cost is a range, from the
+        known hours alone to those plus the unknown ones. per_hour's answer with: "parts" [{"what", "hours", "cost"}],
+        "exact" (the cost) or "range" [low, high], and the hours."""
+        sched = self.schedule(equip, site, intervals)
+        price = self.per_hour(rule_key, equip, site, intervals)
+        out = {"schedule": sched, "price": price}
+        if not price or price.get("cost_per_hour") is None:
+            return out
+        priced, unknown = sched["priced"], sched["unknown"]
+        both = _merged(priced + unknown)
+        parts, hi_parts, left = [], [], []
+        measured = True
+        for stream, c in price["coef"].items():
+            if stream in price.get("seasonal", {}):
+                flt, word = price["seasonal"][stream]
+                sig = self.signal(equip, flt, both)
+                on = sig["on"] if sig else []
+                read = _merged(on + (sig["off"] if sig else []))
+                measured = measured and not _minus(priced, read)  # every priced hour had a command reading
+                gap = _minus(both, read)  # left out of the figure, or of either end of a range
+                if gap:
+                    left.append(f"{word} left out for {_hours(gap):,.3f} h: no {word} command reading then "
+                                f"(a seasonal part is priced only while its command reads on)")
+                lo_iv, hi_iv = _clip(priced, on), _clip(both, on)
+                what = f"{word} (while its command reads on)"
+            else:
+                lo_iv, hi_iv, what = priced, both, {"fan": "fan", "elec": "load", "pump": "pump"}.get(stream, stream)
+            parts.append({"what": what, "stream": stream, "iv": lo_iv, "hours": _hours(lo_iv),
+                          "cost": self.stream_cost(site, c, lo_iv)})
+            hi_parts.append(self.stream_cost(site, c, hi_iv) if unknown else None)
+        out.update(parts=parts, hours_priced=_hours(priced), hours_in_schedule=_hours(sched["in_schedule"]),
+                   hours_unknown=_hours(unknown), measured=measured and bool(price.get("seasonal")),
+                   cool_left=left)
+        low = sum(p["cost"] for p in parts)
+        if unknown:
+            out["range"] = [low, sum(hi_parts)]
+        else:
+            out["exact"] = low
+        return out

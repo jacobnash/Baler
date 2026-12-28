@@ -507,36 +507,210 @@ def _rule_as_judged(app, rule: dict | None, rule_id: str | None, subject: str, s
     return out
 
 
-def _cost(app, rule: dict | None, rule_id, cls: str, subject: str, site: str | None, rows: list, a: float, b: float,
-          tz: str) -> dict:
-    """F14 for the evidence window: per day and per year, the formula, the hours counted, the tariff or the
-    words "no tariff". No cost on safety, comfort and data findings."""
+def _tariff_text(tariff: dict) -> str:
+    return (f"{tariff.get('name') or 'tariff'}: " + ", ".join(
+        f"{k} {tariff[k]}" for k in ("rate", "elec_rate", "gas_rate", "demand_rate", "currency") if tariff.get(k)
+    )) if tariff else "no tariff"
+
+
+def costs(app, fs: list[dict], now: float, period: tuple | None = None, pricer=None) -> list[dict]:
+    """#478: each finding's cost, in the order given: the cost of its whole fault, from its start (fault_dates: each
+    f's "start", its first period's) to its end or now, said with that period; or with `period` (start, end) the
+    cost over that period, a dashboard's range, the same figure fault history and the faults tile give for it. Priced
+    by faults.priced, the one function every cost page reads, over the stored fault periods (one read of the alarms
+    for the whole list). Not costed only for a true reason, said: its class carries no cost, it was raised by hand,
+    its rule has no cost model, its site has no tariff (or no rate, or no size), or no fault period of it is stored."""
     from baler import haystack_api as ha
     from baler.single import fault_cost, faults
 
-    if cls in ("safety", "comfort", "data"):
-        return {"costed": False, "why": f"{cls} findings carry no cost"}
-    got = faults.summarize(app, rows, a, b, {rule_id: rule or {}}) if rows else {"rows": []}
-    row = next(iter(got["rows"]), None)
-    pricer = fault_cost.Pricer(app)
-    tariff = pricer.tariff(ha.uri_to_ref(site)) if site else {}
-    tariff_text = (f"{tariff.get('name') or 'tariff'}: " + ", ".join(
-        f"{k} {tariff[k]}" for k in ("rate", "elec_rate", "gas_rate", "demand_rate", "currency") if tariff.get(k)
-    )) if tariff else "no tariff"
-    if not row or row.get("cost") is None:
-        return {"costed": False, "why": (row or {}).get("not_costed") or "no fault hours in the window",
-                "tariff": tariff_text}
-    days = max((b - a) / 86400, 1 / 24)
-    per_day = row["cost"] / days
-    estimated = "measured" not in (row.get("cost_basis") or "")
+    pricer = pricer or fault_cost.Pricer(app)
+    out: list[dict | None] = []
+    keys, todo = [], []
+    for i, f in enumerate(fs):
+        site = f.get("site") or None
+        tariff = pricer.tariff(ha.uri_to_ref(site)) if site else {}
+        base = {"tariff": _tariff_text(tariff)}
+        if f.get("class") in ("safety", "comfort", "data"):
+            out.append({"costed": False, "why": f"{f['class']} findings carry no cost"})
+            continue
+        if f.get("kind") == "manual" or not f.get("rule_id"):
+            out.append({**base, "costed": False, "why": "raised by hand: no rule, so no cost model to cost it"})
+            continue
+        tl = f.get("timeline") or {}
+        end = None if tl.get("on", f.get("occurring")) else tl.get("end", f.get("last_seen"))
+        a, b = period if period else (f.get("start") or f["first_seen"], now if end is None else min(end, now))
+        b = max(a, b)
+        eq = ha.uri_to_ref(f["subject"])
+        keys.append((f["rule_id"], eq, a, b))
+        todo.append((i, f, eq, a, b, end, base))
+        out.append(None)
+    subjects = {f["subject"] for _i, f, *_x in todo}
+    pts = {u for u, (e, _s) in _point_map(app).items() if e in subjects} if subjects else set()
+    zones: dict = {}
+
+    def zone(site):
+        return zones[site] if site in zones else zones.setdefault(site, site_tz(app, site))
+    # #476 review H4: the per-day figure Today ranks by is the past week's cost over 7 days, the same window for
+    # every fault (7 days of the site's clock, ending now): the part of each fault's cost from then on, worked out
+    # in the same pricing pass as its whole cost (a fault wholly inside the week: its whole cost)
+    w0s = {i: _days_before(now, zone(f.get("site") or None), 7) for i, f, *_x in todo} if period is None else {}
+    got = faults.priced(app, keys, pricer, pts, week_from={(f["rule_id"], eq): w0s[i] for i, f, eq, a, b, *_x in todo
+                                                           if i in w0s and a < w0s[i] < b})
+    week = {}
+    for i, f, eq, a, b, end, base in todo:
+        if i in w0s:
+            row = got.get((f["rule_id"], eq))
+            week[i] = (w0s[i], row if a >= w0s[i] else (row or {}).get("week") if a < w0s[i] < b else None)
+    for i, f, eq, a, b, end, base in todo:
+        site = f.get("site") or None
+        tz = zone(site)
+        # #476: the site calendar's closed days and holidays in the period (said, and not counted as representative)
+        shut, closed = pricer.closed_in(ha.uri_to_ref(site), [[a, b]]) if site and b > a else ([], [])
+        open_days = (b - a - sum(y - x for x, y in shut)) / 86400
+        out[i] = _cost_of(f, got.get((f["rule_id"], eq)), a, b, end if not period else b, tz,
+                          {**base, **_calendar_words(closed), "open_days": round(open_days, 2)}, week.get(i))
+    return out
+
+
+def _days_before(now: float, tz: str | None, n: int) -> float:
+    """The moment n days of the site's clock before now (a clock change between: still n calendar days)."""
+    from datetime import timedelta
+
+    z = ZoneInfo(tz or "UTC")
+    d = datetime.fromtimestamp(now, z).replace(tzinfo=None) - timedelta(days=n)
+    return d.replace(tzinfo=z).timestamp()
+
+
+def _rate_digits(hours: float, cost: float) -> int:
+    """#476 review M2: the fewest decimals (4 or more) of a rate that, times the hours as printed, gives the cost to
+    the cent: a formula's own arithmetic is the figure."""
+    h = round(hours, 3)
+    for d in range(4, 12):
+        if h and round(h * round(cost / h, d), 2) == round(cost, 2):
+            return d
+    return 12
+
+
+def _arith(parts: list[tuple], cur: str) -> str:
+    """Each part as hours x rate = amount (cents always shown), then their sum: [(label, hours, amount)]."""
+    cu = f" {cur}" if cur else ""
+    out = []
+    for label, h, c in parts:
+        if h:
+            d = _rate_digits(h, c)
+            out.append(f"{label}{h:,.3f} h x {c / h:,.{d}f}{cu}/h = {c:,.2f}{cu}")
+        else:
+            out.append(f"{label}0.000 h = 0.00{cu}")
+    total = sum(round(c, 2) for _l, _h, c in parts)
+    return "; ".join(out) + (f"; together {total:,.2f}{cu}" if len(parts) > 1 else "")
+
+
+REPRESENTATIVE_DAYS = 28  # #476: a yearly figure only from at least this many days the site calendar has open
+
+
+def _calendar_words(closed: list[dict]) -> dict:
+    """#476: the finding says when the site calendar marks its period closed."""
+    if not closed:
+        return {}
+    days = "; ".join(f"{d['date']} ({d['kind']}{': ' + d['label'] if d.get('label') else ''})" for d in closed[:31])
+    more = f" and {len(closed) - 31} more" if len(closed) > 31 else ""
+    return {"closed_days": closed, "calendar": f"the site calendar marks {len(closed)} day{'s' if len(closed) != 1 else ''}"
+                                              f" of this period closed or a holiday: {days}{more}"}
+
+
+def _week_of(week: tuple | None, cur: str, tz: str) -> dict:
+    """#476 review H4: the past week's figure Today ranks by: {"per_day", "per_day_words"}; none without priced
+    hours in the past 7 days."""
+    if not week:
+        return {"per_day": None, "per_day_words": None}
+    w0, row = week
+    hp = (row or {}).get("hours_priced", (row or {}).get("hours")) or 0
+    if not row or row.get("cost") is None or hp <= 0:
+        return {"per_day": None, "per_day_words": f"no priced fault hours in the past 7 days (from {local(w0, tz)})"}
+    from baler.single.dashboards import _fmt  # the shared money formatter
+
+    cu = f" {cur}" if cur else ""
+    pd_ = round(row["cost"] / 7, 2)
+    return {"per_day": pd_, "per_day_words": f"{_fmt(pd_)}{cu} a day over the past 7 days ({_fmt(row['cost'])}{cu} "
+                                            f"from {local(w0, tz)})"}
+
+
+def _cost_of(f: dict, row: dict | None, a: float, b: float, end: float | None, tz: str, base: dict,
+             week: tuple | None = None) -> dict:
+    """A finding's cost dict from fault history's row over a..b: what every page shows of it, with its period.
+    #476: the hours actually priced (a fault of running when it should be off: those outside the unit's schedule),
+    a range where hours have no occupancy data, a yearly figure only from a representative period, and (review H4)
+    a per-day figure from the past week only. The formula's own arithmetic is the figure (review M2): its amounts
+    keep their cents; the other words use the shared money formatter."""
+    from baler.single.dashboards import _fmt
+
+    when = {"start": a, "end": end, "start_local": local(a, tz), "end_local": local(end, tz) if end is not None else None,
+            "on": end is None, "at": b, "at_local": local(b, tz)}
+    # an open fault's period ends at the moment it was worked out, said as such (a frozen copy never says "now")
+    when["words"] = (f"from {when['start_local']} to {when['end_local']}" if end is not None
+                     else f"from {when['start_local']} to {when['at_local']} (still in fault then)")
+    base = {**base, "period": when}
+    if row is None:
+        return {**base, "costed": False, "per_day": None,
+                "why": f"no fault period of this rule on this equipment is stored {when['words']}"}
+    if row.get("finding_class") == "health and safety":
+        return {**base, "costed": False, "per_day": None, "why": "a health and safety finding: not costed, by design"}
     cur = row.get("currency") or ""
-    return {"costed": True, "currency": cur, "per_day": round(per_day, 2), "per_year": round(per_day * 365, 2),
-            "hours": row["hours"], "days": round(days, 2), "cost_per_hour": row["cost_per_hour"],
-            "basis": row.get("cost_basis"), "tariff": tariff_text, "estimated": estimated,
-            "formula": f"{row['hours']:.2f} h in fault over {days:.2f} days x {row['cost_per_hour']:.2f} {cur}/h "
-                       f"= {per_day:,.2f} {cur} a day; x 365 days = {per_day * 365:,.0f} {cur} a year (not 8,760 h: "
-                       "the fault's own hours a day)",
-            "window": [local(a, tz), local(b, tz)]}
+    cu = f" {cur}" if cur else ""
+    if row.get("cost") is None:
+        rng = row.get("cost_range")
+        return {**base, "costed": False, "per_day": None, "why": row.get("not_costed") or "not costed",
+                "hours": row["hours"],
+                **({"range": rng, "schedule": row.get("schedule"), "currency": cur,
+                    "hours_unknown": row.get("hours_unknown"), "hours_priced": row.get("hours_priced"),
+                    "text": f"between {_fmt(rng[0])} and {_fmt(rng[1])}{cu} {when['words']}"} if rng else {})}
+    days = max((b - a) / 86400, 1 / 24)
+    hp = row.get("hours_priced", row["hours"])
+    if row.get("cost_parts"):
+        parts = [(f"{p['what']} ", p["hours"], p["cost"]) for p in row["cost_parts"]]
+    else:
+        parts = [("", row["hours"], row["hours"] * row["exact_per_hour"] if row.get("exact_per_hour") is not None
+                  else row["cost"])]
+    arith = _arith(parts, cur)
+    if row.get("cost_shared_with"):  # the energy counted under another fault comes off, said and subtracted
+        full = round(sum(round(c, 2) for _l, _h, c in parts), 2)
+        arith += (f"; less {full - row['cost']:,.2f}{cu} of its energy counted under "
+                  f"{', '.join(row['cost_shared_with'])} ({row['cost_shared_hours']:,.3f} h) = {row['cost']:,.2f}{cu}")
+    hours = (f"{hp:,.3f} h priced, of {row['hours']:,.3f} h in fault {when['words']} ({row['hours_in_schedule']:,.3f} h "
+             f"inside the unit's schedule not priced; {row['schedule']})" if "hours_priced" in row
+             else f"{row['hours']:,.3f} h in fault {when['words']}")
+    formula = f"{hours}: {arith}" + "".join(f" ({x})" for x in row.get("season_left") or [])
+    open_days = base.get("open_days", days)
+    year = round(row["cost"] / days * 365, 2) if open_days >= REPRESENTATIVE_DAYS else None
+    text = (f"counted under {', '.join(row.get('cost_shared_with') or [])} {when['words']}"
+            if row.get("cost_counted_elsewhere") else f"{_fmt(row['cost'])}{cu} {when['words']}")
+    year_words = (f"{_fmt(year)}{cu} a year, from {open_days:.0f} days the site calendar has open" if year is not None
+                  else f"no yearly figure: {open_days:.1f} days of this period are not marked closed, and a year is "
+                       f"worked out only from {REPRESENTATIVE_DAYS} or more; the cost so far is {text}")
+    basis = row.get("cost_basis") or ""
+    return {**base, "costed": True, "currency": cur, "cost": row["cost"], "cost_below_cent": row.get("cost_below_cent"),
+            **_week_of(week, cur, tz), "per_year": year, "year_words": year_words, "hours": row["hours"],
+            "hours_priced": round(hp, 3), "days": round(days, 2), "cost_per_hour": row["cost_per_hour"],
+            "exact_per_hour": row.get("exact_per_hour"), "basis": basis,
+            "estimated": not (row.get("season_measured") or "measured" in basis),
+            "partial": row.get("partial"), "shared_with": row.get("cost_shared_with"),
+            "shared_hours": row.get("cost_shared_hours"), "formula": formula, "text": text,
+            # #476 review L3: what a role that may not see rates gets in the formula's place
+            "formula_no_rate": f"{hours}: {row['cost']:,.2f}{cu}",
+            **({"schedule": row["schedule"]} if row.get("schedule") else {}),
+            **({"season_left": row["season_left"]} if row.get("season_left") else {}),
+            **({"left_out": row["left_out"]} if row.get("left_out") else {})}
+
+
+def with_costs(app, outs: list[dict], now: float) -> list[dict]:
+    """#478: public() findings with their cost now (costs(): the whole fault, with its period) as "cost"; the cost
+    frozen in their evidence, worked out at the time over that evidence's window, is kept apart as
+    "cost_as_captured" and never rewritten."""
+    for o, c in zip(outs, costs(app, outs, now)):
+        if "cost" in o and "cost_as_captured" not in o:
+            o["cost_as_captured"] = o["cost"]
+        o["cost"] = c
+    return outs
 
 
 def _alarm_rows(app, rule_id: str, points: list[str], a: float, b: float, valid_only: bool = False) -> list[tuple]:
@@ -608,13 +782,21 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
              flagged: list[str] | None = None, period: dict | None = None) -> tuple[str, str]:
     """The snapshot's body (JSON) and its SHA-256, read but not stored. Its chart covers `period` (#470: the most
     recent fault period, fault_dates.chart_window), else the finding's latest one; `window`, when given, is both the
-    chart's and the cost's. The cost is read over its own window (_cost_window), said with it."""
+    chart's and the cost's. Otherwise the cost is the whole fault's so far (#478: costs(), from its start to its end
+    or now), said with its period; the evidence's sufficiency is read over its own window (_cost_window)."""
     from baler.single import fault_dates
 
     rules = all_rules(app)
     rule = rules.get(f["rule_id"]) if f.get("rule_id") else None
     tz = site_tz(app, f["site"] or None)
     flagged = flagged or (_snap_points(app, f["id"]) if f.get("id") else []) or []
+    cost_period = window
+    whole = dict(f)  # the fault as costs() reads it: its start, and its end or still on
+    if f.get("id") and f.get("kind") not in ("manual", "data") and f.get("rule_id"):
+        tl = fault_dates.finding(app, f, now, full=False)
+        whole.update(start=tl["start"], timeline={"on": tl["on"], "end": tl["end"]})
+    elif period:
+        whole.update(start=period["start"], timeline={"on": period["end"] is None, "end": period["end"]})
     cost_window = window or _cost_window(f["first_seen"], now)
     if window is None:
         period = period or latest_period(app, f, now)
@@ -622,8 +804,6 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
     a, b = window
     series, faults_in = chart_series(app, f, flagged, a, b)
     ca, cb = cost_window
-    # the cost over its own window (unchanged by #470): the faults it counts are the building faults there
-    rows = _alarm_rows(app, f["rule_id"], flagged, ca, cb, valid_only=True) if f.get("rule_id") else []
     s = settings(app)
     cfg = rule_settings(app, f.get("rule_id"))
     # the evidence's sufficiency ("Data: not judged", the export's doubtful count) is read over the window it was
@@ -648,8 +828,8 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
                                "last": local(x["t"][-1] / 1000, tz) if x["t"] else None} for x in judged_on],
                    "missing": missing, "not_checked": unchecked, "coverage": cov, "outcome": outcome,
                    **({"over": {"start_local": local(ca, tz), "end_local": local(cb, tz)}} if (ca, cb) != (a, b) else {})}
-    tariff_cost = _cost(app, rule, f.get("rule_id"), f["class"], f["subject"], f["site"] or None,
-                        [r[:5] for r in rows], ca, cb, tz)
+    # #478: the whole fault's cost so far (or over the window given), worked out now and frozen as worked out now
+    tariff_cost = costs(app, [whole], now, period=cost_period)[0]
     assumptions = [
         {"what": "time zone", "value": tz, "source": "the site record's tz tag, else the install's"},
         {"what": "clear period before \"verified\" is proposed",
@@ -660,6 +840,15 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
     if tariff_cost.get("basis"):
         assumptions.append({"what": "cost per hour", "value": f"{tariff_cost['cost_per_hour']} {tariff_cost['currency']}",
                             "source": tariff_cost["basis"]})
+    if tariff_cost.get("costed"):  # the hours the figure prices, and its arithmetic (#478)
+        assumptions.append({"what": "hours priced", "value": f"{tariff_cost['hours_priced']:.3f} h "
+                                                             f"{tariff_cost['period']['words']}",
+                            "source": f"fault history's periods of this rule on this equipment: {tariff_cost['formula']}"})
+        assumptions.append({"what": "a year", "value": tariff_cost["year_words"],
+                            "source": f"only from a period of at least {REPRESENTATIVE_DAYS} days the site calendar has "
+                                      "open (ours, not from a standard)"})
+    if tariff_cost.get("calendar"):  # #476: the site calendar has the period closed: said
+        assumptions.append({"what": "site calendar", "value": tariff_cost["calendar"], "source": "the site calendar"})
     assumptions.append({"what": "tariff", "value": tariff_cost.get("tariff") or "no tariff", "source": "Energy, tariffs"})
     ev = _finite({
         "kind": kind, "captured_at": now, "captured_at_local": local(now, tz), "tz": tz,
@@ -2847,9 +3036,11 @@ def duration(app, f: dict, now: float) -> dict:
 
 
 def listing(app, sc, site: str | None = None, state: str = "open", now: float | None = None, limit: int | None = None,
-            offset: int = 0, closed_since: float | None = None, kind: str | None = None) -> list[dict]:
+            offset: int = 0, closed_since: float | None = None, kind: str | None = None,
+            costed: bool = True) -> list[dict]:
     """The findings a caller may see. closed_since: the open ones, and only the closed ones changed since then.
-    kind: "data" (the System line's data and connection items) or "building" (every other)."""
+    kind: "data" (the System line's data and connection items) or "building" (every other). costed False: a
+    reader that never shows a cost (a unit's state) is not given one (#478: "cost" is then the frozen one)."""
     now = now or time.time()
     where, args = [], []
     if kind == "data":
@@ -2886,7 +3077,9 @@ def listing(app, sc, site: str | None = None, state: str = "open", now: float | 
         tls = fault_dates.timelines(app, fs, now)  # every finding's start, count and hours in a few queries (#475)
         facts = fault_dates.not_now_facts(app, fs, now, tls)  # and what "not now" means for each (#472), likewise
         pre["past"] = _from_history(app, [f["id"] for f in fs])
-        return [public(app, f, None, now, timeline=tls.get(f["id"]), not_now_facts=facts) for f in fs]
+        outs = [public(app, f, None, now, timeline=tls.get(f["id"]), not_now_facts=facts) for f in fs]
+        # #478: each one's cost, its whole fault's with its period, priced for the whole list at once (costs())
+        return with_costs(app, outs, now) if costed else outs
 
 
 # ------------------------------------------------------------------ routes
@@ -2941,7 +3134,9 @@ def register(app) -> None:
         except FindingError as exc:
             send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
             return
-        send_json(h, 201 if created else 200, {**public(app, f, claims), "created": created})
+        now = time.time()
+        send_json(h, 201 if created else 200, {**with_costs(app, [public(app, f, claims, now)], now)[0],
+                                               "created": created})
 
     @app.route("GET", "/findings/", "/findings/{n}")
     def get_one(h, app, path, query, body):
@@ -2950,7 +3145,8 @@ def register(app) -> None:
             return
         f = found(h, claims, int(path.strip("/").split("/")[1]))
         if f:
-            send_json(h, 200, public(app, f, claims, full=True))
+            now = time.time()  # #478: its cost now, the whole fault's, with its period (the frozen one kept apart)
+            send_json(h, 200, with_costs(app, [public(app, f, claims, now, full=True)], now)[0])
 
     @app.route("PATCH", "/findings/", "/findings/{n}")
     def patch_one(h, app, path, query, body):
@@ -2961,7 +3157,9 @@ def register(app) -> None:
         if not f:
             return
         try:
-            send_json(h, 200, public(app, edit(app, f["id"], json_body(h), actor_of(app, claims)), claims))
+            now = time.time()
+            send_json(h, 200, with_costs(app, [public(app, edit(app, f["id"], json_body(h), actor_of(app, claims)),
+                                                      claims, now)], now)[0])
         except FindingError as exc:
             send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
 
@@ -2976,6 +3174,8 @@ def register(app) -> None:
         if not f:
             return
         try:
-            send_json(h, 200, public(app, act(app, f["id"], parts[2], json_body(h), actor_of(app, claims)), claims))
+            now = time.time()
+            send_json(h, 200, with_costs(app, [public(app, act(app, f["id"], parts[2], json_body(h),
+                                                                actor_of(app, claims)), claims, now)], now)[0])
         except FindingError as exc:
             send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})

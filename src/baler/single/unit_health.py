@@ -820,7 +820,8 @@ def estate(app, now: float) -> dict:
     except Exception:  # unreadable: each rule's own run says whether it checked the unit
         log.warning("unit_health: rule_judgement not readable", exc_info=True)
         said = []
-    return {"findings": fx.listing(app, EVERYTHING, None, "all", now, closed_since=now), "rep": fx.reporting(app, now),
+    return {"findings": fx.listing(app, EVERYTHING, None, "all", now, closed_since=now, costed=False),
+            "rep": fx.reporting(app, now),
             "checks": rules(app, now), "markers": _his_markers(app), "judgement": said, "stuck": stuck_points(app, now),
             "words": {(j["rule_id"], j["point_uri"]): (j["judged"], j["reason"], j["detail"]) for j in said}}
 

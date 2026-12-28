@@ -260,7 +260,8 @@ def test_a_chart_is_drawn_in_its_sites_zone_and_names_it(tmp_path):
                       equipRef=f"@{s}.mtr", siteRef="@" + s, dis=f"{s.title()} kW")]
     import_records(app.store, [oh.from_hayson(r) for r in recs], "site")
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-    noon = now.replace(hour=12) - timedelta(days=2)  # a day over at both sites, whatever the hour now
+    # a day over at both sites (30 h back is past Chicago's midnight) and still inside what findings look back over
+    noon = (now - timedelta(hours=30)).replace(hour=12)
     local = {s: ZoneInfo(f"America/{tz}") for s, tz in zones.items()}
     # a fault over Boston's noon that day: a finding's chart covers its fault period (#470), so 12:00 is on its axis
     fault_at = noon.astimezone(local["boston"]).replace(hour=12).timestamp()

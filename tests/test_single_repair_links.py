@@ -262,7 +262,8 @@ def test_the_page_names_no_site_person_or_other_finding(app, served):  # noqa: F
         assert r.status_code == 200 and "AHU-1" in r.text and "room Mech 2.14" in r.text
         for never in ("Alpha", "Campus", "Zulu", "AHU-2", "Tom", "acme", "operator", "example.com", "cost", "r-hc", "<script"):
             assert never not in r.text, never
-        assert set(re.findall(r"F-\d+", r.text)) == {f"F-{alpha['number']}"}
+        # the link's own token is random and may itself read like a finding's number
+        assert set(re.findall(r"F-\d+", r.text.replace(link.rsplit("/", 1)[-1], ""))) == {f"F-{alpha['number']}"}
 
 
 @pytest.mark.parametrize("trusted, headers, on", [

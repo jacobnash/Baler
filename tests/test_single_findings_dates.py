@@ -39,6 +39,14 @@ PW = "dates-pass-2026"
 R0 = float(int(time.time()) // 900 * 900)  # the last reading: the 15-minute step before the test began
 
 
+@pytest.fixture(autouse=True)
+def _r0_is_now():
+    """R0 is taken when each test starts, not when the file is collected: in a long run the file can start more
+    than an hour after collection, and readings that end that long ago are too old for a rule to judge."""
+    global R0
+    R0 = float(int(time.time()) // 900 * 900)
+
+
 def _app(path, monkeypatch, spans, days=20):
     """A site with `days` of readings to R0: the AHU's heating valve at 40% over each (start, end) of `spans`, its
     cooling valve always at 40%, its fan running."""

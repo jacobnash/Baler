@@ -446,8 +446,17 @@ def _uncosted(tot: dict) -> str:
     n = tot.get("faults_not_costed") or 0
     p = tot.get("faults_partly_costed") or 0
     return ((f" (excludes {_fmt(tot.get('hours_not_costed'))} h of {n} fault{'s' if n != 1 else ''} not costed)" if n else "")
+            + (f" ({tot['cost_ranges_says']})" if tot.get("cost_ranges_says") else "")  # #476 review M5
             + (f" (provisional: {p} fault{'s are' if p != 1 else ' is'} partly costed, a rate is missing from the tariff)"
                if p else ""))
+
+
+def _fault_hours(r: dict, h: str = ""):
+    """#476 review M3: the hours beside a cost are the hours it prices, of the hours in fault, where they differ
+    (`h`: the unit after each number, for the text report)."""
+    if r.get("hours_priced") is not None and r["hours_priced"] != r["hours"]:
+        return f"{_fmt(r['hours_priced'])}{h} priced of {_fmt(r['hours'])}{h} in fault"
+    return f"{_fmt(r['hours'])}{h}" if h else r["hours"]
 
 
 def _hs_text(reason: str) -> str:
@@ -503,6 +512,10 @@ def _dd(r: dict, k: str) -> str:
 def _fault_cost(r: dict):
     if r.get("finding_class") == "health and safety":  # never "not costed": no savings line at all
         return "health and safety"
+    if r.get("cost") is None and r.get("cost_range"):  # #476: hours with no occupancy data: a range, never one figure
+        lo, hi = r["cost_range"]
+        return (f"{lo:,.2f} to {hi:,.2f} {r.get('currency') or ''}".rstrip()
+                + f" ({_fmt(r.get('hours_unknown'))} h with no occupancy data)")
     return "not costed" if r.get("cost") is None else r["cost"]
 
 
@@ -533,6 +546,7 @@ def _faults_tile(app, sites: list | None, equips: list | None, rng: str) -> dict
             "rows": [{k: r.get(k) for k in ("rule", "equip_dis", "site_dis", "hours", "cost", "occurrences", "open",
                                             "evidence", "currency", "cost_per_hour", "cost_basis", "not_costed", "partial",
                                             "cost_shared_with", "cost_shared_hours", "cost_counted_elsewhere", "cost_below_cent",
+                                            "cost_range", "hours_priced", "hours_unknown", "cost_parts", "schedule",
                                             "finding_class")}
                      for r in f["rows"][:50]],
             # equipment a rule couldn't judge now, and how many are healthy (Today's count): not judged is not clean
@@ -583,7 +597,7 @@ def _energy_tile(app, sites: list | None, equips: list | None, rng: str) -> dict
     return {"kind": "energy", "totals": e["totals"], "range": rng, "resolved": e["resolved"],
             "sites": [{k: r.get(k) for k in ("dis", "kwh", "peak_kw", "peak_at", "cost", "currency", "kwh_per_area", "kwh_per_area_unit", "hdd",
                                              "cdd", "degree_day_unit", "dd_not_judged", "weather_kind", "doubtful", "doubtful_reason",
-                                             "cost_note")}
+                                             "cost_note", "cost_includes")}
                       for r in e["sites"]]}
 
 
@@ -1129,7 +1143,6 @@ def _energy_warnings(d: dict) -> list[str]:
 
 # The sentences the page prints for a tile's data-quality marks (app.js renderTile), so the report carries them in
 # the same words: export = screen (review of 65a6f5f, M3).
-ENERGY_ONLY = "(energy only: demand and fixed are billed monthly)"
 
 
 def _site_says(d: dict) -> list[str]:
@@ -1144,9 +1157,11 @@ def _marks_error(d: dict) -> str | None:
 
 
 def _energy_only(d: dict) -> str | None:
-    """The energy tile's cost note where the page shows it: a cost, with demand and fixed billed by month."""
+    """What the energy tile's cost adds up, where the page shows it (#477): energy.cost_includes's words, from the
+    breakdown the figure was summed from, never a label of its own."""
     tot = d.get("totals") or {}
-    return ENERGY_ONLY if tot.get("cost") is not None and tot.get("cost_note") else None
+    has = tot.get("cost") is not None or tot.get("cost_by_currency")
+    return f"(cost includes {tot['cost_includes']})" if has and tot.get("cost_includes") else None
 
 
 def _no_figure(d: dict) -> str | None:
@@ -1300,10 +1315,10 @@ def render_html(v: dict) -> str:
             tot = d["totals"]
             out.append(f'<p class=big>{_fmt(tot["hours"])} <small>fault hours'
                        + (f' · cost {html.escape(_money(tot))}' + html.escape(_uncosted(tot))
-                          if tot["cost"] is not None or tot.get("cost_by_currency") else "")
+                          if tot["cost"] is not None or tot.get("cost_by_currency") or tot.get("cost_ranges") else "")
                        + "</small></p>")
             out.append(_html_table(["Rule", "Equip", "Site", "Hours", _cost_head(tot)],
-                                   [[r["rule"], r["equip_dis"], r["site_dis"], r["hours"],
+                                   [[r["rule"], r["equip_dis"], r["site_dis"], _fault_hours(r),
                                      _fault_cost(r) if r.get("cost") is None else _cost_cell(r, tot)]
                                     for r in d["rows"]]) if d["rows"] else "<p class=empty>No faults in this period.</p>")
             out += [f"<p class=note>{html.escape(x)}</p>" for x in _not_judged_lines(d)]
@@ -1374,7 +1389,7 @@ def render_text(v: dict) -> str:
                       + f", HDD {_dd(r, 'hdd')}, CDD {_dd(r, 'cdd')}" for r in d["sites"]]
         elif kind == "faults":
             lines.append(f"  {_fmt(d['totals']['hours'])} fault hours, cost {_money(d['totals'])}{_uncosted(d['totals'])}")
-            lines += [f"  {r['rule']} on {r['equip_dis']}: {_fmt(r['hours'])} h, cost "
+            lines += [f"  {r['rule']} on {r['equip_dis']}: {_fault_hours(r, ' h')}, cost "
                       f"{_fmt(_fault_cost(r) if r.get('cost') is None else _cost_cell(r, d['totals']))}"
                       for r in d["rows"][:20]]
             lines += ["  " + x for x in _not_judged_lines(d)]

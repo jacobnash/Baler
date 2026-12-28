@@ -158,8 +158,13 @@ def test_the_creation_snapshot_holds_rule_window_samples_assumptions_sufficiency
     assert snap["faults"] == [[NOW - 5 * H, NOW - 4 * H]]
     assert snap["sufficiency"]["outcome"] == "judged"
     assert {a["what"] for a in snap["assumptions"]} >= {"time zone", "tariff", "cost per hour"}
-    assert snap["cost"]["costed"] and snap["cost"]["tariff"] == "no tariff" and "x 365" in snap["cost"]["formula"]
-    assert snap["cost"]["per_day"] == pytest.approx(2.0 * 1 / (snap["cost"]["days"]), rel=0.01)
+    # #478: the whole fault's cost, over its own period (one hour at the rule's 2.00 an hour), said with that period
+    c = snap["cost"]
+    assert c["costed"] and c["tariff"] == "no tariff" and c["cost"] == 2.0 and c["hours"] == 1.0
+    assert c["period"]["start"] == NOW - 5 * H and c["period"]["end"] == NOW - 4 * H
+    assert c["formula"].startswith("1.000 h in fault from ") and c["formula"].endswith(": 1.000 h x 2.0000/h = 2.00")
+    # the per-day figure is the past week's cost over 7 days (#476 review H4), never one hour times 24
+    assert c["per_day"] == round(2.0 / 7, 2) and "a day over the past 7 days" in c["per_day_words"]
     with app.pool.connection() as conn:
         body, digest = conn.execute("SELECT evidence, checksum FROM finding_snapshots").fetchone()
     import hashlib
