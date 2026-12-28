@@ -104,7 +104,7 @@ import openhay as oh
 
 from baler import haystack_api as ha
 from baler import point_write as pw
-from baler.single import write_guard
+from baler.single import ranges, write_guard
 
 MAX_MINUTES = 7 * 24 * 60
 DEFAULT_MINUTES = 60.0
@@ -746,7 +746,7 @@ class Writes:
             got = self.commander.command(site, inst, "connection_schedules", {"id": cid}, timeout=30)
         except pw.CommandError as exc:
             raise WriteError(str(exc), 400 if exc.invalid else 502) from None  # 502: the site, not the request
-        return {"equip": uri, "dis": rec.get("dis"), "site": site, "instance": inst, "connection": cid,
+        return {"equip": uri, "dis": rec.get("dis"), "tz": ranges.record_zone(self.app, rec), "site": site, "instance": inst, "connection": cid,
                 **(got if isinstance(got, dict) else {}), "writes": self.schedule_writes(uri), "commands": self.site(site)}
 
     def _read_object(self, site, inst, cid, obj) -> dict:
@@ -1354,7 +1354,11 @@ def register(app) -> None:
                 recs = {ha.ref_to_uri(r["id"].id): r for r in app.backend.read_ids([oh.Ref(ha.uri_to_ref(u)) for u in uris])
                         if r is not None}
             now = time.time()
-            send_json(h, 200, [{"point": ha.uri_to_ref(u), "dis": _dis(recs.get(u)), "level": lv,
+            # each row's times are on its site's clock (#607): each site's zone, read once
+            site_of = {u: getattr((recs.get(u) or {}).get("siteRef"), "id", None) for u in uris}
+            one = {s: u for u, s in site_of.items()}
+            zones = {s: ranges.record_zone(app, recs.get(u)) for s, u in one.items()}
+            send_json(h, 200, [{"point": ha.uri_to_ref(u), "dis": _dis(recs.get(u)), "level": lv, "tz": zones[site_of[u]],
                                 "value": json.loads(v), "who": who, "reason": why, "written_at": at, "expires_at": exp,
                                 "overdue": exp is not None and exp < now - 2 * SWEEP_S}
                                for u, lv, v, who, why, at, exp in rows])
@@ -1417,6 +1421,7 @@ def register(app) -> None:
                   for lv in app.writes.levels(uri)]
         states = [x.strip() for x in rec["enum"].split(",")] if isinstance(rec.get("enum"), str) else None
         send_json(h, 200, {"point": ha.uri_to_ref(uri), "writable": "writable" in rec, "levels": levels,
+                           "tz": ranges.record_zone(app, rec),
                            "route": route, "site": site, "curVal": _plain_or_none(rec.get("curVal")),
                            "allowed_levels": allowed_levels(claims.get("role"), site) if site and site["enabled"] else [],
                            "meanings": LEVEL_MEANING, "controller": app.writes.controller(uri),

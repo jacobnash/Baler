@@ -272,6 +272,7 @@
       </div>
       <div class="row wrap">
         <label>Email report <input name="report_schedule" placeholder="daily 07:00 (UTC), blank = none"></label>
+        <span id="dash-zone" class="small muted"></span>
         <label class="grow">To <input name="report_to" placeholder="fm@example.com, cfo@example.com"></label>
       </div>
       <h3>Tiles</h3>
@@ -330,10 +331,11 @@
     <h2 class="sub">Baseline and savings</h2>
     <p class="muted small">Daily kWh on a baseline period, fitted against day type and weather (degree days, or balance points
       found from the data); the best-fitting model is checked before any saving is claimed, then the period above is compared
-      with what it expects from that period's own days and weather. Use at least two weeks; a year covers every season.</p>
+      with what it expects from that period's own days and weather. Use at least two weeks; a year covers every season. The baseline starts as the year before the period above.</p>
     <div class="row wrap">
       <label>Site <select id="bl-site"></select></label>
-      <label>Baseline <input id="bl-period" placeholder="2026-01-01..2026-03-31" value="lastMonth"></label>
+      <label>Baseline from <input type="date" id="bl-from"></label>
+      <label>to <input type="date" id="bl-to"></label>
       <button type="button" id="bl-run">Compare</button>
     </div>
     <div id="bl-out"></div>
@@ -400,7 +402,8 @@
       <input type="hidden" name="id">
       <div class="row wrap">
         <label class="grow">Name <input name="name" required maxlength="120" placeholder="AHU-1 supply/return delta"></label>
-        <label>Schedule <input name="schedule" required placeholder="every 15min" value="every 15min"></label>
+        <label>Schedule <input name="schedule" required placeholder="every 15min, or daily 06:00 (UTC)" value="every 15min"></label>
+        <span id="job-zone" class="small muted"></span>
         <label class="row"><input name="enabled" type="checkbox" checked> Enabled</label>
       </div>
       <label>Code <textarea name="code" class="mono" rows="7" required

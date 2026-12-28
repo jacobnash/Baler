@@ -137,7 +137,8 @@ def _fold(s, how):
     return _num(s.iloc[-1] if how == "last" else getattr(s.astype(float), how)())
 
 def _zone(sites):
-    # the zone a chart of these sites' points is drawn in: theirs when they share one (#473)
+    # the zone a chart of these sites' points is drawn in: theirs when they share one (#473). The site's, not a
+    # tz tag of a point's own: its days are cut at the site's midnight (_his), so they are drawn on that clock (#607)
     zones = {ZONES.get(s) for s in sites}
     return zones.pop() if len(zones) == 1 else None
 
@@ -462,8 +463,13 @@ def _data_quality_lines(d: dict) -> list[str]:
 
 def _not_judged_lines(d: dict) -> list[str]:
     """Rule-engine audit G6: equipment the rules could not judge now, and how many were judged clean."""
-    out = [f"{e['equip_dis']}{' (' + e['site_dis'] + ')' if e.get('site_dis') else ''}: "
-           + "; ".join(_hs_text(x["reason"]) for x in e["not_judged"]) for e in d.get("not_judged") or []]
+    def units(key):
+        return ([f"{e['equip_dis']}{' (' + e['site_dis'] + ')' if e.get('site_dis') else ''}: "
+                 + "; ".join(_hs_text(x["reason"]) for x in e["not_judged"]) for e in d.get(key) or []]
+                + ([f"and {d[key + '_more']} more not judged"] if d.get(key + "_more") else []))
+    out = units("not_judged")
+    if d.get("partly_judged"):
+        out += [d["partly_judged_says"], *units("partly_judged")]
     if d.get("points_not_judged"):
         out.insert(0, f"{d['points_not_judged']} point{'s' if d['points_not_judged'] != 1 else ''} not judged: "
                       "faults there are unknown, not absent")
@@ -525,8 +531,8 @@ def _faults_tile(app, sites: list | None, equips: list | None, rng: str) -> dict
                                             "finding_class")}
                      for r in f["rows"][:50]],
             # equipment a rule couldn't judge now, and how many were judged clean: not judged is not clean
-            "not_judged": [{k: e[k] for k in ("equip_dis", "site_dis", "says", "not_judged")}
-                           for e in f["judgement"]["equips"] if e["not_judged"]][:50],
+            "not_judged": [{k: e[k] for k in ("equip", "equip_dis", "site_dis", "says", "not_judged")}
+                           for e in f["judgement"]["equips"] if e["not_judged"]],
             # a backfill's flatlines: one data-quality note each rule, not rows (faults.BACKFILL_NOTE_ONLY)
             "data_quality": f.get("data_quality") or [],
             # a rule not applicable to a unit (an optional component it doesn't have): apart from not judged
@@ -570,6 +576,53 @@ def _energy_tile(app, sites: list | None, equips: list | None, rng: str) -> dict
                       for r in e["sites"]]}
 
 
+def _match_not_judged(r: dict, cav: dict | None, ch: dict) -> dict:
+    """A faults tile's units in two lists (#496): "not_judged", the units the caveat counts, each of them, so its
+    count is the list's; and "partly_judged", the others some rule could not check. At most 50 of each are named.
+    `ch`: choices(), for the site of a unit no rule spoke of."""
+    from baler import haystack_api as ha
+
+    if not cav or "units" not in cav:  # it doesn't name them: one list, as it can't be said which were only partly judged
+        n = len(r["not_judged"])
+        return {**r, "not_judged": r["not_judged"][:50], **({"not_judged_more": n - 50} if n > 50 else {})}
+    counted = {u["equip"]: u for u in (cav or {}).get("units") or []}
+    listed = {ha.ref_to_uri(e["equip"]) if e.get("equip") else None: e for e in r["not_judged"]}
+    dis = {s["id"]: s["dis"] for s in ch["sites"]}
+    sites = {ha.ref_to_uri(e["id"]): dis.get(e["siteRef"]) for e in ch["equips"]}
+    whole = [listed.get(uri) or {"equip_dis": u["dis"], "site_dis": sites.get(uri), "says": u["words"],
+                                 "not_judged": [{"reason": re.sub(r"^Not judged: ", "", u["words"])}]}
+             for uri, u in counted.items()]
+    part = [e for e in r["not_judged"] if not e.get("equip") or ha.ref_to_uri(e["equip"]) not in counted]
+    n = len(part)
+    out = {**r, "not_judged": whole[:50], "partly_judged": part[:50]}
+    out |= {f"{k}_more": len(v) - 50 for k, v in (("not_judged", whole), ("partly_judged", part)) if len(v) > 50}
+    if n:
+        out["partly_judged_says"] = (f"{n} {'other ' if whole else ''}unit{'s' if n != 1 else ''} had a rule that could not "
+                                     f"check {'them' if n != 1 else 'it'} as of now; only what that rule would have found "
+                                     "is missing:")
+    return out
+
+
+def _scope_says(t: dict, r: dict, equips: list | None) -> str | None:
+    """What a tile does not follow of the page's period, sites and equipment (#496), in words; None when it follows
+    them all. (A KPI tile says its own: EQUIPS_NOT_USED.)"""
+    if r.get("kind") == "error":
+        return None
+    if t["type"] == "alarms":
+        return ("This tile doesn't follow the period: it lists the alarms open when this was generated, whenever they "
+                "opened.")
+    if t["type"] == "table":
+        return "This tile doesn't follow the period: it lists the records as they were when this was generated."
+    if t["type"] == "faults" and (r.get("not_judged") or r.get("partly_judged") or r.get("units_not_judged")):
+        return "The faults follow the period. What couldn't be judged is as of when this was generated."
+    if t["type"] == "energy" and equips:
+        return "This tile doesn't follow the equipment chosen: it shows each site's whole use."
+    if t["type"] == "function":
+        return ("A saved function makes this tile. It is given the period, sites and equipment chosen, and may not "
+                "use them all.")
+    return None
+
+
 SERVER_TILES = {"alarms": _alarms_tile, "faults": _faults_tile, "energy": _energy_tile}
 
 
@@ -609,13 +662,14 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
     if any(t["type"] not in SERVER_TILES for t in tiles):
         from baler.single import history
 
+        same = ranges.clocks({x["tz"] for x in resolved["sites"].values()})
         with history.own(f"report {d.get('id') or d.get('name')}"):  # a scheduled report's writes are the report's
             res = app.console.run("import json\n" + TEMPLATE, None, variables={
                 "TILES": tiles, "SITES": s_arg, "EQUIPS": e_arg, "RANGE": rng, "NOT_ADDED_UNITS": _not_added_units(app),
                 "KPI_MEMBERS": _kpi_members(app, tiles),
                 "RANGE_START": datetime.fromtimestamp(resolved["start"], timezone.utc).isoformat(),
                 "RANGE_END": datetime.fromtimestamp(resolved["end"], timezone.utc).isoformat(), "SPANS": spans,
-                "ZONES": {sid: x["tz"] for sid, x in resolved["sites"].items()}})
+                "ZONES": {sid: same[x["tz"]] for sid, x in resolved["sites"].items()}})
         if not res.get("ok"):
             results = [{"kind": "error", "error": res.get("error") or "failed"} for _ in tiles]
         else:
@@ -637,6 +691,7 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
     else:
         results = [{} for _ in tiles]
     out = []
+    ch = choices(app, sc)
     caveat: list = []  # #403: open alarms and fault hours count only what rules found: units not judged, said
 
     def not_judged():
@@ -658,6 +713,10 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
                 r = {"kind": "error", "error": f"{type(exc).__name__}: {exc}"}
         if isinstance(r, dict) and r.get("kind") in ("alarms", "faults") and not_judged():
             r = {**r, "units_not_judged": not_judged()}  # (not "not_judged": the faults tile's list of equipment)
+        if isinstance(r, dict) and r.get("kind") == "faults":
+            r = _match_not_judged(r, not_judged(), ch)
+        if isinstance(r, dict) and _scope_says(t, r, e_arg):
+            r = {**r, "scope_says": _scope_says(t, r, e_arg)}
         if t["type"] == "kpi" and isinstance(r, dict) and r.get("kind") == "kpi":
             try:
                 r = _kpi_marks(app, t, r, rng, s_arg)
@@ -672,7 +731,7 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
             r = energy.redact(r)
         out.append({**t, "data": r})
     v = {"id": d["id"], "name": d["name"], "range": rng, "resolved": resolved, "scope": {"sites": sites, "equips": equips},
-         "generated_at": datetime.now(timezone.utc).isoformat(), "tiles": out, "choices": choices(app, sc)}
+         "generated_at": datetime.now(timezone.utc).isoformat(), "tiles": out, "choices": ch}
     v["provisional"] = provisional(v)  # the report's stamp, shown on the page too
     return v
 
@@ -926,7 +985,33 @@ def _fmt(v) -> str:
     return str(v)
 
 
-def _svg(data: dict, w: int = 640, h: int = 200) -> str:
+def _report_tz(v: dict) -> str:
+    """The zone a report's times are in: its sites' when they share one, else the install's."""
+    from baler import haystack_api as ha
+
+    return (v.get("resolved") or {}).get("tz") or ha._iana(ha.DEFAULT_TZ)
+
+
+def _at(t, tz: str) -> str:
+    """An ISO time, or epoch seconds, on a zone's clock, which it names (#607). A time with no offset (a saved
+    function's own) is read on that clock, as the page reads it. A label that is no time (2026-10, Mon, a date) is
+    left as it is."""
+    from zoneinfo import ZoneInfo
+
+    from baler.single import findings as fx
+
+    if isinstance(t, str):
+        try:
+            d = datetime.fromisoformat(t) if len(t) > 10 else None  # up to a date, with no time of day: a label
+        except ValueError:
+            d = None
+        if d is None:
+            return t[:16]
+        t = (d if d.tzinfo else d.replace(tzinfo=ZoneInfo(tz))).timestamp()
+    return fx.local(t, tz)
+
+
+def _svg(data: dict, tz: str, w: int = 640, h: int = 200) -> str:
     vals = [v for s in data.get("series", []) for v in s["values"] if v is not None]
     n = len(data.get("ts", []))
     if not vals or n < 2:
@@ -954,7 +1039,7 @@ def _svg(data: dict, w: int = 640, h: int = 200) -> str:
         for seg in path:
             parts.append(f'<polyline fill="none" stroke="{_PALETTE[i % 8]}" stroke-width="1.5"{dash} '
                          f'points="{" ".join(seg)}"/>')
-    first, last = data["ts"][0][:16].replace("T", " "), data["ts"][-1][:16].replace("T", " ")
+    first, last = _at(data["ts"][0], tz), _at(data["ts"][-1], tz)
     parts.append(f'<text x="{pad}" y="{h + 16}" font-size="10" fill="#555">{html.escape(first)}</text>')
     parts.append(f'<text x="{w}" y="{h + 16}" font-size="10" fill="#555" text-anchor="end">{html.escape(last)}</text>')
     parts.append("</svg>")
@@ -1083,8 +1168,21 @@ def provisional(v: dict) -> list[str]:
     return why
 
 
+def _scope_words(v: dict) -> str:
+    """The report's sites and equipment, by name: "1 site (Riverside Hospital), 1 unit (Operating room 4)"."""
+    def some(key, one, many):
+        ids = (v.get("scope") or {}).get(key) or []
+        if not ids:
+            return None
+        dis = {c["id"]: c["dis"] for c in (v.get("choices") or {}).get(key) or []}
+        names = [str(dis.get(i, i)) for i in ids]
+        more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+        return f"{len(ids)} {one if len(ids) == 1 else many} ({', '.join(names[:5])}{more})"
+    return ", ".join(x for x in (some("sites", "site", "sites") or "all sites", some("equips", "unit", "units")) if x)
+
+
 def render_html(v: dict) -> str:
-    out = []
+    out, tz = [], _report_tz(v)
     why = provisional(v)
     if why:
         out.append(f'<p class=warn><b>PROVISIONAL</b>: {html.escape("; ".join(why))}</p>')
@@ -1127,7 +1225,7 @@ def render_html(v: dict) -> str:
             if _marks_error(d):
                 out.append(f'<p class=note>{html.escape(_marks_error(d))}</p>')
         elif kind == "chart":
-            out.append(_svg(d))
+            out.append(_svg(d, d.get("tz") or tz))
         if kind in ("kpi", "chart"):
             for w in _not_trusted(d):
                 out.append(f'<p class=warn><b>NOT TRUSTED</b>: {html.escape(w)} (left out of the total)</p>'
@@ -1138,7 +1236,7 @@ def render_html(v: dict) -> str:
             out.append(f'<p class=note>{_alarm_count(d)}</p>')
             out.append(_html_table(["Point", "Rule", "Severity", "Opened", "Acked"],
                                    [[a["point"], a["rule"], a["severity"],
-                                     datetime.fromtimestamp(a["opened_at"], timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                                     _at(a["opened_at"], tz),
                                      "yes" if a["acked"] else "no"] for a in d["rows"]]) if d["rows"]
                        else "<p class=empty>No open alarms.</p>")
         elif kind == "energy":
@@ -1173,11 +1271,11 @@ def render_html(v: dict) -> str:
             out += [f"<p class=note>{html.escape(x)}</p>" for x in _not_judged_lines(d)]
             out += [f"<p class=note>{html.escape(x)}</p>" for x in _data_quality_lines(d)]
         out += [f'<p class=warn><b>{html.escape(label)}</b>: {html.escape(w)}</p>' for label, w in _tile_marks(d)]
+        if d.get("scope_says"):
+            out.append(f'<p class=note>{html.escape(d["scope_says"])}</p>')
         out.append("</section>")
     if _routine(v):
         out.append(f"<p class=note>{html.escape(_routine(v))}</p>")
-    sites = v["scope"].get("sites") or []
-    scope = f"{len(sites)} site{'s' if len(sites) != 1 else ''}" if sites else "all sites"
     return ("<!DOCTYPE html><html><head><meta charset=utf-8>"
             f"<title>{html.escape(v['name'])}</title><style>"
             "body{font:14px system-ui,sans-serif;color:#222;max-width:900px;margin:24px auto;padding:0 16px}"
@@ -1188,13 +1286,13 @@ def render_html(v: dict) -> str:
             "border-bottom:1px solid #eee}th{color:#555}.note,.legend,.empty{color:#666;font-size:12px}"
             ".error{color:#b00}.warn{color:#9a5b00;font-size:13px}@media print{body{margin:0}}"
             f"</style></head><body><h1>{html.escape(v['name'])}</h1>"
-            f"<p class=meta>{html.escape(scope)} · {html.escape(_period(v))} · generated "
-            f"{html.escape(v['generated_at'][:16].replace('T', ' '))} UTC</p>"
+            f"<p class=meta>{html.escape(_scope_words(v))} · {html.escape(_period(v))} · generated "
+            f"{html.escape(_at(v['generated_at'], tz))}</p>"
             + "".join(out) + "</body></html>")
 
 
 def render_text(v: dict) -> str:
-    lines = [v["name"], f"{_period(v)}, generated {v['generated_at'][:16].replace('T', ' ')} UTC", ""]
+    lines = [v["name"], f"{_scope_words(v)}, {_period(v)}, generated {_at(v['generated_at'], _report_tz(v))}", ""]
     why = provisional(v)
     if why:
         lines[1:1] = [f"PROVISIONAL: {'; '.join(why)}"]
@@ -1254,6 +1352,8 @@ def render_text(v: dict) -> str:
         elif kind == "error":
             lines.append(f"  error: {d['error']}")
         lines += [f"  {label}: {w}" for label, w in _tile_marks(d)]
+        if d.get("scope_says"):
+            lines.append(f"  {d['scope_says']}")
         lines.append("")
     if _routine(v):
         lines.append(_routine(v))

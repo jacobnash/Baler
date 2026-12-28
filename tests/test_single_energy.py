@@ -176,6 +176,16 @@ def test_a_weather_normalised_baseline_finds_the_savings(live):
         "site": s1, "baseline": _rng(START, MID), "range": _rng(MID, END)}).json()["report"]["calendar"]
     requests.delete(base + f"/calendar/{e['id']}", headers=hdr())
     assert used == "Site calendar used: it has 1 holiday in the baseline and this period."
+    assert rep["overlap"] is None and b["model"]["degree_day_unit"] == "°F·day"
+    lapped = requests.get(base + "/energy/baseline", headers=hdr(), params={
+        "site": s1, "baseline": _rng(START, MID + timedelta(days=3)), "range": _rng(MID, END)}).json()["report"]["overlap"]
+    assert lapped.startswith("The baseline and this period share 3 days (") and MID.date().isoformat() in lapped  # #497
+    # the day after the data has an hour of readings: in both periods, compared in neither, so not counted
+    late = _rng(MID, END + timedelta(days=1))
+    lapped = requests.get(base + "/energy/baseline", headers=hdr(), params={
+        "site": s1, "baseline": _rng(START, END + timedelta(days=1)), "range": late}).json()["report"]
+    assert lapped["partial_days_left_out"] == [END.date().isoformat()], lapped["partial_days_left_out"]
+    assert lapped["overlap"].startswith("The baseline and this period share 14 days ("), lapped["overlap"]
     # ten baseline days are too few to judge a model on: said so, and no saving claimed
     short = requests.get(base + "/energy/baseline", headers=hdr(), params={
         "site": s1, "baseline": _rng(START, START + timedelta(days=10)), "range": _rng(MID, END)}).json()

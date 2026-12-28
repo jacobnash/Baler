@@ -236,3 +236,57 @@ def test_a_day_not_over_at_the_site_is_partial_even_in_its_last_hour(tmp_path, m
         assert row["daily_mean"] == 2400.0 and row["whole_days"] == 1
     finally:
         a.close()
+
+
+# ------------------------------------------------------------------ #607: one rule for whose clock, and whose name
+
+def test_zones_are_compared_by_their_rules_not_their_names():
+    from baler.single import ranges
+
+    assert ranges.shared(["US/Eastern", "America/New_York"]) == "America/New_York"
+    assert ranges.shared(["Asia/Calcutta", "Asia/Kolkata"]) and ranges.shared(["UTC"]) == "UTC"
+    for apart in (["America/New_York", "America/Chicago"], ["America/Denver", "America/Phoenix"],
+                  ["America/New_York", "America/Havana"], ["America/New_York", None], []):  # Havana changes at another hour
+        assert ranges.shared(apart) is None, apart
+
+
+def test_two_sites_under_two_names_of_one_zone_share_it():
+    from types import SimpleNamespace
+
+    from baler import haystack_api as ha
+    from baler.single import dashboards, ranges
+
+    recs = [{"id": oh.Ref(f"s{i}"), "site": oh.MARKER, "tz": tz} for i, tz in enumerate(("US/Eastern", "New_York"))]
+    by = {r["id"].id: r for r in recs}
+    app = SimpleNamespace(backend=SimpleNamespace(read_filter=lambda *a: recs, read_ids=lambda ids: [by.get(i.id) for i in ids]))
+    assert ranges.zone_of(app) == "America/New_York"
+    r = ranges.resolve_sites(app, "yesterday")
+    assert r["tz"] == "America/New_York" and "per_site" not in r
+    assert dashboards._report_tz({"resolved": r}) == "America/New_York"
+    recs[1]["tz"] = "Chicago"
+    assert ranges.zone_of(app) == ha._iana(ha.DEFAULT_TZ) and ranges.resolve_sites(app, "yesterday")["tz"] is None
+
+
+def test_a_point_tagged_with_another_zone_is_drawn_on_its_sites_clock(app):
+    """The KPI points carry tz UTC, as a derived point can; their dashboard chart and report are the site's."""
+    from baler.single import dashboards, ranges
+
+    d = {"id": "z", "name": "One zone", "range": RANGE, "scope": {}, "tiles": [
+        {"type": "chart", "title": "Hours", "filter": 'point and dis=="Hours"', "interval": "1h", "by": "point"},
+        {"type": "alarms", "title": "Alarms"}]}
+    v = dashboards.view(app, d, sites=[app.ny])
+    c = v["tiles"][0]["data"]
+    assert c["tz"] == "America/New_York" and c["ts"]
+    page = dashboards.render_html(v)
+    first = datetime.fromisoformat(c["ts"][0]).astimezone(NY)
+    assert first.hour == 0 and f"{first:%Y-%m-%d %H:%M} {first.tzname()}</text>" in page  # the chart's end, zone named
+    made = datetime.fromisoformat(v["generated_at"]).astimezone(NY)
+    said = f"generated {made:%Y-%m-%d %H:%M} {made.tzname()}"
+    assert said in page and said in dashboards.render_text(v)
+    rec = next(r for r in app.backend.read_filter('dis=="Hours"', None) if r["siteRef"].id == app.la)
+    assert rec["tz"] == "UTC" and ranges.record_zone(app, rec) == "America/Los_Angeles"
+
+
+def test_a_console_result_says_the_zone_its_times_are_in(app):
+    res = app.console.run("pd.DataFrame({'x': [1.0]}, index=pd.DatetimeIndex(['2026-07-01 12:00']).tz_localize('America/Los_Angeles'))", None)
+    assert res["ok"] and res["chartable"] and res["tz"] == "America/Los_Angeles", res

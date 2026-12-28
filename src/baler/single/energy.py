@@ -1202,6 +1202,14 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
     rep["calendar"] = (f"Site calendar used: it has {' and '.join(counts)} in the baseline and this period." if kinds else
                        "Site calendar not used: it has no closed days or holidays in the baseline or this period, so "
                        "every weekday counts as a working day.")
+    model["degree_day_unit"] = b.get("degree_day_unit")
+    # the days compared in both: whole ones, less the closed days a model left out
+    shared = sorted((set(series(b)[0]) - set(f["closed_days_left_out"]))
+                    & (set(series(r)[0]) - set(rep["closed_days_left_out"])))
+    rep["overlap"] = (f"The baseline and this period share {len(shared)} day{'s' if len(shared) != 1 else ''} "
+                      f"({shared[0]}{' to ' + shared[-1] if len(shared) > 1 else ''}), so those days are partly compared "
+                      "with themselves and a change can look smaller than it is. Choose a baseline that ends before "
+                      "this period starts.") if shared else None
     return {"site": site, "dis": r["dis"], "model": model, "report": rep}
 
 

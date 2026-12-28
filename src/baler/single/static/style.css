@@ -120,6 +120,7 @@ table.grid th { background: var(--bg-subtle); position: sticky; top: 0; font-siz
 table.grid tr:not(.kpi-head):hover td { background: var(--bg-hover); }
 table.grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.grid td { white-space: nowrap; }
+#bl-checks td { white-space: normal; }  /* a check's reason wraps, not past the page */
 #user-changes-rows td:nth-child(n+6) { white-space: normal; min-width: 14em; }  /* before and after wrap */
 #key-list td:nth-child(4), #key-list td:nth-child(7) { white-space: normal; min-width: 14em; }  /* sites, and why a key isn't usable */
 table.grid.tags td { overflow-wrap: anywhere; white-space: normal; }
@@ -157,6 +158,11 @@ table.grid.tags td:first-child { white-space: nowrap; overflow-wrap: normal; }
 /* a grid item may not grow past its track: a wide table scrolls inside its own tile instead of running under
    the next tile (a chart canvas covered the Portfolio faults table) */
 .tiles > .tile { min-width: 0; overflow-x: auto; }
+/* a tile's words wrap so its last column, the cost, is in view (#498); a table still too wide scrolls under a bar
+   that is always drawn, not one that shows only while scrolling */
+.tile table.grid td { white-space: normal; overflow-wrap: break-word; }
+.tile::-webkit-scrollbar, .tile .scroll::-webkit-scrollbar { width: 10px; height: 10px; }
+.tile::-webkit-scrollbar-thumb, .tile .scroll::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 5px; }
 .tiles .tile-chart, .tiles .tile-table, .tiles .tile-faults, .tiles .tile-alarms { grid-column: span 2; }
 .tile .chart { height: 220px; }
 .kpi-big { font-size: 30px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }

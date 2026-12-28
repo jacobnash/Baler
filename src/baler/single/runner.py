@@ -513,6 +513,8 @@ def _result(value, out: str, elapsed: float, fmt: str = "full", max_rows: int = 
         index = [i.isoformat() if hasattr(i, "isoformat") else str(i) for i in shown.index]
         res.update(kind="table", truncated=len(df) > max_rows, index_name=df.index.name or ("ts" if is_time else ""),
                    columns=[str(c) for c in df.columns], index=index,
+                   # the zone the index is in, by name: its chart is drawn on that clock (#607)
+                   tz=str(df.index.tz) if is_time and df.index.tz is not None else None,
                    rows=json.loads(shown.to_json(orient="values", date_format="iso", default_handler=str)),
                    chartable=bool(is_time and len(numeric.columns)))
         return res

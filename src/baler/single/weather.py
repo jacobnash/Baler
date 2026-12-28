@@ -333,7 +333,8 @@ def dd_not_judged(country, unit: str | None = "°F") -> str | None:
 
     j = jurisdiction(country)
     if j is None:
-        return UNKNOWN_BASE
+        said = country.strip() if isinstance(country, str) else ""  # the record's own country is said (#496)
+        return f"degree-day base unknown: Baler has none for this site's country (geoCountry {said})" if said else UNKNOWN_BASE
     if j in DD_METHOD_PENDING:
         return DD_METHOD_PENDING[j]["why"]
     if not unit or units.dimension(unit) != "temperature":
