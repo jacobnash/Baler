@@ -348,13 +348,30 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.fill("#rec-site-name", "Smoke Annex");
     await p.click("#rec-site-create");
     await p.waitForSelector('#tree .node:has-text("Smoke Annex")', { timeout: T });
-    await p.click('#tree .node:has-text("Smoke Annex")');
+    // #487: the new site is the one selected, and the add form names it
+    await p.waitForFunction(() => /now selected/.test((document.querySelector("#rec-msg") || {}).textContent || ""), null, { timeout: T });
+    check(await p.textContent("#point-title") === "Smoke Annex", "a site just created is the one selected");
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-site-created.png", fullPage: true });
     await p.click("#rec-add-equip");
+    await p.waitForSelector("#rec-tpl", { timeout: T });
+    check((await p.textContent("#rec-panel h3")) === "New equipment on site Smoke Annex", "the add form names the site it adds to");
     await p.selectOption("#rec-tpl", { label: "Air handler (15 points)" });
     await p.fill("#rec-equip-name", "AHU-X");
     await p.click("#rec-equip-create");
     await p.waitForFunction(() => /with 15 points/.test((document.querySelector("#rec-msg") || {}).textContent || ""), null, { timeout: T });
     await p.waitForFunction(() => document.querySelector("#point-title").textContent === "AHU-X", null, { timeout: T });
+    // equipment that arrives while the tree is loaded (as a mapped controller does) is counted when Points is opened again
+    const annex = () => [...document.querySelectorAll("#tree .node")].find((n) => /Smoke Annex/.test(n.textContent)).querySelector(".kd").textContent;
+    await p.waitForFunction(`(${annex})() === "site · 1 equip"`, null, { timeout: T });
+    await p.evaluate(async () => {
+      const auth = { Authorization: "Bearer " + localStorage.getItem("baler.token"), "Content-Type": "application/json" };
+      const g = await (await fetch("/api/read?filter=" + encodeURIComponent('site and dis=="Smoke Annex"'), { headers: { ...auth, Accept: "application/json" } })).json();
+      await fetch("/records", { method: "POST", headers: auth, body: JSON.stringify({ kind: "equip", key: "hand/annex/late", dis: "Late unit", parent: "@" + g.rows[0].id.val, tags: {} }) });
+    });
+    await p.click("a[data-tab=dash]");
+    await p.click("a[data-tab=points]");
+    await p.waitForFunction(`(${annex})() === "site · 2 equips"`, null, { timeout: T });
+    check(true, "the tree's count follows equipment added elsewhere, without a reload");
     await p.click("#rec-edit");
     await p.fill("#rec-add-tags", 'critical floor:"2"');
     await p.click("#rec-save");

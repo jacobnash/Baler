@@ -1406,6 +1406,7 @@
       changing("connections");
       try {
         await api("POST", "/connectors/map", { equip: "@" + eqId, site: f.site.value, dis: f.dis.value.trim() || undefined, template: f.template.value || undefined });
+        P.loaded = false;  // the Points tree is read again: this equipment is now under its site
         notify("Mapped"); connectionsCard(true);
       } catch (e2) { f.querySelector(".map-msg").textContent = e2.message; }
     };
@@ -1494,7 +1495,7 @@
   async function enterPoints() {
     $("#rec-bar").hidden = !isEditor();
     loadOverrides();
-    if (P.loaded) return;
+    if (P.loaded) { if (P.recount) P.recount(); return; }
     P.loaded = true;
     await loadTree();
   }
@@ -1590,12 +1591,16 @@
             if (seen.has(refVal(k.id))) continue;
             out.push(k.point ? pointNode(k) : equipFolder(k));
           }
+          recount();  // what is listed now may have come since the tree was read
           return out;
         }, s);
         kinds.set(refVal(s.id), f.querySelector(".kd"));
         top.append(f);
       }
-      if (sites.length) {
+      // equipment arrives without the tree being read again (a controller mapped onto a site, an import), so the
+      // counts are read when the tree is, when a site is opened, and when Points is
+      function recount() {
+        if (!sites.length) return;
         readAll("equip and siteRef", 20000).then(({ rows: eq, more }) => {
           if (!ok()) return;
           const n = new Map();
@@ -1606,6 +1611,8 @@
           }
         }).catch(() => {});
       }
+      P.recount = recount;
+      recount();
       if (loose.length) {
         top.append(folder("Unattached", String(loose.length), async () =>
           loose.map((r) => (r.point ? pointNode(r) : equipFolder(r)))));
@@ -2200,7 +2207,9 @@
     const name = h("input", { id: "rec-equip-name", placeholder: "e.g. AHU-5", size: 24 });
     const tags = h("input", { id: "rec-equip-tags", placeholder: "blank equip: tags, e.g. ahu", size: 30 });
     const go = h("button", { type: "button", class: "primary", id: "rec-equip-create" }, "Create");
-    const msg = panel(`New equipment in ${dis(parent)}`, h("label", {}, "Template ", tpl), h("label", {}, "Name ", name),
+    const on = parent.site ? "" : parent.siteRef ? `, on site ${parent.siteRef.dis || (await readAll(`id==@${refVal(parent.siteRef)}`).catch(() => ({ rows: [] }))).rows.map(dis)[0] || refVal(parent.siteRef)}` : ", on no site";
+    if (!shown()) return;
+    const msg = panel(`New equipment ${parent.site ? "on site" : "under"} ${dis(parent)}${on}`, h("label", {}, "Template ", tpl), h("label", {}, "Name ", name),
       h("label", {}, "Tags ", tags), h("div", { class: "row" }, go, " "));
     go.addEventListener("click", async () => {
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }
@@ -2277,8 +2286,9 @@
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }
       const ok = latest("record");
       try {
-        await api("POST", "/records", { kind: "site", dis: name.value.trim(), tags: { ...parseTags(tags.value), tz: tz.value.trim() || "UTC" } });
-        said(await afterChange("", ok), "Created", `created site ${name.value.trim()}: select it to add equipment`);
+        const { data } = await api("POST", "/records", { kind: "site", dis: name.value.trim(), tags: { ...parseTags(tags.value), tz: tz.value.trim() || "UTC" } });
+        // the new site is the one selected, so "Add equipment here" is about it
+        said(await afterChange(refOf(data.id), ok), "Created", `created site ${name.value.trim()}, now selected: "Add equipment here" adds to it`);
       } catch (e) { msg.textContent = e.message; }
     });
   });
