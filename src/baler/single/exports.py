@@ -168,20 +168,21 @@ def write_all(app, out, site: str | None, who: str) -> None:
                            ("meters", [r for r in recs if "equip" in r and "meter" in r]),
                            ("points", [r for r in recs if "point" in r])):
             z.writestr(f"model/{name}.csv", _model_csv(some, dis))
+        made = {}  # read whole, then written: a slow client never holds the connection
         with app.pool.connection() as conn:
             cal = conn.execute("SELECT site_ref, start_date, end_date, kind, label FROM site_calendar ORDER BY 1, 2").fetchall()
-            z.writestr("calendar.csv", lines([("Site", "From", "To", "Kind", "Label"), *(
+            made["calendar.csv"] = (lines([("Site", "From", "To", "Kind", "Label"), *(
                 [text(dis.get(r[0], r[0])), r[1], r[2], r[3], text(r[4])] for r in cal if site in (None, r[0]))]))
-            z.writestr("findings.csv", _table(conn, "SELECT " + ", ".join(fx.COLS) + " FROM findings WHERE (? IS NULL OR site = ?) ORDER BY site, number",
+            made["findings.csv"] = (_table(conn, "SELECT " + ", ".join(fx.COLS) + " FROM findings WHERE (? IS NULL OR site = ?) ORDER BY site, number",
                                               args, tz, ("snooze_until", "due_at", "first_seen", "last_seen", "fixed_at",
                                                          "verified_at", "created_at", "updated_at")))
-            z.writestr("finding_history.csv", _table(
+            made["finding_history.csv"] = (_table(
                 conn, "SELECT f.site, f.number, e.at, e.who, e.action, e.from_state, e.to_state, e.note FROM finding_events e JOIN findings f "
                 "ON f.id = e.finding_id WHERE (? IS NULL OR f.site = ?) ORDER BY f.site, f.number, e.at, e.id", args, tz, ("at",)))
-            z.writestr("shift_notes.csv", _table(conn, "SELECT site, at, who, text, dismissed_at, dismissed_by FROM shift_notes "
+            made["shift_notes.csv"] = (_table(conn, "SELECT site, at, who, text, dismissed_at, dismissed_by FROM shift_notes "
                                                  "WHERE (? IS NULL OR site = ?) ORDER BY site, at", args, tz, ("at", "dismissed_at")))
             named = {access.to_uri(_ref(r["id"])): r for r in recs if "point" in r}
-            z.writestr("excursion_notes.csv", lines([("Site", "Point", "Excursion began", "Cause", "Action taken", "Who", "Noted"), *(
+            made["excursion_notes.csv"] = (lines([("Site", "Point", "Excursion began", "Cause", "Action taken", "Who", "Noted"), *(
                 [text(dis.get(_ref(named[p].get("siteRef")), "")), text(named[p].get("dis")), *(ranges.iso(t, ranges.record_zone(app, named[p])) for t in (at / 1000,)),
                  text(c), text(a), text(w), ranges.iso(n, ranges.record_zone(app, named[p]))]
                 for p, at, c, a, w, n in conn.execute("SELECT point_uri, at_ms, cause, action, who, noted_at FROM excursion_notes ORDER BY id")
@@ -200,6 +201,8 @@ def write_all(app, out, site: str | None, who: str) -> None:
                     "v.calc_id = c.id AND v.version = c.version ORDER BY c.id")],
                 "dashboards": [{"id": i, "name": n, "scope": json.loads(s), "range": r, "tiles": json.loads(t)} for i, n, s, r, t in
                                conn.execute("SELECT id, name, scope, range, tiles FROM dashboards ORDER BY name")]}
+        for name, body in made.items():
+            z.writestr(name, body)
         if not site:
             whole["settings"] = {k: site_settings.get(app, k) for k in site_settings.DEFAULTS}
         for name, body in (("tariffs", tariffs), *whole.items()):

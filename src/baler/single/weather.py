@@ -24,7 +24,7 @@ BALER_WEATHER_EVERY_S (default 3600).
 
     GET  /weather                       sites with coordinates and their sync state
     GET  /weather/site?site=            where one site's weather comes from, what it goes without, and its outdoor air
-                                        sensors beside that weather over the last 7 days (#536). Any role
+                                        sensors beside that weather over the last 7 days. Any role
     POST /weather/sites {site, lat, lon, units: metric|imperial}     (admin)
     DELETE /weather/sites/<site ref>                                  (admin)
     POST /weather/sync {site?, start?}                                (admin)

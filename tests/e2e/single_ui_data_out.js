@@ -104,9 +104,12 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.click("a[data-tab=points]");
     await p.click("#rec-new-site");
     await p.fill("#rec-site-name", "Harbor Annex");
+    check(/no degree days/.test(await p.textContent("#rec-site-loses")), "with no weather source, the form says what the site goes without");
+    await p.selectOption("#rec-site-weather", "open-meteo");
     await p.click("#rec-site-create");
     check(/latitude and longitude/.test(await p.textContent("#rec-msg")), "a weather source without coordinates is asked about, and nothing is made");
     await p.fill("#rec-site-lat", "42.36"); await p.fill("#rec-site-lon", "-71.06"); await p.fill("#rec-site-country", "US");
+    check((await p.inputValue("#rec-site-weather")) === "open-meteo", "coordinates given: their weather is read");
     await shot("new-site");
     await p.click("#rec-site-create");
     await p.waitForFunction(() => /coordinates are kept, but the weather couldn't be read from Open-Meteo yet/.test(document.querySelector("#rec-panel").textContent), null, { timeout: T });

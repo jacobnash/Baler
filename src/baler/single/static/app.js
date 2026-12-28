@@ -2614,12 +2614,14 @@
     const country = h("input", { id: "rec-site-country", placeholder: "US", size: 6, title: "sets the base degree days are counted from" });
     const lat = h("input", { id: "rec-site-lat", type: "number", step: "any", min: -90, max: 90, placeholder: "42.36", style: "width:7em" });
     const lon = h("input", { id: "rec-site-lon", type: "number", step: "any", min: -180, max: 180, placeholder: "-71.06", style: "width:7em" });
-    const wx = h("select", { id: "rec-site-weather" }, h("option", { value: "open-meteo" }, "Open-Meteo, for these coordinates"), h("option", { value: "" }, "none for now"));
+    const wx = h("select", { id: "rec-site-weather" }, h("option", { value: "" }, "none for now"), h("option", { value: "open-meteo" }, "Open-Meteo, for these coordinates"));
     const admin = user.role === "admin";
-    if (!admin) { wx.value = ""; wx.disabled = lat.disabled = lon.disabled = true; }
+    if (!admin) { wx.disabled = lat.disabled = lon.disabled = true; }
     const lost = h("p", { class: "small muted", id: "rec-site-loses" });
     const hint = () => { lost.textContent = (wx.value ? "Weather here is estimated by a model for the coordinates, not measured." : `${admin ? "" : "An admin sets a site's weather, on the site's page. "}Without weather the site has no degree days, no energy baseline that allows for the weather, and no KPIs per degree day.`); };
     wx.addEventListener("change", hint); hint();
+    // coordinates given are for the weather, unless "none" is then picked by hand
+    for (const x of [lat, lon]) x.addEventListener("change", () => { if (lat.value && lon.value) { wx.value = "open-meteo"; hint(); } });
     const msg = panel("New site", h("label", {}, "Name ", name), h("label", {}, "Time zone ", tz), h("label", {}, "Country ", country),
       h("label", {}, "Latitude, longitude ", h("span", { style: "display:flex;gap:.3em" }, lat, lon)), h("label", {}, "Weather ", wx), lost,
       h("label", {}, "Floor area ", h("span", { style: "display:flex;gap:.3em" }, area, areaUnit)), h("label", {}, "Other tags ", tags), h("div", { class: "row" }, go, " "));
