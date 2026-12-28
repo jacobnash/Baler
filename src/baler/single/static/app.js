@@ -231,6 +231,9 @@
     else if (["jobs", "connectors"].includes(name) && Array.isArray(user.sites)) why = "is not available to an account limited to some sites";
     if (!views.includes(name) || ["login", "password"].includes(name) || why) {
       if (why) notify(`The ${name} page is not open to your account (it ${why}; you are signed in as ${user.role}): showing Today instead.`);
+      // asked of the server too, which refuses it and puts that in the audit (#599)
+      const page = why && { keys: "/auth/api-keys", users: "/auth/users", console: "/script/reference", jobs: "/jobs", connectors: "/connectors" }[name];
+      if (page) api("GET", page).catch(() => {});
       else if (hashName && !views.includes(hashName)) notify(`There is no page "${hashName}": showing Today instead.`);
       name = "today"; args = "";
     }

@@ -257,7 +257,8 @@ def test_the_audit_is_admins_only_and_bounded(make):
     for i in range(th.KEEP + 50):
         app.accounts.throttle.audit("wrong password", f"u{i}", "10.0.0.1")
     with app.pool.connection() as conn:
-        assert conn.execute("SELECT count(*) FROM auth_audit").fetchone()[0] <= th.KEEP
+        kept = dict(conn.execute("SELECT event, count(*) FROM auth_audit GROUP BY event").fetchall())
+    assert kept["wrong password"] == th.KEEP and kept["signed in"] == 1  # of each event: a flood pushes no other out
 
 
 # --------------------------------------------------------------------------- A3: CORS
@@ -510,3 +511,85 @@ def test_deleting_a_reading_is_an_admins_and_goes_in_the_audit(make):
     assert c["before"] == {"value": 7.25}, c
     assert c["after"] == {"point": "t/two", "from": 1767225600, "to": 1767225600,
                           "reason": "meter swapped, reading was the old meter's"}, c
+
+
+# --------------------------------------------------------------------------- #599: what the audit records
+
+def _req(base, tok, method, path, body=None):
+    return requests.request(method, base + path, json=body, timeout=60, headers={"Authorization": f"Bearer {tok}"})
+
+
+def test_a_sign_in_to_a_disabled_account_is_audited_as_that(make):
+    base, app, _clock = make()
+    app.accounts.set_disabled(app.accounts.get_user_by_email("viewer@example.com")["id"], True)
+    r = _login(base, "viewer@example.com", PW)
+    assert r.status_code == 401 and r.json() == _login(base, "viewer@example.com", "nope").json()  # they aren't told which
+    assert _scram_attempt(base, "viewer@example.com", PW) != 200
+    assert _login(base, "admin@example.com", "nope").status_code == 401
+    rows = [(e["event"], e["who"], e["detail"]) for e in _audit(base)]
+    assert rows.count(("account disabled", "viewer@example.com", "UI sign-in")) == 2
+    assert ("account disabled", "viewer@example.com", "Haystack SCRAM") in rows
+    assert [r for r in rows if r[0] == "wrong password"] == [("wrong password", "admin@example.com", "UI sign-in")]
+
+
+def test_console_runs_are_audited_without_their_text(make):
+    import hashlib
+
+    base, _app, _clock = make()
+    tok = _login(base, "admin@example.com", PW).json()["token"]
+    code = "password = 'hunter2-hunter2'\n1 + 1"
+    assert _req(base, tok, "POST", "/script/run", {"code": code}).status_code == 200
+    text = requests.get(base + "/auth/audit", headers={"Authorization": f"Bearer {tok}"}, timeout=10)
+    row = next(e for e in text.json() if e["event"] == "Console run")
+    assert row["who"] == "admin@example.com" and row["ip"] == "127.0.0.1" and row["ts"] > 0
+    assert row["detail"] == f"{len(code)} characters, SHA-256 {hashlib.sha256(code.encode()).hexdigest()[:16]}"
+    assert "hunter2" not in text.text
+
+
+def test_refused_changes_and_admin_pages_are_audited_and_ordinary_reads_are_not(make):
+    base, app, _clock = make()
+    tok = _login(base, "viewer@example.com", PW).json()["token"]
+    asked = (("POST", "/script/functions", {"name": "f", "code": "secret-in-code"}), ("PATCH", "/auth/users/abc", {"role": "admin"}),
+             ("GET", "/auth/api-keys", None), ("GET", "/script/reference", None), ("POST", "/api/hisWrite", {}))
+    for m, path, body in asked:
+        assert _req(base, tok, m, path, body).status_code == 403, path
+    assert _req(base, tok, "GET", "/calcs/audit").status_code in (200, 403)  # a page's own read: not in the audit
+    assert _req(base, tok, "GET", "/findings/12345").status_code == 404
+    assert _req(base, tok, "POST", "/auth/password", {"current": "nope", "new": "a new long password 1"}).status_code == 403
+    got = [(e["event"], e["who"], e["detail"]) for e in _audit(base) if "refused" in e["event"]][::-1]
+    v = "viewer@example.com"
+    assert got == [("change refused", v, "POST /script/functions, as viewer"), ("change refused", v, "PATCH /auth/users/{id}, as viewer"),
+                   ("view refused", v, "GET /auth/api-keys, as viewer"), ("view refused", v, "GET /script/reference, as viewer"),
+                   ("change refused", v, "POST /api/hisWrite, as viewer")]
+    assert "secret-in-code" not in str(app.accounts.throttle.recent(1000))
+
+
+def test_a_key_that_no_longer_works_is_audited_by_name_and_reason(make):
+    base, app, _clock = make()
+    uid = app.accounts.get_user_by_email("viewer@example.com")["id"]
+    key, _meta = app.accounts.create_api_key("kiosk", "viewer", "test", user_id=uid)
+    assert _req(base, key, "GET", "/rules").status_code == 200
+    app.accounts.set_disabled(uid, True)
+    for path in ("/rules", "/api/about", "/faults"):
+        assert _req(base, key, "GET", path).status_code == 401
+    rows = [e for e in _audit(base) if e["event"] == "API key refused"]
+    assert [(e["who"], e["detail"]) for e in rows] == [
+        ('API key "kiosk" (viewer@example.com)', "not usable: owner disabled (3 times within 10 minutes)")]
+    assert key not in str(app.accounts.throttle.recent(1000))
+
+
+def test_a_loop_of_refusals_is_one_row_and_pushes_nothing_else_out(make, monkeypatch):
+    base, app, clock = make()
+    monkeypatch.setattr(th, "KEEP", 5)
+    tok = _login(base, "viewer@example.com", PW).json()["token"]
+    for i in range(12):  # ids vary: still the same thing refused
+        assert _req(base, tok, "DELETE", f"/auth/users/u{i}").status_code == 403
+    rows = [e for e in app.accounts.throttle.recent(100) if e["event"] == "change refused"]
+    assert [e["detail"] for e in rows] == ["DELETE /auth/users/{id}, as viewer (12 times within 10 minutes)"]
+    clock.t += th.REPEAT_S + 1
+    assert _req(base, tok, "DELETE", "/auth/users/u1").status_code == 403  # later: a row of its own
+    assert len([e for e in app.accounts.throttle.recent(100) if e["event"] == "change refused"]) == 2
+    for i in range(20):  # runs that differ each time are kept to the newest KEEP of their own kind
+        app.accounts.throttle.audit_repeats("Console run", "x", None, str(i))
+    events = [e["event"] for e in app.accounts.throttle.recent(100)]
+    assert events.count("Console run") == 5 and events.count("signed in") == 1

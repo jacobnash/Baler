@@ -81,7 +81,7 @@ def test_daily_screens_in_a_browser(tmp_path):
                "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
         r = subprocess.run(["node", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 31, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 35, r.stdout
         assert [json.loads(b)["event"] for b in hooks] == ["test"]
     finally:
         hook.shutdown()
@@ -127,6 +127,11 @@ def test_each_role_is_shown_what_it_can_use(tmp_path):
                            timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
         assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 12, r.stdout
+        # the pages they asked for and can't open are in the audit (#599)
+        rows = {(e["event"], e["who"], e["detail"].split(" (")[0]) for e in app.accounts.throttle.recent(1000)}
+        for role in ("viewer", "operator"):
+            assert ("view refused", f"{role}@example.com", f"GET /script/reference, as {role}") in rows, rows
+        assert ("view refused", "viewer@example.com", "GET /auth/users, as viewer") in rows, rows
     finally:
         srv.shutdown()
         app.close()

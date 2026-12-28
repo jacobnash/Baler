@@ -105,15 +105,21 @@ def forged(header: str | None) -> bool:
 EXPIRED_KEY = "this API key has expired: ask an admin for a new one"
 
 
-def expired_key(header: str | None) -> bool:
-    """An API key of ours (its signature is checked) past its expiry: its holder is told so, not "log in first"."""
+def _own_key(header: str | None) -> dict:
+    """The claims of an API key of ours (its signature is checked), working or not; else {}."""
     m = _BEARER.match(header or "")
     try:
         got = pyjwt.decode(m.group(1), os.environ.get("BALER_JWT_SECRET", ""), algorithms=["HS256"],
                            options={"verify_exp": False}) if m else {}
     except pyjwt.PyJWTError:
-        return False
-    return got.get("kind") == "api_key" and bool(got.get("exp")) and got["exp"] <= time.time()
+        return {}
+    return got if got.get("kind") == "api_key" else {}
+
+
+def expired_key(header: str | None) -> bool:
+    """An API key of ours past its expiry: its holder is told so, not "log in first"."""
+    exp = _own_key(header).get("exp")
+    return bool(exp) and exp <= time.time()
 
 
 ACTIVE = "active"
@@ -372,10 +378,18 @@ class SingleAccounts:
             ip = client_ip(handler)
             self.throttle.failed(Throttle.token_keys(ip), "bad token or API key", None, ip,
                                  f"{handler.command} {handler.path.split('?', 1)[0]}")
+            return
+        jti = _own_key(header).get("jti")  # one of ours that no longer works: who still uses it, and why it is refused
+        state = self.api_key_state(jti) if jti else ACTIVE
+        if state != ACTIVE:
+            self.throttle.audit_repeats("API key refused", self.api_key_label(jti=jti), client_ip(handler), state)
 
     def login_failed(self, email: str, ip: str | None, how: str = "UI sign-in") -> None:
-        # the account tried, as typed; a blank one says so (QA regression 6: those rows had no who at all)
-        self.throttle.failed(Throttle.login_keys(ip, email), "wrong password", email or "(no email given)", ip, how)
+        # the account tried, as typed; a blank one says so (QA regression 6: those rows had no who at all). A disabled
+        # account is refused whatever the password, and counted the same: only the audit tells them apart (#599)
+        user = self.get_user_by_email(email) if email else None
+        event = "account disabled" if user and user["disabled"] else "wrong password"
+        self.throttle.failed(Throttle.login_keys(ip, email), event, email or "(no email given)", ip, how)
 
     def login_ok(self, email: str, ip: str | None, how: str = "UI sign-in") -> None:
         self.throttle.succeeded(email, ip)
@@ -391,11 +405,9 @@ class SingleAccounts:
 
     def revoked(self, claims: dict) -> bool:
         jti = claims.get("jti")
+        if claims.get("kind") == "api_key":  # good only while its row says so: revoking is immediate
+            return self.api_key_state(jti) != ACTIVE
         with self.pool.connection() as conn:
-            if claims.get("kind") == "api_key":  # good only while its row says so: revoking is immediate
-                key = conn.execute("SELECT k.role, k.expires_at, k.revoked_at, k.user_id, u.role, u.disabled FROM api_keys k"
-                                   " LEFT JOIN users u ON u.id = k.user_id WHERE k.jti = ?", (jti,)).fetchone()
-                return key is None or key_state(*key) != ACTIVE
             # a session stands only while its user does as it said: same role, not disabled, and issued
             # after the last password, role or disabled change. Checked per request (one indexed row),
             # so a demotion or a new password ends every earlier session at once, not at its expiry.
@@ -603,6 +615,13 @@ class SingleAccounts:
         if row is None:
             return None
         return f'API key "{row[0]}"' + (f" ({row[1]})" if row[1] else "")
+
+    def api_key_state(self, jti: str | None) -> str:
+        """key_state of the key with this jti; one with no row is revoked."""
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT k.role, k.expires_at, k.revoked_at, k.user_id, u.role, u.disabled FROM api_keys k"
+                               " LEFT JOIN users u ON u.id = k.user_id WHERE k.jti = ?", (jti,)).fetchone()
+        return key_state(*row) if row else "revoked"
 
     def list_api_keys(self) -> list[dict]:
         """Every key, newest first. `sites`: what it reaches now, "all" or a list of site URIs; `state`: key_state."""

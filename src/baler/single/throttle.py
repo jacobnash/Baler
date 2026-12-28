@@ -34,7 +34,10 @@ ACCOUNT_SLOW = 30
 SLOW_DELAY = 1.0
 MAX_DELAY = 300.0
 FORGET = 900.0
-KEEP = 10_000  # audit rows kept: a flood of bad keys can't fill the disk
+KEEP = 10_000  # audit rows kept of each event: a flood of bad keys can't fill the disk, nor push the sign-ins out
+# ponytail: a refusal, a dead key's use or a Console run repeated by the same caller from the same address is one row
+# for REPEAT_S from its first, with a count. Counted in memory, so a restart starts a new row; a table if it must not
+REPEAT_S = 600.0
 
 _FREE = {"pair": FREE, "ip": ADDRESS_FREE, "token": FREE}
 # what a 429 says held it (QA R4: a hold on the address's wrong passwords was taken for the token hold)
@@ -44,6 +47,7 @@ WHY = {"pair": "too many wrong passwords for this account from this address",
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS auth_audit (
     id INTEGER PRIMARY KEY, ts REAL NOT NULL, event TEXT NOT NULL, who TEXT, ip TEXT, detail TEXT)"""
+EVENT_INDEX = "CREATE INDEX IF NOT EXISTS auth_audit_event ON auth_audit (event, id)"  # what the trim reads
 
 
 def _norm(email: str) -> str:
@@ -55,8 +59,10 @@ class Throttle:
         self.pool, self._now, self._wall = pool, now, wall
         self._lock = threading.Lock()
         self._fails: dict[tuple, tuple[int, float]] = {}  # key -> (failures in a row, monotonic time of the last)
+        self._rows: dict[tuple, tuple[int, int, float]] = {}  # audit_repeats: what -> (row id, times, when it began)
         with pool.connection() as conn:
             conn.execute(SCHEMA)
+            conn.execute(EVENT_INDEX)
 
     @staticmethod
     def login_keys(ip: str | None, email: str | None) -> list[tuple]:
@@ -118,11 +124,33 @@ class Throttle:
     def refused(self, who: str | None, ip: str | None, wait: float, why: str = "") -> None:
         self.audit("throttled", who, ip, f"told to wait {wait:.0f} s" + (f": {why}" if why else ""))
 
-    def audit(self, event: str, who: str | None, ip: str | None, detail: str = "") -> None:
+    def audit(self, event: str, who: str | None, ip: str | None, detail: str = "") -> int:
+        """One row; its id."""
         with self.pool.connection() as conn:
-            conn.execute("INSERT INTO auth_audit (ts, event, who, ip, detail) VALUES (?,?,?,?,?)",
-                         (self._wall(), event, who, ip, detail[:500]))
-            conn.execute("DELETE FROM auth_audit WHERE id <= (SELECT max(id) FROM auth_audit) - ?", (KEEP,))
+            rid = conn.execute("INSERT INTO auth_audit (ts, event, who, ip, detail) VALUES (?,?,?,?,?) RETURNING id",
+                               (self._wall(), event, who, ip, detail[:500])).fetchone()[0]
+            conn.execute("DELETE FROM auth_audit WHERE event = ? AND id <= (SELECT id FROM auth_audit WHERE event = ? "
+                         "ORDER BY id DESC LIMIT 1 OFFSET ?)", (event, event, KEEP))
+        return rid
+
+    def audit_repeats(self, event: str, who: str | None, ip: str | None, detail: str = "") -> None:
+        """audit() for what a client can do in a loop: the same again within REPEAT_S counts up in the row it has."""
+        what, now = (event, who, ip, detail), self._now()
+        with self._lock:
+            rid, n, began = self._rows.get(what, (0, 0, 0.0))
+            again = n > 0 and now - began < REPEAT_S
+            if again:
+                self._rows[what] = (rid, n + 1, began)
+        if again:
+            with self.pool.connection() as conn:
+                conn.execute("UPDATE auth_audit SET detail = ? WHERE id = ?",
+                             (f"{detail[:440]} ({n + 1} times within {REPEAT_S / 60:.0f} minutes)", rid))
+            return
+        rid = self.audit(event, who, ip, detail)
+        with self._lock:
+            if len(self._rows) >= 1000:  # bounded: only what may still repeat
+                self._rows = {k: v for k, v in self._rows.items() if now - v[2] < REPEAT_S}
+            self._rows[what] = (rid, 1, now)
 
     def recent(self, limit: int = 100) -> list[dict]:
         with self.pool.connection() as conn:

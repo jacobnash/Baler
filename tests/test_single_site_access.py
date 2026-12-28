@@ -684,3 +684,15 @@ def test_keys_made_before_keys_recorded_their_sites_reach_what_they_did(two):
     with app.pool.connection() as conn:  # a stored list that can't be read: nothing, never everything
         conn.execute("UPDATE api_keys SET sites = '{' WHERE name = 'old for nobody'")
     assert _sites_read(env, "old for nobody") == set()
+
+
+def test_a_page_closed_to_a_limited_person_is_audited(two):
+    """#599: a site they lack, on the pages an admin asks about; an ordinary list's refusal isn't."""
+    env = two
+    for path in ("/jobs", "/tagging/changes"):
+        assert call(env, "viewer", "GET", path).status_code == 403
+    assert call(env, "operator", "POST", "/connectors/map", {}).status_code == 403
+    rows = {(e["event"], e["who"], e["detail"].split(" (")[0]) for e in two["app"].accounts.throttle.recent(1000)}
+    assert ("view refused", "viewer@example.com", "GET /jobs, as viewer") in rows
+    assert ("change refused", "operator@example.com", "POST /connectors/map, as operator") in rows
+    assert not [r for r in rows if "/tagging/changes" in r[2]]

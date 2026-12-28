@@ -151,6 +151,17 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     check(/not usable: owner disabled/.test(said) && /works again if they are enabled/.test(said) && !/active/.test(said),
       "a disabled person's key reads as not usable, and what enabling them does");
     if (SHOTS) await p.screenshot({ path: SHOTS + "keys-4-owner-disabled.png" });
+    // the audit names the Console runs above and a refused sign-in, and says what an address behind a proxy is (#599)
+    const no = await p.request.post(BASE + "/auth/login", { data: { email: "leaver@example.com", password: "not the password" } });
+    check(no.status() === 401, "a disabled person can't sign in");
+    await p.click("a[data-tab=users]");
+    await p.click("#user-audit-box summary");
+    await p.waitForSelector("#user-signin-rows", { timeout: T });
+    const audit = await p.textContent("#user-signins");
+    check(/Console run/.test(audit) && /characters, SHA-256/.test(audit) && !/read_all/.test(audit), "the audit shows Console runs, not their text");
+    check(/account disabled\s*leaver@example.com/.test(audit), "a disabled person's sign-in is labelled so");
+    check(/Behind a proxy/.test(await p.textContent("#user-audit-box")), "it says what From is behind a proxy");
+    if (SHOTS) await p.locator("#user-audit-box").screenshot({ path: SHOTS + "audit-1-runs-and-disabled.png" });
 
     // 7. a scheduled job: saved from the Jobs tab, run now, computes a derived point
     await p.click("a[data-tab=jobs]");

@@ -500,6 +500,33 @@ def require(handler, app: App, role: str | None = None) -> dict | None:
     return claims
 
 
+# the reads whose refusal is audited: accounts, keys, settings, code, jobs and connectors. Every refused change is
+AUDITED_READS = ("/auth/", "/settings", "/script/", "/jobs", "/connectors")
+
+
+def _note_refusal(handler, app: App) -> None:
+    """A 403 to a signed-in caller, for a role or a site they lack, in the audit (#599): who, from where, and the
+    route with its ids left out, so a loop over ids is one row (throttle.audit_repeats)."""
+    claims = getattr(handler, "_baler_claims", None)
+    path = urlsplit(handler.path).path
+    read = handler.command in ("GET", "HEAD")
+    if not claims or path == "/auth/password" or (read and not path.startswith(AUDITED_READS)):
+        return  # nobody signed in, or a wrong current password: that is in the sign-ins already
+    if path.startswith("/api/"):
+        said = "/api/" + path.rsplit("/", 1)[-1]  # the op: no project name
+    else:
+        got = app.find_route("GET" if read else handler.command, path)
+        said = got[1] if got else "(unknown)"
+        parts, kinds = path.rstrip("/").split("/"), said.split("/")
+        if len(parts) == len(kinds):  # what was asked, but for its ids
+            said = "/".join(k if k in ("{n}", "{id}") else p for p, k in zip(parts, kinds))
+    try:
+        app.accounts.throttle.audit_repeats("view refused" if read else "change refused", _actor(app, claims),
+                                            client_ip(handler), f"{handler.command} {said}, as {claims.get('role')}")
+    except Exception as exc:  # noqa: BLE001 - the refusal stands, and is answered, without its row
+        print(f"audit of a refusal: {exc}", file=sys.stderr, flush=True)
+
+
 CODE_REFUSED = ("saving code (calc expressions, rule code, saved functions, jobs) needs the code grant as well as "
                 "admin: an admin gives it under Users")
 
@@ -605,7 +632,8 @@ def _core_routes(app: App) -> None:
 
     @app.route("GET", "/auth/audit")
     def auth_audit(h, app, path, query, body):
-        """Sign-ins, sign-outs, failures and throttled attempts, newest first (admins)."""
+        """Sign-ins, sign-outs, failures, throttled attempts, refused requests, refused API keys and Console runs,
+        newest first (admins)."""
         if require(h, app, "admin"):
             send_json(h, 200, app.accounts.throttle.recent(_limit(query)))
 
@@ -1055,6 +1083,7 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
                 self.connection.settimeout(self.idle_timeout)
             self._said_connection = False
             self._declared = None
+            self._baler_claims = None  # nobody, until this request's caller is checked (a kept connection's last isn't)
             counted = _Counted(self.wfile)
             self.wfile = counted
             # who starts any code run this request makes: anonymous until `require` names the caller, and put
@@ -1109,6 +1138,11 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
             if self.command == "HEAD":  # the headers a GET would send, and no body (QA C9: HEAD was a 501)
                 self.wfile = _NoBody(self.wfile)
 
+        def send_response(self, code, message=None):
+            if code == 403:  # before the answer, so it is in the audit by the time the caller has it
+                _note_refusal(self, app)
+            super().send_response(code, message)
+
         def send_header(self, keyword, value):
             if any(c in str(value) for c in "\r\n"):  # never a second header, or a body, out of one value
                 raise ValueError(f"line break in the {keyword} header")
@@ -1159,9 +1193,10 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
             history.WRITER.set(None)  # set by require(): no writer carries over on a kept-alive connection
             try:
                 body_length(self)  # a malformed Content-Length is refused before any route, read a body or not
-                if (method, template) in access.REFUSED and access.limited(
-                        access.scope(app, app.accounts.claims(self.headers.get("Authorization")))):
+                asker = app.accounts.claims(self.headers.get("Authorization")) if (method, template) in access.REFUSED else None
+                if asker and access.limited(access.scope(app, asker)):
                     # the install's plumbing, or code output no site filter reaches: not for a site-limited caller
+                    self._baler_claims = asker
                     send_json(self, 403, {"error": access.REFUSED_MESSAGE})
                     return True
                 from baler.single import write_guard

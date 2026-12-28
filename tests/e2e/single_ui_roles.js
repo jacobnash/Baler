@@ -17,7 +17,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const p = await b.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
   const errs = [];
   p.on("pageerror", (e) => errs.push("pageerror " + e));
-  p.on("console", (m) => { if (m.type() === "error") errs.push(m.text()); });
+  p.on("console", (m) => { if (m.type() === "error" && !/status of 403/.test(m.text())) errs.push(m.text()); });
   p.on("dialog", (d) => { errs.push(`native ${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
   const vis = (sel) => p.isVisible(sel);
   async function login(email) {
