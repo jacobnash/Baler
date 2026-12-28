@@ -196,10 +196,33 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   check(true, "a stricter rule is kept");
   await shot("10-sign-in-rules");
   await row.locator("[data-act=password]").click();
-  await p.fill("#ui-dialog [name=password]", "Sunshine-2024");
+  const pwBox = p.locator("#ui-dialog [name=password]"), show = p.locator("#ui-dialog [data-show=password]");
+  await pwBox.fill("Sunshine-2024");
+  check(await pwBox.getAttribute("type") === "password", "the new password is masked as it is typed");
+  await shot("11-reset-masked");
+  await show.click();
+  check(await pwBox.getAttribute("type") === "text" && (await show.textContent()) === "Hide" && await show.getAttribute("aria-pressed") === "true",
+        "a button shows it");
+  await shot("12-reset-shown");
+  await show.click();
+  check(await pwBox.getAttribute("type") === "password", "and hides it again");
   await p.click("#ui-dialog-ok");
   await p.waitForSelector("#toast:has-text('commonly used')", { timeout: T });
   check(!(await p.textContent("#toast")).includes("Sunshine-2024"), "a weak password is refused with the reason, not repeated");
+  await row.locator("[data-act=password]").click();
+  const typed = "Aa1-" + crypto.randomBytes(12).toString("base64url"), own = "Bb2-" + crypto.randomBytes(12).toString("base64url");
+  await pwBox.fill(typed);
+  await p.click("#ui-dialog-ok");
+  await p.waitForSelector("#toast:has-text('must choose their own')", { timeout: T });
+  await signIn("scoped@example.com", typed, "#view-password:not([hidden])");
+  check(!(await p.isVisible("#tabs")), "a password an admin typed must be replaced before anything else");
+  await shot("13-must-choose-own");
+  await p.fill("#password-form [name=current]", typed);
+  await p.fill("#password-form [name=new]", own);
+  await p.fill("#password-form [name=confirm]", own);
+  await p.click("#password-submit");
+  await p.waitForSelector("#view-today:not([hidden])", { timeout: T });
+  check(await p.isVisible("#tabs"), "then the pages open");
 
   // 4. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API
   await signIn("viewer@example.com", PASS);

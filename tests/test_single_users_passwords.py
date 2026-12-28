@@ -115,3 +115,40 @@ def test_an_expired_password_must_be_replaced_before_anything_else(srv):  # noqa
     r = call(base, r.json()["token"], "POST", "/auth/password", {"current": PW, "new": NEW})
     assert r.status_code == 200 and r.json()["user"]["must_change"] is False
     assert call(base, r.json()["token"], "GET", "/alarms").status_code == 200
+
+
+# ------------------------------------------------------------------ #598: a password an admin set for someone else
+
+def test_a_password_an_admin_types_for_someone_else_must_be_replaced(srv):  # noqa: F811
+    base, app = srv
+    admin = tok(base, "admin@example.com")
+    key = call(base, admin, "POST", "/auth/api-keys", {"name": "k", "role": "viewer", "user": "viewer@example.com"}).json()["key"]
+    v = uid(app, "viewer@example.com")
+    assert call(base, admin, "POST", f"/auth/users/{v}/password", {"password": NEW}).status_code == 200
+    r = call(base, admin, "POST", "/auth/users", {"email": "typed@example.com", "role": "operator", "password": NEW})
+    assert r.status_code == 201 and r.json()["must_change"] is True and "one_time_password" not in r.json()
+    for email in ("viewer@example.com", "typed@example.com"):
+        t = tok(base, email, NEW)
+        for m, p in (("GET", "/alarms"), ("GET", "/dashboards"), ("POST", "/writes"), ("GET", "/auth/users")):
+            r = call(base, t, m, p, {} if m == "POST" else None)
+            assert r.status_code == 403 and r.json().get("must_change") is True, (m, p)
+        assert call(base, t, "GET", "/api/about").status_code == 401
+        assert app.accounts.lookup(email) == (None, None)
+        assert call(base, t, "POST", "/auth/password", {"current": NEW, "new": NEW}).status_code == 400  # not kept as it is
+        r = call(base, t, "POST", "/auth/password", {"current": NEW, "new": PW})
+        assert r.status_code == 200 and call(base, r.json()["token"], "GET", "/alarms").status_code == 200
+    assert call(base, key, "GET", "/alarms").status_code == 200  # an API key is not affected
+    row = next(c for c in changes(base, admin) if c["event"] == "password reset")
+    assert row["target"] == "viewer@example.com" and row["after"] == {"one_time_password": False, "must_change": True}
+
+
+def test_an_admins_own_reset_and_a_devices_password_are_not_forced(srv):  # noqa: F811
+    base, app = srv
+    admin = tok(base, "admin@example.com")
+    r = call(base, admin, "POST", "/auth/users", {"email": "windrow@site-a", "role": "device", "password": NEW})
+    assert r.status_code == 201 and r.json()["must_change"] is False  # it never signs in, so it could never change it
+    assert call(base, admin, "POST", f"/auth/users/{r.json()['id']}/password", {}).status_code == 200
+    assert app.accounts.get_user_by_email("windrow@site-a")["must_change"] is False
+    me = uid(app, "admin@example.com")
+    assert call(base, admin, "POST", f"/auth/users/{me}/password", {"password": NEW}).status_code == 200
+    assert login(base, "admin@example.com", NEW).json()["user"]["must_change"] is False

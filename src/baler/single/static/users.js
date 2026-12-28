@@ -132,13 +132,13 @@
 
   async function resetPassword(u) {
     const got = await uiDialog({ title: `Reset the password of ${u.email}`,
-      text: "Leave it empty for a one-time password they must replace at their next sign-in. Their sessions end either way.",
-      fields: [{ name: "password", label: "New password (at least 12 characters, or empty)", value: "" }], ok: "Reset" });
+      text: "Leave it empty for a one-time password. Either way their sessions end, and at their next sign-in they must choose their own.",
+      fields: [{ name: "password", type: "password", label: "New password (at least 12 characters, or empty)", value: "" }], ok: "Reset" });
     if (!got) return;
     try {
       const { data } = await api("POST", `/auth/users/${encodeURIComponent(u.id)}/password`, got.password ? { password: got.password } : {});
       if (data.one_time_password) showOnce(u.email, data.one_time_password);
-      else notify(`New password set for ${u.email}.`, "done");
+      else notify(`New password set for ${u.email}. They must choose their own at their next sign-in.`, "done");
     } catch (e) { notify(e.message); }
     load();
   }

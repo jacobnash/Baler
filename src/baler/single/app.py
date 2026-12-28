@@ -657,7 +657,7 @@ def _core_routes(app: App) -> None:
     def add_user(h, app, path, query, body):
         """{email, role, password?, display_name?, sites?, instance?}; any other key is refused. `sites` as in
         PATCH; left out: every site. Without a password the server makes a one-time one, shown in this answer
-        only: its user signs in with it and must choose their own before anything else."""
+        only. With either, the user signs in with it and must choose their own before anything else."""
         claims = require(h, app, "admin")
         if claims:
             req = json_body(h)
@@ -676,7 +676,7 @@ def _core_routes(app: App) -> None:
                         raise ValueError("instance: only for a device account named <name>@<site>")
                     app.command_keys._check(str(req["email"]).rpartition("@")[2], instance)
                 user = app.accounts.create_user(req.get("email", ""), password, req.get("role", "viewer"),
-                                                req.get("display_name"), must_change=one_time,
+                                                req.get("display_name"), must_change=True,
                                                 sites=access.check_sites(app, req.get("sites", access.EVERY_SITE)))
             except (ValueError, TypeError) as exc:
                 send_json(h, 400, {"error": str(exc)})
@@ -729,7 +729,8 @@ def _core_routes(app: App) -> None:
     @app.route("POST", "/auth/users/", "/auth/users/{id}/password")
     def reset_password(h, app, path, query, body):
         """{password?}: set the user's password to the one given, or (none given) to a one-time one shown in
-        this answer only, which its user must replace at their next sign-in. Ends the user's sessions."""
+        this answer only. Its user must replace either at their next sign-in, unless it is the admin's own
+        account. Ends the user's sessions."""
         claims = require(h, app, "admin")
         if not claims:
             return
@@ -739,15 +740,16 @@ def _core_routes(app: App) -> None:
         password = _one_time_password() if one_time else given
         uid = path.rstrip("/").split("/")[-2]
         try:
-            found = app.accounts.set_password(uid, password, must_change=one_time)
+            found = app.accounts.set_password(uid, password, must_change=one_time or uid != claims["sub"])
         except (ValueError, TypeError) as exc:
             send_json(h, 400, {"error": str(exc)})
             return
         if not found:
             send_json(h, 404, {"error": "no such user"})
             return
-        _audit(h, app, claims, "password reset", (app.accounts.get_user(uid) or {}).get("email", uid), None,
-               {"one_time_password": one_time})
+        user = app.accounts.get_user(uid) or {}
+        _audit(h, app, claims, "password reset", user.get("email", uid), None,
+               {"one_time_password": one_time, "must_change": user.get("must_change")})
         send_json(h, 200, {"ok": True, **({"one_time_password": password} if one_time else {})})
 
     @app.route("DELETE", "/auth/users/", "/auth/users/{id}")

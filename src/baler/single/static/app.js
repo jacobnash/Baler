@@ -31,10 +31,17 @@
       const d = document.getElementById("ui-dialog");
       const inputs = fields.map((f) => h("input", { name: f.name, value: f.value ?? "", placeholder: f.placeholder || "",
         readonly: !!f.readonly, class: f.mono ? "mono" : null, "data-field": f.name,
-        type: f.type || null, min: f.min || null, required: !!f.required }));
+        type: f.type || null, min: f.min || null, required: !!f.required, autocomplete: f.type === "password" ? "new-password" : null }));
+      // a password is masked, with a button to see what was typed
+      const shows = (el) => h("button", { type: "button", class: "small", "data-show": el.name, "aria-pressed": "false", onclick: (ev) => {
+        const on = el.type === "password";
+        el.type = on ? "text" : "password";
+        ev.target.textContent = on ? "Hide" : "Show";
+        ev.target.setAttribute("aria-pressed", String(on));
+      } }, "Show");
       const form = h("form", { method: "dialog", class: "ui-dialog" },
         title ? h("h3", {}, title) : null, text ? h("p", {}, text) : null, body,
-        fields.map((f, i) => h("label", {}, f.label, h("br"), inputs[i])),
+        fields.map((f, i) => [h("label", {}, f.label, h("br"), inputs[i]), f.type === "password" ? shows(inputs[i]) : null]).flat(),
         h("div", { class: "row" },
           h("button", { type: "submit", value: "ok", id: "ui-dialog-ok", class: danger ? "danger" : "primary" }, ok),
           // a dangerous yes or no opens on Cancel, so a stray Enter does nothing

@@ -204,7 +204,7 @@ class SingleAccounts:
                     must_change: bool = False, sites: list | None = None) -> dict:
         """`sites`: site URIs (checked by the caller, access.check_sites) a viewer or operator is limited to.
         The code grant starts off, except for an install's first admin (the one who sets the install up, by
-        /auth/setup or `create-admin`): there is no one else to give it."""
+        /auth/setup or `create-admin`): there is no one else to give it. `must_change`: as set_password's."""
         if role not in ROLES:
             raise ValueError(f"role must be one of {', '.join(ROLES)}")
         if sites is not None and role in UNLIMITED_ROLES:
@@ -227,7 +227,7 @@ class SingleAccounts:
                              " CASE WHEN ? = 'admin' AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin') THEN 1 ELSE 0 END,"
                              " ?)",
                              (uid, ORG_ID, email, auth.hash_password(password), role, display_name, time.time(),
-                              int(bool(must_change)), None if sites is None else json.dumps(sorted(sites)), role,
+                              int(bool(must_change) and role != DEVICE), None if sites is None else json.dumps(sorted(sites)), role,
                               time.time()))
             except Exception as exc:  # sqlite3.IntegrityError: email taken
                 raise ValueError(f"{email} already has an account") from exc
@@ -508,14 +508,14 @@ class SingleAccounts:
             return True
 
     def set_password(self, user_id: str, password: str, must_change: bool = False) -> bool:
-        """A new password. `must_change`: a one-time password an admin hands over, which its user must replace
-        (POST /auth/password) before the session it opens can do anything else."""
+        """A new password. `must_change`: one an admin made or typed for someone else, which its user must replace
+        (POST /auth/password) before the session it opens can do anything else. Never a device's: it opens none."""
         user = self.get_user(user_id)
         if user is None:
             return False
         self._check_password(password, user["email"], user["display_name"], user["role"])
         return self._change_user(user_id, "password_hash = ?, must_change = ?, password_at = ?",
-                                 (auth.hash_password(password), int(bool(must_change)), time.time()))
+                                 (auth.hash_password(password), int(bool(must_change) and user["role"] != DEVICE), time.time()))
 
     def change_own_password(self, user_id: str, current: str, new: str) -> bool:
         """The user's own change: the current password, then the new one (which ends the user's other sessions,

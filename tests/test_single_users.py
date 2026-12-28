@@ -133,7 +133,7 @@ def test_a_set_password_replaces_the_old_and_ends_sessions(srv):
     assert r.status_code == 200 and "one_time_password" not in r.json()
     assert call(base, viewer, "GET", "/auth/me").status_code == 401
     assert login(base, "viewer@example.com").status_code == 401
-    assert login(base, "viewer@example.com", NEW).json()["user"]["must_change"] is False
+    assert login(base, "viewer@example.com", NEW).json()["user"]["must_change"] is True  # an admin knows it (#598)
     assert call(base, admin, "POST", f"/auth/users/{uid(app, 'viewer@example.com')}/password",
                 {"password": "short"}).status_code == 400
 
@@ -312,7 +312,7 @@ def test_user_changes_are_audited_with_before_and_after_and_no_secrets(srv):
     assert rows[1]["before"] == {"role": "viewer", "display_name": None}
     assert rows[1]["after"] == {"role": "operator", "display_name": "Ned"}
     assert rows[2]["before"] == {"disabled": False} and rows[2]["after"] == {"disabled": True}
-    assert rows[3]["after"] == {"one_time_password": False}
+    assert rows[3]["after"] == {"one_time_password": False, "must_change": True}
     assert rows[4]["before"]["email"] == "new@example.com" and rows[4]["after"] is None
     raw = call(base, admin, "GET", "/auth/changes").text
     assert one_time not in raw and NEW not in raw and "password_hash" not in raw and "pbkdf2" not in raw.lower()
@@ -369,8 +369,7 @@ FN = {"name": "f_grant", "code": "def f_grant():\n    return 1\n"}
 def test_saving_code_needs_admin_and_the_grant_which_is_audited(srv):
     base, app = srv
     admin = tok(base, "admin@example.com")  # the install's first admin: it has the grant
-    assert call(base, admin, "POST", "/auth/users", {"email": "second@example.com", "password": PW,
-                                                     "role": "admin"}).json()["code"] is False
+    assert app.accounts.create_user("second@example.com", PW, "admin")["code"] is False
     sid = uid(app, "second@example.com")
     second = tok(base, "second@example.com")
     r = call(base, second, "POST", "/script/functions", FN)
@@ -383,8 +382,8 @@ def test_saving_code_needs_admin_and_the_grant_which_is_audited(srv):
     second = tok(base, "second@example.com")
     assert call(base, second, "POST", "/script/functions", FN).status_code == 403
     rows = [c for c in changes(base, admin) if c["target"] == "second@example.com"][::-1]
-    assert [c["event"] for c in rows] == ["user created", "code granted", "code taken away"]
-    assert rows[1]["before"] == {"code": False} and rows[1]["after"] == {"code": True}
+    assert [c["event"] for c in rows] == ["code granted", "code taken away"]
+    assert rows[0]["before"] == {"code": False} and rows[0]["after"] == {"code": True}
 
 
 def test_the_grant_is_for_admins_and_goes_with_a_demotion(srv):
@@ -459,8 +458,7 @@ def test_only_an_admin_holding_the_grant_may_give_it(srv):
     may take it away (the safe direction)."""
     base, app = srv
     admin = tok(base, "admin@example.com")
-    assert call(base, admin, "POST", "/auth/users", {"email": "plain@example.com", "password": PW,
-                                                     "role": "admin"}).status_code == 201
+    app.accounts.create_user("plain@example.com", PW, "admin")
     pid = uid(app, "plain@example.com")
     plain = tok(base, "plain@example.com")
     r = call(base, plain, "PATCH", f"/auth/users/{pid}", {"code": True})

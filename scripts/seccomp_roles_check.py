@@ -109,6 +109,9 @@ def one_profile(args, label: str, port: int, seccomp: str | None) -> list[tuple[
             assert status == 201, f"create {role}: {status} {got}"
             status, got = call(port, "POST", "/auth/login", body={"email": email, "password": upw})
             assert status == 200, f"login {role}: {status}"
+            status, got = call(port, "POST", "/auth/password", got["token"],  # one an admin set must be replaced first
+                               {"current": upw, "new": secrets.token_urlsafe(18)})
+            assert status == 200, f"{role}'s own password: {status}"
             tok = got["token"]
             for route in ROUTES:
                 status, got = call(port, "GET", route, tok)
