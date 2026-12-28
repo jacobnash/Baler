@@ -116,6 +116,10 @@ with the same value, or the server won't accept the key.) With it:
    they sign in. Their own `POST /auth/password` needs the old password, so it is no help here.
 3. Revoke the key on the Keys tab, or with `api-key revoke --id <key id>`.
 
+Baler makes that secret itself unless you give it one. If you do, make it long and random (`openssl rand -hex 32`),
+never a phrase: values derived from it are public. One is what a Haystack sign-in answers for a name that has no
+account, and a new secret changes those answers.
+
 Send the key as `Authorization: Bearer <key>`. The key and the reset are both in the audit. A disabled
 person's key doesn't work: another admin enables them first.
 
