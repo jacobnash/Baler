@@ -46,8 +46,10 @@ HISTORIES = {
                  "SELECT id, ts, who, NULL, 'setting changed', k, before, after, reason FROM settings_audit "
                  "WHERE instr(lower(coalesce(who, '')), :who) > 0" + TAIL),
     "records": ("Sites, equipment and points",
-                "SELECT id, ts, coalesce(json_extract(detail, '$.by'), user_sub), NULL, action, entity_uri, NULL, detail, NULL "
-                "FROM record_edits WHERE instr(lower(coalesce(json_extract(detail, '$.by'), user_sub, '')), :who) > 0" + TAIL),
+                # a detail is JSON, or plain words (a pack rule's code brought up to date)
+                "SELECT id, ts, coalesce(json_extract(CASE WHEN json_valid(detail) THEN detail END, '$.by'), user_sub), NULL, "
+                "action, entity_uri, NULL, detail, NULL FROM record_edits WHERE instr(lower(coalesce(json_extract("
+                "CASE WHEN json_valid(detail) THEN detail END, '$.by'), user_sub, '')), :who) > 0" + TAIL),
     "commands": ("Commands to equipment", WRITES + " AND via IS NOT 'mute'" + TAIL),
     "mutes": ("Mutes", WRITES + " AND via = 'mute'" + TAIL),
     "connectors": ("Connectors",
@@ -217,9 +219,8 @@ def tick(app) -> int:
             sent[k], n = upto, n + len(rows)
             with app.pool.connection() as conn:
                 conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('syslog_sent', ?)", (json.dumps(sent),))
-    if n:
-        app.syslog_status = {"sent_at": time.time(), "error": None, "error_at": None}
-    elif not kept:
+    app.syslog_status = {"sent_at": time.time() if n else app.syslog_status["sent_at"], "error": None, "error_at": None}
+    if not n and not kept:
         with app.pool.connection() as conn:
             conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('syslog_sent', ?)", (json.dumps(sent),))
     return n
@@ -231,6 +232,7 @@ def start(app) -> None:
             try:
                 tick(app)
             except Exception as exc:  # noqa: BLE001 - keep the loop alive
+                app.syslog_status = {**app.syslog_status, "error": str(exc), "error_at": time.time()}  # the page says so
                 print(f"audit forwarding: {exc}", flush=True)
             if app._stop.wait(EVERY_S):
                 return

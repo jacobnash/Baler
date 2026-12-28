@@ -55,6 +55,40 @@ def test_every_history_can_be_read(srv):  # noqa: F811
         assert len(got) == 1 and got[0]["who"] == "a@b.c" and got[0]["about"], kind
 
 
+def test_a_record_change_kept_as_plain_words_is_read_and_sent_on(srv):  # noqa: F811
+    """Bringing a pack rule up to date keeps words, not JSON: it broke the whole audit, and forwarding from there on."""
+    base, app = srv
+    admin = tok(base, "admin@example.com")
+    s, got = _listener()
+    assert audit_log.tick(app) == 0
+    with app.pool.connection() as conn:
+        for uri, detail in (("rule:r1", "pack rule k: code brought up to the pack's"), ("urn:point:after", '{"by": "a@b.c"}'),
+                            ("urn:point:none", None)):
+            conn.execute("INSERT INTO record_edits (ts, entity_uri, action, user_sub, detail) VALUES (?, ?, 'rule-upgrade', 'system', ?)",
+                         (time.time(), uri, detail))
+    for path in ("/audit", "/audit?kind=records", "/audit?who=system", "/audit.csv"):
+        r = call(base, admin, "GET", path)
+        assert r.status_code == 200 and "brought up to the pack" in r.text, path
+    assert call(base, admin, "PATCH", "/settings", {"syslog": {"host": "127.0.0.1", "port": s.getsockname()[1], "protocol": "tcp"}}).status_code == 200
+    assert audit_log.tick(app) == 4 and audit_log.tick(app) == 0 and app.syslog_status["error"] is None
+    s.shutdown(socket.SHUT_RDWR)
+    s.close()
+    time.sleep(0.1)
+    sent = b"".join(got)
+    assert b"brought up to the pack" in sent and b'"about": "after"' in sent
+
+
+def test_a_failure_that_is_not_the_network_is_said_too(srv, monkeypatch):  # noqa: F811
+    _base, app = srv
+    monkeypatch.setattr(audit_log, "tick", lambda app: 1 / 0)
+    audit_log.start(app)
+    for _ in range(50):
+        if app.syslog_status["error"]:
+            break
+        time.sleep(0.05)
+    assert "division" in app.syslog_status["error"] and app.syslog_status["error_at"]
+
+
 def test_the_csv_has_readable_dates_and_no_live_formula(srv):  # noqa: F811
     base, app = srv
     app.accounts.login_failed('=HYPERLINK("http://x")', "10.0.0.9")
