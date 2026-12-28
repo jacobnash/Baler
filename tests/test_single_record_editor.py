@@ -72,6 +72,13 @@ def test_a_site_by_hand_and_an_equip_from_a_template(srv):
                          json={"template": ahu["id"], "site": site, "dis": "AHU-A1"}).status_code == 409
 
 
+def test_the_units_a_typed_number_may_be_followed_by_leave_the_tag_names_out(srv):
+    _, base, h, _ = srv
+    names = set(requests.get(base + "/records/units", headers=h).json())
+    assert {"ft²", "ft", "ft2", "m²", "kW", "°F", "%"} <= names
+    assert not {"meter", "elec", "ahu"} & names  # `floors:3 meter` is a count and a marker, not three metres
+
+
 def test_bulk_tag_edit_by_filter_with_a_dry_run_first(srv):
     _, base, h, _ = srv
     flt = "zone and air and temp and sensor"

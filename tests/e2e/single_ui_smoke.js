@@ -346,12 +346,26 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.click("a[data-tab=points]");
     await p.click("#rec-new-site");
     await p.fill("#rec-site-name", "Smoke Annex");
+    // #485: the floor area has a field, and tags typed as text take a unit with or without a space; the form says what it reads
+    await p.fill("#rec-site-area", "20000");
+    const reads = [];
+    for (const typed of ["area:20000 ft² geoCity:Boston", "area:20000ft² geoCity:Boston", "area:20,000 ft2, geoCity:Boston", "floors:3 meter elec load:5 kW", "critical 7up"]) {
+      await p.fill("#rec-site-area", "");
+      await p.fill("#rec-site-tags", typed);
+      reads.push(await p.textContent("#rec-will-save"));
+    }
+    check(reads[0] === 'Will save: area 20,000 ft², geoCity "Boston", tz "New_York"' && reads[1] === reads[0] && /^Will save: area 20,000 ft2, geoCity "Boston"/.test(reads[2])
+      && /^Will save: floors 3, meter, elec, load 5 kW/.test(reads[3]) && /^"7up" isn't a tag/.test(reads[4]), `the site form says what it will save [${reads.join(" | ")}]`);
+    await p.fill("#rec-site-tags", "area:20000 ft² geoCity:Boston");  // the form's old example, typed exactly
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-new-site.png", fullPage: true });
     await p.click("#rec-site-create");
     await p.waitForSelector('#tree .node:has-text("Smoke Annex")', { timeout: T });
     // #487: the new site is the one selected, and the add form names it
     await p.waitForFunction(() => /now selected/.test((document.querySelector("#rec-msg") || {}).textContent || ""), null, { timeout: T });
     check(await p.textContent("#point-title") === "Smoke Annex", "a site just created is the one selected");
     if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-site-created.png", fullPage: true });
+    const siteTags = Object.fromEntries((await p.$$eval("#tags tr", (l) => l.map((r) => [...r.children].map((c) => c.textContent)))));
+    check(/^20,?000 ft²$/.test(siteTags.area) && siteTags.geoCity === "Boston" && !("ft" in siteTags), `the area is saved with its unit and no stray tag [area ${siteTags.area}]`);
     await p.click("#rec-add-equip");
     await p.waitForSelector("#rec-tpl", { timeout: T });
     check((await p.textContent("#rec-panel h3")) === "New equipment on site Smoke Annex", "the add form names the site it adds to");

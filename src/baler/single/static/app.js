@@ -1494,6 +1494,7 @@
 
   async function enterPoints() {
     $("#rec-bar").hidden = !isEditor();
+    if (isEditor() && !unitNames) api("GET", "/records/units").then(({ data }) => { unitNames = new Set(data); }).catch(() => {});
     loadOverrides();
     if (P.loaded) { if (P.recount) P.recount(); return; }
     P.loaded = true;
@@ -1724,7 +1725,7 @@
   const RESERVED = new Set(["id", "equipRef", "siteRef", "navId", "curVal", "curStatus", "his", "hisStart", "hisEnd",
     "mod", "writeVal", "brickClass", "brickHasPart", "brickFeeds", "dis", "site", "equip", "point"]);
   function parseValue(text) {
-    const t = text.trim();
+    const t = text.trim().replace(/^-?\d{1,3}(,\d{3})+(?!\d)/, (x) => x.replaceAll(",", ""));  // 20,000
     if (t === "" || t === "✓") return true;
     const q = t.match(/^"(.*)"$/);
     if (q) return q[1];
@@ -1733,12 +1734,28 @@
     return t;
   }
   function parseTags(text) {
-    const out = {};
-    for (const tok of text.match(/[A-Za-z_][A-Za-z0-9_]*(?::(?:"[^"]*"|\S+))?/g) || []) {
-      const i = tok.indexOf(":");
-      if (i < 0) out[tok] = true; else out[tok.slice(0, i)] = parseValue(tok.slice(i + 1));
+    const out = {}, words = (text.match(/(?:[^\s"]|"[^"]*")+/g) || []).map((w) => w.replace(/,+$/, "")).filter(Boolean);
+    for (let i = 0; i < words.length; i++) {
+      const m = words[i].match(/^([A-Za-z_]\w*)(?::(.+))?$/);
+      if (!m) throw new Error(`"${words[i]}" isn't a tag: write a name (critical), or name:value (area:1200 ft², floor:"2")`);
+      let v = m[2];
+      // a number and the unit after it are one value, with or without the space between them
+      if (v && /^-?[\d,]*\.?\d+$/.test(v) && words[i + 1] && isUnit(words[i + 1])) v += " " + words[++i];
+      out[m[1]] = v === undefined ? true : parseValue(v);
     }
     return out;
+  }
+  let unitNames = null;  // GET /records/units; until it is read, only a word that can't be a tag's name is a unit
+  const isUnit = (w) => (unitNames ? unitNames.has(w) : !/[:"]/.test(w) && !/^[A-Za-z_]\w*$/.test(w));
+  const tagWords = (tags) => Object.entries(tags).map(([k, v]) => (v === true ? k : `${k} ${typeof v === "string" ? `"${v}"`
+    : typeof v === "object" ? `${v.val.toLocaleString("en-US", { maximumFractionDigits: 10 })} ${v.unit}` : v}`)).join(", ");
+  // under a form that reads tags from text: what it will save, as it is typed
+  function willSave(msg, make) {
+    const p = h("p", { class: "small muted", id: "rec-will-save", role: "status" });
+    const draw = () => { try { const w = make(); p.textContent = w ? `Will save: ${w}` : ""; } catch (e) { p.textContent = e.message; } };
+    msg.before(p);
+    msg.closest(".rec-card").addEventListener("input", draw);
+    draw();
   }
   const valueText = (v) => (v && v._kind === "marker") ? "✓" : (v && v._kind === "number") ? `${v.val}${v.unit ? " " + v.unit : ""}`
     : typeof v === "string" ? v : show(v);
@@ -2177,6 +2194,7 @@
     const save = h("button", { type: "button", class: "primary", id: "rec-save" }, "Save");
     const msg = panel(`Edit ${recKind(r)}`, h("label", {}, "Name ", name),
       h("table", { class: "grid small" }, tbody), h("div", { class: "row" }, add), h("div", { class: "row" }, save, " "));
+    willSave(msg, () => tagWords(parseTags(add.value)));
     save.addEventListener("click", async () => {
       const set = {}, remove = [];
       for (const tr of rows) {
@@ -2184,7 +2202,7 @@
         if (tr.classList.contains("removed")) remove.push(inp.dataset.tag);
         else if (inp.value !== inp.dataset.orig) set[inp.dataset.tag] = inp.dataset.str ? inp.value : parseValue(inp.value);
       }
-      Object.assign(set, parseTags(add.value));
+      try { Object.assign(set, parseTags(add.value)); } catch (e) { msg.textContent = e.message; return; }
       const body = { id: "@" + refVal(r.id) };
       if (name.value.trim() !== (r.dis || "")) body.dis = name.value.trim();
       if (Object.keys(set).length) body.set = set;
@@ -2211,6 +2229,7 @@
     if (!shown()) return;
     const msg = panel(`New equipment ${parent.site ? "on site" : "under"} ${dis(parent)}${on}`, h("label", {}, "Template ", tpl), h("label", {}, "Name ", name),
       h("label", {}, "Tags ", tags), h("div", { class: "row" }, go, " "));
+    willSave(msg, () => (tpl.value ? "" : tagWords(parseTags(tags.value))));
     go.addEventListener("click", async () => {
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }
       const ok = latest("record");
@@ -2231,12 +2250,13 @@
     const go = h("button", { type: "button", class: "primary", id: "rec-point-create" }, "Create");
     const msg = panel(`New point on ${dis(equip)}`, h("label", {}, "Name ", name), h("label", {}, "Tags ", tags),
       h("label", {}, "Kind ", kind), h("label", {}, "Unit ", unit), h("div", { class: "row" }, go, " "));
+    const make = () => ({ ...parseTags(tags.value), kind: kind.value, ...(unit.value.trim() ? { unit: unit.value.trim() } : {}) });
+    willSave(msg, () => tagWords(make()));
     go.addEventListener("click", async () => {
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }
-      const t = { ...parseTags(tags.value), kind: kind.value };
-      if (unit.value.trim()) t.unit = unit.value.trim();
       const ok = latest("record");
       try {
+        const t = make();
         await api("POST", "/records", { kind: "point", dis: `${dis(equip)} ${name.value.trim()}`, equip: "@" + refVal(equip.id), tags: t,
           key: `hand/${refVal(equip.id).replace(/[^A-Za-z0-9]+/g, "-")}/${name.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-")}` });
         said(await afterChange(refVal(equip.id), ok), "Created", `created point ${name.value.trim()}`);
@@ -2278,15 +2298,19 @@
   $("#rec-new-site").addEventListener("click", () => {
     const name = h("input", { id: "rec-site-name", placeholder: "e.g. Riverside Annex", size: 30 });
     const tz = h("input", { id: "rec-site-tz", value: "New_York", size: 14 });
-    const tags = h("input", { id: "rec-site-tags", placeholder: "area:20000 ft² geoCity:Boston", size: 30 });
+    const tags = h("input", { id: "rec-site-tags", placeholder: "geoCity:Boston geoState:MA", size: 30 });
+    const area = h("input", { id: "rec-site-area", type: "number", min: 0, step: "any", placeholder: "20000", style: "width:8em" });
+    const areaUnit = h("select", { id: "rec-site-area-unit", "aria-label": "area unit" }, h("option", {}, "ft²"), h("option", {}, "m²"));
     const go = h("button", { type: "button", class: "primary", id: "rec-site-create" }, "Create site");
-    const msg = panel("New site", h("label", {}, "Name ", name), h("label", {}, "Time zone ", tz), h("label", {}, "Tags ", tags),
-      h("div", { class: "row" }, go, " "));
+    const msg = panel("New site", h("label", {}, "Name ", name), h("label", {}, "Time zone ", tz),
+      h("label", {}, "Floor area ", h("span", { style: "display:flex;gap:.3em" }, area, areaUnit)), h("label", {}, "Other tags ", tags), h("div", { class: "row" }, go, " "));
+    const make = () => ({ ...parseTags(tags.value), ...(area.value ? { area: { val: Number(area.value), unit: areaUnit.value } } : {}), tz: tz.value.trim() || "UTC" });
+    willSave(msg, () => tagWords(make()));
     go.addEventListener("click", async () => {
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }
       const ok = latest("record");
       try {
-        const { data } = await api("POST", "/records", { kind: "site", dis: name.value.trim(), tags: { ...parseTags(tags.value), tz: tz.value.trim() || "UTC" } });
+        const { data } = await api("POST", "/records", { kind: "site", dis: name.value.trim(), tags: make() });
         // the new site is the one selected, so "Add equipment here" is about it
         said(await afterChange(refOf(data.id), ok), "Created", `created site ${name.value.trim()}, now selected: "Add equipment here" adds to it`);
       } catch (e) { msg.textContent = e.message; }

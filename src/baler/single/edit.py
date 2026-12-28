@@ -7,6 +7,7 @@
                                      go too with cascade=1 (without it, 409 and the count)
     POST   /records/bulk             the same edit on every match of a filter (or a list of ids); dry_run counts
     GET    /records/edits?id=        a record's edit history, newest first
+    GET    /records/units            the unit names a number may be followed by, in tags typed as text
     GET    /records/templates        equipment templates: built in, and saved from an existing equip
     POST   /records/templates        save one from an equip {from: id, name}
     DELETE /records/templates/<id>
@@ -514,6 +515,16 @@ def register(app) -> None:
             out.append({"ts": ts, "action": action, "detail": d,
                         **({} if claims.get("role") == "viewer" else {"by": by})})
         send_json(h, 200, out)
+
+    @app.route("GET", "/records/units")
+    def unit_names(h, app, path, query, body):
+        """`area:20000 ft²` typed with a space is one value: the names that make it so. A name that is a Haystack
+        tag as well (meter) stays a tag."""
+        from baler.single import tagvocab, units
+
+        if require(h, app, "viewer"):
+            names = {*units._db()[0], *units.ALIASES}
+            send_json(h, 200, sorted(n for n in names if not re.search(r"\s", n) and not tagvocab.is_haystack_tag(n)))
 
     @app.route("GET", "/records/templates")
     def list_templates(h, app, path, query, body):
