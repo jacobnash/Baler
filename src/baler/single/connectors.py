@@ -173,6 +173,7 @@ def check_limits(value) -> dict:
 
 QUICK_S = 10.0  # a Windrow up longer than this (and 3 times as long as its refused start took) did start
 _OPTION = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*")
+_COV = re.compile(r"COV (?P<what>not available|subscribe failed|subscribed) for (?P<obj>[\w-]+,\d+) ")
 _UNKNOWN = ": error: unrecognized arguments:"
 
 
@@ -209,6 +210,7 @@ class Windrow:
         self.proc: subprocess.Popen | None = None
         self.log: collections.deque[str] = collections.deque(maxlen=200)
         self.sent: collections.deque[tuple[float, dict]] = collections.deque(maxlen=LOAD_SAMPLES)  # sample_load
+        self.cov_polled: dict[str, str] = {}  # object asked for by change of value but polled -> why (note_cov)
         self.started_at: float | None = None
         self.restarts = 0
         self.last_exit: dict | None = None
@@ -376,12 +378,14 @@ class Windrow:
                 backoff = min(backoff * 2, 60.0)
                 continue
             self.sent.clear()  # a new driver counts from nothing
+            self.cov_polled.clear()
             with self._lock:
                 self.proc, self.started_at = proc, time.time()
             self.log.append(f"[baler] started Windrow (pid {proc.pid}) on {cfg['address']}, site {cfg['site']}")
             usage = refusal = ""  # of everything this start prints (a usage alone is longer than the tail shown)
             for line in proc.stdout:  # until it exits
                 self.log.append(line.rstrip())
+                self.note_cov(line)
                 if ": error: " in line:
                     refusal = line
                 elif not usage and line.startswith("usage:"):
@@ -399,6 +403,15 @@ class Windrow:
             backoff = 1.0 if ran > 60 else min(backoff * 2, 60.0)
             self.log.append(f"[baler] Windrow exited ({code}) after {ran:.0f} s; starting again in {backoff:.0f} s")
             self._wake.wait(backoff)
+
+    def note_cov(self, line: str) -> None:
+        """Which objects fell back from change of value to polling: the driver says it in its log only, by object and
+        not by device (the page names a point only where one connection has the object)."""
+        got = _COV.match(line)
+        if got and got["what"] == "subscribed":
+            self.cov_polled.pop(got["obj"], None)
+        elif got:
+            self.cov_polled[got["obj"]] = "refused" if got["what"] == "not available" else "failing"
 
     def current(self) -> dict | None:
         """Why it can't start, or None. Over once a later start has stayed up: from then it is running, and at
@@ -450,7 +463,7 @@ class Windrow:
         return {"installed": installed(), "settings": cfg, "running": answering, "process": self.running(),
                 "problem": fault_text(fault) if fault else None,  # why it can't start: the alarm's words too
                 "started_at": self.started_at if self.running() else None, "restarts": self.restarts,
-                "last_exit": self.last_exit, "log": list(self.log)[-40:],
+                "last_exit": self.last_exit, "cov_polled": dict(self.cov_polled), "log": list(self.log)[-40:],
                 "broker": self.app.mqtt is not None}
 
 

@@ -87,5 +87,85 @@
         "How much a network can carry depends on its slowest part: Johnson Controls' Metasys BACnet Controller Integration Technical Bulletin is one source of guidance. A limit only warns; it stops nothing."));
   }
 
-  window.BalerConnect = { rate, perMinute, estimateNote, loadCard };
+  // a point asked for by change of value that is polled instead. The driver names the object and not its controller, so
+  // a point is only named where no other connection has the same object
+  function covNote(c, conns, st) {
+    const cov = (x) => x.points.filter((p) => (p.subscribe_cov ?? x.subscribe_cov) && (st.cov_polled || {})[p.object_identifier]);
+    const mine = cov(c), sure = mine.filter((p) => conns.filter((x) => cov(x).some((q) => q.object_identifier === p.object_identifier)).length === 1);
+    if (!mine.length) return "";
+    const why = (p) => `${p.dis || p.label}: ${st.cov_polled[p.object_identifier] === "refused" ? "its controller doesn't send its changes" : "asking for its changes failed (tried again)"}, so it is polled every ${p.poll_interval || c.poll_interval} s`;
+    return h("div", { class: "small warn cov-polled" }, sure.map(why).join("; "),
+      mine.length > sure.length ? ` ${plural(mine.length - sure.length, "point")} may be polled instead of on change of value: the driver doesn't say which controller refused.` : "");
+  }
+
+  // how a running connection's points are read, filtered and set many at once; saved as one change to the connection
+  const setting = (c, p) => {
+    const cov = p.subscribe_cov ?? c.subscribe_cov, change = typeof p.his_collect_cov === "number" ? p.his_collect_cov : null;
+    const gap = p.his_collect_cov != null ? p.his_collect_cov_rate_limit : p.his_collect_interval;
+    return [cov ? "change of value" : `every ${p.poll_interval || c.poll_interval} s`, change ? `change of ${change} or more` : "", gap ? `at most one every ${gap} s` : ""].filter(Boolean).join(", ");
+  };
+  function readingForm(tr, c, reload) {
+    const next = tr.nextElementSibling;
+    if (next && next.classList.contains("map-row")) { next.remove(); return; }
+    const pts = c.points.map((p) => ({ ...p })), was = c.points.map((p) => setting(c, p));
+    const rows = pts.map((p, i) => h("tr", { class: "pt" }, h("td", {}, h("input", { type: "checkbox", name: "pick", value: i, "aria-label": p.dis || p.label })),
+      h("td", {}, p.dis || p.label), h("td", { class: "mono small" }, p.object_identifier), h("td", { class: "now" }, was[i])));
+    const num = (name, label, title) => h("label", { title }, label + " ", h("input", { name, type: "number", min: 0, step: "any", style: "width:5em" }));
+    const f = h("form", { class: "reading-form" },
+      h("div", { class: "row wrap" }, h("label", {}, "Show ", h("input", { name: "filter", type: "search", placeholder: "part of a name or object", size: 20 })),
+        h("button", { type: "button", class: "all" }, "Tick all shown"), h("button", { type: "button", class: "none" }, "Untick all")),
+      h("table", { class: "grid small" }, h("tr", {}, ["", "point", "object", "read"].map((x) => h("th", {}, x))), ...rows),
+      h("div", { class: "row wrap" }, h("strong", {}, "For the ticked points: "),
+        h("label", {}, "read by ", h("select", { name: "how" }, h("option", { value: "" }, "leave"), h("option", { value: "poll" }, "polling"), h("option", { value: "cov" }, "change of value"))),
+        num("every", "every (s)", "how often a polled point is read"),
+        num("change", "store a change of at least", "in the point's own unit; 0 takes it off"),
+        num("gap", "store at most one every (s)", "0 takes it off"), h("button", { type: "button", class: "set" }, "Set")),
+      h("p", { class: "small muted" }, "Boxes left empty change nothing. The last two limit what is stored, not what is sent. With a smallest change, a steady value isn't stored again until it moves, so the point can look as if it stopped."),
+      h("p", { class: "small reading-load" }),
+      h("div", { class: "row" }, h("button", { type: "submit", class: "primary", disabled: true }, "Save"), h("span", { class: "small reading-msg" })));
+    const say = (t) => { f.querySelector(".reading-msg").textContent = t; };
+    const draw = () => {
+      let n = 0;
+      pts.forEach((p, i) => { const s = setting(c, p), td = rows[i].querySelector(".now"), diff = s !== was[i]; n += diff; td.replaceChildren(diff ? h("strong", {}, s) : s, diff ? ` (now ${was[i]})` : ""); });
+      f.querySelector("[type=submit]").disabled = !n;
+      f.querySelector("[type=submit]").textContent = n ? `Save ${plural(n, "point")}` : "Save";
+      f.querySelector(".reading-load").textContent = `About ${perMinute([{ ...c, points: pts }])} messages a minute to this device; now ${perMinute([c])}.`;
+    };
+    f.filter.oninput = () => { const q = f.filter.value.trim().toLowerCase(); rows.forEach((r, i) => { r.hidden = !!q && !`${pts[i].dis || ""} ${pts[i].label} ${pts[i].object_identifier}`.toLowerCase().includes(q); }); };
+    f.filter.onkeydown = (e) => { if (e.key === "Enter") e.preventDefault(); };
+    f.querySelector(".all").onclick = () => rows.forEach((r) => { if (!r.hidden) r.querySelector("input").checked = true; });
+    f.querySelector(".none").onclick = () => rows.forEach((r) => { r.querySelector("input").checked = false; });
+    f.querySelector(".set").onclick = () => {
+      const picked = pts.filter((_, i) => rows[i].querySelector("input").checked);
+      if (!picked.length) { say("Tick the points to set."); return; }
+      if (!f.how.value && !f.every.value && !f.change.value && !f.gap.value) { say("Choose what to set."); return; }
+      if (f.every.value && Number(f.every.value) < 1) { say("Points are read every 1 s at the most."); return; }
+      for (const p of picked) {
+        if (f.how.value) p.subscribe_cov = f.how.value === "cov";
+        if (f.every.value) p.poll_interval = Number(f.every.value);
+        const change = f.change.value ? Number(f.change.value) : typeof p.his_collect_cov === "number" ? p.his_collect_cov : 0;
+        const gap = f.gap.value ? Number(f.gap.value) : (p.his_collect_cov != null ? p.his_collect_cov_rate_limit : p.his_collect_interval) || 0;
+        if (!f.change.value && !f.gap.value) continue;
+        const any = p.his_collect_cov === true && !change;  // stored on any change, as it was
+        for (const k of ["his_collect_cov", "his_collect_cov_rate_limit", "his_collect_interval"]) delete p[k];
+        if (change || any) p.his_collect_cov = change || true;
+        if (gap) p[change || any ? "his_collect_cov_rate_limit" : "his_collect_interval"] = gap;
+      }
+      say(""); draw();
+    };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        // whoever else changed this connection meanwhile isn't overwritten
+        const now = (await api("GET", "/connectors/bacnet/api/connections")).data.find((x) => x.id === c.id);
+        if (!now || JSON.stringify(now.points) !== JSON.stringify(c.points)) { say("This connection was changed by someone else since: open it again."); return; }
+        await api("PATCH", "/connectors/bacnet/api/connections/" + c.id, { points: pts });
+      } catch (e2) { say(e2.message); return; }
+      notify("Saved: reading goes on with the new settings", "done"); reload();
+    };
+    draw();
+    tr.after(h("tr", { class: "map-row" }, h("td", { colspan: 7 }, f)));
+  }
+
+  window.BalerConnect = { rate, perMinute, estimateNote, loadCard, covNote, readingForm };
 })();

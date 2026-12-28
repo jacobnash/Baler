@@ -104,12 +104,40 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.locator("#load-card").scrollIntoViewIfNeeded();
   await shot("traffic");
 
+  // #542: how the running connection's points are read, filtered and set together, without making it again
+  const connId = () => p.getAttribute("#connections tr.conn", "data-conn");
+  const wasId = await connId();
+  await p.click("#connections tr.conn .reading");
+  await p.fill(".reading-form [name=filter]", "setpoint");
+  await p.click(".reading-form .all");
+  await p.fill(".reading-form [name=filter]", "");
+  await p.fill(".reading-form [name=every]", "30");
+  await p.fill(".reading-form [name=change]", "0.5");
+  await p.fill(".reading-form [name=gap]", "10");
+  await p.click(".reading-form .set");
+  const now = await p.$$eval(".reading-form tr.pt", (rs) => rs.map((r) => r.querySelector(".now").textContent));
+  check(now.join("|") === "change of value|every 30 s, change of 0.5 or more, at most one every 10 s (now every 60 s)", `only the ticked point is set, beside what it is now [${now.join(" | ")}]`);
+  await shot("reading");
+  await p.click(".reading-form [type=submit]");
+  await p.waitForSelector(".reading-form", { state: "detached", timeout: T });
+  await p.click("#connections tr.conn .reading");
+  const kept = await p.$$eval(".reading-form tr.pt", (rs) => rs.map((r) => r.querySelector(".now").textContent));
+  check(kept[1] === "every 30 s, change of 0.5 or more, at most one every 10 s" && (await connId()) === wasId, `the same connection reads with the new settings [${kept.join(" | ")}]`);
+  await p.click("#connections tr.conn .reading");
+  // a point that fell back from change of value says so (the driver's word for it is given to the page here)
+  await p.route("**/connectors", async (route) => { const res = await route.fetch(); await route.fulfill({ response: res, json: { ...(await res.json()), cov_polled: { "analog-value,1": "refused" } } }); });
+  await p.click("#tabs a[data-tab=points]"); await p.click("#tabs a[data-tab=connectors]");
+  await p.waitForSelector(".cov-polled", { timeout: T });
+  check(/^Zone Air Temp: its controller doesn't send its changes, so it is polled every 60 s$/.test(await p.textContent(".cov-polled")), "a point that fell back to polling says so");
+  await shot("cov-fallback");
+  await p.unroute("**/connectors");
+
   // #490: the device's objects again: each with the setting in use, and the form says it makes a new connection
   await p.click("#devices tr.device .learn");
   await p.waitForSelector("#learn-card:not([hidden]) #learn-in-use", { timeout: T });
   const used = await p.$$eval("#objects tr.obj", (rows) => Object.fromEntries(rows.map((r) => [r.children[1].textContent,
     [r.querySelector(".in-use").textContent, r.querySelector("[name=pick]").checked]])));
-  check(used["Zone Air Temp"][0] === "COV, in ahu-9" && used["Zone Temp Setpoint"][0] === "polled every 60 s, in ahu-9"
+  check(used["Zone Air Temp"][0] === "COV, in ahu-9" && used["Zone Temp Setpoint"][0] === "polled every 30 s, in ahu-9"
     && used["Fan Status"][0] === "not read" && !used["Zone Air Temp"][1], `the object list shows the setting in use for each point [${JSON.stringify(used)}]`);
   check((await p.textContent("#learn-form")).includes("Make a new connection") && (await p.textContent("#learn-in-use")).includes("already read as ahu-9"),
     "the form says it makes a new connection and leaves the current one alone");

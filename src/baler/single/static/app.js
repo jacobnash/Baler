@@ -1487,7 +1487,7 @@
           h("div", { class: "small muted" }, where), alarmsNote(c)),
         h("td", { class: "mono small" }, `${c.device_instance} @ ${c.device_address}`,
           h("div", { class: "muted conn-load", title: "estimated from its points and how often each is read" }, `about ${window.BalerConnect.perMinute([c])} messages a minute`)), h("td", {}, String(c.points.length)),
-        h("td", { class: "health" }, healthText(c)),
+        h("td", {}, h("span", { class: "health" }, healthText(c)), window.BalerConnect.covNote(c, conns, state)),
         h("td", {}, agoS(ps.last_value_at)), h("td", { class: "small error" }, ps.last_error ? `${ps.last_error} (${agoS(ps.last_error_at)})` : ""),
         h("td", {}, ["error", "partial"].includes(ps.state) ? h("button", { type: "button", class: "retry", title: "read this device again now", onclick: async (e) => {
             e.target.disabled = true;
@@ -1496,6 +1496,7 @@
             catch (e2) { notify(e2.message); e.target.disabled = false; }
           } }, "Retry") : "",
           isEditor() ? h("button", { type: "button", class: "map", onclick: () => mapForm(tr, eqId, rec, sites, tpls) }, "Site…") : "",
+          user.role === "admin" ? h("button", { type: "button", class: "reading", onclick: () => window.BalerConnect.readingForm(tr, c, () => connectionsCard(true)) }, "Reading…") : "",
           user.role === "admin" ? h("button", { type: "button", class: "danger del", onclick: async () => {
             if (!(await askConfirm(`Stop reading ${c.topic_prefix}? Its history stays.`, "Stop"))) return;
             changing("connections");

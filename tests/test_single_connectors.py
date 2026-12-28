@@ -279,6 +279,27 @@ def test_the_drivers_traffic_is_measured_and_a_limit_is_kept_without_restarting_
     assert post({"5": 0}).status_code == 400 and post({"x": 5}).status_code == 400 and post({"5": 9}, "op@example.com").status_code == 403
 
 
+def test_a_point_that_falls_back_from_change_of_value_is_known_and_a_live_connection_is_edited_by_admins(node, monkeypatch):
+    """#542: the driver's log is where it says a point is polled instead; and a connection's points are set through the
+    audited route, admins only."""
+    app, base, hdr = node
+    note = app.windrow.note_cov
+    note("COV not available for analog-value,1 (no COV); polling it every 60s\n")
+    note("COV subscribe failed for analog-value,2 (1x): TimeoutError(); polling every 60s")
+    note("COV subscribe failed for analog-value,3 (1x): TimeoutError(); polling every 60s")
+    note("COV subscribed for analog-value,3 (lifetime 300s)")
+    assert requests.get(base + "/connectors", headers=hdr()).json()["cov_polled"] == {"analog-value,1": "refused", "analog-value,2": "failing"}
+
+    sent, held = _driver(app, monkeypatch)
+    held["c1"] = {"id": "c1", "topic_prefix": "fbf/local/ahu-1", "points": []}
+    pts = {"points": [{"object_identifier": "analog-value,1", "label": "a", "subscribe_cov": True, "his_collect_cov": 0.5}]}
+    patch = lambda who: requests.patch(base + "/connectors/bacnet/api/connections/c1", headers=hdr(who), json=pts).status_code
+    assert (patch("op@example.com"), sent) == (403, []) and patch("admin@example.com") == 200
+    assert sent == [("PATCH", "connections/c1", pts)]
+    row = requests.get(base + "/connectors/audit", headers=hdr()).json()["rows"][0]
+    assert (row["who"], row["ok"], row["detail"]) == ("admin@example.com", True, pts)
+
+
 def test_turning_commands_off_ends_receiving_alarms_even_if_the_driver_is_silent_then(node, monkeypatch):
     app, base, hdr = node
     _sent, held = _driver(app, monkeypatch)
@@ -676,7 +697,7 @@ def test_the_connectors_page_in_a_browser(node, tmp_path):
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr + "\n".join(app.windrow.log)
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 26, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 29, r.stdout
     finally:
         dev.terminate()
         dev.wait(10)
