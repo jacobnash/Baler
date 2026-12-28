@@ -218,7 +218,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('POST', '/connectors/sources/{id}/(poll|browse|pin)'): (),
     ('POST', '/dashboards'): (),
     ('POST', '/dashboards/{id}/send'): OP,  # the report, sent now
-    ('POST', '/energy/(tariffs|sites)'): (),
+    ('POST', '/energy/(tariffs|sites|limits)'): (),
     ('GET', '/writes/keys'): (),  # command keys (admins): list, issue, revoke; no code runs
     ('POST', '/writes/keys'): (),
     ('POST', '/writes/keys/revoke'): (),

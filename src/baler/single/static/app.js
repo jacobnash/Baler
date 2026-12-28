@@ -945,6 +945,7 @@
       return;
     }
     out.replaceChildren(h("p", { class: "muted small" }, "fitting…"));
+    $("#lim-form").hidden = true;
     const q = new URLSearchParams({ site: $("#bl-site").value, baseline: `${from}..${to}`, range: $("#en-range").value });
     let b;
     try { ({ data: b } = await api("GET", `/energy/baseline?${q}`)); } catch (e) { out.replaceChildren(h("p", { class: "error small" }, e.message)); $("#bl-chart").hidden = true; return; }
@@ -954,6 +955,7 @@
     const dday = (k) => (u ? k.replace(/HDD|CDD/, `$& (${u})`).replace("per degree", `per ${u.replace("·day", "")}`) : k);
     out.replaceChildren(
       h("p", { class: `small ${r.finding ? "" : "warn"}`, id: "bl-result" }, h("strong", {}, r.verdict)),
+      h("p", { class: "small", id: "bl-plain" }, "In plain words: ", r.plain),
       h("p", { class: "small" }, `${r.days} report days: ${fmt1(r.actual_kwh)} kWh used, ${fmt1(r.expected_kwh)} expected ` +
         `(${r.savings_kwh ? `${fmt1(Math.abs(r.savings_kwh))} kWh, ${pct(r.savings_pct == null ? null : Math.abs(r.savings_pct))}, ${r.savings_kwh > 0 ? "less" : "more"} than expected` : "no difference"}; uncertainty ±${fmt1(r.uncertainty_kwh)} kWh at ${r.confidence_pct} %).`),
       r.overlap ? h("p", { class: "small warn", id: "bl-overlap" }, r.overlap) : "",
@@ -973,6 +975,7 @@
         h("tbody", {}, [...m.checks, ...r.checks].map((c) => h("tr", { class: c.ok === null ? "not-judged" : c.ok ? "" : "fails" },
           h("td", {}, c.check), h("td", { class: "num" }, typeof c.value === "number" ? fmt1(Math.abs(c.value) < 0.05 ? 0 : c.value) : c.value),
           h("td", {}, c.limit), h("td", {}, c.ok === null ? `not judged: ${c.not_judged || "no figure"}` : c.ok ? "ok" : "fails"))))),
+      h("p", { class: "muted small", id: "bl-limits" }, b.limits.says),
       h("details", { class: "small" }, h("summary", {}, "Every candidate model"),
         h("table", { class: "grid small", id: "bl-candidates" },
           h("thead", {}, h("tr", {}, ["Model", "CV(RMSE)", "Held out", "NMBE", "R²", "Slopes"].map((c) => h("th", {}, c)))),
@@ -980,9 +983,11 @@
             h("td", { class: "num" }, pct(c.held_out_cv_pct)),
             h("td", { class: "num" }, pct(c.nmbe_pct)), h("td", { class: "num" }, c.r2 == null ? "–" : c.r2.toFixed(3)),
             h("td", {}, c.sign_problems.join("; ") || "ok")))))),
-      h("p", { class: "muted small" }, "Limits from ASHRAE Guideline 14 as LBNL's M&V 2.0 guidance applies them to daily models. " +
-        "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
+      h("p", { class: "muted small" }, "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
       ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []));
+    const lf = $("#lim-form");  // for the site just compared, whatever the picker says by now
+    lf.hidden = user.role !== "admin"; lf.dataset.site = b.site; $("#lim-site").textContent = b.dis; $("#lim-msg").textContent = "";
+    lf.cv.value = b.limits.cv_rmse_pct; lf.nmbe.value = b.limits.nmbe_pct; lf.source.value = b.limits.source || ""; lf.reason.value = "";
     const t = Float64Array.from(r.daily, (d) => BalerChart.unwall(d.day + "T12:00", r.tz));
     $("#bl-chart").hidden = false;
     BalerChart.draw($("#bl-chart"), [{ name: "actual", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.actual) },
@@ -990,6 +995,16 @@
       { name: "expected, low", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.low), color: "#999", faint: true },
       { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], { zone: r.tz });
   });
+  async function saveLimits(cv, nmbe) {
+    const f = $("#lim-form");
+    if (!f.reason.value.trim()) { $("#lim-msg").textContent = "Give a reason first."; return; }
+    try {
+      await api("POST", "/energy/limits", { site: f.dataset.site, cv_rmse_pct: cv, nmbe_pct: nmbe, source: cv == null ? null : f.source.value, reason: f.reason.value });
+    } catch (e) { $("#lim-msg").textContent = e.message; return; }
+    $("#lim-msg").textContent = "Saved. Run Compare again to judge the baseline by them.";
+  }
+  $("#lim-form").addEventListener("submit", (ev) => { ev.preventDefault(); saveLimits(Number(ev.target.cv.value), Number(ev.target.nmbe.value)); });
+  $("#lim-reset").addEventListener("click", () => saveLimits(null, null));
   // QA portfolio audit 2: each site's closed days and holidays, read by baselines, TOU and occupied()
   async function loadCalendar() {
     const site = $("#cal-site").value;

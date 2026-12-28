@@ -191,11 +191,11 @@ def children(app, uri: str) -> list[str]:
 
 def forget(app, uris: list[str]) -> dict:
     """Drop what points at deleted records by id outside the graph: dashboard
-    scopes, tariff and weather assignments, pull checkpoints; open alarms on
+    scopes, tariff and weather assignments, baseline limits, pull checkpoints; open alarms on
     them are cleared. The graph side (Ref tags, brickHasPart) goes with
     record_edit.delete_record. Returns the counts, for the log and the tests."""
     gone = set(uris)
-    hit = {"dashboards": 0, "site_tariffs": 0, "weather_sites": 0, "checkpoints": 0, "alarms": 0}
+    hit = {"dashboards": 0, "site_tariffs": 0, "baseline_limits": 0, "weather_sites": 0, "checkpoints": 0, "alarms": 0}
     now = time.time()
     with app.pool.connection() as conn, conn.transaction():
         for did, scope in conn.execute("SELECT id, scope FROM dashboards").fetchall():
@@ -204,7 +204,7 @@ def forget(app, uris: list[str]) -> dict:
             if kept != {k: sc.get(k) or [] for k in ("sites", "equips")}:
                 conn.execute("UPDATE dashboards SET scope = ? WHERE id = ?", (json.dumps(kept), did))
                 hit["dashboards"] += 1
-        for table, col in (("site_tariffs", "site_ref"), ("weather_sites", "site_uri")):
+        for table, col in (("site_tariffs", "site_ref"), ("baseline_limits", "site_ref"), ("weather_sites", "site_uri")):
             for (v,) in conn.execute(f"SELECT {col} FROM {table}").fetchall():
                 if ha.ref_to_uri(str(v)) in gone:
                     conn.execute(f"DELETE FROM {table} WHERE {col} = ?", (v,))

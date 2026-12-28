@@ -155,7 +155,7 @@ def test_the_baseline_shows_how_its_uncertainty_is_worked_out_in_a_browser(tmp_p
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=180, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 10, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 12, r.stdout
     finally:
         srv.shutdown()
         app.close()

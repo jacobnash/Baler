@@ -341,6 +341,18 @@
     </div>
     <div id="bl-out"></div>
     <div class="chart" id="bl-chart" hidden></div>
+    <form id="lim-form" class="card" hidden>
+      <p class="small"><b>Limits for <span id="lim-site"></span></b>: when this site's programme requires others. Say where they are from; don't paste the document's text.</p>
+      <div class="row wrap">
+        <label>CV(RMSE) under, % <input type="number" name="cv" min="0.01" max="100" step="any" required></label>
+        <label>NMBE within ±, % <input type="number" name="nmbe" min="0.01" max="20" step="any" required></label>
+        <label class="grow">Source: document, edition, clause <input name="source" maxlength="200" required></label>
+        <label class="grow">Reason <input name="reason" maxlength="200" required></label>
+        <button type="submit">Save limits</button>
+        <button type="button" id="lim-reset">Use the defaults</button>
+      </div>
+      <p id="lim-msg" class="small muted"></p>
+    </form>
 
     <h2 class="sub">Site calendar</h2>
     <p class="muted small">The days a site isn't in its normal use. <b>Closed</b>: a school's breaks, a shutdown, a refit.

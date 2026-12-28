@@ -135,6 +135,8 @@ ROUTES = {
     "POST /energy/tariffs": "Create a tariff, or change the one with that id. Admins only.",
     "DELETE /energy/tariffs/*": "Delete a tariff. Admins only.",
     "POST /energy/sites": "{site, tariff_id}: choose a site's tariff; null for none. Admins only.",
+    "POST /energy/limits": "{site, cv_rmse_pct, nmbe_pct, source, reason}: the model-fit limits a site's programme requires of its "
+                           "baselines, and the document they are from; both limits null for the defaults. Admins only.",
     "GET /energy/baseline": "A site's use over a period against what its baseline period and the weather predict.",
     "GET /calendar": "The calendar entries, for one site (?site=) or all you reach.",
     "POST /calendar": "{site, from, to?, kind: closed or holiday, label?}, or a list of them: add entries. Dates are "

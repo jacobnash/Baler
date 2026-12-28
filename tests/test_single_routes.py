@@ -271,7 +271,7 @@ ACCESS = {
     ("GET", "/energy/(tariffs|baseline)"): "viewer",
     ("GET", "/kpis"): "viewer",
     ("GET", "/kpis/peak"): "viewer",
-    ("POST", "/energy/(tariffs|sites)"): "admin",
+    ("POST", "/energy/(tariffs|sites|limits)"): "admin",
     ("DELETE", "/energy/tariffs/{id}"): "admin",
     ("GET", "/dashboards"): "viewer",
     ("GET", "/dashboards/_/(choices|kpis)"): "viewer",
