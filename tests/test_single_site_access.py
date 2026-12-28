@@ -696,3 +696,15 @@ def test_a_page_closed_to_a_limited_person_is_audited(two):
     assert ("view refused", "viewer@example.com", "GET /jobs, as viewer") in rows
     assert ("change refused", "operator@example.com", "POST /connectors/map, as operator") in rows
     assert not [r for r in rows if "/tagging/changes" in r[2]]
+
+
+def test_a_key_in_its_last_14_days_is_marked(two):
+    env, app = two, two["app"]
+    for name, days in (("ends in 13", 13), ("ends in 15", 15), ("no end", "never"), ("ended", 13), ("stopped", 13)):
+        _key(env, name, expires_in_days=days)
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE api_keys SET expires_at = ? WHERE name = 'ended'", (int(time.time()) - 5,))
+        conn.execute("UPDATE api_keys SET revoked_at = 1 WHERE name = 'stopped'")
+    got = {k["name"]: k["expires_soon"] for k in call(env, "admin", "GET", "/auth/api-keys").json()}
+    assert {n: got[n] for n in ("ends in 13", "ends in 15", "no end", "ended", "stopped")} == {
+        "ends in 13": True, "ends in 15": False, "no end": False, "ended": False, "stopped": False}

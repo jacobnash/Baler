@@ -311,7 +311,7 @@
       const tr = h("tr", { "data-key": k.name });
       for (const v of [k.name, k.role, k.user || warn("nobody"), k.sites === "all" ? "every site" : k.sites.map(siteName).join(", ") || "no site",
                        fmtWhen(k.created_at), k.expires_at ? fmtWhen(k.expires_at) : warn("never"),
-                       k.state === "revoked" ? `revoked ${fmtWhen(k.revoked_at)}` : k.state === "active" ? k.state : warn(k.state
+                       k.state === "revoked" ? `revoked ${fmtWhen(k.revoked_at)}` : k.expires_soon ? warn("active, expires soon") : k.state === "active" ? k.state : warn(k.state
                          + (/disabled$/.test(k.state) ? ". It works again if they are enabled; revoke it to end it for good." : ""))]) {
         tr.append(h("td", {}, v));
       }

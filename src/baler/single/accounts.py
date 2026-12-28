@@ -75,6 +75,7 @@ def _sites(raw) -> list | None:
 
 _COLS = "id, org_id, email, password_hash, role, display_name, created_at, disabled, must_change, sites, code"
 DEFAULT_KEY_DAYS = 90  # an API key's life when its maker doesn't say (#596)
+SOON_S = 14 * 86400  # an API key this close to its end is marked
 NEVER = "never"  # what a request sends as `expires_in_days` for a key with no expiry
 UNLIMITED_ROLES = ("admin", "device")  # admins see every site; a device's reach is its MQTT name (mqtt.TopicAcl)
 RANK = {"viewer": 0, "operator": 1, "admin": 2}
@@ -624,7 +625,8 @@ class SingleAccounts:
         return key_state(*row) if row else "revoked"
 
     def list_api_keys(self) -> list[dict]:
-        """Every key, newest first. `sites`: what it reaches now, "all" or a list of site URIs; `state`: key_state."""
+        """Every key, newest first. `sites`: what it reaches now, "all" or a list of site URIs; `state`: key_state;
+        `expires_soon`: it works, and stops within SOON_S."""
         from baler.single.access import EVERY_SITE, key_sites
 
         def reach(r):
@@ -635,9 +637,11 @@ class SingleAccounts:
             rows = conn.execute("SELECT k.id, k.name, k.role, k.created_at, k.created_by, k.expires_at, k.revoked_at,"
                                 " k.user_id, u.email, k.sites, u.role, u.sites, u.disabled FROM api_keys k LEFT JOIN users u ON u.id = k.user_id"
                                 " ORDER BY k.created_at DESC").fetchall()
-        return [{"id": r[0], "name": r[1], "role": r[2], "created_at": r[3], "created_by": r[4],
+        soon = time.time() + SOON_S
+        out = [{"id": r[0], "name": r[1], "role": r[2], "created_at": r[3], "created_by": r[4],
                  "expires_at": r[5], "revoked_at": r[6], "user_id": r[7], "user": r[8],
                  "sites": reach(r), "state": key_state(r[2], r[5], r[6], r[7], r[10], r[12])} for r in rows]
+        return [{**k, "expires_soon": k["state"] == ACTIVE and bool(k["expires_at"]) and k["expires_at"] < soon} for k in out]
 
     def revoke_api_key(self, key_id: str) -> bool:
         with self.pool.connection() as conn:

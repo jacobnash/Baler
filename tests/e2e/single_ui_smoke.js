@@ -141,6 +141,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
       const u = await call("POST", "/auth/users", { email: "leaver@example.com", role: "viewer" });
       await call("POST", "/auth/api-keys", { name: "leaver key", user: u.id });
       await call("PATCH", "/auth/users/" + u.id, { disabled: true });
+      await call("POST", "/auth/api-keys", { name: "short key", expires_in_days: 5 });
     });
     await p.click("a[data-tab=jobs]");
     await p.click("#tab-keys");
@@ -150,6 +151,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     check(await leaver.locator("[data-revoke]").evaluate((b) => b.getBoundingClientRect().right <= innerWidth), "its Revoke button is still in view");
     check(/not usable: owner disabled/.test(said) && /works again if they are enabled/.test(said) && !/active/.test(said),
       "a disabled person's key reads as not usable, and what enabling them does");
+    check(/expires soon/.test(await p.textContent('#key-list tr[data-key="short key"]')), "a key in its last 14 days says it expires soon");
     if (SHOTS) await p.screenshot({ path: SHOTS + "keys-4-owner-disabled.png" });
     // the audit names the Console runs above and a refused sign-in, and says what an address behind a proxy is (#599)
     const no = await p.request.post(BASE + "/auth/login", { data: { email: "leaver@example.com", password: "not the password" } });
