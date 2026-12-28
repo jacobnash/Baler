@@ -265,8 +265,8 @@ def test_notices_say_which_connector_isnt_doing_its_work_and_who_stopped_it(node
     got = connectors.notices(app)
     assert [(n["connector"], n["name"], n["sites"], n["state"], n["by"]) for n in got] == [
         ("pier", "AHU pier", [P], "stopped_by_hand", "admin@example.com")] and time.time() - got[0]["since"] < 60
-    assert connectors.notices(app, [H]) == [] and connectors.notices(app, [P]) == got
-    assert requests.post(base + "/connectors/bacnet/api/connections", headers=hdr(), json={"topic_prefix": "fbf/local/pier"}).ok
+    assert connectors.notices(app, [H]) == [] and connectors.notices(app, [P]) == [{**got[0], "by": None}]
+    assert requests.post(base + "/connectors/bacnet/api/connections", headers=hdr(), json={"topic_prefix": "fbf/local/pier/"}).ok
     assert connectors.notices(app) == []  # made there again
 
     monkeypatch.setattr(app.windrow, "running", lambda: False)

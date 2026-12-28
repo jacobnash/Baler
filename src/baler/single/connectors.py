@@ -476,8 +476,8 @@ def notices(app, sites=None) -> list[dict]:
     """What the field connectors aren't doing, for a page that says so: [{"connector", "name", "sites", "state",
     "since", "by"}], empty when all is well. `state`: "stopped_by_hand" (one connection an admin stopped, or BACnet
     turned off), "driver_missing" (BACnet is on, the driver isn't installed), "driver_not_running". `sites`: the
-    URIs of the sites it feeds; given a list of sites, only what feeds those, and only those named. Asks the driver
-    nothing. A stopped connection is listed until one is made there again or its equipment is deleted."""
+    URIs of the sites it feeds; given a list of sites, only what feeds those, only those named, and not who
+    stopped it. Asks the driver nothing. A stopped connection is listed until one is made there again or its equipment is deleted."""
     import openhay as oh
 
     from baler import haystack_api as ha
@@ -508,7 +508,7 @@ def notices(app, sites=None) -> list[dict]:
     if sites is None:
         return out
     want = {to_uri(s) for s in sites}
-    return [{**n, "sites": [s for s in n["sites"] if s in want]} for n in out if want & set(n["sites"])]
+    return [{**n, "by": None, "sites": [s for s in n["sites"] if s in want]} for n in out if want & set(n["sites"])]
 
 
 def map_equip(app, req: dict, claims: dict) -> dict:
@@ -721,10 +721,10 @@ def register(app) -> None:
             if status < 400 and method == "DELETE" and held and held.get("topic_prefix"):
                 with app.pool.connection() as conn:
                     conn.execute("INSERT OR REPLACE INTO connector_stopped (prefix, connection, ts, who) VALUES (?,?,?,?)",
-                                 (held["topic_prefix"], held["id"], time.time(), who))
+                                 (held["topic_prefix"].rstrip("/"), held["id"], time.time(), who))
             elif status < 400 and method != "DELETE" and body.get("topic_prefix"):
                 with app.pool.connection() as conn:
-                    conn.execute("DELETE FROM connector_stopped WHERE prefix = ?", (str(body["topic_prefix"]),))
+                    conn.execute("DELETE FROM connector_stopped WHERE prefix = ?", (str(body["topic_prefix"]).rstrip("/"),))
         h.send_response(status)
         h.send_header("Content-Type", ctype)
         h.send_header("Content-Length", str(len(data)))
