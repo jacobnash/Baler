@@ -99,6 +99,18 @@ def test_the_held_out_error_chooses_the_model():
     assert best["held_out_cv_pct"] == pytest.approx(min(held), abs=0.05)
 
 
+def test_a_sites_own_limits_decide_whether_its_model_is_reliable():
+    """#548: the same noisy baseline passes the default 25 % and fails a site's 1 %, and the sentence says so."""
+    days = _days(60)
+    y = 1000 + np.random.default_rng(3).normal(0, 40, 60)
+    f = mv.fit(days, y)
+    assert f["reliable"], f["reason"]
+    f = mv.fit(days, y, cv_max=1.0)
+    assert [c["check"] for c in f["checks"] if c["ok"] is False] == ["CV(RMSE) %", "held-out CV(RMSE) %"]
+    rep = mv.savings(f, days[:14], y[:14] * 0.5)
+    assert not rep["finding"] and "doesn't pass its checks" in rep["plain"]
+
+
 def test_nmbe_is_never_minus_zero():
     assert mv._r(-0.00001, 3) == 0.0 and str(mv._r(-0.00001, 3)) == "0.0"
 

@@ -217,11 +217,10 @@ def test_a_site_sets_its_own_baseline_limits_with_a_source_and_a_reason(live):
         assert words in b["limits"]["says"]
     assert b["report"]["plain"] == ("The building used about 10 % less energy than the baseline says it would have, a gap "
                                     "larger than this method's margin of error.")
-    cv = b["model"]["cv_rmse_pct"]
-    own = {"site": s1, "cv_rmse_pct": cv / 2, "nmbe_pct": 5, "source": "Programme guide, 3rd ed., 4.2", "reason": "utility rebate"}
+    own = {"site": s1, "cv_rmse_pct": 3, "nmbe_pct": 5, "source": "Programme guide, 3rd ed., 4.2", "reason": "utility rebate"}
     assert post(own, "viewer@example.com").status_code == 403
-    for bad in ({"source": ""}, {"reason": " "}, {"cv_rmse_pct": 0}, {"cv_rmse_pct": True}, {"nmbe_pct": None},
-                {"nmbe_pct": 21}, {"site": "nope"}, {"source": "x" * 201}):
+    for bad in ({"source": ""}, {"reason": " "}, {"cv_rmse_pct": 0}, {"cv_rmse_pct": True}, {"cv_rmse_pct": 1e-300},
+                {"nmbe_pct": 0.009}, {"nmbe_pct": None}, {"nmbe_pct": 21}, {"site": "nope"}, {"source": "x" * 201}):
         assert post({**own, **bad}).status_code == 400, bad
     assert energy.limits_for(app, s1)["own"] is False  # nothing refused was kept
     try:
@@ -230,11 +229,9 @@ def test_a_site_sets_its_own_baseline_limits_with_a_source_and_a_reason(live):
         assert "set_by" not in b["limits"]
         assert "from Programme guide, 3rd ed., 4.2. Reason: utility rebate. Baler's defaults are" in b["limits"]["says"]
         checks = {c["check"]: c for c in b["model"]["checks"]}
-        assert checks["CV(RMSE) %"]["ok"] is False and checks["NMBE %"]["limit"] == "within ±5"
-        assert not b["report"]["finding"] and "doesn't pass its checks" in b["report"]["plain"]
+        assert [checks[k]["limit"] for k in ("CV(RMSE) %", "held-out CV(RMSE) %", "NMBE %")] == ["< 3", "< 3", "within ±5"]
         assert energy.limits_for(app, s2)["own"] is False  # one site's only
         assert post({"site": s1, "cv_rmse_pct": None, "nmbe_pct": None, "reason": "rebate over"}).json()["own"] is False
-        assert got()["model"]["reliable"]
         with app.pool.connection() as conn:  # every change kept, with who
             rows = conn.execute("SELECT reason, set_by FROM baseline_limits ORDER BY id").fetchall()
         assert [tuple(r) for r in rows] == [("utility rebate", "admin@example.com"), ("rebate over", "admin@example.com")]

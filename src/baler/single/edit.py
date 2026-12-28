@@ -231,14 +231,14 @@ def _fold(text) -> str:
 
 def search(app, text: str, sc) -> dict:
     """The caller's records whose name holds every word of `text`, in any order and case, a part of a word counting
-    (#410). With none, the points tagged as the kind the words name. {rows, more, by: "name" or "kind", none}: `none`
-    says what was looked through when there is nothing, naming only sites in the caller's scope `sc`."""
+    (#410). With none, the points and equipment tagged as the kind the words name. {rows, more,
+    by: "name" or "kind", none}: `none` says what was looked through when there is nothing, naming only sites in the caller's scope `sc`."""
     import openhay as oh
 
     from baler.single import access
     from baler.single import tagvocab as tv
 
-    words = _fold(text).split()
+    words = list(dict.fromkeys(_fold(text).split()))[:tv.ASKED_WORDS]  # each is looked for in every record
     recs = app.backend.read_filter("id", None)
     if access.limited(sc):
         recs = [r for r in recs if sc.allows(ha.ref_to_uri(r["id"].id))]
@@ -252,18 +252,17 @@ def search(app, text: str, sc) -> dict:
     by, hits = "name", [r for r in recs if named(r)]
     kind = tv.asked_kind(text)
     if not hits and kind:
-        by, hits = "kind", [r for r in recs if "point" in r and kind <= set(r)]
+        by, hits = "kind", [r for r in recs if kind <= r.keys()]
     hits.sort(key=lambda r: ("site" not in r, "point" in r, _fold(r.get("dis") or ""), r["id"].id))
     none = None
     if not hits:
         sites = [str(r.get("dis") or r["id"].id) for r in recs if "site" in r]
-        where = sites[0] if len(sites) == 1 else f"any of your {len(sites)} sites" if sites else "this server"
+        where = sites[0] if len(sites) == 1 else f"any of your {len(sites)} sites" if sites else "any site you can see"
         points = sum("point" in r for r in recs)
-        none = f'Nothing on {where} has "{text}" in its name'
-        none += (f", and no point there is tagged as {tv.plain(kind)}. There is no such data here."
-                 if kind else ".")
-        none += (f" Searched the names of {len(recs)} record{'' if len(recs) == 1 else 's'} (sites, equipment, rooms and "
-                 f"points), {points} of them points.")
+        rooms = any("space" in r or "room" in r for r in recs)
+        kinds = "sites, equipment, rooms and points" if rooms else "sites, equipment and points"
+        none = (f'Nothing on {where} has "{text}" in its name' + (f", or is tagged as that ({tv.plain(kind)})" if kind else "")
+                + f". Searched {len(recs)} record{'' if len(recs) == 1 else 's'} ({kinds}), {points} of them points.")
     rows = app.backend.read_ids([oh.Ref(r["id"].id) for r in hits[:SEARCH_MAX]], sc)
     return {"rows": [json.loads(r.hayson()) for r in rows if r is not None], "more": len(hits) > SEARCH_MAX,
             "by": by, "none": none}

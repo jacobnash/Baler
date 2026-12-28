@@ -206,7 +206,8 @@ ROUTES = {
        for m in ("POST", "PATCH", "DELETE")},
     # records, tagging, pages, commands
     "GET /records/search": "?q=: the records you may see whose name holds every word, in any order and case; when there are none, "
-                           "points tagged as that kind. {rows, more, by: name or kind, none: what was searched, when nothing was found}.",
+                           "points and equipment tagged as that kind. The first 8 different words are read. "
+                           "{rows, more, by: name or kind, none: what was searched, when nothing was found}.",
     "DELETE /records/templates/*": "Delete a saved equipment template. Operators and admins.",
     "GET /tagging/saved-templates": "The saved tagging templates: for a type of equipment, which point names get which tags.",
     "POST /tagging/saved-templates": "{name, type, rows: [{match, markers}]}: save one; {name, delete: true}: delete it. Operators "

@@ -1247,8 +1247,8 @@ def set_limits(app, req: dict, who: str | None) -> dict:
         raise ValueError("a reason is required")
     if cv is not None or nmbe is not None:
         for k, v, top in (("cv_rmse_pct", cv, 100), ("nmbe_pct", nmbe, 20)):
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= top:
-                raise ValueError(f"{k} is a percentage above 0, at most {top}; send both limits, or both null for the defaults")
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.01 <= v <= top:
+                raise ValueError(f"{k} is a percentage from 0.01 to {top}; send both limits, or both null for the defaults")
         if not said["source"]:
             raise ValueError("a source is required: the document, its edition and clause")
     with app.pool.connection() as conn, conn.transaction():
