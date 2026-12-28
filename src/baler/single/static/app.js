@@ -880,6 +880,7 @@
         fmtIso(e.totals.coincident_peak_at, BalerChart.sharedZone(e.sites.map(siteTz).filter(Boolean))),
         e.totals.coincident.sites > 1 ? `; each site's own peak added would be ${fmt1(e.totals.coincident.site_peaks_sum_kw)} kW` : "", ".")] : []),
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
+      ...(e.totals.zone_note ? [h("p", { class: "small muted zone-note" }, e.totals.zone_note[0].toUpperCase() + e.totals.zone_note.slice(1), ".")] : []),
       ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
       ...(e.totals.area_note ? [h("p", { class: "small muted area-note" }, e.totals.area_note[0].toUpperCase() + e.totals.area_note.slice(1), ".")] : []),
       // why a figure is doubtful, and what was estimated: said in words, not only on hover

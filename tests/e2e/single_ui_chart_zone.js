@@ -156,6 +156,9 @@ const T = { timeout: 60000 };
   const mine = [...boston, ...await peak("#en-table td.peak"), ...await peak("#en-table .coincident-peak")];
   await energy([]);
   const each = await peak("#en-table td.peak");
+  const tagged = await peak("#en-table .zone-note");
+  check(tagged.length === 1 && tagged[0].includes("Chicago is on America/Chicago time, its meter points are tagged UTC") && !tagged[0].includes("Boston"),
+    "Energy: a meter tagged with another zone than its site's is said, once: " + tagged.join(" | "));
   check(mine.length === 4 && mine.every((x, i) => (i < 2 ? /\d\d:\d\d E[SD]T/ : /\d\d:\d\d C[SD]T/).test(x)) && each.length === 2 && each.some((x) => / E[SD]T/.test(x)) && each.some((x) => / C[SD]T/.test(x)),
     "Energy: each peak is on its own site's clock: " + JSON.stringify([mine, each]));
   if (SHOTS) await p.screenshot({ path: `${SHOTS}/energy-peaks.png` });

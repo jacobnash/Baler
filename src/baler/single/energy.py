@@ -532,7 +532,7 @@ def _dd_from(t, tz, zone, site):
     if base is None:  # no jurisdiction, one whose method isn't implemented (SE), or no temperature unit: said
         return None, None, dd_not_judged(country, unit)
     temps = his_read([t["id"].iloc[0]], RANGE_START, RANGE_END, tz=tz).iloc[:, 0].astype(float)
-    if zone is not None:  # the site's days (the meters' zone), not the weather feed's UTC days
+    if zone is not None:  # the site's days, not the weather feed's UTC days
         temps = temps.tz_convert(zone)
     if not temps.notna().any():
         return None, None, None
@@ -562,7 +562,7 @@ _POWERS = {}  # each site's meters' power, for the coincident portfolio peak (CO
 for _, s in _sites.iterrows():
     sid = s["id"]
     RANGE_START, RANGE_END = SPANS.get(sid) or (_START0, _END0)  # this site's own range, in its zone
-    tz = None  # each point's own zone (the server maps Haystack names): TOU hours are the meters' local hours
+    tz = ZONES.get(sid)  # the site's clock, whatever zone its points are tagged with: days, months and TOU hours (#614)
     kwh, powers, n, check, booked = _hourly_kwh(sid, tz)
     _POWERS[sid] = powers
     row = {"site": sid, "dis": s.get("dis") or sid, "meter_points": n, "kwh": None, "peak_kw": None, "peak_at": None,
@@ -919,7 +919,7 @@ def _site_ids(app) -> list[str]:
 def inputs(app, rng: str = "pastMonth", sites: list | None = None, start: float | None = None,
            end: float | None = None) -> tuple[dict | None, dict]:
     """What TEMPLATE reads, for the Energy page and for a script's energy() alike: the range resolved for
-    each site in its own zone (QA B5), and the sites' tariffs."""
+    each site in its own zone (QA B5), the sites' zones, and their tariffs."""
     from datetime import datetime, timezone
 
     ids = sites or _site_ids(app)
@@ -933,6 +933,7 @@ def inputs(app, rng: str = "pastMonth", sites: list | None = None, start: float 
     from baler.single import site_calendar
 
     return resolved, {"SITES": sites or None, "RANGE_START": iso(start), "RANGE_END": iso(end), "SPANS": spans,
+                      "ZONES": {sid: ranges.zone_of(app, [sid]) for sid in ids},
                       "NOW": iso(_now()), "BEFORE": _before(app, ids, start, spans),
                       "TARIFFS": tariff_for_sites(app, ids), "OFF": site_calendar.off_days(app, ids),
                       "METERS": _meters_by_site(app, ids), "SCALE": _scales(app),
@@ -1064,6 +1065,25 @@ def summary(app, rng: str = "pastMonth", sites: list | None = None, start: float
     return out
 
 
+def _tagged_elsewhere(app, meters: dict, zones: dict) -> dict:
+    """{site id: the time zones its meter points are tagged with whose clock isn't the site's (#614)}."""
+    from baler import haystack_api as ha
+
+    site_of = {m: sid for sid, ms in meters.items() for m in ms}
+    out: dict[str, set] = {}
+    for p in app.backend.read_filter("point and his and elec and (energy or power)", None):
+        sid, tz = site_of.get(str(getattr(p.get("equipRef"), "id", ""))), p.get("tz")
+        if sid is None or not isinstance(tz, str):
+            continue
+        try:
+            same = ranges.shared([ha._iana(tz), zones[sid]])
+        except ValueError:  # a name no zone has
+            same = None
+        if not same:
+            out.setdefault(sid, set()).add(tz)
+    return out
+
+
 def _summary(app, rng: str, resolved, v: dict) -> dict:
     v = dict(v)
     start, end = v.pop("_START"), v.pop("_END")
@@ -1103,6 +1123,12 @@ def _summary(app, rng: str, resolved, v: dict) -> dict:
             tot[k] = None
     notes = [r for r in rows if r.get("cost_note")]
     tot["cost_note"] = "; ".join(f"{r['dis']}: {r['cost_note']}" for r in notes) or None
+    other = _tagged_elsewhere(app, v["METERS"], v["ZONES"])
+    tot["zone_note"] = ("days, months and time-of-use hours are on each site's own clock, not the time zone its meter "
+                        "points are tagged with: " + "; ".join(
+                            f"{r['dis']} is on {v['ZONES'][r['site']]} time, its meter points are tagged "
+                            f"{' and '.join(sorted(other[r['site']]))}" for r in rows if r["site"] in other)
+                        ) if other else None
     doubtful = [r for r in rows if r.get("doubtful")]
     tot["doubtful"] = bool(doubtful)
     tot["doubtful_reason"] = "; ".join(f"{r['dis']}: {r['doubtful_reason']}" for r in doubtful) or None
