@@ -1318,6 +1318,7 @@
     if (admin && st.running) discoverCard();
     if (!(admin && st.running)) $("#learn-card").hidden = true;
     connectionsCard(st.running);
+    window.BalerConnect.sitesCard($("#sites-state-card"));
   }
   function discoverCard() {
     const card = $("#discover-card");
@@ -2034,8 +2035,10 @@
     const ok = latest("ctl");
     let got;
     try { got = (await api("GET", "/writes/sites")).data.filter((st) => (st.serves || []).some((x) => x.id === refVal(r.id))); } catch { return; }
-    if (P.shown !== r || !ok() || !got.length) return;
-    ctlCard("Commands to this site's equipment", ...got.flatMap((st) => {
+    if (P.shown !== r || !ok()) return;
+    const state = window.BalerConnect.siteState({ id: refVal(r.id), dis: r.dis }, got, () => siteCommands(r));
+    if (!got.length) { ctlCard("Commands to this site's equipment", ...state); return; }
+    ctlCard("Commands to this site's equipment", ...state, ...got.flatMap((st) => {
       const z = st.serves.find((x) => x.id === refVal(r.id)).tz;
       return [commandsNote(st, () => siteCommands(r), z), switchHistory(st, z)];
     }).filter(Boolean));
@@ -3587,6 +3590,7 @@
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
   window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, fmtIso, plural,
-    role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
+    role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER,
+    readAll, refVal, switchSites, switchHistory, switchChange, writeAuditLink, changing, latest };
   start();
 })();

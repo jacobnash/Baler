@@ -2,7 +2,7 @@
 // BACnet driver sends, estimated and measured, with a limit for each network.
 (function () {
   "use strict";
-  const { h, api, notify, plural } = window.BalerUI;
+  const { h, api, notify, plural, uiDialog, fmtEpoch, readAll, refVal, switchSites, switchChange, writeAuditLink, changing, latest } = window.BalerUI;
   const admin = () => window.BalerUI.role() === "admin";
 
   // What the BACnet driver does (Windrow): the points of a device that are due together go in one read of several
@@ -167,5 +167,83 @@
     tr.after(h("tr", { class: "map-row" }, h("td", { colspan: 7 }, f)));
   }
 
-  window.BalerConnect = { rate, perMinute, estimateNote, loadCard, covNote, readingForm };
+  // ---- read-only, or commands on, for each site (#543). The switch and its rules are the server's (POST /writes/sites):
+  // it belongs to a connector, so a site is read-only when every connector that serves it has commands off
+  const onOf = (serving) => serving.filter((st) => st.enabled);
+  const stateWord = (serving) => (onOf(serving).length ? "Commands on" : "Read-only");
+  const sinceText = (site, serving) => serving.map((st) => (st.hard_off ? "commands are switched off on the whole server"
+    : st.changed_at ? `since ${fmtEpoch(st.changed_at, (st.serves.find((x) => x.id === site.id) || {}).tz)}, by ${st.changed_by || "?"}: ${st.reason || "no reason given"}`
+    : "commands were never turned on")).join("; ") || "nothing here can carry a command to its equipment";
+  async function makeReadOnly(site, serving, reload) {
+    const on = onOf(serving);
+    const got = await uiDialog({ title: `Make ${site.dis} read-only`, ok: "Make read-only", danger: true, fields: [{ name: "reason", label: "Reason", value: "" }],
+      text: [`Nothing new can be commanded at ${[...new Set(on.map(switchSites))].join(", and ")}. That covers commands to points, schedules, and controllers' own settings: this server also stops receiving their alarms. What is held can still be ended. Why? It goes in the `, writeAuditLink(), "."] });
+    if (!got) return;
+    changing("ctl");
+    for (const st of on) {
+      try {
+        const { data } = await api("POST", "/writes/sites", { site: st.site, enabled: false, reason: got.reason });
+        if (data.alarms_pending !== false) notify("Commands are off. " + data.alarms);
+      } catch (e) { notify(e.message); break; }
+    }
+    reload();
+  }
+  function siteState(site, serving, reload) {  // for a site's own page
+    return [h("p", { class: "site-state" }, h("strong", { class: onOf(serving).length ? "warn" : "" }, stateWord(serving)), ` (${sinceText(site, serving)}). `,
+      onOf(serving).length > 1 && admin() ? h("button", { type: "button", class: "make-read-only", onclick: () => makeReadOnly(site, serving, reload) }, "Make read-only") : null, " ",
+      h("button", { type: "button", class: "statement", onclick: () => statement(site, serving) }, "Statement…"))];
+  }
+  async function sitesCard(card) {  // every site, on the Connectors page
+    const ok = latest("sites-state");
+    let sites, sts;
+    try { [sites, sts] = await Promise.all([readAll("site"), api("GET", "/writes/sites")]); } catch { return; }
+    if (!ok()) return;
+    card.hidden = !sites.rows.length;
+    const reload = () => sitesCard(card);
+    card.replaceChildren(h("h2", { class: "sub" }, "Read-only or commands on"),
+      h("table", { class: "grid", id: "sites-state" }, h("tr", {}, ["site", "state", "", ""].map((x) => h("th", {}, x))), ...sites.rows.map((r) => {
+        const site = { id: refVal(r.id), dis: r.dis || refVal(r.id) }, serving = sts.data.filter((st) => st.serves.some((x) => x.id === site.id));
+        return h("tr", { "data-site": site.dis }, h("td", {}, site.dis), h("td", { class: onOf(serving).length ? "warn" : "okc" }, stateWord(serving)), h("td", { class: "small" }, sinceText(site, serving)),
+          h("td", {}, onOf(serving).length && admin() ? h("button", { type: "button", class: "make-read-only", onclick: () => makeReadOnly(site, serving, reload) }, "Make read-only") : null, " ",
+            h("button", { type: "button", class: "statement", onclick: () => statement(site, serving) }, "Statement…")));
+      })));
+  }
+  // one page for whoever is responsible for the network: what is contacted there, and whether anything can be written
+  async function statement(site, serving) {
+    const get = (path) => api("GET", path).then((r) => r.data).catch(() => null);
+    const [eq, st, conns, modbus, ...audits] = await Promise.all([readAll("equip and windrowSite").catch(() => ({ rows: [] })), get("/connectors"),
+      get("/connectors/bacnet/api/connections"), get("/connectors/bacnet/api/modbus/connections"),
+      ...serving.map((x) => (Array.isArray(window.BalerUI.me().sites) ? null : get(`/writes/audit?limit=200&site=${encodeURIComponent(x.site)}`)))]);
+    const z = ((serving[0] || { serves: [] }).serves.find((x) => x.id === site.id) || {}).tz;
+    const own = (st && st.settings) || {}, idOf = (c) => "urn:equip:" + c.topic_prefix.replace(/\//g, "~2F");
+    const here = eq.rows.filter((r) => r.siteRef && refVal(r.siteRef) === site.id);
+    const table = (cls, head, rows) => h("table", { class: "grid small " + cls }, h("tr", {}, head.map((x) => h("th", {}, x))), ...rows.map((r) => h("tr", {}, r.map((x) => h("td", {}, x)))));
+    const devices = here.map((r) => {
+      const c = (conns || []).find((x) => idOf(x) === refVal(r.id)), m = (modbus || []).find((x) => idOf(x) === refVal(r.id));
+      return [r.dis || refVal(r.id), ...(c ? [`BACnet device ${c.device_instance}`, c.device_address, networkName(networkOf(c)), String(c.points.length), c.forward_alarms ? "yes" : "no"]
+        : m ? ["Modbus", `${m.host}:${m.port || 502}`, "IP", String((m.points || []).length), "no"] : [conns ? "not read by this server now" : "not known: the driver didn't say, or your account can't see it", "", "", "", ""])];
+    });
+    const changes = audits.flat().filter((a) => a && a.ok).sort((a, b) => b.ts - a.ts);
+    const body = h("div", { class: "op-preview", id: "statement" },
+      h("p", {}, `Prepared ${fmtEpoch(Date.now() / 1000, z)} by ${window.BalerUI.me().email || "this server"}.`),
+      h("p", {}, h("strong", {}, `${stateWord(serving)}`), `: ${sinceText(site, serving)}.`),
+      h("p", {}, "Read-only covers commands to points, changes to schedules, and changes to a controller's own settings, such as adding this server to its lists of who is told of alarms. Turning commands on is an administrator's, with a reason, and is recorded."),
+      h("p", {}, "Read-only doesn't stop: ending a command or a schedule change made while commands were on, by hand or when its time is up; asking a controller to send changes of value (it forgets within 5 minutes); registering with a BBMD, where one is set."),
+      h("h4", {}, "Networks"), serving.length ? table("st-networks", ["Connector", "This server's address on it", "BBMD"], serving.map((x) => (x.site === own.site ? [x.site, own.address || "none set", own.foreign || "none"] : [x.site, st ? "runs on another server" : "not shown to your account", ""])))
+        : h("p", {}, "No BACnet or Modbus connector serves this site."),
+      h("h4", {}, "Devices contacted"), devices.length ? table("st-devices", ["Equipment", "Device", "Address", "Network", "Points read", "Sends alarms here"], devices) : h("p", {}, "None."),
+      h("p", { class: "small" }, "Haystack sources and field connections (SQL, OPC UA, SNMP, oBIX), if any, are read only and are listed on the Jobs page, not here."),
+      h("h4", {}, "Changes"), Array.isArray(window.BalerUI.me().sites) ? h("p", {}, "Not shown to an account limited to some sites.")
+        : changes.length ? table("st-changes", ["When", "Who", "What", "Why"], changes.map((a) => [fmtEpoch(a.ts, z), a.who || "", switchChange(a), a.reason || ""])) : h("p", {}, "Commands have never been turned on."),
+      h("p", { class: "small" }, "For background: UFC 4-010-06, section 4-4; NIST SP 800-82 Rev. 3, sections 2.3.5 and 5."));
+    if (await uiDialog({ title: `Networks, devices and write state: ${site.dis}`, body, ok: "Print", cancel: "Close" })) {
+      const page = h("div", { id: "print-only" }, h("h2", {}, `Networks, devices and write state: ${site.dis}`), body);
+      document.body.append(page);
+      document.body.classList.add("printing");
+      window.addEventListener("afterprint", () => { page.remove(); document.body.classList.remove("printing"); }, { once: true });
+      window.print();
+    }
+  }
+
+  window.BalerConnect = { siteState, sitesCard, rate, perMinute, estimateNote, loadCard, covNote, readingForm };
 })();

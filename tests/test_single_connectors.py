@@ -697,7 +697,7 @@ def test_the_connectors_page_in_a_browser(node, tmp_path):
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr + "\n".join(app.windrow.log)
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 29, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 32, r.stdout
     finally:
         dev.terminate()
         dev.wait(10)

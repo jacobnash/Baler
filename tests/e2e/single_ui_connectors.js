@@ -198,6 +198,25 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   check(true, "an admin stops it there, saying why");
   await p.unroute("**/connectors");
 
+  // #543: each site says whether it is read-only, prints what is contacted there, and is made read-only as a whole
+  await p.click("#tabs a[data-tab=points]"); await p.click("#tabs a[data-tab=connectors]");
+  await p.waitForSelector("#sites-state tr[data-site=HQ]", { timeout: T });
+  check(/Commands on.*signed off/.test(await p.textContent("#sites-state tr[data-site=HQ]")), "the site says commands are on, since when, by whom and why");
+  await p.evaluate(() => { window.print = () => { window.printed = document.querySelector("#print-only").textContent; }; });
+  await p.click("#sites-state tr[data-site=HQ] .make-read-only");
+  await p.fill("#ui-dialog [data-field=reason]", "handed over to the owner");
+  await p.click("#ui-dialog-ok");
+  await p.waitForFunction(() => /Read-only.*handed over/.test(document.querySelector("#sites-state tr[data-site=HQ]").textContent), null, { timeout: T });
+  check(!(await p.locator("#sites-state .make-read-only").count()), "an admin makes the whole site read-only, with a reason");
+  await p.click("#sites-state tr[data-site=HQ] .statement");
+  await p.waitForSelector("#statement .st-devices", { timeout: T });
+  await shot("statement");
+  await p.click("#ui-dialog-ok");
+  await p.waitForFunction(() => window.printed, null, { timeout: T });
+  const page = await p.evaluate(() => window.printed);
+  check(/Read-only: since/.test(page) && /BACnet device 3456/.test(page) && page.includes(DEV) && /commands turned off/.test(page) && /commands turned on/.test(page),
+    `the printed page has the write state, the device and its address, and the changes [${page.slice(0, 160)}]`);
+
   // the points arrive in the tree under the site, named and with units
   await p.click("#tabs a[data-tab=points]");
   await p.fill("#search", "temp and sensor");
