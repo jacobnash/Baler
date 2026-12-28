@@ -35,7 +35,7 @@ const open = (p) => p.$$eval("#niagara-routes details[open]", (ds) => ds.map((d)
   check(JSON.stringify(await open(p)) === '["obix"]', "and its notes are open");
   const text = await card();
   for (const want of ["oBIX", "nhaystack", "BACnet", "MQTT", "On the station:", "Gives:", "Not:", "SCRAM-SHA-256",
-    "history backfill", "fbf/<site>/<device>/<point>", '"ts"', "/batch", "/tags", "device", "Windrow",
+    "history backfill", "fbf/<site>/<device>/<point>", '"ts"', "/batch", "/tags", "device", "BACnet driver",
     "never against a real station", "niagara-check"]) {
     check(text.includes(want), `the card mentions ${want}`);
   }

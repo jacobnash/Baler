@@ -78,6 +78,8 @@ finding, and an unreliable model reports none.
     GET  /energy/baseline?site=..&baseline=2026-01-01..2026-06-30&range=pastMonth
     GET  /energy/tariffs     POST /energy/tariffs {..., default?, id?}     DELETE /energy/tariffs/<id>   (admin edits)
     POST /energy/sites {site, tariff_id|null}                                                          (admin)
+    POST /energy/limits {site, cv_rmse_pct, nmbe_pct, source, reason}: the fit limits a site's programme requires;
+         both null: back to the defaults (admin; every change is kept, with who and when, in baseline_limits)
 """
 
 from __future__ import annotations
@@ -1229,6 +1231,56 @@ def coincident(app, rng: str = "pastMonth", sites: list | None = None) -> dict:
             "resolved": ranges.public(resolved)}
 
 
+def limits_for(app, site: str) -> dict:
+    """The model-fit limits a site's baselines are held to: its own, when an admin set some, else the defaults;
+    `says` is where they come from, for a reader who will quote them."""
+    from baler.single import mv
+
+    with app.pool.connection() as conn:
+        row = conn.execute("SELECT cv_rmse_pct, nmbe_pct, source, reason, set_by, set_at FROM baseline_limits "
+                           "WHERE site_ref = ? ORDER BY id DESC LIMIT 1", (site,)).fetchone()
+    both = "CV(RMSE) under {:g} % and NMBE within ±{:g} %"
+    default = both.format(mv.CV_MAX, mv.NMBE_MAX)
+    if row is None or row[0] is None:
+        # the edition is cited for the uncertainty formula only: which one the limits are from was never recorded
+        return {"cv_rmse_pct": mv.CV_MAX, "nmbe_pct": mv.NMBE_MAX, "own": False,
+                "says": f"Limits: {default}, from ASHRAE Guideline 14 as LBNL's M&V 2.0 guidance applies it to daily "
+                        "models. Which edition of either document these two limits are from is not confirmed: check "
+                        "before quoting them. The uncertainty formula is from ASHRAE Guideline 14-2014, Annex B."}
+    cv, nmbe, source, reason, by, at = row
+    return {"cv_rmse_pct": cv, "nmbe_pct": nmbe, "own": True, "source": source, "reason": reason, "set_by": by,
+            "set_at": at, "says": f"This site's own limits: {both.format(cv, nmbe)}, from {source}. Reason: {reason}. "
+                                  f"Baler's defaults are {default}. The uncertainty formula is from ASHRAE Guideline "
+                                  "14-2014, Annex B."}
+
+
+def set_limits(app, req: dict, who: str | None) -> dict:
+    """An admin's limits for one site, checked: {site, cv_rmse_pct, nmbe_pct, source, reason}; both null: the defaults."""
+    site, cv, nmbe = req.get("site"), req.get("cv_rmse_pct"), req.get("nmbe_pct")
+    if not isinstance(site, str) or site not in _site_ids(app):
+        raise ValueError("no such site")
+    said = {}
+    for k in ("source", "reason"):
+        v = req.get(k)
+        if v is not None and not isinstance(v, str):
+            raise ValueError(f"{k} must be text")
+        said[k] = " ".join((v or "").split()).rstrip(".")
+        if len(said[k]) > 200:
+            raise ValueError(f"{k} is at most 200 characters")
+    if not said["reason"]:
+        raise ValueError("a reason is required")
+    if cv is not None or nmbe is not None:
+        for k, v, top in (("cv_rmse_pct", cv, 100), ("nmbe_pct", nmbe, 20)):
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.01 <= v <= top:
+                raise ValueError(f"{k} is a percentage from 0.01 to {top}; send both limits, or both null for the defaults")
+        if not said["source"]:
+            raise ValueError("a source is required: the document, its edition and clause")
+    with app.pool.connection() as conn, conn.transaction():
+        conn.execute("INSERT INTO baseline_limits (site_ref, cv_rmse_pct, nmbe_pct, source, reason, set_by, set_at) "
+                     "VALUES (?,?,?,?,?,?,?)", (site, cv, nmbe, said["source"] or None, said["reason"], who, time.time()))
+    return limits_for(app, site)
+
+
 def baseline(app, site: str, base_start: float, base_end: float, start: float, end: float) -> dict:
     """Daily kWh on the baseline period against day type and weather, the best
     of the candidate models (baler.single.mv), its checks, and the report
@@ -1253,8 +1305,10 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
             return days, y, None, None
         return days, y, [x["daily_hdd"].get(d) or 0.0 for d in days], [x["daily_cdd"].get(d) or 0.0 for d in days]
 
+    limits = limits_for(app, site)
     try:
-        f = mv.fit(*series(b), base=b.get("dd_base"), calendar=cal)
+        f = mv.fit(*series(b), base=b.get("dd_base"), calendar=cal, cv_max=limits["cv_rmse_pct"],
+                   nmbe_max=limits["nmbe_pct"])
     except ValueError as exc:
         n = len(b.get("partial_days") or {})
         raise ValueError(f"{exc}" + (f"; {n} partial day{'s' if n != 1 else ''} left out (readings for only part "
@@ -1291,7 +1345,7 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
                       f"({shared[0]}{' to ' + shared[-1] if len(shared) > 1 else ''}), so those days are partly compared "
                       "with themselves and a change can look smaller than it is. Choose a baseline that ends before "
                       "this period starts.") if shared else None
-    return {"site": site, "dis": r["dis"], "model": model, "report": rep}
+    return {"site": site, "dis": r["dis"], "limits": limits, "model": model, "report": rep}
 
 
 # ------------------------------------------------------------------ routes
@@ -1358,7 +1412,10 @@ def register(app) -> None:
                 bs, be, rs, re_ = b["start"], b["end"], r["start"], r["end"]
                 if not (bs < be and rs < re_):
                     raise ValueError("each period needs its start before its end")
-                send_json(h, 200, {**baseline(app, site, bs, be, rs, re_), "tz": r["tz"]})
+                out = baseline(app, site, bs, be, rs, re_)
+                if claims.get("role") == "viewer":  # who made a change: not to a viewer, as /records/edits
+                    out["limits"].pop("set_by", None)
+                send_json(h, 200, {**out, "tz": r["tz"]})
             except (hisquery.HisQueryError, ValueError) as exc:
                 send_json(h, 400, {"error": str(exc)})
             except EnergyError as exc:
@@ -1366,15 +1423,20 @@ def register(app) -> None:
         else:
             send_json(h, 404, {"error": "not found"})
 
-    @app.route("POST", "/energy/", "/energy/(tariffs|sites)")
+    @app.route("POST", "/energy/", "/energy/(tariffs|sites|limits)")
     def post_sub(h, app, path, query, body):
-        if not require(h, app, "admin"):
+        claims = require(h, app, "admin")
+        if not claims:
             return
         part = path.strip("/").split("/")[1]
         req = json_body(h)
         try:
             if part == "tariffs":
                 send_json(h, 200, save_tariff(app, req))
+            elif part == "limits":
+                from baler.single.edit import _who
+
+                send_json(h, 200, set_limits(app, req if isinstance(req, dict) else {}, _who(app, claims)))
             elif part == "sites":
                 site, tariff = text(req, "site"), req.get("tariff_id")
                 if not site:

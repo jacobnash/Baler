@@ -12,22 +12,28 @@
   <span id="build-version" class="small muted" title="Build version"></span>
   <button type="button" id="menu" aria-expanded="false" aria-controls="tabs" hidden>Menu</button>
   <nav id="tabs" hidden>
-    <a href="#today" data-tab="today">Today</a>
-    <a href="#findings" data-tab="findings">Findings</a>
-    <a href="#points" data-tab="points">Points</a>
-    <a href="#alarms" data-tab="alarms">Alarms</a>
-    <a href="#calcs" data-tab="calcs">Calculations</a>
-    <a href="#console" data-tab="console" class="admin-only">Console</a>
-    <a href="#dash" data-tab="dash">Dashboards</a>
-    <a href="#energy" data-tab="energy">Energy</a>
-    <a href="#jobs" data-tab="jobs" class="unlimited-only">Jobs</a>
-    <a href="#connectors" data-tab="connectors" class="editor-only unlimited-only">Connectors</a>
-    <a href="#tagging" data-tab="tagging">Tagging</a>
-    <a href="#keys" data-tab="keys" id="tab-keys" class="admin-only">API keys</a>
-    <a href="#users" data-tab="users" id="tab-users" class="admin-only">Users</a>
+    <div role="group" aria-label="Every day">
+      <a href="#today" data-tab="today">Today</a>
+      <a href="#findings" data-tab="findings">Findings</a>
+      <a href="#alarms" data-tab="alarms">Alarms</a>
+    </div>
+    <div role="group" aria-label="Look closer">
+      <a href="#points" data-tab="points">Points</a>
+      <a href="#energy" data-tab="energy">Energy</a>
+      <a href="#dash" data-tab="dash">Dashboards</a>
+      <a href="#calcs" data-tab="calcs">Calculations</a>
+    </div>
+    <div role="group" aria-label="Setup">
+      <a href="#jobs" data-tab="jobs" class="unlimited-only">Jobs</a>
+      <a href="#connectors" data-tab="connectors" class="editor-only unlimited-only">Connectors</a>
+      <a href="#tagging" data-tab="tagging">Tagging</a>
+      <a href="#keys" data-tab="keys" id="tab-keys" class="admin-only">API keys</a>
+      <a href="#users" data-tab="users" id="tab-users" class="admin-only">Users</a>
+      <a href="#console" data-tab="console" class="admin-only">Console</a>
+    </div>
   </nav>
   <span class="spacer"></span>
-  <span id="who" class="muted"></span>
+  <a id="who" class="muted" href="#account" title="Your account: change your password" hidden></a>
   <span id="role-note" class="small muted" hidden></span>
   <button id="logout" type="button" hidden>Log out</button>
 </header>
@@ -35,6 +41,7 @@
 <main tabindex="-1">
   <!-- 1. first run / login -->
   <section id="view-login" class="view" hidden>
+    <p id="login-banner" class="card login-banner" hidden></p>
     <form id="login-form" class="card narrow" autocomplete="on">
       <h1 id="login-title">Log in</h1>
       <p id="login-hint" class="muted"></p>
@@ -56,7 +63,7 @@
     <div class="split">
       <aside class="pane tree-pane">
         <form id="search-form">
-          <label for="search" class="small">Haystack filter <span class="muted">(tags, as in read_all; or a name, e.g. VAV-1-01)</span></label>
+          <label for="search" class="small">Search <span class="muted">by name, e.g. VAV-1-01, by words in one, e.g. hot water, or by tags joined with and, or, not</span></label>
           <div class="row">
             <input id="search" placeholder="e.g. point and temp and equipRef->ahu" class="mono"
                    title="A Haystack filter: tag names joined by and, or, not; e.g. ahu and not airHandlingEquip, point and unit==&quot;°F&quot;">
@@ -137,8 +144,8 @@
     <h2 class="sub">Fault history</h2>
     <div class="row wrap">
       <label>Period <select id="faults-range"><option>today</option><option>yesterday</option>
-        <option selected>pastWeek</option><option>pastMonth</option><option>thisMonth</option><option>lastMonth</option>
-        <option>pastYear</option></select></label>
+        <option value="pastWeek" selected>past 7 days</option><option value="pastMonth">past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option>
+        <option value="pastYear">past year</option></select></label>
       <span id="faults-info" class="muted small"></span>
     </div>
     <div id="faults-list"></div>
@@ -253,7 +260,7 @@
       <label>Equipment <select id="dash-equips" multiple size="3"></select></label>
       <label>Period <select id="dash-range">
         <option value="">(saved)</option><option>today</option><option>yesterday</option>
-        <option>pastWeek</option><option>pastMonth</option><option>thisMonth</option><option>lastMonth</option></select></label>
+        <option value="pastWeek">past 7 days</option><option value="pastMonth">past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option></select></label>
       <button type="button" id="dash-apply" class="primary">Show</button>
       <button type="button" id="dash-print">Report (print / PDF)</button>
       <button type="button" id="dash-copy" title="a link to this view, with these sites and period">Copy link</button>
@@ -318,8 +325,8 @@
     <div class="row wrap">
       <h1 class="grow">Energy</h1>
       <label>Sites <select id="en-sites" multiple size="3" title="none selected = every site"></select></label>
-      <label>Period <select id="en-range"><option>yesterday</option><option>pastWeek</option>
-        <option selected>pastMonth</option><option>thisMonth</option><option>lastMonth</option><option>thisYear</option></select></label>
+      <label>Period <select id="en-range"><option>yesterday</option><option value="pastWeek">past 7 days</option>
+        <option value="pastMonth" selected>past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option><option value="thisYear">this year so far</option></select></label>
       <label>Area in <select id="en-area"><option value="">each site's own unit</option><option value="ft2">ft²</option><option value="m2">m²</option></select></label>
       <button type="button" id="en-show" class="primary">Show</button>
       <span id="en-msg" class="small muted"></span>
@@ -341,11 +348,23 @@
     </div>
     <div id="bl-out"></div>
     <div class="chart" id="bl-chart" hidden></div>
+    <form id="lim-form" class="card" hidden>
+      <p class="small"><b>Limits for <span id="lim-site"></span></b>: when this site's programme requires others. Say where they are from; don't paste the document's text.</p>
+      <div class="row wrap">
+        <label>CV(RMSE) under, % <input type="number" name="cv" min="0.01" max="100" step="any" required></label>
+        <label>NMBE within ±, % <input type="number" name="nmbe" min="0.01" max="20" step="any" required></label>
+        <label class="grow">Source: document, edition, clause <input name="source" maxlength="200" required></label>
+        <label class="grow">Reason <input name="reason" maxlength="200" required></label>
+        <button type="submit">Save limits</button>
+        <button type="button" id="lim-reset">Use the defaults</button>
+      </div>
+      <p id="lim-msg" class="small muted"></p>
+    </form>
 
     <h2 class="sub">Site calendar</h2>
     <p class="muted small">The days a site isn't in its normal use. <b>Closed</b>: a school's breaks, a shutdown, a refit.
       <b>Holiday</b>: run as a weekend day. Baselines read them (a closed week isn't a saving), time-of-use weekday rates
-      don't apply on them, and rules' <code>occupied()</code> is false on them.</p>
+      don't apply on them, and rules that look at occupied hours count them as unoccupied.</p>
     <div class="row wrap"><label>Site <select id="cal-site"></select></label><span id="cal-msg" class="small muted"></span></div>
     <p class="small muted not-editor">Read-only: an operator or admin changes closed days and holidays.</p>
     <div id="cal-list"></div>
@@ -437,7 +456,7 @@
   <!-- field connectors: BACnet and Modbus through Windrow, run by this server -->
   <section id="view-connectors" class="view" hidden>
     <h1>Connectors</h1>
-    <p class="muted small">BACnet (and Modbus) devices on the building's network, read by Windrow, which this server runs.
+    <p class="muted small">BACnet (and Modbus) devices on the building's network, read by the BACnet driver (a program named Windrow), which this server runs.
       Readings arrive as points with names, units and proposed tags; map each piece of equipment onto a site.
       Commands to devices go through each point's Command card, not here.</p>
     <p class="small muted not-admin">Read-only: an admin turns BACnet on or off and finds devices.</p>
@@ -481,7 +500,7 @@
             with the URL <code>https://station/haystack</code>.</p></details>
         <details data-route="bacnet"><summary><strong>BACnet</strong> (if the station exports its points as a BACnet server)</summary>
           <p><em>On the station:</em> its BACnet export (a BACnet server device) on the building network. <em>Gives:</em>
-            live values with names and units, read through Windrow by the BACnet card above, like any other BACnet device.
+            live values with names and units, read by the BACnet driver on the card above, like any other BACnet device.
             <em>Not:</em> the station's histories.</p></details>
         <details data-route="mqtt"><summary><strong>MQTT</strong> (if the station publishes to a broker)</summary>
           <p><em>On the station:</em> an MQTT driver that publishes to this server's broker (port 1883) with a Baler
@@ -509,7 +528,13 @@
     <section class="card"><h2 class="sub">Sites</h2><div id="tag-progress"></div></section>
     <section id="tag-suggest-card" class="card" hidden><h2 class="sub">Suggestions <span class="pill">experimental</span></h2><div id="tag-batches"></div></section>
     <section id="tag-equip" class="card" hidden></section>
-    <section class="card"><h2 class="sub">Problems, by damage</h2><div id="tag-problems"></div></section>
+    <section class="card"><h2 class="sub">Problems, by damage</h2>
+      <div class="row wrap">
+        <label>Check names against your pattern <input id="tag-naming" class="mono" placeholder="AHU-*_*"></label>
+        <button type="button" id="tag-naming-go">Check</button>
+        <button type="button" id="tag-sheet">Save a sign-off sheet</button>
+      </div>
+      <div id="tag-problems"></div></section>
     <section class="card">
       <h2 class="sub">Tag by name</h2>
       <div class="row wrap">
@@ -553,6 +578,7 @@
         <label class="editor-only">Import an edited CSV <input type="file" id="tag-csv-import" accept=".csv,text/csv"></label>
       </div>
       <p class="muted small editor-only">One row per equipment and per point: edit tags (space between them), unit, kind, a point's equipment and the equipment's refs (by name) in a spreadsheet, then import it: only the differences are applied, as one change, after a preview. An equipment row with no id is new equipment.</p>
+      <div class="row editor-only"><button type="button" id="tag-kinds">Set kinds…</button></div>
       <div id="tag-equips"></div>
     </section>
     <section class="card editor-only" id="tag-tpl-card">
@@ -627,7 +653,7 @@
   <section id="view-users" class="view" hidden>
     <h1>Users</h1>
     <p class="muted small">Viewers read; operators also acknowledge, write points and edit records; admins change
-      everything here. A <em>device</em> account is an MQTT publisher (Windrow) and can't sign in. Any change to a user
+      everything here. A <em>device</em> account is a program that sends readings, such as the BACnet driver, and can't sign in. Any change to a user
       signs them out everywhere.</p>
     <form id="user-form" class="card">
       <div class="row wrap">
@@ -656,6 +682,25 @@
       <button type="submit" id="sign-in-save">Save rules</button>
       <span id="sign-in-msg" class="small error"></span>
     </form>
+    <form id="banner-form" class="card">
+      <h2 class="sub">Message before sign-in</h2>
+      <p class="muted small">Anyone who opens this server sees it above the sign-in form, so put nothing private in it. Empty: no message.</p>
+      <textarea name="text" rows="4" maxlength="2000" aria-label="Message before sign-in" style="width:100%"></textarea>
+      <p class="muted small">Preview</p>
+      <p id="banner-preview" class="card login-banner"></p>
+      <button type="submit">Save message</button>
+      <button type="button" id="banner-clear">Clear message</button>
+      <span id="banner-msg" class="small error"></span>
+    </form>
+    <form id="repair-links" class="card">
+      <h2 class="sub">Repair links</h2>
+      <p><label>The link in a sent finding opens
+          <select name="reach"><option value="network">on the building's network only</option><option value="sign_in">outside it too, after signing in to Baler</option><option value="link">outside it too, for anyone who has the link</option></select></label><br>
+        <span class="small">This also applies to links already sent. A person without a Baler account can't use the second choice from outside.</span></p>
+      <p id="repair-links-note" class="small"></p>
+      <button type="submit" id="repair-links-save">Save</button>
+      <span id="repair-links-msg" class="small error"></span>
+    </form>
     <div class="card">
       <h2 class="sub">Open sessions</h2>
       <div id="session-list"></div>
@@ -676,11 +721,12 @@
     </details>
   </section>
 
-  <!-- a one-time password: replaced before anything else -->
+  <!-- your own password: from the name in the header (#account), or a one-time one, replaced before anything else -->
   <section id="view-password" class="view" hidden>
     <form id="password-form" class="card narrow">
-      <h1>Choose your password</h1>
-      <p class="muted small">The password you signed in with was set by an admin, or has expired. Choose your own to go on: at least 12 characters, not a commonly used one, and without your name or email address in it.</p>
+      <h1 id="password-title">Choose your password</h1>
+      <p id="password-why" class="muted small"></p>
+      <p class="muted small">A new password has at least 12 characters, is not a commonly used one, and does not have your name or email address in it.</p>
       <label>Password you signed in with <input name="current" type="password" required autocomplete="current-password"></label>
       <label>New password <input name="new" type="password" required minlength="12" autocomplete="new-password"></label>
       <label>New password again <input name="confirm" type="password" required minlength="12" autocomplete="new-password"></label>
@@ -691,8 +737,8 @@
 
   <!-- 4. python console -->
   <section id="view-console" class="view" hidden>
-    <p id="console-denied" class="card error" hidden>The Python console is for admins only. Ask an admin to run scripts for you.</p>
-    <p id="confinement" class="small muted" hidden></p>
+    <p id="console-denied" class="card error" hidden></p>
+    <div id="confinement" class="small muted" hidden></div>
     <div class="split" id="console-body">
       <div class="pane console-pane">
         <div class="row wrap">
@@ -702,7 +748,6 @@
           <button type="button" id="from-axon" title="Turn the Axon in the editor into console Python">From Axon</button>
           <button type="button" id="fn-save">Save as function</button>
         </div>
-        <p class="warn small code-note" hidden></p>
         <textarea id="code" class="mono code" rows="10" spellcheck="false" placeholder="read_all('ahu')"></textarea>
         <div class="row wrap">
           <button type="button" id="run" class="primary">Run <span class="muted small">(Ctrl+Enter)</span></button>

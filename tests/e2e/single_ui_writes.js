@@ -92,7 +92,7 @@ let p;
     "an operator's write lasts 60 minutes by default and can't be made permanent");
   check((await p.textContent("#ctl-default")).includes("Only an admin can change it"), "the relinquish default is an admin's to change");
   check((await p.textContent("#ctl-write [name=level] option[value='8']")).includes("manual operator"), "level 8 reads 'manual operator'");
-  check((await p.textContent("#ctl-panel")).includes('Through Windrow (connector "site-a", instance w1)'), "the command card names the Windrow that carries it");
+  check((await p.textContent("#ctl-panel")).includes('Through the BACnet driver (connector "site-a", instance w1)'), "the command card names the driver that carries it");
   await p.fill("#ctl-write [name=value]", "65");
   await p.fill("#ctl-write [name=reason]", "browser check");
   await p.click("#ctl-write button[type=submit]");

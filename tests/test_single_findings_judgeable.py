@@ -179,7 +179,7 @@ STATE_WRITERS = {
     ("findings", "edit"): "EDITABLE fields only: never state or check_state",
     ("findings", "_occurred"): "reopen on recurrence: a new fault is evidence the data flows, not blocked",
     ("findings", "_not_reporting"): "a data finding stopping again reopens: evidence, not blocked",
-    ("findings_handoff", "get_page"): "opening a link acknowledges it: no judgement",
+    ("findings_handoff", "post_ack"): "the link holder saw it: no judgement",
     ("findings", "_create"): "creates a finding as new, with its evidence: no judgement",
 }
 # findings_* modules that show a finding, and the ones that don't
@@ -414,8 +414,9 @@ NAMES_FINDINGS = {
     ("findings_export", "file_name"): "a file name", ("findings_export", "model"): "reads",
     ("findings_export", "one_at_a_time"): "a message", ("findings_export", "provisional"): "words",
     ("findings_export", "register.export"): "a route", ("findings_export", "xlsx"): "a sheet's words",
-    ("findings_handoff", "register.get_links"): "a route", ("findings_handoff", "register.get_page"):
+    ("findings_handoff", "register.get_links"): "a route", ("findings_handoff", "register.post_ack"):
         "a route: a state writer (above)", ("findings_handoff", "register.post_send"): "a route",
+    ("findings_handoff", "register.holder_ok"): "a link (#findings/<id>)",
     ("findings_handoff", "send"): "reads", ("findings_handoff", "tell_sender"): "reads",
     ("findings_morning", "_zones_now"): "reads", ("findings_morning", "morning"): "a link (#findings/system)", ("findings_morning", "add_note"): "words",
     ("findings_pdf", "register.delete_logo"): "a route", ("findings_pdf", "register.export_pdf"): "a route",
@@ -551,7 +552,7 @@ def test_a_judgeable_fixed_finding_is_still_ready_and_verifiable_everywhere(app)
 # assertion). The negative one is behavioural, over every GET route in the app's route table: no path or name filter.
 ACT = "/findings/{n}/(ack|assign|fixed|verify|wontfix|reopen|snooze|unsnooze|recompute)"
 SHOWN = {("GET", "/findings"), ("POST", "/findings"), ("GET", "/findings/{n}"), ("PATCH", "/findings/{n}"),
-         ("POST", ACT), ("GET", "/f/{id}"), ("POST", "/f/{id}/fixed"), ("GET", "/morning"),
+         ("POST", ACT), ("GET", "/f/{id}"), ("POST", "/f/{id}/ack"), ("POST", "/f/{id}/fixed"), ("GET", "/morning"),
          ("GET", "/findings/export.xlsx"), ("GET", "/findings/export.pdf")}
 
 
@@ -580,7 +581,7 @@ def _paths(template: str, ids: list[str]) -> list[str]:
 NO_ANSWER = {
     **{k: "needs parameters of its own (points, a range, a site's data): 400" for k in (
         "/analysis/cycling", "/analysis/oscillation", "/energy/baseline", "/ingest/history", "/kpis", "/kpis/peak",
-        "/records/edits", "/schedules", "/writes")},
+        "/records/edits", "/records/search", "/schedules", "/writes")},
     **{k: "a calc's: the fixture has none (404)" for k in (
         "/calcs/{n}", "/calcs/{n}/versions", "/calcs/{n}/diff", "/calcs/{n}/params", "/calcs/{n}/params/audit",
         "/calcs/{n}/explain", "/calcs/{n}/quality", "/calcs/{n}/audit", "/calcs/{n}/runs", "/calcs/{n}/versions/{n}")},
@@ -666,6 +667,7 @@ def test_every_route_that_serves_a_finding_honors_judgeable(app, served, monkeyp
         ("PATCH", "/findings/{n}"): requests.patch(f"{base}/findings/{fid}", headers=a, json={}, timeout=30),
         ("POST", ACT): requests.post(f"{base}/findings/{fid}/verify", headers=h["operator"], json={}, timeout=30),
         ("GET", "/f/{id}"): requests.get(f"{base}/f/{token}", timeout=30),
+        ("POST", "/f/{id}/ack"): requests.post(f"{base}/f/{token}/ack", timeout=30),
         ("POST", "/f/{id}/fixed"): requests.post(f"{base}/f/{token}/fixed", data={"done": "again"}, timeout=30),
         ("GET", "/morning"): requests.get(f"{base}/morning?site={SITE['alpha']}", headers=a, timeout=30),
         ("GET", "/findings/export.xlsx"): requests.get(f"{base}/findings/export.xlsx", headers=a, timeout=60),

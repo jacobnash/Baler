@@ -207,6 +207,51 @@ def test_a_weather_normalised_baseline_finds_the_savings(live):
     assert bad.status_code == 400
 
 
+def test_a_site_sets_its_own_baseline_limits_with_a_source_and_a_reason(live):
+    """#548: the limits say which documents they are from; an admin records the site's own; a sentence says the result."""
+    from baler.single import edit, energy
+
+    app, base, hdr, s1 = live
+    s2 = app.backend.read_filter('site and dis=="Northgate Clinic"', 1)[0]["id"].id
+
+    def got(who="admin@example.com"):
+        return requests.get(base + "/energy/baseline", headers=hdr(who), params={
+            "site": s1, "baseline": _rng(START, MID), "range": _rng(MID, END)}).json()
+
+    def post(body, who="admin@example.com"):
+        return requests.post(base + "/energy/limits", headers=hdr(who), json=body)
+
+    b = got()
+    assert (b["limits"]["cv_rmse_pct"], b["limits"]["nmbe_pct"], b["limits"]["own"]) == (25.0, 0.5, False)
+    for words in ("ASHRAE Guideline 14 as LBNL's M&V 2.0", "not confirmed", "14-2014, Annex B"):
+        assert words in b["limits"]["says"]
+    assert b["report"]["plain"] == ("The building used about 10 % less energy than the baseline says it would have, a gap "
+                                    "larger than this method's margin of error.")
+    own = {"site": s1, "cv_rmse_pct": 3, "nmbe_pct": 5, "source": "Programme guide, 3rd ed., 4.2", "reason": "utility rebate"}
+    assert post(own, "viewer@example.com").status_code == 403
+    for bad in ({"source": ""}, {"reason": " "}, {"cv_rmse_pct": 0}, {"cv_rmse_pct": True}, {"cv_rmse_pct": 1e-300},
+                {"nmbe_pct": 0.009}, {"nmbe_pct": None}, {"nmbe_pct": 21}, {"site": "nope"}, {"source": "x" * 201}):
+        assert post({**own, **bad}).status_code == 400, bad
+    assert energy.limits_for(app, s1)["own"] is False  # nothing refused was kept
+    try:
+        assert post(own).json()["set_by"] == "admin@example.com"
+        b = got("viewer@example.com")
+        assert "set_by" not in b["limits"]
+        assert "from Programme guide, 3rd ed., 4.2. Reason: utility rebate. Baler's defaults are" in b["limits"]["says"]
+        checks = {c["check"]: c for c in b["model"]["checks"]}
+        assert [checks[k]["limit"] for k in ("CV(RMSE) %", "held-out CV(RMSE) %", "NMBE %")] == ["< 3", "< 3", "within ±5"]
+        assert energy.limits_for(app, s2)["own"] is False  # one site's only
+        assert post({"site": s1, "cv_rmse_pct": None, "nmbe_pct": None, "reason": "rebate over"}).json()["own"] is False
+        with app.pool.connection() as conn:  # every change kept, with who
+            rows = conn.execute("SELECT reason, set_by FROM baseline_limits ORDER BY id").fetchall()
+        assert [tuple(r) for r in rows] == [("utility rebate", "admin@example.com"), ("rebate over", "admin@example.com")]
+    finally:
+        assert edit.forget(app, ["urn:equip:haystack:" + "nothing"])["baseline_limits"] == 0
+        from baler import haystack_api as ha
+
+        assert edit.forget(app, [ha.ref_to_uri("@" + s1)])["baseline_limits"] >= 1  # a site made again starts afresh
+
+
 def test_a_meter_tagged_with_another_zone_is_read_on_its_sites_clock(live):
     """#614: a New York site whose meter points are tagged UTC has the same days, time-of-use cost, billing and baseline
     as with its own zone's tag, and the answer says once that the two differ."""

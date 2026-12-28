@@ -552,12 +552,12 @@ def _code_givers(app: App) -> str:
 
 
 def code_refused(app: App) -> str:
-    return ("this account may not save code (calc expressions, rule code, saved functions, jobs). An admin who may save "
-            f"code can allow it on the Users page: {_code_givers(app)}")
+    return ("this account may not save code (calc expressions, rule code, saved functions, jobs) or run it in the Console. "
+            f"An admin who may save code can allow it on the Users page: {_code_givers(app)}")
 
 
 def require_code(handler, app: App) -> dict | None:
-    """Saving code: an admin with the code grant (accounts.may_save_code), or None after a 401/403. A non-admin is
+    """Saving code, or running it in the Console: an admin with the code grant (accounts.may_save_code), or None after a 401/403. A non-admin is
     told which confinement layers are missing when the setting code_confinement is "refuse" (script.Console.refusal)."""
     claims = require(handler, app)
     if claims and claims.get("role") != "admin":  # as require(.., "admin") answers, or why code is refused here
@@ -605,7 +605,10 @@ def _core_routes(app: App) -> None:
 
     @app.route("GET", "/auth/setup")
     def setup_state(h, app, path, query, body):
-        send_json(h, 200, {"needsSetup": app.accounts.user_count() == 0})
+        from baler.single import site_settings
+
+        banner = site_settings.get(app, "login_banner")  # an admin's words, for anyone who opens the sign-in form (#552)
+        send_json(h, 200, {"needsSetup": app.accounts.user_count() == 0, **({"banner": banner} if banner else {})})
 
     @app.route("POST", "/auth/setup")
     def setup(h, app, path, query, body):
@@ -757,8 +760,9 @@ def _core_routes(app: App) -> None:
         """{role?, disabled?, display_name?, sites?, code?}: all or nothing. `sites`: the site ids a viewer or
         operator is limited to, or "all" for every site (null and [] are refused). An admin or device made
         a viewer or operator needs `sites` in the same request, unless a limit from before is still stored: that
-        one applies again. `code`: an admin may also save code (calc expressions, rule code, saved functions, jobs). Ends the user's earlier sessions. Never leaves the install without
-        an enabled admin (409)."""
+        one applies again. `code`: an admin may also save code (calc expressions, rule code, saved functions, jobs) and
+        run it in the Console. Ends the user's earlier sessions. Never leaves the install without an enabled admin, nor
+        takes saving code from the last admin who may (409)."""
         claims = require(h, app, "admin")
         if not claims:
             return

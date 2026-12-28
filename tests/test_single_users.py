@@ -217,7 +217,7 @@ def test_the_last_enabled_admin_cant_be_removed_demoted_or_disabled(srv):
     assert call(base, admin, "PATCH", f"/auth/users/{a2}", {"disabled": True}).status_code == 200
     assert call(base, admin, "PATCH", f"/auth/users/{me}", {"role": "viewer"}).status_code == 409
     # with another enabled admin, an admin may step down (and is signed out by it)
-    assert call(base, admin, "PATCH", f"/auth/users/{a2}", {"disabled": False}).status_code == 200
+    assert call(base, admin, "PATCH", f"/auth/users/{a2}", {"disabled": False, "code": True}).status_code == 200
     assert call(base, admin, "PATCH", f"/auth/users/{me}", {"role": "viewer", "sites": "all"}).status_code == 200
     assert call(base, admin, "GET", "/auth/me").status_code == 401
     second = tok(base, "admin2@example.com")
@@ -246,6 +246,7 @@ def test_two_admins_demoting_each_other_at_once_leave_one(srv):
         for i in ids:
             if app.accounts.get_user(i)["role"] != "admin":
                 app.accounts.set_role(i, "admin")
+            app.accounts.update_user(i, {"code": True})  # so the last holder of the code grant isn't what stops one
         go, results = threading.Barrier(2), []
         ts = [threading.Thread(target=demote, args=(i, go, results)) for i in ids]
         for t in ts:
@@ -380,10 +381,13 @@ def test_saving_code_needs_admin_and_the_grant_which_is_audited(srv):
     given = call(base, second, "PATCH", f"/auth/users/{sid}", {"code": True})
     assert given.status_code == 403 and "ask admin@example.com" in given.json()["error"]
     assert r.status_code == 403 and "may save code" in r.json()["error"] and "admin@example.com" in r.json()["error"]
-    assert call(base, second, "POST", "/script/run", {"code": "1"}).status_code not in (401, 403)  # the console: admin
+    ran = call(base, second, "POST", "/script/run", {"code": "1"})  # the Console runs any code: the same grant (#611)
+    assert ran.status_code == 403 and ran.json()["error"] == me["code_refused"] and "Console" in me["code_refused"]
+    assert not [r for r in call(base, admin, "GET", "/auth/audit").json() if r["event"] == "Console run"]
     assert call(base, admin, "PATCH", f"/auth/users/{sid}", {"code": True}).json()["code"] is True
     second = tok(base, "second@example.com")  # the change ended their session
     assert call(base, second, "POST", "/script/functions", FN).status_code == 200
+    assert call(base, second, "POST", "/script/run", {"code": "1 + 1"}).json()["value"] == 2
     assert call(base, admin, "PATCH", f"/auth/users/{sid}", {"code": False}).status_code == 200
     second = tok(base, "second@example.com")
     assert call(base, second, "POST", "/script/functions", FN).status_code == 403
@@ -472,6 +476,43 @@ def test_only_an_admin_holding_the_grant_may_give_it(srv):
     assert call(base, admin, "PATCH", f"/auth/users/{pid}", {"code": True}).status_code == 200  # a holder may
     plain = tok(base, "plain@example.com")
     assert call(base, plain, "PATCH", f"/auth/users/{uid(app, 'admin@example.com')}", {"code": False}).status_code == 200
+
+
+def test_the_code_grant_is_not_taken_from_its_last_holder(srv):
+    """#611: only a holder can give it, so with the last one gone nobody could save code or use the Console again."""
+    from baler.single.accounts import LastAdmin
+
+    base, app = srv
+    acc = app.accounts
+    acc.create_user("plain@example.com", PW, "admin")
+    hid, pid = uid(app, "admin@example.com"), uid(app, "plain@example.com")
+    plain = tok(base, "plain@example.com")
+    own = call(base, plain, "POST", "/auth/api-keys", {"name": "own", "role": "admin", "user": pid}).json()["key"]
+    path = f"/auth/users/{hid}"
+
+    def refused():
+        for method, body in (("PATCH", {"code": False}), ("PATCH", {"role": "operator", "sites": "all"}), ("DELETE", None)):
+            r = call(base, plain, method, path, body)
+            assert r.status_code == 409 and "may save code" in r.json()["error"], (method, body, r.text)
+        with pytest.raises(LastAdmin):
+            acc.set_role(hid, "viewer")
+        assert acc.get_user(hid)["code"] and acc.get_user(hid)["role"] == "admin"
+
+    refused()
+    # an account that must be locked out now still can be; it keeps the grant, and any admin can enable it again
+    assert call(base, plain, "PATCH", path, {"disabled": True}).status_code == 200
+    refused()
+    assert call(base, plain, "PATCH", path, {"disabled": False}).json()["code"] is True
+    # a second holder who is disabled doesn't count; an enabled one does
+    acc.update_user(pid, {"code": True})
+    acc.create_user("third@example.com", PW, "admin")
+    acc.set_disabled(pid, True)
+    plain = tok(base, "third@example.com")
+    refused()
+    acc.set_disabled(pid, False)
+    assert call(base, own, "POST", "/script/functions", FN).status_code == 200  # a key made before the grant has it too
+    assert call(base, plain, "PATCH", path, {"code": False}).status_code == 200
+    assert acc.code_givers() == ["plain@example.com"]
 
 
 def test_a_device_account_name_says_one_plain_site(srv):

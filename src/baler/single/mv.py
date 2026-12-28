@@ -296,10 +296,12 @@ def _held_out(family, w, hdd, cdd, y) -> tuple:
     return math.sqrt(float((e ** 2).mean())), [math.sqrt(float((x ** 2).mean())) for x in errs], None
 
 
-def fit(days: list[str], y, hdd=None, cdd=None, base: float | None = None, calendar: dict | None = None) -> dict:
+def fit(days: list[str], y, hdd=None, cdd=None, base: float | None = None, calendar: dict | None = None,
+        cv_max: float = CV_MAX, nmbe_max: float = NMBE_MAX) -> dict:
     """Every candidate on the baseline days; the chosen one first in `candidates`.
     `base` is the degree days' base temperature, only to show balance points in it. `calendar` is the
-    site's calendar days, {"YYYY-MM-DD": {"kind": "closed" | "holiday", "label"}}."""
+    site's calendar days, {"YYYY-MM-DD": {"kind": "closed" | "holiday", "label"}}. `cv_max` and `nmbe_max` are
+    the site's own limits, when it has set some (energy.limits_for)."""
     y = np.asarray(y, dtype=float)
     weather = hdd is not None and cdd is not None
     hdd = np.asarray(hdd if weather else np.zeros(len(y)), dtype=float)
@@ -388,11 +390,11 @@ def fit(days: list[str], y, hdd=None, cdd=None, base: float | None = None, calen
     # ... when it predicts unseen days nearly as well (within NEAR): a straight line in temperature is always
     # sound, and the demo hospital's predicted them at 11.1 % against the edge model's 6.0 %; choosing it would
     # hide the misfit (it then read as a false "two load levels" in April) rather than say what's wrong
-    cands.sort(key=lambda c: (bool(c["sign_problems"]), score(c) >= CV_MAX, score(c), c["p"]))
+    cands.sort(key=lambda c: (bool(c["sign_problems"]), score(c) >= cv_max, score(c), c["p"]))
     flagged = lambda c: bool(c["at_edge"] or c["collinear"])
     if flagged(cands[0]) and not cands[0]["sign_problems"]:
         sound = next((c for c in cands if not flagged(c) and not c["sign_problems"]
-                      and score(c) < CV_MAX and score(c) <= NEAR * score(cands[0])), None)
+                      and score(c) < cv_max and score(c) <= NEAR * score(cands[0])), None)
         if sound is not None:
             cands.remove(sound)
             cands.insert(0, sound)
@@ -400,15 +402,15 @@ def fit(days: list[str], y, hdd=None, cdd=None, base: float | None = None, calen
     line = next((c for c in cands if c["spec"].get("linear") and not c["sign_problems"]), None)
     checks = [
         {"check": "baseline days", "value": n, "limit": f"≥ {MIN_DAYS}", "ok": n >= MIN_DAYS},
-        {"check": "CV(RMSE) %", "value": _r(best["cv_rmse_pct"], 2), "limit": f"< {CV_MAX:g}",
-         "ok": best["cv_rmse_pct"] is not None and best["cv_rmse_pct"] < CV_MAX},
+        {"check": "CV(RMSE) %", "value": _r(best["cv_rmse_pct"], 2), "limit": f"< {cv_max:g}",
+         "ok": best["cv_rmse_pct"] is not None and best["cv_rmse_pct"] < cv_max},
         # a check with no figure is not judged, never "ok" (acceptance run 3: a blank held-out CV read ok)
-        {"check": "held-out CV(RMSE) %", "value": _r(best["held_out_cv_pct"], 2), "limit": f"< {CV_MAX:g}",
-         "ok": None if best["held_out_cv_pct"] is None else best["held_out_cv_pct"] < CV_MAX,
+        {"check": "held-out CV(RMSE) %", "value": _r(best["held_out_cv_pct"], 2), "limit": f"< {cv_max:g}",
+         "ok": None if best["held_out_cv_pct"] is None else best["held_out_cv_pct"] < cv_max,
          **({"not_judged": best.get("held_out_why") or "no held-out figure"}
             if best["held_out_cv_pct"] is None else {})},
-        {"check": "NMBE %", "value": _r(best["nmbe_pct"], 3), "limit": f"within ±{NMBE_MAX:g}",
-         "ok": best["nmbe_pct"] is not None and abs(best["nmbe_pct"]) <= NMBE_MAX},
+        {"check": "NMBE %", "value": _r(best["nmbe_pct"], 3), "limit": f"within ±{nmbe_max:g}",
+         "ok": best["nmbe_pct"] is not None and abs(best["nmbe_pct"]) <= nmbe_max},
         {"check": "slopes make sense", "value": "; ".join(best["sign_problems"]) or "yes", "limit": "HDD, CDD ≥ 0",
          "ok": not best["sign_problems"]},
         {"check": "enough days beyond each balance point", "value": _say_edge(best, base, line, score) or "yes",
@@ -436,7 +438,7 @@ def fit(days: list[str], y, hdd=None, cdd=None, base: float | None = None, calen
             "weather": weather, "best": best, "candidates": cands,
             "t_range": (float(t.min()), float(t.max())) if (use_h or use_c) else None,
             "checks": checks, "reliable": not failed, "reason": reason, "notes": _unusual(best, base),
-            "close": _close(cands, score)}
+            "close": _close(cands, score, cv_max)}
 
 
 def _collinear(names: list[str], cov: dict) -> list[str]:
@@ -504,7 +506,7 @@ def _unusual(best: dict, base) -> list[str]:
     return out
 
 
-def _close(cands: list[dict], score) -> list[int]:
+def _close(cands: list[dict], score, cv_max: float = CV_MAX) -> list[int]:
     """Indexes of sound, accurate candidates that predict unseen days as well as the chosen one: their
     held-out error, block by block, is no worse on average than its own spread across the blocks (the
     standard error of the mean difference). At 20 % error a point is noise; at 3 % it isn't."""
@@ -515,7 +517,7 @@ def _close(cands: list[dict], score) -> list[int]:
     out = []
     for i, c in enumerate(cands[1:], 1):
         cb = c.get("held_out_blocks_pct")
-        if not cb or c["sign_problems"] or c["at_edge"] or c["collinear"] or score(c) >= CV_MAX:
+        if not cb or c["sign_problems"] or c["at_edge"] or c["collinear"] or score(c) >= cv_max:
             continue
         d = np.asarray(cb) - np.asarray(b)
         if float(d.mean()) <= float(d.std(ddof=1)) / math.sqrt(len(d)):
@@ -794,7 +796,16 @@ def savings(f: dict, days: list[str], actual, hdd=None, cdd=None, calendar: dict
         verdict += (f" {len(others)} other model{'s' if len(others) != 1 else ''} as good on unseen days give"
                     f"{'s' if len(others) == 1 else ''} " + (lo if lo == hi else f"{lo} to {hi}") +
                     (" kWh saved." if saved > 0 else " kWh more."))
-    return {"days": m, "actual_kwh": round(a_tot, 1), "close_models": others, "expected_kwh": round(e_tot, 1),
+    # the result in one sentence, for a reader who isn't an engineer (#548)
+    if finding:
+        pct = 100 * abs(saved) / e_tot if e_tot else 0
+        plain = (f"The building used {'less than 1' if pct < 1 else f'about {pct:,.0f}'} % {'less' if saved > 0 else 'more'} "
+                 "energy than the baseline says it would have, a gap larger than this method's margin of error.")
+    else:
+        plain = "This comparison can't tell whether the building used more or less energy than it would have" + (
+            ": the baseline doesn't pass its checks." if not f["reliable"] else
+            ": the difference is within this method's margin of error." if u is not None and abs(saved) <= u else ".")
+    return {"days": m, "plain": plain, "actual_kwh": round(a_tot, 1), "close_models": others, "expected_kwh": round(e_tot, 1),
             "savings_kwh": round(saved, 1), "savings_pct": round(100 * saved / e_tot, 2) if e_tot else None,
             "uncertainty_kwh": _r(u, 1), "uncertainty_pct": round(100 * u / e_tot, 2) if u is not None and e_tot else None,
             "uncertainty_terms": terms,

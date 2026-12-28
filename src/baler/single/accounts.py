@@ -535,9 +535,11 @@ class SingleAccounts:
         return math.floor(time.time() * 1000) / 1000
 
     @staticmethod
-    def _last_admin_check(conn, row: dict, role: str, disabled: bool, deleting: bool = False) -> None:
-        """Refuse a change that takes the last enabled admin away: a demotion, disabling, or deletion. Run
-        inside the change's own transaction, so two admins demoting each other can't both get through."""
+    def _last_admin_check(conn, row: dict, role: str, disabled: bool, deleting: bool = False,
+                          code: bool | None = None) -> None:
+        """Refuse a change that takes the last enabled admin away: a demotion, disabling, or deletion. Or that takes
+        the code grant (`code`: as it will be, None for unchanged) from its last holder: only a holder can give it, so
+        it would be gone for good. Disabling a holder is let through: any admin can enable them again. Run inside the change's own transaction, so two admins demoting each other can't both get through."""
         was = row["role"] == "admin" and not row["disabled"]
         still = not deleting and role == "admin" and not disabled
         if was and not still:
@@ -545,6 +547,10 @@ class SingleAccounts:
                                   (row["id"],)).fetchone()[0]
             if others == 0:
                 raise LastAdmin(f"{row['email']} is the last enabled admin: make another user an admin first")
+        if row["code"] and (deleting or role != "admin" or code is False) and conn.execute(
+                "SELECT 1 FROM users WHERE role = 'admin' AND code = 1 AND disabled = 0 AND id != ?", (row["id"],)).fetchone() is None:
+            raise LastAdmin(f"no enabled admin but {row['email']} may save code and use the Console, and only one who may can "
+                            "allow it: they allow it for another admin first")
 
     @staticmethod
     def _sites_known(row: dict, role: str) -> None:
@@ -570,7 +576,7 @@ class SingleAccounts:
             before = self._public(conn, row)
             role = clean.get("role", row["role"])
             disabled = clean.get("disabled", row["disabled"])
-            self._last_admin_check(conn, row, role, disabled)
+            self._last_admin_check(conn, row, role, disabled, code=clean.get("code"))
             if role in UNLIMITED_ROLES:
                 if clean.get("sites") is not None:
                     raise ValueError("an admin isn't limited to sites" if role == "admin"
@@ -787,7 +793,7 @@ class SingleAccounts:
                                                " ORDER BY email")]
 
     def may_save_code(self, claims: dict | None) -> bool:
-        """Saving calc expressions, rule code, saved functions and jobs: an admin with the code grant. An API key
+        """Saving calc expressions, rule code, saved functions and jobs, and running code in the Console: an admin with the code grant. An API key
         made for such an admin may; an install-wide key (made for no user) may not, whatever its role."""
         if not claims or claims.get("role") != "admin":
             return False

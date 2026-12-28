@@ -49,6 +49,7 @@ import re
 from collections import defaultdict
 
 from baler.single import tagops
+from baler.single import tagvocab as tv
 
 REF_TAG = re.compile(r"[a-z][A-Za-z0-9_]*Ref")
 STRUCTURAL_REFS = {"siteRef", "equipRef", "spaceRef"}
@@ -428,6 +429,10 @@ def import_csv(app, site: str | None, text: str, scope=None) -> tuple[list[dict]
             if w in NOT_MARKERS or w.endswith("Ref") or (v is not None and v is not True):
                 bad(row, col, value, f"{w} is a value on this record, not a marker")
                 return None
+        one = words & tv.ONE_OF
+        if len(one) > 1 and not one <= set((rec or {}).get("markers") or ()):  # both there already: the problem list's
+            bad(row, col, value, f"{' and '.join(sorted(one))} on one point: pick one of sensor, cmd, sp, synthetic")
+            return None
         return words
 
     rows = []

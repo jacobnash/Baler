@@ -505,6 +505,18 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     const bar = await p.textContent("#rec-tools");
     check(!/null|undefined/.test(bar) && /Add equipment here/.test(bar), `site tool bar reads "${bar.replace(/\s+/g, " ")}"`);
 
+    // #410: words in a name, in any order; whose each match is; and what was searched when there is nothing
+    const find = async (q) => { await p.fill("#search", q); await p.click("#search-form button[type=submit]");
+      await p.waitForFunction(() => /match/.test(document.querySelector("#search-info").textContent), null, { timeout: T }); };
+    await find("temp air discharge");
+    const hit = await p.$$eval("#tree .node.point", (l) => l.map((x) => x.textContent));
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-search-words.png" });
+    await find("defrost");
+    const nothing = await p.textContent("#tree");
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-search-none.png" });
+    check(hit.length > 1 && hit.every((x) => /(Hospital|Clinic|site)/i.test(x)) && /Nothing on any of your \d+ sites has "defrost" in its name/.test(nothing),
+      `"temp air discharge" finds ${hit.length} points, each with its site ("${hit[0]}"); "defrost": "${nothing}"`);
+
     // (c) saved functions: the list survives a dropped request (it retries), and Save as function uses the in-page form
     let drops = 0;
     dropping = true;

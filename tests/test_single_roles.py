@@ -62,7 +62,7 @@ WRITES = [
     ("POST", "/jobs", {"name": "j", "schedule": "every 1h", "code": "1"}, "code"),
     ("POST", f"/jobs/{X}/run", None, "admin"),
     ("DELETE", f"/jobs/{X}", None, "admin"),
-    ("POST", "/script/run", {"code": "1"}, "admin"),
+    ("POST", "/script/run", {"code": "1"}, "code"),
     ("POST", "/script/axon", {"code": "1"}, "admin"),
     ("POST", "/script/functions", {"name": "f", "code": "def f():\n    return 1\n"}, "code"),
     ("DELETE", f"/script/functions/{X}", None, "admin"),

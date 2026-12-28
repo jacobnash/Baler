@@ -680,8 +680,9 @@ def test_an_open_finding_whose_data_stopped_never_reads_not_happening_now(app):
     said = "cannot be checked now: 1 of 1 of its points not reporting since"
     assert s["word"].startswith(said[:1].upper() + said[1:]), s["word"]
     assert said in s["sentence"] and "not happening now" not in s["sentence"], s["sentence"]
-    assert said in s["email"] and "not happening now" not in s["email"], s["email"]
-    assert "Cannot be checked now" in s["page"] and "Not happening right now" not in s["page"]
+    # someone outside is told since when, never why (#579)
+    assert "; not judged since " in s["email"] and "1 of 1" not in s["email"], s["email"]
+    assert "Not judged since " in s["page"] and "1 of 1" not in s["page"] and "Not happening right now" not in s["page"]
     assert s["export"] == s["word"], s["export"]
     assert "not judged now" in s["provisional"], s["provisional"]
     # the same finding with its data still coming in: the fault is judged off, and says when it stopped
@@ -858,7 +859,7 @@ def test_a_fixed_finding_whose_data_stopped_never_says_not_happening_now(app):
     assert "not happening now" not in f["sentence"] and "cannot be checked now: 1 of 1 of its points not reporting " \
         "since" in f["sentence"], f["sentence"]
     page = fh.page(app, {"name": "Pat", "expires_at": later + D}, fx.load(app, fid), "t")
-    assert "Not happening right now" not in page and "Cannot be checked now: 1 of 1 of its points" in page
+    assert "Not happening right now" not in page and "Not judged since " in page and "1 of 1" not in page
     assert "Not judged: not judged" not in page
 
 

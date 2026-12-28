@@ -112,6 +112,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('POST', '/findings/logo'): (),
     ('DELETE', '/findings/logo'): (),
     ('GET', '/f/{id}'): (),
+    ('POST', '/f/{id}/ack'): (),
     ('POST', '/f/{id}/fixed'): (),
     ('GET', '/morning'): (),
     ('GET', '/morning/notes'): (),
@@ -126,6 +127,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('GET', '/notify/log'): (),
     ('GET', '/notify/targets'): (),
     ('GET', '/records/edits'): (),
+    ('GET', '/records/search'): (),
     ('GET', '/records/templates'): (),
     ('GET', '/records/units'): (),
     ('GET', '/rules'): (),
@@ -217,7 +219,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('POST', '/connectors/sources/{id}/(poll|browse|pin)'): (),
     ('POST', '/dashboards'): (),
     ('POST', '/dashboards/{id}/send'): OP,  # the report, sent now
-    ('POST', '/energy/(tariffs|sites)'): (),
+    ('POST', '/energy/(tariffs|sites|limits)'): (),
     ('GET', '/writes/keys'): (),  # command keys (admins): list, issue, revoke; no code runs
     ('POST', '/writes/keys'): (),
     ('POST', '/writes/keys/revoke'): (),

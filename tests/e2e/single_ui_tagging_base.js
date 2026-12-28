@@ -35,6 +35,11 @@ const cell = async (p, col) => (await p.$$eval("#tag-progress-table tbody tr.sel
   await p.waitForSelector("#tag-problems table", { timeout: T });
   const probs = await p.textContent("#tag-problems");
   check(probs.includes("Conforming:") && probs.includes("no tags"), "the problems card ranks the untagged points");
+  check(probs.includes("A point says what it is in tags.") && probs.includes("Tag it by name"), "each problem names its rule and what to do");
+  const [sheet] = await Promise.all([p.waitForEvent("download", { timeout: T }), p.click("#tag-sheet")]);
+  const html = require("fs").readFileSync(await sheet.path(), "utf8");
+  check(sheet.suggestedFilename() === "tagging-sign-off.html" && /Score: \d+ of \d+ points conform/.test(html) && html.includes("Checked by admin@example.com")
+    && html.includes("A point says what it is in tags."), "the sign-off sheet has the score, the open problems, who and when");
   await p.waitForSelector("#tag-import .card", { timeout: T });
   check((await p.textContent("#tag-import")).includes("16 points"), "what the source brought in");
   // the pick list: plain words, Haystack 4 tags, the Brick class beside them; a row fills the tags in

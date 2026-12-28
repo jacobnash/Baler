@@ -21,7 +21,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("a[data-tab=points]");
   await p.waitForSelector("#view-points:not([hidden])", { timeout: T });
   await p.click("a[data-tab=energy]");
-  await p.waitForFunction(() => /^pastMonth \(/.test(document.querySelector("#en-msg").textContent), null, { timeout: T });
+  await p.waitForFunction(() => /^past 30 days \(/.test(document.querySelector("#en-msg").textContent), null, { timeout: T });
   await p.selectOption("#bl-site", { label: "Riverside Hospital" });
   const [from, to] = process.env.BASELINE.split("..");
   // #497: dates come from pickers, and start as the year before the period
@@ -43,6 +43,21 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("#bl-out details:not(#bl-uncertainty) summary");
   const head = await p.$$eval("#bl-candidates th", (l) => l.map((x) => x.textContent));
   check(head.includes("Held out"), "each candidate's held-out error is shown");
+  // #548: the limits say which documents and editions; an admin sets the site's own, with source and reason
+  const says = await p.textContent("#bl-limits"), plain = await p.textContent("#bl-plain");
+  check(/Guideline 14 as LBNL/.test(says) && /edition of either document .* is not confirmed/.test(says) && /14-2014, Annex B/.test(says)
+    && /^In plain words: (The building used|This comparison can't tell)/.test(plain), `where the limits are from, and "${plain}"`);
+  await p.fill("#lim-form [name=cv]", "0.5");
+  await p.fill("#lim-form [name=source]", "Example programme guide, 3rd edition, 4.2");
+  await p.fill("#lim-form [name=reason]", "our programme requires it");
+  await p.click("#lim-form button[type=submit]");
+  await p.waitForFunction(() => /^Saved/.test(document.querySelector("#lim-msg").textContent), null, { timeout: T });
+  await p.click("#bl-run");
+  await p.waitForFunction(() => /This site's own limits/.test((document.querySelector("#bl-limits") || {}).textContent), null, { timeout: T });
+  if (SHOTS) await p.screenshot({ path: `${SHOTS}/baseline-own-limits.png`, fullPage: true });
+  check(/Example programme guide, 3rd edition, 4\.2/.test(await p.textContent("#bl-limits"))
+    && (await p.$$eval("#bl-checks tr.fails", (l) => l.map((x) => x.textContent))).some((x) => /^CV\(RMSE\).*< 0\.5fails$/.test(x)),
+    "the site's own limits judge its baseline, with their source beside them");
   // #468: a site at weekend level up to today, nothing in its calendar: asked about, not called a saving
   await p.selectOption("#bl-site", { label: process.env.CLOSED_SITE });
   await p.click("#bl-run");

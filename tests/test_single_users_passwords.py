@@ -177,3 +177,19 @@ def test_a_device_account_made_a_persons_must_choose_a_new_password(srv, how):  
     assert call(base, t, "GET", "/alarms").json()["must_change"] is True
     r = call(base, t, "POST", "/auth/password", {"current": NEW, "new": PW})
     assert r.status_code == 200 and call(base, r.json()["token"], "GET", "/alarms").status_code == 200
+
+
+def test_only_an_admin_sets_the_message_before_sign_in_and_anyone_may_read_it(srv):  # noqa: F811
+    """#552."""
+    base, _app = srv
+    admin, viewer = tok(base, "admin@example.com"), tok(base, "viewer@example.com")
+    assert requests.get(base + "/auth/setup").json() == {"needsSetup": False}
+    assert call(base, viewer, "PATCH", "/settings", {"login_banner": "mine"}).status_code == 403
+    for bad in (7, None, "x" * 2001):
+        assert call(base, admin, "PATCH", "/settings", {"login_banner": bad}).status_code == 400
+    assert call(base, admin, "PATCH", "/settings", {"login_banner": " Authorized use only. "}).status_code == 200
+    assert requests.get(base + "/auth/setup").json() == {"needsSetup": False, "banner": "Authorized use only."}
+    assert call(base, admin, "PATCH", "/settings", {"login_banner": ""}).status_code == 200
+    assert requests.get(base + "/auth/setup").json() == {"needsSetup": False}
+    rows = [r for r in call(base, admin, "GET", "/settings/audit").json() if r["key"] == "login_banner"]
+    assert [(r["before"], r["after"]) for r in rows] == [("Authorized use only.", ""), (None, "Authorized use only.")]

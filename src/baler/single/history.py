@@ -136,7 +136,7 @@ def _same_value(a, b) -> bool:
 
 
 def _apply(conn, uri: str, pid: int, samples: dict[int, tuple] | None = None, delete: tuple | None = None,
-           drop: bool = False, replace: tuple | None = None) -> int:
+           drop: bool = False, replace: tuple | None = None, script: bool = False) -> int:
     """THE one writer of stored readings: every write, restatement and delete of a point's history comes here, inside
     the caller's transaction (the guard in test_single_history_writers checks that nothing else writes hot or
     chunks). It
@@ -148,7 +148,8 @@ def _apply(conn, uri: str, pid: int, samples: dict[int, tuple] | None = None, de
     - audits what changed, in the same transaction as the change (_audit_in): a committed restatement or delete is
       never without its audit row, even if the process dies right after the commit.
     `samples`: {ms: (value, unit, label)} to write; `delete`: (start_ms, end_ms) removed; `drop`: all of it;
-    `replace`: (start_ms, end_ms, diff) where the engine's recomputed output differs (marked by the diff only).
+    `replace`: (start_ms, end_ms, diff) where the engine's recomputed output differs (marked by the diff only);
+    `script`: a script's own write, the only one a script's computed point (derived/...) takes (#447).
     Returns how many samples were written or removed."""
     w = WRITER.get()
     if uri.startswith(("urn:calcstage:", "urn:point:calc/")):
@@ -156,6 +157,10 @@ def _apply(conn, uri: str, pid: int, samples: dict[int, tuple] | None = None, de
     elif w is None:
         raise Unattributed(f"{uri}: a write of stored readings under no writer: run it under history.writer(kind, "
                            "actor) (a request sets its caller's; a loop, its own: 'rule <id>', 'calc <id>', ...)")
+    elif samples and not script and w.get("kind") != "engine" and \
+            uri.startswith(("urn:point:derived/", "urn:point:derived~2F")):
+        raise Refused(403, f"{_point(uri)} is a computed point: only the script that computes it writes its history. "
+                           "Change the script, or write to a point of your own; nothing was written")
     own = conn.execute("SELECT uri, last_ts FROM points WHERE id = ?", (pid,)).fetchone()
     if own is None or own[0] != uri:  # never another point's history, whatever the caller remembered (#425)
         raise Misdirected(f"{uri}: point id {pid} is " + ("no point's" if own is None else f"{own[0]}'s") +
@@ -325,10 +330,11 @@ class Unattributed(RuntimeError):
     answer for a restatement. The engine's own outputs (a calc's, staged or live) are the only writes that need none."""
 
 
-def write_point_values(conn, rows, then=None) -> int:
+def write_point_values(conn, rows, then=None, script: bool = False) -> int:
     """(point_uri, value, ts[, unit[, label[, quality]]]) rows; the last
     row for a (point, ts) wins; one transaction. Returns distinct rows. Through _apply (the one writer): a resend
-    of a stored value is left out; a restatement is the writer's to make (WRITER) and is recomputed from."""
+    of a stored value is left out; a restatement is the writer's to make (WRITER) and is recomputed from.
+    `script`: these are a script's writes (script.py), which its computed points take."""
     latest: dict[tuple[str, int], tuple] = {}
     for row in rows:
         uri, value, ts = row[0], row[1], row[2]
@@ -343,7 +349,7 @@ def write_point_values(conn, rows, then=None) -> int:
     with conn.transaction():
         ids = conn.point_ids(list(by_point), create=True)
         for uri, samples in by_point.items():
-            _apply(conn, uri, ids[uri], samples=samples)
+            _apply(conn, uri, ids[uri], samples=samples, script=script)
         if then is not None:
             then(conn)
     _changed(list(by_point))

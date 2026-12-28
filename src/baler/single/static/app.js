@@ -171,11 +171,12 @@
   let setupMode = false;
   async function showLogin() {
     $("#login-lapsed").textContent = lapsed; $("#login-lapsed").hidden = !lapsed;
-    $("#tabs").hidden = $("#menu").hidden = true; $("#logout").hidden = true; $("#who").textContent = "";
+    $("#tabs").hidden = $("#menu").hidden = true; $("#logout").hidden = $("#who").hidden = true; $("#who").textContent = "";
     showView("login");
     try {
       const { data } = await api("GET", "/auth/setup");
       setupMode = !!data.needsSetup;
+      $("#login-banner").textContent = data.banner || ""; $("#login-banner").hidden = !data.banner;
     } catch { setupMode = false; }
     $("#login-title").textContent = setupMode ? "Create the admin account" : "Log in";
     $("#login-hint").textContent = setupMode ? "First run: this account can add other users, rules and scripts." : "";
@@ -245,13 +246,16 @@
     $("#rule-form").reset(); $("#rule-form").id.value = ""; $("#rule-form-msg").textContent = "";
     $("#calc-editor").replaceChildren(); $("#calc-editor").hidden = true;
     $("#user-form").site.replaceChildren();
+    $("#password-form").reset();
     resetPoints();  // the tree and chart were the last user's: their sites (item 8)
     showLogin();
   }
+  const newSession = (data) => { localStorage.setItem(TOKEN, data.token); start(); };  // a changed password ended the old one
   function loggedIn(u) {
     user = u || {};
     BalerChart.setZone(user.tz);  // every time on every page, from here on (#407)
     $("#who").textContent = `${user.email || ""}${user.role ? ` (${user.role})` : ""}`;
+    $("#who").hidden = false;
     // a refusal says why: a viewer sees the same pages with the action buttons left out, so say so once, here
     const note = $("#role-note");
     if (note) {
@@ -262,7 +266,7 @@
     if (user.must_change) {  // a one-time password: nothing else until it is replaced
       $("#tabs").hidden = $("#menu").hidden = true; $("#logout").hidden = false;
       showView("password");
-      window.BalerUsers.mustChange((data) => { localStorage.setItem(TOKEN, data.token); start(); });
+      window.BalerUsers.ownPassword(newSession);
       return;
     }
     $("#tabs").hidden = $("#menu").hidden = false; $("#logout").hidden = false;
@@ -325,6 +329,7 @@
     const [hashName, ...rest] = location.hash.replace("#", "").split("/");
     let name = hashName || "today";  // the morning view is where a sign-in lands; an explicit #hash still wins
     if (user.must_change) { loggedIn(user); return; }
+    if (name === "account") { showView("password"); window.BalerUsers.ownPassword(newSession, user); return; }
     let args = rest.join("/");
     // a page this account can't open says so (which page, what it needs, the account's role), then shows Today: never a
     // silent redirect, and the link's rest is never read as Today's site
@@ -501,7 +506,7 @@
     fillSelect($("#dash-sites"), v.choices.sites, chosen);
     fillSelect($("#dash-equips"), v.choices.equips.filter((e) => !chosen.length || chosen.includes(e.siteRef)), v.scope.equips);
     $("#dash-range").value = range || "";
-    msg.textContent = `${chosen.length ? `${chosen.length} site${chosen.length > 1 ? "s" : ""}` : "all sites"} · ${v.range}${period(v.resolved)} · ${Math.round(performance.now() - t0)} ms`;
+    msg.textContent = `${chosen.length ? `${chosen.length} site${chosen.length > 1 ? "s" : ""}` : "all sites"} · ${rangeWords(v.range)}${period(v.resolved)} · ${Math.round(performance.now() - t0)} ms`;
     // the report's PROVISIONAL stamp, on screen too (export = screen, both ways)
     const prov = $("#dash-provisional");
     prov.hidden = !(v.provisional && v.provisional.length);
@@ -858,7 +863,7 @@
     const cal = calendarOf();
     try { ({ data: e } = await api("GET", `/energy?${q}`)); } catch (err) { if (ok()) msg.textContent = err.message; return; }
     if (!ok()) return;
-    msg.textContent = `${e.range}${period(e.resolved)} · ${Math.round(performance.now() - t0)} ms`;
+    msg.textContent = `${rangeWords(e.range)}${period(e.resolved)} · ${Math.round(performance.now() - t0)} ms`;
     showKpis(q);
     if (!EN.baselinePicked) {  // the year before this period, until someone picks dates
       const ymd = e.resolved.first, back = (n) => BalerChart.wall(Date.parse(ymd) - n * 86400e3, "UTC").slice(0, 10);
@@ -871,7 +876,7 @@
     const inArea = $("#en-area").value;  // one unit of area for every site, when one is chosen (#558)
     const perArea = inArea ? `kWh/${inArea === "ft2" ? "ft²" : "m²"}` : e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
     const areaFig = (r) => { const v = inArea ? r[`kwh_per_${inArea}`] : r.kwh_per_area; return v == null ? "–" : v.toFixed(3); };
-    const cols = ["Site", "Meters", "kWh", "Peak kW", `Cost${cur}`, "Energy", "Demand", "Fixed", perArea, "HDD", "CDD", "Tariff", "Units in fault now"];
+    const cols = ["Site", "Meters", "kWh", "Peak kW", `Cost${cur}`, "Energy", "Demand", "Fixed", perArea, "Heating degree days", "Cooling degree days", "Tariff", "Units in fault now"];
     // demand and fixed are billed by calendar month: a range that isn't whole months shows them as such, not as 0
     const monthly = (r, v) => (r.rates_hidden ? "hidden" : v == null && r.cost_note ? "billed monthly" : fmt2(v));
     const mixed = !!e.totals.cost_by_currency;  // each site's cost with its own currency (QA B11)
@@ -989,6 +994,7 @@
       return;
     }
     out.replaceChildren(h("p", { class: "muted small" }, "fitting…"));
+    $("#lim-form").hidden = true;
     const q = new URLSearchParams({ site: $("#bl-site").value, baseline: `${from}..${to}`, range: $("#en-range").value });
     let b;
     const site = $("#bl-site").value, cal = calendarOf(site);
@@ -999,6 +1005,7 @@
     const dday = (k) => (u ? k.replace(/HDD|CDD/, `$& (${u})`).replace("per degree", `per ${u.replace("·day", "")}`) : k);
     out.replaceChildren(
       h("p", { class: `small ${r.finding ? "" : "warn"}`, id: "bl-result" }, h("strong", {}, r.verdict)),
+      h("p", { class: "small", id: "bl-plain" }, "In plain words: ", r.plain),
       h("p", { class: "small" }, `${r.days} report days: ${fmt1(r.actual_kwh)} kWh used, ${fmt1(r.expected_kwh)} expected ` +
         `(${r.savings_kwh ? `${fmt1(Math.abs(r.savings_kwh))} kWh, ${pct(r.savings_pct == null ? null : Math.abs(r.savings_pct))}, ${r.savings_kwh > 0 ? "less" : "more"} than expected` : "no difference"}; uncertainty ±${fmt1(r.uncertainty_kwh)} kWh at ${r.confidence_pct} %).`),
       r.overlap ? h("p", { class: "small warn", id: "bl-overlap" }, r.overlap) : "",
@@ -1018,6 +1025,7 @@
         h("tbody", {}, [...m.checks, ...r.checks].map((c) => h("tr", { class: c.ok === null ? "not-judged" : c.ok ? "" : "fails" },
           h("td", {}, c.check), h("td", { class: "num" }, typeof c.value === "number" ? fmt1(Math.abs(c.value) < 0.05 ? 0 : c.value) : c.value),
           h("td", {}, c.limit), h("td", {}, c.ok === null ? `not judged: ${c.not_judged || "no figure"}` : c.ok ? "ok" : "fails"))))),
+      h("p", { class: "muted small", id: "bl-limits" }, b.limits.says),
       h("details", { class: "small" }, h("summary", {}, "Every candidate model"),
         h("table", { class: "grid small", id: "bl-candidates" },
           h("thead", {}, h("tr", {}, ["Model", "CV(RMSE)", "Held out", "NMBE", "R²", "Slopes"].map((c) => h("th", {}, c)))),
@@ -1025,9 +1033,14 @@
             h("td", { class: "num" }, pct(c.held_out_cv_pct)),
             h("td", { class: "num" }, pct(c.nmbe_pct)), h("td", { class: "num" }, c.r2 == null ? "–" : c.r2.toFixed(3)),
             h("td", {}, c.sign_problems.join("; ") || "ok")))))),
-      h("p", { class: "muted small" }, "Limits from ASHRAE Guideline 14 as LBNL's M&V 2.0 guidance applies them to daily models. " +
-        "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
+      h("p", { class: "muted small", id: "bl-words" }, "HDD and CDD are heating and cooling degree days: how far, and for how long, the weather was colder or warmer than " +
+        "the site's base temperature. CV(RMSE) is how far off the model typically is on one day, and NMBE how far off it is over the whole period, " +
+        "each as a percentage of the average use. R² is how much of the day-to-day change the model explains (1 is all of it)."),
+      h("p", { class: "muted small" }, "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
       ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []));
+    const lf = $("#lim-form");  // for the site just compared, whatever the picker says by now
+    lf.hidden = user.role !== "admin"; lf.dataset.site = b.site; $("#lim-site").textContent = b.dis; $("#lim-msg").textContent = "";
+    lf.cv.value = b.limits.cv_rmse_pct; lf.nmbe.value = b.limits.nmbe_pct; lf.source.value = b.limits.source || ""; lf.reason.value = "";
     const t = Float64Array.from(r.daily, (d) => BalerChart.unwall(d.day + "T12:00", r.tz));
     const days = r.daily.map((d) => d.day);
     const closed = closedDays(await cal, { [site]: site }, days[0], days[days.length - 1], r.tz);
@@ -1037,6 +1050,16 @@
       { name: "expected, low", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.low), color: "#999", faint: true },
       { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], { ...closed, zone: r.tz });
   });
+  async function saveLimits(cv, nmbe) {
+    const f = $("#lim-form");
+    if (!f.reason.value.trim()) { $("#lim-msg").textContent = "Give a reason first."; return; }
+    try {
+      await api("POST", "/energy/limits", { site: f.dataset.site, cv_rmse_pct: cv, nmbe_pct: nmbe, source: cv == null ? null : f.source.value, reason: f.reason.value });
+    } catch (e) { $("#lim-msg").textContent = e.message; return; }
+    $("#lim-msg").textContent = "Saved. Run Compare again to judge the baseline by them.";
+  }
+  $("#lim-form").addEventListener("submit", (ev) => { ev.preventDefault(); saveLimits(Number(ev.target.cv.value), Number(ev.target.nmbe.value)); });
+  $("#lim-reset").addEventListener("click", () => saveLimits(null, null));
   // QA portfolio audit 2: each site's closed days and holidays, read by baselines, TOU and occupied()
   async function loadCalendar() {
     const site = $("#cal-site").value;
@@ -1145,7 +1168,7 @@
     let rows;
     try { ({ data: rows } = await api("GET", "/sources")); } catch (e) { if (ok()) list.textContent = e.message; return; }
     if (!ok()) return;
-    if (!rows.length) { list.replaceChildren(h("p", { class: "muted small" }, "No sources. Add one with POST /sources (see ", h("a", { href: "/docs/api#sources", target: "_blank", rel: "noopener" }, "the API reference"), ").")); return; }
+    if (!rows.length) { list.replaceChildren(h("p", { class: "muted small" }, "No sources. They are added by a program, not on this page (see ", h("a", { href: "/docs/api#sources", target: "_blank", rel: "noopener" }, "the API reference"), ").")); return; }
     const ago = (s) => (s == null ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`);
     list.replaceChildren(h("table", { class: "grid small" },
       h("thead", {}, h("tr", {}, ["Source", "State", "Complete to", "Behind", "Last run", ""].map((x) => h("th", {}, x)))),
@@ -1282,7 +1305,7 @@
       const route = f.install.value === "yes" ? "nhaystack" : f.bacnet.value === "yes" ? "bacnet" : "obix";
       const why = { obix: "oBIX: nothing to install, and it gives histories too",
         nhaystack: "nhaystack: tags and histories in each point's time zone (oBIX also works, with nothing to install)",
-        bacnet: "BACnet for live values through Windrow, and oBIX as well if you want its histories" }[route];
+        bacnet: "BACnet for live values, and oBIX as well if you want its histories" }[route];
       $("#niagara-suggest").replaceChildren("Suggested: ", h("strong", {}, why));
       for (const d of document.querySelectorAll("#niagara-routes details")) d.open = d.dataset.route === route;
     };
@@ -1300,12 +1323,12 @@
     const cfg = st.settings;
     const admin = user.role === "admin";
     const state = !st.installed ? "the BACnet driver (Windrow) isn't installed on this server. Baler's standard build includes it: ask whoever looks after this server to install that build"
-      : !st.broker ? "the MQTT broker is off, so Windrow has nowhere to send readings"
+      : !st.broker ? "this server's message broker (MQTT) is off, so the BACnet driver has nowhere to send readings"
       : st.running ? `running since ${fmtEpoch(st.started_at)}` + (st.restarts ? `, restarted ${st.restarts}×` : "")
       : cfg.enabled && st.problem ? st.problem
       : cfg.enabled ? "starting…" + (st.last_exit ? ` (last exit ${st.last_exit.code} after ${st.last_exit.ran_s} s)` : "") : "off";
     const kids = [h("h2", { class: "sub" }, "BACnet"),
-      h("p", { id: "bacnet-state" }, h("strong", {}, st.running ? "On" : "Off"), ": ", state,
+      h("p", { id: "bacnet-state" }, h("strong", {}, st.running ? "On" : "Off"), state === "off" ? "" : `: ${state}`,
         cfg.address ? ` · interface ${cfg.address} · site ${cfg.site}` : "",
         cfg.changed_by ? h("span", { class: "muted small" }, ` (changed by ${cfg.changed_by}, ${fmtEpoch(cfg.changed_at)})`) : "")];
     if (admin && st.installed) {
@@ -1316,7 +1339,7 @@
         h("label", {}, "Network interface ", sel),
         h("label", {}, "UDP port ", h("input", { name: "port", type: "number", min: 1, max: 65535, style: "width:6em",
           value: cfg.address.includes(":") ? cfg.address.split(":")[1] : 47808 })),
-        h("label", {}, "Site id ", h("input", { name: "site", value: cfg.site, size: 14, title: "the name Windrow and its device account use for this building" })),
+        h("label", {}, "Site id ", h("input", { name: "site", value: cfg.site, size: 14, title: "the name the BACnet driver and its device account use for this building" })),
         h("label", { title: "for devices on other subnets: register with their BBMD" }, "BBMD (optional) ",
           h("input", { name: "foreign", value: cfg.foreign || "", size: 14, placeholder: "10.1.0.1" })),
         h("button", { type: "submit", class: "primary" }, cfg.enabled ? "Save and restart" : "Turn BACnet on"),
@@ -1329,11 +1352,11 @@
       };
       kids.push(h("p", { class: "small muted" }, "Who-Is goes to every device on the network you choose, so BACnet stays off until you pick one."), f);
     }
-    if (st.log.length) kids.push(h("details", { id: "bacnet-log" }, h("summary", {}, "Windrow's log"), h("pre", { class: "mono small" }, st.log.join("\n"))));
+    if (st.log.length) kids.push(h("details", { id: "bacnet-log" }, h("summary", {}, "The BACnet driver's log"), h("pre", { class: "mono small" }, st.log.join("\n"))));
     card.replaceChildren(...kids.filter(Boolean));
     async function save(body) {
       changing("connectors");
-      try { await api("POST", "/connectors/bacnet", body); notify(body.enabled === false ? "BACnet turned off" : "Saved: Windrow is starting"); }
+      try { await api("POST", "/connectors/bacnet", body); notify(body.enabled === false ? "BACnet turned off" : "Saved: the BACnet driver is starting"); }
       catch (e) { const m = $("#bacnet-msg"); if (m) m.textContent = e.message; return; }
       setTimeout(enterConnectors, body.enabled === false ? 500 : 2500);
     }
@@ -1462,7 +1485,7 @@
   async function connectionsCard(running) {
     const card = $("#conn-card");
     const ok = latest("connections");
-    if (!running) { card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", { class: "muted small" }, "Windrow isn't running.")); $("#modbus-card").hidden = true; return; }
+    if (!running) { card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", { class: "muted small" }, "The BACnet driver isn't running.")); $("#modbus-card").hidden = true; return; }
     let conns;
     try { ({ data: conns } = await wr("GET", "connections")); } catch (e) { if (ok()) card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", {}, e.message)); return; }
     const recs = {};
@@ -1473,18 +1496,23 @@
     if (!ok()) return;
     // it receives its controller's alarms: with commands off (since before this followed the switch, or the server's
     // own BALER_WRITES=off) that is a warning, with the way out
+    // starting or stopping it: both ask why, and the server holds starting to the command switch (#620)
+    const alarmsButton = (c, on) => h("button", { type: "button", class: on ? "alarms-start" : "alarms-stop", onclick: async () => {
+      const got = await uiDialog({ title: `${on ? "Receive" : "Stop receiving"} alarms from ${c.topic_prefix}`,
+        text: [on ? "This changes the controller: this server is added to its lists of who is told of alarms. Turning commands off ends it. Why? It goes in the "
+          : "This server is taken off the controller's lists. Starting again needs commands to be on. Why? It goes in the ", writeAuditLink(), "."],
+        ok: on ? "Receive alarms" : "Stop receiving", danger: !on, fields: [{ name: "reason", label: "Reason", value: "" }] });
+      if (!got) return;
+      if (!got.reason.trim()) { notify("Say why: it goes in the write audit"); return; }
+      changing("connections");
+      try { await wr("PATCH", "connections/" + c.id, { forward_alarms: on, reason: got.reason.trim() }); connectionsCard(true); } catch (e) { notify(e.message); }
+    } }, on ? "Receive alarms" : "Stop receiving");
     const alarmsNote = (c) => {
-      if (!c.forward_alarms) return "";
+      if (!c.forward_alarms) return user.role !== "admin" ? "" : h("div", { class: "small muted alarms-off" },
+        cmd && !cmd.enabled ? "doesn't receive alarms (starting needs commands to be on)" : alarmsButton(c, true));
       if (!cmd || cmd.enabled) return h("div", { class: "small muted alarms-on" }, "receives alarms");
       return h("div", { class: "small warn alarms-on" }, "receives alarms, though commands are off: this server stays on the controller's list of who is told ",
-        user.role === "admin" ? h("button", { type: "button", class: "alarms-stop", onclick: async () => {
-          const got = await uiDialog({ title: `Stop receiving alarms from ${c.topic_prefix}`, text: ["This server is taken off the controller's lists. It can't be started again from this page. Why? It goes in the ", writeAuditLink(), "."],
-            ok: "Stop receiving", danger: true, fields: [{ name: "reason", label: "Reason", value: "" }] });
-          if (!got) return;
-          if (!got.reason.trim()) { notify("Say why: it goes in the write audit"); return; }
-          changing("connections");
-          try { await wr("PATCH", "connections/" + c.id, { forward_alarms: false, reason: got.reason.trim() }); connectionsCard(true); } catch (e) { notify(e.message); }
-        } }, "Stop receiving") : "");
+        user.role === "admin" ? alarmsButton(c, false) : "");
     };
     const body = conns.map((c) => {
       const ps = c.poll_status || {};
@@ -1538,14 +1566,14 @@
     if (!ok()) return;
     card.hidden = !rows.length;
     const prefix = (r) => (r.detail && r.detail.topic_prefix) || "";
-    const words = { settings: () => "BACnet settings", retry: (r) => "retry " + r.target, "POST discover": () => "find devices (Who-Is)",
+    const words = { settings: () => "BACnet settings", retry: (r) => "retry " + r.target, "POST discover": (r) => (r.detail && r.detail.address ? "find the device at " + r.detail.address : "find devices on the whole network (Who-Is)"),
       "POST discover/routers": () => "find routers", "POST learn": (r) => "read device " + ((r.detail && r.detail.device_instance) || "") + "'s objects",
-      "POST connections": (r) => "trend " + prefix(r) };
-    const what = (r) => (words[r.action] || ((x) => x.action.replace(/^DELETE connections\/.*/, "stop a connection").replace(/^PATCH connections\/.*/, "change a connection")))(r);
+      "POST connections": (r) => "trend " + prefix(r), map: () => "put equipment on a site" };
+    const what = (r) => (words[r.action] || ((x) => x.action.replace(/^DELETE (modbus\/)?connections\/.*/, "stop reading " + x.target).replace(/^PATCH (modbus\/)?connections\/.*/, "change " + x.target).replace(/^source .*/, (a) => a + " " + x.target)))(r);
     card.replaceChildren(h("h2", { class: "sub" }, "Recent changes"), h("table", { class: "grid", id: "conn-audit-rows" },
-      h("tr", {}, ...["when", "who", "what", "result"].map((x) => h("th", {}, x))),
+      h("tr", {}, ...["when", "who", "what", "site and equipment", "result"].map((x) => h("th", {}, x))),
       ...rows.map((r) => h("tr", { class: r.ok ? "" : "refused" }, h("td", { class: "small" }, fmtEpoch(r.ts)), h("td", {}, r.who || ""),
-        h("td", { class: "mono small" }, what(r)), h("td", { class: r.ok ? "small" : "small error" }, r.ok ? "done" : r.error || "refused")))));
+        h("td", { class: "mono small" }, what(r)), h("td", { class: "small" }, [r.site, r.equip].filter(Boolean).join(", ")), h("td", { class: r.ok ? "small" : "small error" }, r.ok ? "done" : r.error || "refused")))));
   }
   function mapForm(tr, eqId, rec, sites, tpls) {
     const next = tr.nextElementSibling;
@@ -1797,28 +1825,31 @@
     const ok = latest("tree");
     try {
       const t = performance.now();
-      let rows, more, byName = false;
+      let rows = [], more, by = null, none = null;
       try {
         ({ rows, more } = await readAll(filter));
       } catch (e) {
-        // a name typed into the box (VAV-1-01, Riverside Hospital): not a filter, so look it up by name
         if (e.status !== 400 || !looksLikeName(filter)) throw e;
-        ({ rows, more } = await nameSearch(filter));
-        byName = true;
       }
+      // words typed into the box (VAV-1-01, hot water; "steam" is a filter too, that matched nothing): look them up by name
+      if (!rows.length && looksLikeName(filter)) ({ rows, more, by, none } = await nameSearch(filter));
+      const siteName = new Map((await readAll("site")).rows.map((s) => [refVal(s.id), dis(s)]));
       if (!ok()) return;
       const ul = h("ul");
       for (const r of rows) {
         if (r.point) ul.append(pointNode(r));
         else if (r.navId || r.equip) ul.append(equipFolder(r));
         else ul.append(h("li", {}, h("div", { class: "node", onclick: () => showTags(r) }, h("span", { class: "tw" }, ""), h("span", { class: "nm" }, dis(r)))));
+        // each match says whose it is: "AHU-1" is on every site
+        const where = siteName.get(refVal(r.siteRef));
+        if (where) ul.lastChild.querySelector(".node").append(h("span", { class: "kd site" }, where));
       }
       $("#tree").replaceChildren(ul);
-      const tip = rows.length ? null : byName ? nameTip(filter) : markerTip(filter);
+      const tip = rows.length ? null : none || markerTip(filter);
       if (tip) $("#tree").append(h("p", { class: "warn small" }, tip));
-      $("#rec-bulk").hidden = !isEditor() || !rows.length || byName;
+      $("#rec-bulk").hidden = !isEditor() || !rows.length || !!by;
       $("#rec-bulk").textContent = rows.length === 1 && !more ? "Edit this match" : `Edit all ${rows.length}${more ? "+" : ""} matches`;
-      info.replaceChildren(`${rows.length}${more ? "+" : ""} ${rows.length === 1 && !more ? "match" : "matches"}${byName ? " by name (not a Haystack filter)" : ""} in ${Math.round(performance.now() - t)} ms `,
+      info.replaceChildren(`${rows.length}${more ? "+" : ""} ${rows.length === 1 && !more ? "match" : "matches"}${by === "name" ? " by name" : by ? ", none by name: these are tagged as that" : ""} in ${Math.round(performance.now() - t)} ms `,
         h("button", { type: "button", onclick: () => { $("#search").value = ""; info.textContent = ""; loadTree(); } }, "Back to tree"));
     } catch (e) {
       if (e.status !== 401) info.replaceChildren(h("span", { class: "error" }, e.status === 400 ? filterError(e.message) : e.message));
@@ -1828,19 +1859,9 @@
   function looksLikeName(text) {
     return !/==|!=|<|>|["@()]|->/.test(text) && !/(^|\s)(and|or|not)(\s|$)/.test(text);
   }
-  // records named like the text: dis or navName equal to it, and sites and equips whose name contains it
+  // records with every word in their name, else points tagged as that kind; the server says what it looked through
   async function nameSearch(text) {
-    const q = JSON.stringify(text), low = text.toLowerCase();
-    const exact = (await readAll(`dis==${q} or navName==${q}`)).rows;
-    const near = (await readAll("site or equip")).rows.filter((r) => [r.dis, r.navName].some((x) => typeof x === "string" && x.toLowerCase().includes(low)));
-    const seen = new Set(), rows = [];
-    for (const r of exact.concat(near)) { const k = r.id && r.id.val; if (!seen.has(k)) { seen.add(k); rows.push(r); } }
-    return { rows, more: false };
-  }
-  function nameTip(text) {
-    return `Nothing is named like "${text}". This box takes a Haystack filter, e.g. dis == ${JSON.stringify(text)} or ` +
-      "equip and navName == \"AHU-1\"; a name with no filter in it is looked up by name (sites and equips containing it, " +
-      "any record named exactly so).";
+    return (await api("GET", `/records/search?${new URLSearchParams({ q: text })}`)).data;
   }
   // a bad filter, said as one: what was wrong (the server's words) and what a filter looks like
   function filterError(msg) {
@@ -1873,12 +1894,18 @@
       : st === "ok" ? `Reporting · last reading ${age}` : `Status: ${st}${err ? `: ${err}` : ""}`;
   }
 
+  // what the tags whose names don't say it mean, beside them (#576)
+  const TAG_WORDS = { airRef: "the equipment its air comes from", brickClass: "what kind of thing it is", curVal: "latest value",
+    curStatus: "whether the latest value can be trusted", curErr: "why not", navId: "its place in the tree", navName: "its name in the tree",
+    equipRef: "the equipment it belongs to", siteRef: "the site it is at", his: "has a history", hisStart: "first reading", hisEnd: "last reading",
+    tz: "time zone", mod: "last changed", dis: "name", kind: "type of value" };
   function showTags(r) {
     changing("record");  // a read for the record shown before this one is no longer drawn (latest("record") below)
     P.shown = r;
     $("#point-title").textContent = dis(r);
     pointStatus(r);
-    const rows = Object.keys(r).sort().map((k) => h("tr", {}, h("td", {}, k), h("td", { class: "mono" }, show(r[k]))));
+    const rows = Object.keys(r).sort().map((k) => h("tr", {}, h("td", {}, k), h("td", { class: "mono" }, show(r[k])),
+      h("td", { class: "small muted" }, Object.hasOwn(TAG_WORDS, k) ? TAG_WORDS[k] : "")));
     $("#tags").replaceChildren(...rows);
     $("#point-calc").replaceChildren();
     if (r.calcId != null) window.BalerCalcs.pointStatus(r, $("#point-calc"));
@@ -1951,6 +1978,10 @@
     bar.replaceChildren(...[
       h("button", { type: "button", id: "rec-edit", onclick: () => editRecord(r) }, "Edit tags"),
       k !== "point" ? h("button", { type: "button", id: "rec-add-equip", onclick: () => newEquip(r) }, "Add equipment here") : null,
+      k === "equip" ? h("button", { type: "button", id: "rec-kind", onclick: async () => {
+        const ok = latest("record");
+        if (await window.BalerTagging.setKind(refVal(r.id), r.siteRef && refVal(r.siteRef))) afterChange(refVal(r.id), ok);
+      } }, "Set kind…") : null,
       k === "equip" ? h("button", { type: "button", id: "rec-add-point", onclick: () => newPoint(r) }, "Add point") : null,
       k === "equip" ? h("button", { type: "button", id: "rec-save-tpl", onclick: () => saveTemplate(r) }, "Save as template") : null,
       k === "equip" && user.role === "admin" ? h("button", { type: "button", id: "rec-computed", title: "a point computed from this equip's points by a one-line expression",
@@ -2214,7 +2245,7 @@
       .filter(Boolean).join(" · ");
     card.replaceChildren(...[h("h3", {}, "Command"),
       h("p", { class: "small muted" }, routed
-        ? `Through Windrow (connector "${st.route.site}", instance ${st.route.instance}). A timed write is relinquished when it runs out; level 8 is the manual operator's.`
+        ? `Through the BACnet driver (connector "${st.route.site}", instance ${st.route.instance}). A timed write is relinquished when it runs out; level 8 is the manual operator's.`
         : `Not reachable for commands: ${(st.route && st.route.error) || "no route"}.`),
       routed ? commandsNote(st.site, () => pointControl(r), st.tz) : null,
       routed ? switchHistory(st.site, st.tz) : null,
@@ -2284,7 +2315,7 @@
   async function scheduleControl(r) {
     const id = refVal(r.id);
     const card = ctlCard("Schedules", h("p", { class: "small muted" },
-      `On the controller, through Windrow ${r.windrowSite} / ${r.windrowInstance || ""}. `),
+      `On the controller, through the BACnet driver ${r.windrowSite} / ${r.windrowInstance || ""}. `),
     h("button", { type: "button", id: "sched-load", onclick: () => load() }, "Read schedules"));
     async function load(note) {
       card.replaceChildren(h("h3", {}, "Schedules"), h("p", { class: "muted small" }, "Reading the controller…"));
@@ -2951,6 +2982,9 @@
   // fault history: each rule's alarms as hours (and cost) per equip, with a timeline (baler.single.faults)
   const money = (x) => (x == null ? "" : x.toLocaleString(undefined, { maximumFractionDigits: 2 }));
   // what a range word resolved to (baler.single.ranges): " (2026-11-22 to 2026-12-22, America/New_York)"
+  const RANGE_WORDS = { pastWeek: "past 7 days", pastMonth: "past 30 days", thisMonth: "this month so far", lastMonth: "last calendar month",
+    pastYear: "past year", thisYear: "this year so far" };
+  const rangeWords = (r) => (Object.hasOwn(RANGE_WORDS, r) ? RANGE_WORDS[r] : r);
   function period(r) {
     if (!r) return "";
     const days = r.first === r.last ? r.first : `${r.first} to ${r.last}`;
@@ -2998,7 +3032,7 @@
     if (!ok()) return;
     // the API's times are ISO 8601 with offset; the timeline does its arithmetic on the epoch twins
     f = { ...f, start: f.start_ts, end: f.end_ts, rows: f.rows.map((r) => ({ ...r, intervals: r.intervals_ts })) };
-    info.textContent = `${f.range}${period(f.resolved)} · ${f.totals.faults} fault${f.totals.faults === 1 ? "" : "s"} · ${money(f.totals.hours)} h` +
+    info.textContent = `${rangeWords(f.range)}${period(f.resolved)} · ${f.totals.faults} fault${f.totals.faults === 1 ? "" : "s"} · ${money(f.totals.hours)} h` +
       (f.totals.cost != null || f.totals.cost_by_currency ? ` · cost ${pricedTotal(f.totals)}${uncosted(f.totals)}` : f.totals.faults ? " · not costed" : "");
     // QA A2: time a rule could not judge (a step raised) is "we don't know", not "no fault": said first
     const unknown = (f.not_judged || []).map((n) => h("p", { class: "warn small not-judged" },
@@ -3328,11 +3362,17 @@
     "df = his_read(read_all('point and equipRef->ahu and kind==\"Number\"'), '2026-06-01', '2026-07-01')\nrollup(df, '1D', 'mean')",
   ];
   let consoleInit = false, lastResult = null;
+  function consoleDenied(why) {  // "": open
+    $("#console-denied").textContent = why;
+    $("#console-denied").hidden = !why;
+    $("#console-body").hidden = !!why;
+    if (why) $("#confinement").hidden = true;
+  }
   function enterConsole() {
-    const admin = user.role === "admin";
-    $("#console-denied").hidden = admin;
-    $("#console-body").hidden = !admin;
-    if (!admin) return;
+    // it runs any code, so it needs what saving code needs; the server refuses the run either way (#611)
+    const why = user.may_save_code === false ? `You can't use the Console: ${user.code_refused}.` : "";
+    consoleDenied(why);
+    if (why) return;
     if (!consoleInit) {
       consoleInit = true;
       for (const ex of EXAMPLES) $("#examples").append(h("option", { value: ex }, ex.split("\n").pop().slice(0, 70)));
@@ -3381,10 +3421,14 @@
       const cc = (await api("GET", "/script/confinement")).data;
       if (!cc) { el.hidden = true; return; }
       const missing = cc.missing.length;
+      const off = missing === 1 ? "1 protection is" : `${missing} protections are`;
       el.className = "small " + (missing ? "warn" : "muted");
-      el.textContent = cc.summary + (missing ? `. Setting code_confinement: ${cc.policy}` +
-        (cc.policy === "refuse" ? " (code non-admins start is refused)." : " (code runs anyway).") : ".") +
-        " Not a security boundary either way.";
+      el.replaceChildren(!cc.layers ? "Code in calculations, rules, jobs and dashboards is kept apart from the rest of this server. That is checked when the first code runs."
+        : !missing ? "Code in calculations, rules, jobs and dashboards is kept apart from the rest of this server: every protection is on."
+          : `Code in calculations, rules, jobs and dashboards should be kept apart from the rest of this server, but ${off} off. ` +
+            (cc.policy === "refuse" ? "Code that anyone but an admin starts is refused." : "Code runs anyway."),
+      " This limits mistakes; it does not make code you don't trust safe to run.",
+      h("details", {}, h("summary", {}, "Technical details"), `${cc.summary}. Setting code_confinement: ${cc.policy}.`));
       el.hidden = false;
     } catch (e) { el.hidden = true; }
   }
@@ -3461,7 +3505,7 @@
       if (!data.ok && !reason && NEEDS_REASON.test(data.error || "")) askReason(code);
     } catch (e) {
       if (user !== who) return;
-      if (e.status === 403) { $("#console-denied").hidden = false; $("#console-body").hidden = true; }
+      if (e.status === 403) consoleDenied(e.message);
       $("#run-info").textContent = "";
       $("#out").replaceChildren(h("pre", { class: "error" }, e.message));
     } finally { btn.disabled = false; }
