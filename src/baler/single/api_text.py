@@ -239,6 +239,8 @@ ROUTES = {
     # records, tagging, pages, commands
     "GET /records/summary": "?id=: a unit's readings beside their setpoints, whether it runs, what feeds it, and where and what it is; "
                             "or a site's type, number and address, and how many of its points have readings.",
+    "GET /records/faults": "?id=: every finding on a unit, newest first: what was found and done, whether it held, how often it came back "
+                           "and how many days in a row.",
     "GET /records/search": "?q=: the records you may see whose name holds every word, in any order and case; when there are none, "
                            "points and equipment tagged as that kind. The first 8 different words are read. "
                            "{rows, more, by: name or kind, none: what was searched, when nothing was found}.",

@@ -1,4 +1,5 @@
-"""A unit's own page: readings beside their setpoints and what feeds it (#400), where and what it is (#532). Each for a person limited to one site: the other site's units read as missing."""
+"""A unit's own page: readings beside their setpoints and what feeds it (#400), where and what it is (#532), and its
+faults and repairs (#533). Each for a person limited to one site: the other site's units read as missing."""
 
 from __future__ import annotations
 
@@ -77,7 +78,7 @@ def test_a_hot_room_is_answered_from_the_units_page(env):
 
 
 def test_a_unit_elsewhere_reads_as_missing(env):
-    for path in ("/records/summary?id=",):
+    for path in ("/records/summary?id=", "/records/faults?id="):
         assert call(env, "admin", "GET", path + ref("zulu.ahu1")).status_code == 200
         elsewhere, nowhere = (call(env, "viewer", "GET", path + ref(n)) for n in ("zulu.ahu1", "alpha.none"))
         assert elsewhere.status_code == nowhere.status_code == 404 and elsewhere.text == nowhere.text
@@ -101,3 +102,35 @@ def test_where_and_what_a_unit_is_through_the_editor_and_the_file(env):
     assert not set(tpl["equip"]) & set(body["set"])
     # a file may set them on a unit that never had them
     assert all(tagtable.value_tag_ok(t, set()) is None for t in unit_page.PLACE)
+
+
+def test_faults_and_repairs_newest_first_with_repeats(env):
+    from baler.single import findings, history
+
+    app, day, now = env["app"], 86400.0, time.time()
+    with app.pool.connection() as conn:  # hourly readings: a fault is a finding only when its point was reporting
+        history.write_point_values(conn, [(uri("alpha.vav1.zat"), 78.0 + k % 2, int((now - 60 - k * 3600) * 1000), None) for k in range(35 * 24)])
+        for rule, name, spans in (("hot", "Zone too warm", ((9, 7), (0.04, None))), ("old", "Damper hunting", ((30, 29.9),))):
+            conn.execute("INSERT INTO rules (id, name, filter, code, created_at) VALUES (?, ?, 'point', 'False', 0)", (rule, name))
+            for a, b in spans:  # nine days ago for two days; an hour ago, still on
+                conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, cleared_at) VALUES (?,?,?,?,?,?)",
+                             (rule, uri("alpha.vav1.zat"), "too warm", "warning", now - a * day, b and now - b * day))
+    findings.sync(app)
+    fid = findings.listing(app, ha.EVERYTHING, state="all")[0]["id"]
+    done = call(env, "operator", "POST", f"/findings/{fid}/fixed", {"found": "damper stuck", "done": "freed it", "note": "watch it"})
+    assert done.status_code == 200, done.text
+    got = call(env, "viewer", "GET", "/records/faults?id=" + ref("alpha.vav1")).json()
+    row = got["rows"][0]
+    assert (row["id"], row["found"], row["done"]) == (fid, "damper stuck", "freed it")
+    assert row["times"] == 2 and row["repeat"] and row["days_in_a_row"] == 3
+    assert row["held"].startswith("repair not checked yet") and [n["note"] for n in row["notes"]] == ["watch it"]
+    assert [(r["id"], r["title"], r["times"], r["repeat"]) for r in got["rows"][1:]] == [(None, "Damper hunting", 1, False)]
+    assert "who" not in row["notes"][0]  # as elsewhere, a viewer is not told who
+    assert "who" in call(env, "operator", "GET", "/records/faults?id=" + ref("alpha.vav1")).json()["rows"][0]["notes"][0]
+    assert call(env, "viewer", "GET", "/records/faults?id=" + ref("alpha.ahu1")).json()["rows"] == []
+
+
+def test_days_in_a_row_are_the_sites_days():
+    at = 1_780_286_400.0  # 1 June 2026 00:00 in New York is 04:00 UTC
+    spans = [(at, at + 3600), (at + 90_000, at + 93_600), (at + 5 * 86400, at + 5 * 86400 + 60)]
+    assert unit_page.fault_days(spans, "America/New_York") == 2

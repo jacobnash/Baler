@@ -2119,7 +2119,7 @@
       k === "equip" ? h("button", { type: "button", id: "rec-save-tpl", onclick: () => saveTemplate(r) }, "Save as template") : null,
       k === "equip" && user.role === "admin" ? h("button", { type: "button", id: "rec-computed", title: "a point computed from this equip's points by a one-line expression",
         onclick: () => window.BalerCalcs.simple(r, $("#rec-panel")) }, "New computed point") : null,
-      h("button", { type: "button", id: "rec-history", onclick: () => recHistory(r) }, "History"),
+      h("button", { type: "button", id: "rec-history", title: "who changed this record's name and tags, and when", onclick: () => recHistory(r) }, "Changes to this record"),
       user.role === "admin" ? h("button", { type: "button", class: "danger", onclick: () => deleteRecord(r) }, "Delete")
         : h("span", { class: "small muted" }, `An admin deletes ${k === "equip" ? "equipment and adds computed points" : `a ${k || "record"}`}.`)].filter(Boolean));
   }
@@ -2648,7 +2648,7 @@
     const shown = latest("record");
     const { data } = await api("GET", `/records/edits?id=${encodeURIComponent("@" + refVal(r.id))}`);
     if (!shown()) return;
-    panel(`History of ${dis(r)}`, data.length ? h("table", { class: "grid small", id: "rec-history-table" }, h("tbody", {}, data.map((e) =>
+    panel(`Changes to the record of ${dis(r)}`, data.length ? h("table", { class: "grid small", id: "rec-history-table" }, h("tbody", {}, data.map((e) =>
       h("tr", {}, h("td", {}, fmtEpoch(e.ts, e.tz)), h("td", {}, e.action), h("td", {}, e.by || ""),
         h("td", { class: "mono" }, JSON.stringify(e.detail)))))) : h("p", { class: "muted small" }, "No edits yet."));
   }

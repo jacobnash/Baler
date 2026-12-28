@@ -43,6 +43,12 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     check(/78.5 °F/.test(zone) && /72 °F/.test(zone), "the zone's temperature beside its setpoint: " + zone);
     check(/Alpha AHU-1: running/.test(await p.textContent("#unit-upstream")) && /61 °F.*setpoint 55 °F/.test(await p.textContent("#unit-upstream")), "the air handler's state");
     check(!(await p.isVisible("#tags")), "the tag table is behind Details");
+    // its faults (#533)
+    await p.waitForSelector("#unit-open a", { timeout: T });
+    check(/Zone too warm/.test(await p.textContent("#unit-open")), "the open finding");
+    await p.click("#unit-history summary");
+    check(/once|1 time/.test(await p.textContent("#unit-history tbody")), "how often it came");
+    check((await p.textContent("#rec-history")) === "Changes to this record", "the record's own history can't be taken for the unit's");
     await shot(p, "unit");
     await p.click("#unit-upstream a");
     await p.waitForFunction(() => /Alpha AHU-1/.test((document.querySelector("#unit-card h2") || {}).textContent), null, { timeout: T });
