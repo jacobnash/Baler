@@ -67,6 +67,10 @@ SCHEMA = "CREATE TABLE IF NOT EXISTS connector_settings (name TEXT PRIMARY KEY, 
 AUDIT_SCHEMA = """CREATE TABLE IF NOT EXISTS connector_audit (
     id INTEGER PRIMARY KEY, ts REAL NOT NULL, who TEXT, action TEXT NOT NULL, target TEXT,
     detail TEXT, ok INTEGER NOT NULL, error TEXT)"""
+# Who stopped each connection that was stopped by hand, and when (notices): one row per equipment, by its topic
+# prefix, gone when a connection is made there again.
+STOPPED_SCHEMA = """CREATE TABLE IF NOT EXISTS connector_stopped (
+    prefix TEXT PRIMARY KEY, connection TEXT NOT NULL, ts REAL NOT NULL, who TEXT)"""
 # Who-Is goes to every device on the network, and a router forwards it onto slow MS/TP trunks: one
 # discovery at most every this many seconds, however often someone clicks.
 WHOIS_GAP = float(os.environ.get("BALER_WHOIS_GAP", "30"))
@@ -468,6 +472,45 @@ def _equip_of(conn: dict) -> str:
     return str(ingest.topic_prefix_to_equip_uri(str(conn.get("topic_prefix") or "")))
 
 
+def notices(app, sites=None) -> list[dict]:
+    """What the field connectors aren't doing, for a page that says so: [{"connector", "name", "sites", "state",
+    "since", "by"}], empty when all is well. `state`: "stopped_by_hand" (one connection an admin stopped, or BACnet
+    turned off), "driver_missing" (BACnet is on, the driver isn't installed), "driver_not_running". `sites`: the
+    URIs of the sites it feeds; given a list of sites, only what feeds those, and only those named. Asks the driver
+    nothing. A stopped connection is listed until one is made there again or its equipment is deleted."""
+    import openhay as oh
+
+    from baler import haystack_api as ha
+    from baler.single.access import to_uri
+
+    def feeds(recs):
+        return sorted({ha.ref_to_uri(r["siteRef"].id) for r in recs if r and isinstance(r.get("siteRef"), oh.Ref)})
+
+    w, st, out = app.windrow, app.windrow.settings(), []
+    state = since = by = None
+    fault = w.current()
+    if not st["enabled"]:
+        state, since, by = "stopped_by_hand", st.get("changed_at"), st.get("changed_by")
+    elif not installed():
+        state = "driver_missing"
+    elif fault or not w.running():
+        state, since = "driver_not_running", (fault or {}).get("since") or (w.last_exit or {}).get("at")
+    if state:
+        fed = [r for r in app.backend.read_filter("equip and windrowSite", None)
+               if r.get("windrowSite") == st["site"] and r.get("windrowInstance") == INSTANCE]
+        if fed or st["enabled"]:  # off and never used isn't stopped
+            out.append({"connector": "bacnet", "name": "BACnet", "sites": feeds(fed), "state": state, "since": since, "by": by})
+    with app.pool.connection() as conn:
+        rows = conn.execute("SELECT prefix, connection, ts, who FROM connector_stopped ORDER BY ts DESC").fetchall()
+    recs = app.backend.read_ids([oh.Ref(ha.uri_to_ref(_equip_of({"topic_prefix": r[0]}))) for r in rows]) if rows else []
+    out += [{"connector": cid, "name": str(rec.get("dis") or prefix.rsplit("/", 1)[-1]), "sites": feeds([rec]),
+             "state": "stopped_by_hand", "since": ts, "by": who} for (prefix, cid, ts, who), rec in zip(rows, recs) if rec]
+    if sites is None:
+        return out
+    want = {to_uri(s) for s in sites}
+    return [{**n, "sites": [s for s in n["sites"] if s in want]} for n in out if want & set(n["sites"])]
+
+
 def map_equip(app, req: dict, claims: dict) -> dict:
     """An equip Windrow made onto a site, with a name and a template's equip tags (its
     markers, e.g. ahu): the site link is the one the record editor makes (the site
@@ -525,6 +568,7 @@ def register(app) -> None:
     with app.pool.connection() as conn:
         conn.execute(SCHEMA)
         conn.execute(AUDIT_SCHEMA)
+        conn.execute(STOPPED_SCHEMA)
     app.windrow = Windrow(app)
 
     def audit(who, action, target, detail=None, ok=True, error=None) -> None:
@@ -674,6 +718,13 @@ def register(app) -> None:
             if alarms:
                 app.writes.audit(who, "receive alarms", target, value=alarms, reason=reason or None, ok=status < 400,
                                  error=err, by=by)
+            if status < 400 and method == "DELETE" and held and held.get("topic_prefix"):
+                with app.pool.connection() as conn:
+                    conn.execute("INSERT OR REPLACE INTO connector_stopped (prefix, connection, ts, who) VALUES (?,?,?,?)",
+                                 (held["topic_prefix"], held["id"], time.time(), who))
+            elif status < 400 and method != "DELETE" and body.get("topic_prefix"):
+                with app.pool.connection() as conn:
+                    conn.execute("DELETE FROM connector_stopped WHERE prefix = ?", (str(body["topic_prefix"]),))
         h.send_response(status)
         h.send_header("Content-Type", ctype)
         h.send_header("Content-Length", str(len(data)))

@@ -243,6 +243,43 @@ def test_turning_commands_off_ends_receiving_alarms_even_if_the_driver_is_silent
     assert held["c1"]["forward_alarms"] is True  # done once, not a standing watch
 
 
+def test_notices_say_which_connector_isnt_doing_its_work_and_who_stopped_it(node, monkeypatch):
+    """What another page can show without asking the driver (#489)."""
+    from baler import record_edit
+
+    app, base, hdr = node
+    _sent, held = _driver(app, monkeypatch)
+    monkeypatch.setattr(app.windrow, "restart", lambda: None)
+    monkeypatch.setattr(connectors, "installed", lambda: True)
+    assert connectors.notices(app) == []  # never set up
+    for key in ("harbor", "pier"):
+        record_edit.create_record(app.store, "site", f"urn:site:test/{key}", {"dis": key, "tags": {}})
+        record_edit.create_record(app.store, "equip", f"urn:equip:fbf/local/{key}", {"dis": f"AHU {key}", "tags": {
+            "windrowSite": "local", "windrowInstance": "baler"}}, f"urn:site:test/{key}")
+        held[key] = {"id": key, "topic_prefix": f"fbf/local/{key}", "device_address": "10.0.0.5"}
+    post = lambda on: requests.post(base + "/connectors/bacnet", headers=hdr(), json={"enabled": on, "address": "127.0.0.1/8"})
+    assert post(True).ok and connectors.notices(app) == []
+    H, P = "urn:site:test/harbor", "urn:site:test/pier"
+
+    assert requests.delete(base + "/connectors/bacnet/api/connections/pier", headers=hdr()).ok
+    got = connectors.notices(app)
+    assert [(n["connector"], n["name"], n["sites"], n["state"], n["by"]) for n in got] == [
+        ("pier", "AHU pier", [P], "stopped_by_hand", "admin@example.com")] and time.time() - got[0]["since"] < 60
+    assert connectors.notices(app, [H]) == [] and connectors.notices(app, [P]) == got
+    assert requests.post(base + "/connectors/bacnet/api/connections", headers=hdr(), json={"topic_prefix": "fbf/local/pier"}).ok
+    assert connectors.notices(app) == []  # made there again
+
+    monkeypatch.setattr(app.windrow, "running", lambda: False)
+    app.windrow.last_exit = {"code": 1, "at": 1000.0, "ran_s": 1}
+    assert connectors.notices(app) == [{"connector": "bacnet", "name": "BACnet", "sites": [H, P], "state": "driver_not_running",
+                                        "since": 1000.0, "by": None}]
+    assert connectors.notices(app, [H])[0]["sites"] == [H]  # the other site isn't named
+    monkeypatch.setattr(connectors, "installed", lambda: False)
+    assert [(n["state"], n["since"]) for n in connectors.notices(app)] == [("driver_missing", None)]
+    assert post(False).ok
+    assert [(n["state"], n["by"]) for n in connectors.notices(app)] == [("stopped_by_hand", "admin@example.com")]
+
+
 def test_receiving_a_controllers_alarms_follows_the_command_switch(node, monkeypatch):
     """#492: it writes to the controller, so: commands on, a reason, and a row in the write audit."""
     app, base, hdr = node
