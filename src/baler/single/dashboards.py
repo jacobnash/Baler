@@ -582,6 +582,9 @@ def _match_not_judged(r: dict, cav: dict | None, ch: dict) -> dict:
     `ch`: choices(), for the site of a unit no rule spoke of."""
     from baler import haystack_api as ha
 
+    if cav and "units" not in cav:  # it doesn't name them: one list, as it can't be said which were only partly judged
+        n = len(r["not_judged"])
+        return {**r, "not_judged": r["not_judged"][:50], **({"not_judged_more": n - 50} if n > 50 else {})}
     counted = {u["equip"]: u for u in (cav or {}).get("units") or []}
     listed = {ha.ref_to_uri(e["equip"]) if e.get("equip") else None: e for e in r["not_judged"]}
     dis = {s["id"]: s["dis"] for s in ch["sites"]}

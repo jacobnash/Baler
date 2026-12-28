@@ -570,3 +570,6 @@ def test_the_count_of_units_not_judged_is_the_length_of_its_list():
     assert lines[2] == ("79 other units had a rule that could not check them as of now; only what that rule would have "
                         "found is missing:")
     assert len(lines) == 3 + 50 + 1 and lines[-1] == "and 29 more not judged"
+    # a caveat that doesn't name its units: none is said to be only partly judged
+    d = db._match_not_judged({"kind": "faults", "not_judged": [e(n) for n in range(1, 81)]}, {"words": "1 of 80"}, ch)
+    assert "partly_judged" not in d and len(d["not_judged"]) == 50 and db._not_judged_lines(d)[-1] == "and 30 more not judged"
