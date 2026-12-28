@@ -236,9 +236,10 @@
     .map(([k, x]) => `${k}: ${Array.isArray(x) ? x.map(siteName).join(", ") || "none" : x === null ? (k === "sites" ? "every site" : "none") : x}`).join("; "));
   async function loadAudit() {
     const ok = latest("audit");
+    const event = $("#user-signins-event").value;  // one kind only: a flood of another can't crowd it out
     let changes, signins;
     try {
-      [changes, signins] = (await Promise.all([api("GET", "/auth/changes?limit=100"), api("GET", "/auth/audit?limit=100")])).map((x) => x.data);
+      [changes, signins] = (await Promise.all([api("GET", "/auth/changes?limit=100"), api("GET", "/auth/audit?limit=100" + (event ? `&event=${encodeURIComponent(event)}` : ""))])).map((x) => x.data);
     } catch (e) { if (ok()) $("#user-changes").replaceChildren(h("p", { class: "error small" }, e.message)); return; }
     if (!ok()) return;
     $("#user-changes").replaceChildren(changes.length ? h("table", { class: "grid small", id: "user-changes-rows" },
@@ -264,7 +265,7 @@
     $("#user-msg").textContent = sitesWhy;
     checkSite();
     const box = $("#user-audit-box");
-    if (!box.dataset.wired) { box.dataset.wired = "1"; box.addEventListener("toggle", () => { if (box.open) loadAudit(); }); }
+    if (!box.dataset.wired) { box.dataset.wired = "1"; box.addEventListener("toggle", () => { if (box.open) loadAudit(); }); $("#user-signins-event").addEventListener("change", loadAudit); }
     load();
     loadRules();
     loadSessions();

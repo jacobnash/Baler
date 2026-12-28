@@ -558,6 +558,9 @@ COLUMNS_ADDED = [
     ("users", "sites", "TEXT"),
     # the user an API key was made for: it takes that user's sites, and stops when the user can't sign in
     ("api_keys", "user_id", "TEXT"),
+    # the sites a key was given when it was made (#596): a JSON list of site URIs, or "all" (JSON text). NULL: a key
+    # made before this, which reaches what it did: its user's sites, or every site when it has no user
+    ("api_keys", "sites", "TEXT"),
     # saving code (calc expressions, rule code, saved functions, jobs) is its own grant for admins (item 8a)
     ("users", "code", "INTEGER NOT NULL DEFAULT 0"),
     ("rules", "cost_per_hour", "REAL"),  # what an hour of this fault costs (fault history, baler.single.faults)

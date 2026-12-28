@@ -30,7 +30,7 @@ import jwt as pyjwt
 from baler import auth
 from baler.scope import _BEARER, EVERYTHING, claims_from_header
 from baler.single import passwords
-from baler.single.throttle import KEEP, Throttle
+from baler.single.throttle import KEEP, WHO, Throttle
 
 ORG_ID = "single"
 ROLES = ("admin", "operator", "viewer", "device")
@@ -77,6 +77,9 @@ def _sites(raw) -> list | None:
 
 
 _COLS = "id, org_id, email, password_hash, role, display_name, created_at, disabled, must_change, sites, code"
+DEFAULT_KEY_DAYS = 90  # an API key's life when its maker doesn't say (#596)
+SOON_S = 14 * 86400  # an API key this close to its end is marked
+NEVER = "never"  # what a request sends as `expires_in_days` for a key with no expiry
 UNLIMITED_ROLES = ("admin", "device")  # admins see every site; a device's reach is its MQTT name (mqtt.TopicAcl)
 RANK = {"viewer": 0, "operator": 1, "admin": 2}
 # what a session whose password must be changed first may still do (a one-time password, set by an admin)
@@ -106,6 +109,47 @@ def forged(header: str | None) -> bool:
     except pyjwt.PyJWTError:
         return True
     return False
+
+
+EXPIRED_KEY = "this API key has expired: ask an admin for a new one"
+
+
+def _own_key(header: str | None) -> dict:
+    """The claims of an API key of ours (its signature is checked), working or not; else {}."""
+    m = _BEARER.match(header or "")
+    try:
+        got = pyjwt.decode(m.group(1), os.environ.get("BALER_JWT_SECRET", ""), algorithms=["HS256"],
+                           options={"verify_exp": False}) if m else {}
+    except pyjwt.PyJWTError:
+        return {}
+    return got if got.get("kind") == "api_key" else {}
+
+
+def expired_key(header: str | None) -> bool:
+    """An API key of ours past its expiry: its holder is told so, not "log in first"."""
+    exp = _own_key(header).get("exp")
+    return bool(exp) and exp <= time.time()
+
+
+ACTIVE = "active"
+
+
+def key_state(role: str, expires_at: float | None, revoked_at: float | None, user_id: str | None,
+              user_role: str | None, user_disabled: int | None) -> str:
+    """ACTIVE, or why an API key doesn't work, from its row and its user's. The one rule: a request is refused by it
+    (SingleAccounts.revoked) and the key list says it (#591). A key made for a user stands only while that user could
+    make the same calls themself."""
+    if user_id is not None and user_role is None:
+        return "not usable: owner removed"
+    if revoked_at:
+        return "revoked"
+    if expires_at and expires_at <= time.time():
+        return "expired"
+    if user_id is not None and user_disabled:
+        return "not usable: owner disabled"
+    if user_id is not None and (user_role not in RANK or RANK[user_role] < RANK[role]):
+        return "not usable: owner's role is below the key's"
+    return ACTIVE
 
 
 @functools.lru_cache(maxsize=4)
@@ -191,7 +235,7 @@ class SingleAccounts:
         after (dicts, without password hashes). Bounded like auth_audit (trim_audit), but for reading changes."""
         with self.pool.connection() as conn:
             conn.execute("INSERT INTO access_audit (ts, actor, ip, event, target, before, after) VALUES (?,?,?,?,?,?,?)",
-                         (time.time(), actor, ip, event, target, _audit_json(before), _audit_json(after)))
+                         (time.time(), actor and actor[:WHO], ip, event, target, _audit_json(before), _audit_json(after)))
             trim_audit(conn)
 
     def changes(self, limit: int = 200) -> list[dict]:
@@ -328,6 +372,7 @@ class SingleAccounts:
         if claims is not None:
             self.touch(claims, handler)
             return True
+        handler.refused_because = EXPIRED_KEY if expired_key(header) else None
         self.note_bad_token(handler)
         return False
 
@@ -417,7 +462,7 @@ class SingleAccounts:
         wait, why = self.throttle.wait_why(keys)
         handler.held_because = why  # the 429 says which count held it (set each time: a kept connection reuses the handler)
         if wait > 0:
-            self.throttle.refused(email, ip, wait, why)
+            self.throttle.refused(email, ip, why)
             return wait
         time.sleep(self.throttle.slow(email))  # the backstop: an account guessed at from many addresses
         return 0.0
@@ -430,10 +475,18 @@ class SingleAccounts:
             ip = client_ip(handler)
             self.throttle.failed(Throttle.token_keys(ip), "bad token or API key", None, ip,
                                  f"{handler.command} {handler.path.split('?', 1)[0]}")
+            return
+        jti = _own_key(header).get("jti")  # one of ours that no longer works: who still uses it, and why it is refused
+        state = self.api_key_state(jti) if jti else ACTIVE
+        if state != ACTIVE:
+            self.throttle.audit_repeats("API key refused", self.api_key_label(jti=jti), client_ip(handler), state, quick=True)
 
     def login_failed(self, email: str, ip: str | None, how: str = "UI sign-in") -> None:
-        # the account tried, as typed; a blank one says so (QA regression 6: those rows had no who at all)
-        self.throttle.failed(Throttle.login_keys(ip, email), "wrong password", email or "(no email given)", ip, how)
+        # the account tried, as typed; a blank one says so (QA regression 6: those rows had no who at all). A disabled
+        # account is refused whatever the password, and counted the same: only the audit tells them apart (#599)
+        user = self.get_user_by_email(email) if email else None
+        event = "account disabled" if user and user["disabled"] else "wrong password"
+        self.throttle.failed(Throttle.login_keys(ip, email), event, email or "(no email given)", ip, how)
 
     def login_ok(self, email: str, ip: str | None, how: str = "UI sign-in") -> None:
         self.throttle.succeeded(email, ip)
@@ -450,15 +503,9 @@ class SingleAccounts:
 
     def revoked(self, claims: dict) -> bool:
         jti = claims.get("jti")
+        if claims.get("kind") == "api_key":  # good only while its row says so: revoking is immediate
+            return self.api_key_state(jti) != ACTIVE
         with self.pool.connection() as conn:
-            if claims.get("kind") == "api_key":  # good only while its row says so: revoking is immediate
-                key = conn.execute("SELECT k.role, k.user_id, u.role, u.disabled FROM api_keys k"
-                                   " LEFT JOIN users u ON u.id = k.user_id WHERE k.jti = ? AND k.revoked_at IS NULL",
-                                   (jti,)).fetchone()
-                if key is None:
-                    return True
-                # a key made for a user stands only while that user could make the same calls themself
-                return key[1] is not None and (key[2] not in RANK or key[3] or RANK[key[2]] < RANK[key[0]])
             # a session stands only while its user does as it said: same role, not disabled, and issued
             # after the last password, role or disabled change. Checked per request (one indexed row),
             # so a demotion or a new password ends every earlier session at once, not at its expiry.
@@ -636,28 +683,42 @@ class SingleAccounts:
     # 12-hour session would cut off overnight. The scale profile's model (auth.issue_api_key_token):
     # a signed token of kind api_key, shown once and never stored; the row keeps its jti.
     def create_api_key(self, name: str, role: str, created_by: str | None = None,
-                       expires_in_days: float | None = None, user_id: str | None = None) -> tuple[str, dict]:
-        """`user_id`: the user the key is for. It then takes that user's sites (looked up at each request), and is
-        good only while the user is enabled with at least the key's role. Without one, an install-wide key."""
+                       expires_in_days: float | str = DEFAULT_KEY_DAYS, user_id: str | None = None,
+                       sites: list | None = None) -> tuple[str, dict]:
+        """`expires_in_days`: a number, or NEVER. `user_id`: the user the key is for. It then never reaches more than
+        that user's sites (looked up at each request), and is good only while the user is enabled with at least the
+        key's role. `sites`: the site URIs it is given (checked by the caller, access.sites_to_give), None for every
+        site its user has now, or with no user every site; what it is given is kept with the key (#596)."""
         name = (name or "").strip()
         if not name or len(name) > 100:
             raise ValueError("a key needs a name (up to 100 characters)")
         if role not in KEY_ROLES:
             raise ValueError(f"role must be one of {', '.join(KEY_ROLES)}")
-        if expires_in_days is not None and not 0 < float(expires_in_days) <= 3650:
-            raise ValueError("expires_in_days must be between 0 and 3650")
+        try:
+            days = None if expires_in_days == NEVER else float(expires_in_days)
+        except (TypeError, ValueError):
+            days = 0.0
+        if days is not None and not 0 < days <= 3650:
+            raise ValueError(f'expires_in_days must be between 0 and 3650, or "{NEVER}"')
+        if sites is not None and role == "admin":
+            raise ValueError("an admin key reaches every site: choose viewer or operator to limit it to some")
         if user_id is not None:
             owner = self.get_user(user_id) if isinstance(user_id, str) else None
             if owner is None or owner["role"] == DEVICE:
                 raise ValueError("user: no such user (a key is for a person's account, not a device)")
             if RANK[role] > RANK[owner["role"]]:
                 raise ValueError(f"a key for {owner['email']} can't have more than their role ({owner['role']})")
+            if owner["role"] not in UNLIMITED_ROLES and owner["sites"] is not None:  # an admin's stored list is not read
+                if set(sites or ()) - set(owner["sites"]):
+                    raise ValueError(f"a key for {owner['email']} can't reach a site they can't")
+                sites = owner["sites"] if sites is None else sites
         kid, jti, now = str(uuid.uuid4()), uuid.uuid4().hex, time.time()
-        exp = int(now + float(expires_in_days) * 86400) if expires_in_days else None
+        exp = int(now + days * 86400) if days else None
         with self.pool.connection() as conn:
             try:
-                conn.execute("INSERT INTO api_keys (id, name, role, jti, created_at, created_by, expires_at, user_id)"
-                             " VALUES (?,?,?,?,?,?,?,?)", (kid, name, role, jti, now, created_by, exp, user_id))
+                conn.execute("INSERT INTO api_keys (id, name, role, jti, created_at, created_by, expires_at, user_id,"
+                             " sites) VALUES (?,?,?,?,?,?,?,?,?)", (kid, name, role, jti, now, created_by, exp, user_id,
+                                                                    json.dumps("all" if sites is None else sorted(sites))))
             except Exception as exc:  # sqlite3.IntegrityError
                 raise ValueError(str(exc)) from exc
         token = auth.issue_api_key_token({"id": kid, "org_id": ORG_ID, "role": role, "site_ids": [], "jti": jti,
@@ -674,13 +735,31 @@ class SingleAccounts:
             return None
         return f'API key "{row[0]}"' + (f" ({row[1]})" if row[1] else "")
 
+    def api_key_state(self, jti: str | None) -> str:
+        """key_state of the key with this jti; one with no row is revoked."""
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT k.role, k.expires_at, k.revoked_at, k.user_id, u.role, u.disabled FROM api_keys k"
+                               " LEFT JOIN users u ON u.id = k.user_id WHERE k.jti = ?", (jti,)).fetchone()
+        return key_state(*row) if row else "revoked"
+
     def list_api_keys(self) -> list[dict]:
+        """Every key, newest first. `sites`: what it reaches now, "all" or a list of site URIs; `state`: key_state;
+        `expires_soon`: it works, and stops within SOON_S."""
+        from baler.single.access import EVERY_SITE, key_sites
+
+        def reach(r):
+            got = key_sites(r[2], r[9], r[7], r[10], r[11])
+            return EVERY_SITE if got is None else list(got)
+
         with self.pool.connection() as conn:
             rows = conn.execute("SELECT k.id, k.name, k.role, k.created_at, k.created_by, k.expires_at, k.revoked_at,"
-                                " k.user_id, u.email FROM api_keys k LEFT JOIN users u ON u.id = k.user_id"
+                                " k.user_id, u.email, k.sites, u.role, u.sites, u.disabled FROM api_keys k LEFT JOIN users u ON u.id = k.user_id"
                                 " ORDER BY k.created_at DESC").fetchall()
-        return [{"id": r[0], "name": r[1], "role": r[2], "created_at": r[3], "created_by": r[4],
-                 "expires_at": r[5], "revoked_at": r[6], "user_id": r[7], "user": r[8]} for r in rows]
+        soon = time.time() + SOON_S
+        out = [{"id": r[0], "name": r[1], "role": r[2], "created_at": r[3], "created_by": r[4],
+                 "expires_at": r[5], "revoked_at": r[6], "user_id": r[7], "user": r[8],
+                 "sites": reach(r), "state": key_state(r[2], r[5], r[6], r[7], r[10], r[12])} for r in rows]
+        return [{**k, "expires_soon": k["state"] == ACTIVE and bool(k["expires_at"]) and k["expires_at"] < soon} for k in out]
 
     def revoke_api_key(self, key_id: str) -> bool:
         with self.pool.connection() as conn:
@@ -689,18 +768,24 @@ class SingleAccounts:
             return cur.rowcount > 0 or conn.execute("SELECT 1 FROM api_keys WHERE id = ?",
                                                     (key_id,)).fetchone() is not None
 
+    def person_of(self, claims: dict) -> str | None:
+        """The id of the user a caller is: their own, or the one an API key was made for (None: made for nobody)."""
+        uid = claims.get("sub")
+        if claims.get("kind") != "api_key":
+            return uid
+        with self.pool.connection() as conn:
+            got = conn.execute("SELECT user_id FROM api_keys WHERE id = ? AND revoked_at IS NULL", (uid,)).fetchone()
+        return got[0] if got else None
+
     def may_save_code(self, claims: dict | None) -> bool:
         """Saving calc expressions, rule code, saved functions and jobs: an admin with the code grant. An API key
         made for such an admin may; an install-wide key (made for no user) may not, whatever its role."""
         if not claims or claims.get("role") != "admin":
             return False
-        uid = claims.get("sub")
+        uid = self.person_of(claims)
+        if uid is None:
+            return False
         with self.pool.connection() as conn:
-            if claims.get("kind") == "api_key":
-                got = conn.execute("SELECT user_id FROM api_keys WHERE id = ? AND revoked_at IS NULL", (uid,)).fetchone()
-                uid = got[0] if got else None
-            if uid is None:
-                return False
             row = conn.execute("SELECT role, disabled, code FROM users WHERE id = ?", (uid,)).fetchone()
         return row is not None and row[0] == "admin" and not row[1] and bool(row[2])
 

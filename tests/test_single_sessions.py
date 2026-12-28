@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from collections import Counter
 
 import pytest
 
@@ -206,3 +207,53 @@ def test_a_session_ended_for_idling_stays_ended_when_the_limit_is_raised(srv):  
     assert call(base, t, "GET", "/alarms").status_code == 401
     assert call(base, t, "GET", "/api/about").status_code == 401
     assert [s["email"] for s in call(base, admin, "GET", "/auth/sessions").json()] == ["admin@example.com"]
+
+
+def test_a_persons_key_works_while_their_own_sign_in_is_idle_or_must_change(srv):  # noqa: F811
+    base, app = srv
+    admin = tok(base, "admin@example.com")
+    key = call(base, admin, "POST", "/auth/api-keys", {"name": "k", "role": "viewer", "user": "viewer@example.com"}).json()["key"]
+    rules(base, admin, idle_minutes_viewer=5, password_days=30)
+    viewer = tok(base, "viewer@example.com")
+    assert call(base, viewer, "GET", "/alarms").status_code == 200
+    idle(app, 10, "viewer@example.com")
+    assert call(base, viewer, "GET", "/alarms").status_code == 401
+    r = call(base, admin, "POST", f"/auth/users/{uid(app, 'viewer@example.com')}/password", {})
+    assert r.status_code == 200 and app.accounts.get_user_by_email("viewer@example.com")["must_change"]
+    for path in ("/alarms", "/api/about"):
+        assert call(base, key, "GET", path).status_code == 200
+
+
+def test_a_refusal_with_a_last_use_due_is_quick_and_both_writes_get_through(srv, monkeypatch):  # noqa: F811
+    """The last use waits 0.2 s and the refusal's audit entry 0.1 s for another writer, one after the other. Many
+    callers at once are all answered, and what they counted is all there."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from baler.single import accounts
+
+    base, app = srv
+    viewer = tok(base, "viewer@example.com")
+    assert call(base, viewer, "GET", "/auth/me").status_code == 200
+    monkeypatch.setattr(accounts, "TOUCH_S", 0)  # every request writes its use
+    other = sqlite3.connect(app.pool.path, isolation_level=None)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        start = time.monotonic()
+        assert call(base, viewer, "GET", "/auth/api-keys").status_code == 403
+        assert time.monotonic() - start < 3
+    finally:
+        other.close()
+    with ThreadPoolExecutor(8) as ex:
+        start = time.monotonic()
+        got = list(ex.map(lambda i: call(base, viewer, "GET", "/auth/api-keys" if i % 2 else "/auth/me").status_code, range(200)))
+        assert time.monotonic() - start < 60
+    assert Counter(got) == {403: 100, 200: 100}
+    end = time.monotonic() + 35
+    while not app.accounts.throttle.recent(5, "view refused") and time.monotonic() < end:
+        time.sleep(0.05)
+    assert [e["detail"] for e in app.accounts.throttle.recent(5, "view refused")] == [
+        "GET /auth/api-keys, as viewer (101 times within 10 minutes)"]
+    with app.pool.connection() as conn:
+        assert time.time() - conn.execute("SELECT max(seen) FROM sessions").fetchone()[0] < 60
+    for conn in app.pool._idle:  # each connection has its own wait back
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 30000

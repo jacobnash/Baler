@@ -263,6 +263,12 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await q.click("#ui-dialog-ok:has-text('End session')");
   await q.waitForFunction((n) => document.querySelectorAll("#sessions-table tr[data-session-of='viewer@example.com']").length === n - 1, had, { timeout: T });
   check(true, "an admin ends one of them");
+  await q.click("a[data-tab=keys]");
+  await q.waitForSelector("#key-form [data-site]", { timeout: T });
+  await q.fill("#key-form [name=name]", "left on screen");
+  await q.locator("#key-form [data-site]").first().check();
+  await q.click("#key-form button[type=submit]");
+  await q.waitForFunction(() => document.querySelector("#key-value").value && document.querySelector("#key-list tr[data-key='left on screen']"), null, { timeout: T });
   await q.click("a[data-tab=alarms]");
   await q.waitForSelector("#view-alarms:not([hidden])", { timeout: T });
   check(asked.length > 0 && asked.every(([, bg]) => !bg), "what a person asks for counts as use");
@@ -285,6 +291,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await q.waitForSelector("#view-login:not([hidden]) #login-lapsed:has-text('signed out after 30 minutes without use')", { timeout: T });
   check(!(await q.isVisible("#tabs")) && !(await q.isVisible("#view-alarms")), "an hour unused: the page goes back to the sign-in form, and says why");
   check(!(await q.locator("#user-list, #session-list").allTextContents()).join("").includes("@"), "with nothing of the Users page left behind it");
+  check(await q.evaluate(() => !document.querySelector("#key-value").value && !document.querySelector("#key-list").textContent), "nor of the keys page: a key just made is gone");
   if (SHOTS) await q.screenshot({ path: `${SHOTS}/users-15-signed-out-idle.png`, fullPage: true });
   await q.fill("#login-form [name=email]", "admin@example.com");
   await q.fill("#login-form [name=password]", PASS);

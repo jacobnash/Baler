@@ -46,11 +46,14 @@ from baler.scope import claims_from_header
 from baler.single import access
 from baler.single.accounts import (
     BACKGROUND,
+    DEFAULT_KEY_DAYS,
+    EXPIRED_KEY,
     MUST_CHANGE_ALLOWED,
     LastAdmin,
     SingleAccounts,
     client_ip,
     ensure_jwt_secret,
+    expired_key,
 )
 from baler.single.db import Pool
 from baler.single.graph import LocalStore
@@ -474,9 +477,10 @@ def require(handler, app: App, role: str | None = None) -> dict | None:
             too_many(handler, wait)
             return None
         app.accounts.note_bad_token(handler)
-        idle = app.accounts.idle_lapse(claims_from_header(handler.headers.get("Authorization")))
+        header = handler.headers.get("Authorization")
+        idle = app.accounts.idle_lapse(claims_from_header(header))
         send_json(handler, 401, {"error": f"signed out after {idle} minutes without use: log in again", "idle_minutes": idle}
-                  if idle else {"error": "log in first"})
+                  if idle else {"error": EXPIRED_KEY if expired_key(header) else "log in first"})
         return None
     if claims.get("must_change") and urlsplit(handler.path).path not in MUST_CHANGE_ALLOWED:
         send_json(handler, 403, {"error": "choose a new password first (POST /auth/password): "
@@ -501,6 +505,36 @@ def require(handler, app: App, role: str | None = None) -> dict | None:
                         "actor_fn": lambda: _actor(app, claims),  # worked out once, if a change is audited
                         "reason": reason[:500] or None})  # who changes stored readings this request (history._apply)
     return claims
+
+
+# the reads whose refusal is audited: accounts, keys, settings, code, jobs and connectors. Every refused change is
+AUDITED_READS = ("/auth/", "/settings", "/script/", "/jobs", "/connectors")
+
+
+UNLISTED = "/connectors/bacnet/api/"  # the connector's own API: only the paths connectors._ALLOWED names are passed on
+
+
+def _note_refusal(handler, app: App) -> None:
+    """A 403 to a signed-in caller, for a role or a site they lack, in the audit (#599): who, from where, and the
+    route with its ids left out, so a loop over ids is one row (throttle.audit_repeats)."""
+    claims = getattr(handler, "_baler_claims", None)
+    path = urlsplit(handler.path).path
+    read = handler.command in ("GET", "HEAD")
+    if not claims or claims.get("must_change") or path == "/auth/password" or (read and not path.startswith(AUDITED_READS)):
+        return  # nobody signed in, or a wrong current password: that is in the sign-ins already
+    if path.startswith("/api/"):
+        said = "/api/" + path.rsplit("/", 1)[-1]  # the op: no project name
+    else:
+        got = app.find_route("GET" if read else handler.command, path)
+        said = got[1].removesuffix("(/.*)?") if got else UNLISTED + "(a path Baler doesn't pass on)"
+        parts, kinds = path.rstrip("/").split("/"), said.split("/")
+        if got and len(parts) == len(kinds):  # what was asked, but for its ids
+            said = "/".join(k if k in ("{n}", "{id}") else p for p, k in zip(parts, kinds))
+    try:
+        app.accounts.throttle.audit_repeats("view refused" if read else "change refused", _actor(app, claims),
+                                            client_ip(handler), f"{handler.command} {said}, as {claims.get('role')}", quick=True)
+    except Exception as exc:  # noqa: BLE001 - the refusal stands, and is answered, without its row
+        print(f"audit of a refusal: {exc}", file=sys.stderr, flush=True)
 
 
 CODE_REFUSED = ("saving code (calc expressions, rule code, saved functions, jobs) needs the code grant as well as "
@@ -608,9 +642,13 @@ def _core_routes(app: App) -> None:
 
     @app.route("GET", "/auth/audit")
     def auth_audit(h, app, path, query, body):
-        """Sign-ins, sign-outs, failures and throttled attempts, newest first (admins)."""
+        """Sign-ins, sign-outs, failures, throttled attempts, refused requests, refused API keys and Console runs,
+        newest first (admins). ?limit= up to 1000, default 200; ?event= only those of that name; ?before= only those
+        earlier than that time (epoch seconds)."""
         if require(h, app, "admin"):
-            send_json(h, 200, app.accounts.throttle.recent(_limit(query)))
+            before = (query.get("before") or [None])[0]
+            send_json(h, 200, app.accounts.throttle.recent(_limit(query), (query.get("event") or [None])[0],
+                                                           None if before is None else float(before)))
 
     @app.route("GET", "/auth/changes")
     def auth_changes(h, app, path, query, body):
@@ -744,6 +782,10 @@ def _core_routes(app: App) -> None:
         one_time = given is None or given == ""
         password = _one_time_password() if one_time else given
         uid = path.rstrip("/").split("/")[-2]
+        if (app.accounts.get_user(uid) or {}).get("code") and not app.accounts.may_save_code(claims):
+            send_json(h, 403, {"error": "this person may save code: only an admin who holds the code grant may reset "
+                                        "their password"})
+            return
         try:
             found = app.accounts.set_password(uid, password, must_change=one_time or uid != claims["sub"])
         except (ValueError, TypeError) as exc:
@@ -834,8 +876,10 @@ def _core_routes(app: App) -> None:
 
     @app.route("POST", "/auth/api-keys")
     def add_api_key(h, app, path, query, body):
-        """{name, role, expires_in_days?, user?} -> 201 {key, ...}: the key is shown this once. `user` (an id or
-        email): the user it is for; it takes that user's sites and stops when they can no longer sign in."""
+        """{name, role?, sites?, expires_in_days?, user?} -> 201 {key, ...}: the key is shown this once. `role`: viewer
+        unless said. `sites`: a list of site ids, or "all" for every site (null and [] are refused); left out, those
+        its creator reaches. `expires_in_days`: 90 unless said, or "never". `user` (an id or email): the user it is
+        for; it never reaches more than their sites, and stops when they can no longer sign in."""
         claims = require(h, app, "admin")
         if claims:
             req = json_body(h)
@@ -847,6 +891,12 @@ def _core_routes(app: App) -> None:
                     send_json(h, 400, {"error": "user: no such user"})
                     return
                 owner = found["id"]
+                # an admin key does what its person may, saving code included: now, or once they are given the grant
+                if (req.get("role") == "admin" and found["role"] == "admin" and owner != app.accounts.person_of(claims)
+                        and not app.accounts.may_save_code(claims)):
+                    send_json(h, 403, {"error": "only an admin who holds the code grant may make an admin key for another "
+                                                "admin: make it for yourself, or for nobody"})
+                    return
             try:
                 from baler.single.edit import (
                     _who as who_is,  # a key by its name, never its id
@@ -854,7 +904,8 @@ def _core_routes(app: App) -> None:
 
                 token, meta = app.accounts.create_api_key(text(req, "name"), text(req, "role", "viewer"),
                                                           who_is(app, claims) or claims.get("sub"),
-                                                          req.get("expires_in_days"), owner)
+                                                          req.get("expires_in_days", DEFAULT_KEY_DAYS), owner,
+                                                          access.sites_to_give(app, claims, req))
             except (ValueError, TypeError) as exc:
                 send_json(h, 400, {"error": str(exc)})
                 return
@@ -1084,6 +1135,7 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
                 self.connection.settimeout(self.idle_timeout)
             self._said_connection = False
             self._declared = None
+            self._baler_claims = None  # nobody, until this request's caller is checked (a kept connection's last isn't)
             counted = _Counted(self.wfile)
             self.wfile = counted
             # who starts any code run this request makes: anonymous until `require` names the caller, and put
@@ -1138,6 +1190,11 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
             if self.command == "HEAD":  # the headers a GET would send, and no body (QA C9: HEAD was a 501)
                 self.wfile = _NoBody(self.wfile)
 
+        def send_response(self, code, message=None):
+            if code == 403:  # before the answer, so it is in the audit by the time the caller has it
+                _note_refusal(self, app)
+            super().send_response(code, message)
+
         def send_header(self, keyword, value):
             if any(c in str(value) for c in "\r\n"):  # never a second header, or a body, out of one value
                 raise ValueError(f"line break in the {keyword} header")
@@ -1188,9 +1245,10 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
             history.WRITER.set(None)  # set by require(): no writer carries over on a kept-alive connection
             try:
                 body_length(self)  # a malformed Content-Length is refused before any route, read a body or not
-                if (method, template) in access.REFUSED and access.limited(
-                        access.scope(app, app.accounts.claims(self.headers.get("Authorization")))):
+                asker = app.accounts.claims(self.headers.get("Authorization")) if (method, template) in access.REFUSED else None
+                if asker and access.limited(access.scope(app, asker)):
                     # the install's plumbing, or code output no site filter reaches: not for a site-limited caller
+                    self._baler_claims = asker
                     send_json(self, 403, {"error": access.REFUSED_MESSAGE})
                     return True
                 from baler.single import write_guard
@@ -1286,7 +1344,11 @@ def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:
 
         def _not_routed(self):
             """A path no route of this method answers: 405 with Allow when another method does, else 404."""
-            allowed = app.allowed(urlsplit(self.path).path)
+            path = urlsplit(self.path).path
+            if path.startswith(UNLISTED):  # asked for past Baler's list: answered as any unknown path, and audited
+                self._baler_claims = app.accounts.claims(self.headers.get("Authorization"))
+                _note_refusal(self, app)
+            allowed = app.allowed(path)
             if not allowed:
                 send_json(self, 404, {"error": "not found"})
                 return

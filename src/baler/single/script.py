@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import hashlib
 import json
 import os
 import pickle
@@ -771,7 +772,8 @@ def _parse_time(text: str, tz: str) -> datetime:
 
 
 def register(app) -> None:
-    from baler.single.app import json_body, require, require_code, send_json
+    from baler.single.accounts import client_ip
+    from baler.single.app import _actor, json_body, require, require_code, send_json
 
     app.console = Console(app)
 
@@ -785,6 +787,10 @@ def register(app) -> None:
         if not isinstance(code, str) or not code.strip():
             send_json(h, 400, {"error": "send {\"code\": \"...\"}"})
             return
+        # in the audit before it runs, so a run that hangs or ends the server is there too. Its length and hash, not its
+        # text: code can hold a password or a token (#599)
+        app.accounts.throttle.audit_repeats("Console run", _actor(app, claims), client_ip(h),
+                                            f"{len(code)} characters, SHA-256 {hashlib.sha256(code.encode()).hexdigest()[:16]}")
         from baler.single.axon_help import console_code
 
         # a line of Axon runs as its Python translation, through the same run as typed code (and says so)

@@ -70,7 +70,7 @@ def test_an_admin_limits_a_user_to_one_site_in_the_browser(tmp_path):
                "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
         r = subprocess.run(["node", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 55, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 56, r.stdout
         scoped = app.accounts.get_user_by_email("scoped@example.com")
         assert scoped["sites"] == ["urn:equip:haystack:site:alpha"] and not scoped["must_change"]
     finally:

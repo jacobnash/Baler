@@ -91,19 +91,84 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
 
     // 6. API keys: made once, works as a Bearer token, refused once revoked
     await p.click("#tab-keys");
+    // it starts as the least key: viewer, for a named person, 90 days, no site chosen (#596)
+    await p.waitForSelector("#key-form [data-site]", { timeout: T });
+    const start = await p.$eval("#key-form", (f) => [f.role.value, f.user.selectedOptions[0].textContent.includes("@"), f.days.value, f.never.checked,
+      f.querySelectorAll("#key-sites input:checked").length].join());
+    check(start === "viewer,true,90,false,0", `a new key starts as viewer, a person, 90 days, no site (${start})`);
     await p.fill("#key-form input[name=name]", "smoke key");
-    await p.selectOption("#key-form select[name=role]", "viewer");
     await p.click("#key-form button[type=submit]");
+    const every = p.locator("#key-form [data-every-site]");
+    check(/at least one site/.test(await every.evaluate((x) => x.validationMessage)) && await p.isHidden("#key-new"), "no site chosen: no key is made, and it says why");
+    if (SHOTS) await p.waitForTimeout(600);  // the browser fades its message in
+    if (SHOTS) await p.screenshot({ path: SHOTS + "keys-1-new-form.png" });
+    await every.check();
+    await p.click("#key-form button[type=submit]");
+    await p.waitForSelector("#ui-dialog-ok:has-text('every site')", { timeout: T });
+    if (SHOTS) await p.screenshot({ path: SHOTS + "keys-2-every-site-confirm.png" });
+    await p.click("#ui-dialog-cancel");
+    check(await p.isHidden("#key-new"), "every site not confirmed: no key is made");
+    await p.click("#key-form button[type=submit]");
+    await p.click("#ui-dialog-ok:has-text('every site')");
     await p.waitForSelector("#key-new:not([hidden])", { timeout: T });
     const key = await p.inputValue("#key-value");
+    // one for one site, for nobody, that never expires: each is marked
+    await p.waitForFunction(() => document.querySelector("#key-form").name.value === "" && document.querySelector("#key-form").user.value
+      && !document.querySelector("#key-sites input:checked"), null, { timeout: T });
+    await p.fill("#key-form input[name=name]", "one site key");
+    await p.locator("#key-form [data-site]").first().check();
+    await p.check("#key-form [name=never]");
+    await p.selectOption("#key-form [name=user]", "nobody");
+    const siteDis = await p.locator("#key-form [data-site]").first().getAttribute("data-site");
+    await p.click("#key-form button[type=submit]");
+    const one = p.locator('#key-list tr[data-key="one site key"]');
+    await one.waitFor({ timeout: T });
+    check((await one.textContent()).includes(siteDis) && (await one.locator(".warn").allTextContents()).join() === "nobody,never",
+      "the list names the key's site, and marks no owner and no expiry");
+    if (SHOTS) await p.screenshot({ path: SHOTS + "keys-3-list.png" });
     // from outside the page: the 401 is the point, not a page error
     const status = async (k) => (await p.request.get(BASE + "/auth/me", { headers: { Authorization: "Bearer " + k } })).status();
     check(await status(key) === 200, "a new API key authenticates");
-    await p.click("#key-list button[data-revoke]");
+    await p.click('#key-list tr[data-key="smoke key"] button[data-revoke]');
     await p.click("#ui-dialog-ok");
     await p.waitForFunction(() => /revoked/.test(document.querySelector("#key-list").textContent), null, { timeout: T });
     check(await status(key) === 401, "the revoked key is refused at once");
     if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-keys.png" });
+    // a disabled person's key is refused, and the page says so (#591)
+    await p.evaluate(async () => {
+      const call = (m, path, body) => fetch(path, { method: m, body: JSON.stringify(body), headers: { "Content-Type": "application/json",
+        Authorization: "Bearer " + localStorage.getItem("baler.token") } }).then((r) => r.json());
+      const u = await call("POST", "/auth/users", { email: "leaver@example.com", role: "viewer" });
+      await call("POST", "/auth/api-keys", { name: "leaver key", user: u.id });
+      await call("PATCH", "/auth/users/" + u.id, { disabled: true });
+      await call("POST", "/auth/api-keys", { name: "short key", expires_in_days: 5 });
+    });
+    await p.click("a[data-tab=jobs]");
+    await p.click("#tab-keys");
+    const leaver = p.locator('#key-list tr[data-key="leaver key"]');
+    await leaver.waitFor({ timeout: T });
+    const said = await leaver.textContent();
+    check(await leaver.locator("[data-revoke]").evaluate((b) => b.getBoundingClientRect().right <= innerWidth), "its Revoke button is still in view");
+    check(/not usable: owner disabled/.test(said) && /works again if they are enabled/.test(said) && !/active/.test(said),
+      "a disabled person's key reads as not usable, and what enabling them does");
+    check(/expires soon/.test(await p.textContent('#key-list tr[data-key="short key"]')), "a key in its last 14 days says it expires soon");
+    if (SHOTS) await p.screenshot({ path: SHOTS + "keys-4-owner-disabled.png" });
+    // the audit names the Console runs above and a refused sign-in, and says what an address behind a proxy is (#599)
+    const no = await p.request.post(BASE + "/auth/login", { data: { email: "leaver@example.com", password: "not the password" } });
+    check(no.status() === 401, "a disabled person can't sign in");
+    await p.click("a[data-tab=users]");
+    await p.click("#user-audit-box summary");
+    await p.waitForSelector("#user-signin-rows", { timeout: T });
+    const audit = await p.textContent("#user-signins");
+    check(/Console run/.test(audit) && /characters, SHA-256/.test(audit) && !/read_all/.test(audit), "the audit shows Console runs, not their text");
+    check(/account disabled\s*leaver@example.com/.test(audit), "a disabled person's sign-in is labelled so");
+    check(/Behind a proxy/.test(await p.textContent("#user-audit-box")), "it says what From is behind a proxy");
+    if (SHOTS) await p.locator("#user-audit-box").screenshot({ path: SHOTS + "audit-1-runs-and-disabled.png" });
+    await p.selectOption("#user-signins-event", "Console run");
+    await p.waitForFunction(() => !/account disabled/.test(document.querySelector("#user-signin-rows").textContent), null, { timeout: T });
+    const kinds = await p.$$eval("#user-signin-rows tbody td:nth-child(2)", (l) => [...new Set(l.map((x) => x.textContent))].join());
+    check(kinds === "Console run", `one kind of entry can be shown alone (${kinds})`);
+    if (SHOTS) await p.locator("#user-audit-box").screenshot({ path: SHOTS + "audit-2-one-kind.png" });
 
     // 7. a scheduled job: saved from the Jobs tab, run now, computes a derived point
     await p.click("a[data-tab=jobs]");

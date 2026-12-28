@@ -569,19 +569,22 @@
     <h1>API keys</h1>
     <p class="muted small">For things that run unattended: the Haxall/SkySpark history extension (its
       <code>authToken</code>), scripts, Grafana. A login lasts 12 hours; a key lasts until it expires or is revoked.
+      Give it the least it needs: a key for a person never reaches more than they do, and stops when they can't sign in.
       Send it as <code>Authorization: Bearer &lt;key&gt;</code>; Haystack clients can use it as their bearer token.
       Every route it can call: <a href="/docs/api" target="_blank" rel="noopener">the API reference</a>.</p>
     <form id="key-form" class="card">
       <div class="row wrap">
         <label class="grow">Name <input name="name" required maxlength="100" placeholder="haxall his ext"></label>
         <label>Role
-          <select name="role"><option>viewer</option><option selected>operator</option><option>admin</option></select>
+          <select name="role"><option selected>viewer</option><option>operator</option><option>admin</option></select>
         </label>
-        <label>Expires in days <input name="days" type="number" min="1" max="3650" placeholder="never"></label>
-        <label title="a key for a user takes their sites, and stops when they can't sign in">For user
-          <select name="user"><option value="">nobody (every site)</option></select></label>
+        <label>Expires in days <input name="days" type="number" min="1" max="3650" value="90" required></label>
+        <label><input name="never" type="checkbox"> Never expires</label>
+        <label title="a key for a person never reaches more than they do, and stops when they can't sign in">For
+          <select name="user" required></select></label>
         <button type="submit" class="primary">Create key</button>
       </div>
+      <div class="row wrap" id="key-sites"></div>
       <div id="key-new" hidden>
         <p class="small"><strong>Copy this key now. It is not shown again.</strong></p>
         <textarea id="key-value" class="mono" rows="3" readonly></textarea>
@@ -637,7 +640,14 @@
       <summary>Audit: sign-ins and changes</summary>
       <h2 class="sub">Changes to users, sites and API keys</h2>
       <div id="user-changes"></div>
-      <h2 class="sub">Sign-ins and sign-outs</h2>
+      <h2 class="sub">Sign-ins, refused requests and Console runs</h2>
+      <p class="muted small">From is the address that connected. Behind a proxy that is the proxy's, and the person's own is
+        not known, unless the server is told which proxies to trust (<code>BALER_TRUSTED_PROXIES</code>). A Console run is
+        shown by its length and a fingerprint (SHA-256), never its text, which can hold a password.</p>
+      <label class="small">Show <select id="user-signins-event"><option value="">everything</option><option>signed in</option><option>signed out</option>
+        <option>wrong password</option><option>account disabled</option><option>throttled</option><option>bad token or API key</option>
+        <option>API key refused</option><option>change refused</option><option>view refused</option><option>Console run</option>
+        <option>password changed</option><option>sign-in refused</option></select></label>
       <div id="user-signins"></div>
     </details>
   </section>

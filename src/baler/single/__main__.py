@@ -40,6 +40,20 @@ def _rows(path: str) -> list[dict]:
     return oh.decode_grid(text).rows
 
 
+def _key_sites(text: str) -> list[str] | None:
+    """--sites as create_api_key takes it: None for every site, else site URIs."""
+    from baler import sparql_terms as sq
+    from baler.single.access import EVERY_SITE, to_uri
+
+    if text.strip() == EVERY_SITE:
+        return None
+    uris = sorted({to_uri(s) for s in text.split(",") if s.strip()})
+    bad = next((u for u in uris if not u.startswith("urn:") or not sq.is_iri(u)), None)
+    if bad is not None or not uris:
+        raise ValueError(f'--sites: not a site id: {bad or "(none given)"}; send ids as the API shows them, or "all"')
+    return uris
+
+
 def main(argv=None) -> int:
     from baler.single import write_guard
 
@@ -76,7 +90,11 @@ def _main(argv=None) -> int:
     k.add_argument("--data", default=os.environ.get("BALER_DATA", "baler-data"))
     k.add_argument("--name", help="create: what the key is for")
     k.add_argument("--role", default="viewer", help="create: admin, operator or viewer")
-    k.add_argument("--expires-days", type=float, help="create: default never")
+    k.add_argument("--expires-days", default=90, help='create: how long it works, default 90; "never" for no expiry')
+    k.add_argument("--sites", default="all", help='create: "all" (the default: every site), or site ids separated by '
+                   "commas. They are not checked against the model: an id that is no site reaches nothing")
+    k.add_argument("--user", help="create: the person it is for (email or id): never more than they reach, and it stops "
+                   "when they can't sign in")
     k.add_argument("--id", help="revoke: the key's id (from list)")
     i = sub.add_parser("import-records")
     i.add_argument("--data", default=os.environ.get("BALER_DATA", "baler-data"))
@@ -170,7 +188,15 @@ def _main(argv=None) -> int:
             accounts = SingleAccounts(pool)
             if args.action == "create":
                 ensure_jwt_secret(pool)
-                token, meta = accounts.create_api_key(args.name or "", args.role, "cli", args.expires_days)
+                try:
+                    owner = args.user and (accounts.get_user(args.user) or accounts.get_user_by_email(args.user))
+                    if args.user and not owner:
+                        raise ValueError(f"no such user: {args.user}")
+                    token, meta = accounts.create_api_key(args.name or "", args.role, "cli", args.expires_days,
+                                                          owner["id"] if owner else None, _key_sites(args.sites))
+                except ValueError as exc:
+                    print(exc, file=sys.stderr)
+                    return 2
                 accounts.record("command line", None, "API key created", meta["name"], None, meta)
                 print(json.dumps(meta, indent=2))
                 print(f"\nkey (shown once; send it as `Authorization: Bearer <key>`):\n{token}")
