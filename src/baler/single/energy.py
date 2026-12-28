@@ -1162,6 +1162,21 @@ def _tagged_elsewhere(app, meters: dict, zones: dict) -> dict:
     return out
 
 
+PER_AREA = {"kwh_per_ft2": "ft²", "kwh_per_m2": "m²"}
+
+
+def _area_in(r: dict, unit: str) -> float | None:
+    """A site's area in `unit`; None with no area, no kWh, or an area whose own unit isn't one."""
+    from baler.single import units
+
+    if not r.get("area") or not r.get("area_unit") or r.get("kwh") is None:
+        return None
+    try:
+        return float(units.convert(r["area"], r["area_unit"], unit))
+    except units.UnitError:
+        return None
+
+
 def _summary(app, rng: str, resolved, v: dict) -> dict:
     v = dict(v)
     start, end = v.pop("_START"), v.pop("_END")
@@ -1173,26 +1188,39 @@ def _summary(app, rng: str, resolved, v: dict) -> dict:
         raise _failed(res)
     rows, peak = res["value"]["rows"], res["value"]["coincident"]
     # QA B10: every figure says what it is per. A site's area carries its unit (ft², m²); kWh per area is per that
-    area_unit = {}
+    from baler.single import weather
+
+    area_unit, site_rec = {}, {}
     for rec in app.backend.read_filter("site", 5000):
+        site_rec[rec["id"].id] = rec
         a = rec.get("area")
         area_unit[rec["id"].id] = getattr(a, "unit", None) or None
+    size: dict = {}
     for r in rows:
         r["area_unit"] = area_unit.get(r["site"]) if r.get("area") else None
         r["kwh_per_area_unit"] = f"kWh/{r['area_unit']}" if r["area_unit"] else ("kWh per area" if r.get("area") else None)
+        # the same figure in either unit, so sites recorded in ft² and m² can be shown and ranked in one (#558)
+        for k, u in PER_AREA.items():
+            size[k, r["site"]] = a = _area_in(r, u)
+            r[k] = round(r["kwh"] / a, 6) if a else None
         # from the base's own unit, not from whether the number is over 40
         # the unit's own name (units.name: "degF", "fahrenheit" are °F), never a guess from an "F" in it
         from baler.single import units as _units
         u = r.get("dd_base_unit")
+        r["weather_kind"] = weather.kind(site_rec.get(r["site"]), v["WEATHER"].get(r["site"]))  # simulated, estimated (#536)
         r["degree_day_unit"] = f"{_units.name(u)}·day" if u and r.get("dd_base") is not None else None
     tot = {k: round(sum(r[k] for r in rows if r.get(k) is not None), 2) if any(r.get(k) is not None for r in rows)
            else None for k in ("kwh", "cost", "cost_energy", "cost_demand", "cost_fixed")}
     area = sum(r["area"] for r in rows if r.get("area") and r.get("kwh") is not None)
     units = {r["area_unit"] for r in rows if r.get("area") and r.get("kwh") is not None}
     # sites measured in different units (ft² and m²) don't add up to one area
-    tot["kwh_per_area"] = round(tot["kwh"] / area, 4) if area and tot["kwh"] is not None and len(units) == 1 else None
+    used = sum(r["kwh"] for r in rows if r.get("area") and r.get("kwh") is not None)  # of the sites that area is of
+    tot["kwh_per_area"] = round(used / area, 4) if area and len(units) == 1 else None
     tot["kwh_per_area_unit"] = f"kWh/{next(iter(units))}" if len(units) == 1 and None not in units else None
     tot["area_note"] = "sites' areas are in different units: no total per area" if len(units) > 1 else None
+    for k in PER_AREA:  # the use of the sites with an area, over their area
+        sized = [(r["kwh"], size[k, r["site"]]) for r in rows if size[k, r["site"]]]
+        tot[k] = round(sum(x for x, _a in sized) / sum(a for _x, a in sized), 6) if sized else None
     # QA audit 6: a site whose demand or fixed is null (months only partly covered) makes the total
     # unknown, not 0.00: the total is null with the sites' notes, as on the site rows
     costed = [r for r in rows if r.get("cost") is not None]
@@ -1370,6 +1398,7 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
                        "Site calendar not used: it has no closed days or holidays in the baseline or this period, so "
                        "every weekday counts as a working day.")
     model["degree_day_unit"] = b.get("degree_day_unit")
+    model["weather_kind"] = b.get("weather_kind") if f["weather"] else None
     # the days compared in both: whole ones, less the closed days a model left out
     shared = sorted((set(series(b)[0]) - set(f["closed_days_left_out"]))
                     & (set(series(r)[0]) - set(rep["closed_days_left_out"])))

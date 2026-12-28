@@ -58,7 +58,7 @@ COLS = ["type", "id", "name", "equip", "markers", "unit", "kind", "path", "value
 POINT_HIDDEN = {"point", "his", "cur", "writable"}
 KINDS = ("Number", "Bool", "Str")
 NOT_MARKERS = {"id", "dis", "kind", "unit", "tz", "navName", "curVal", "curStatus", "writeVal", "mod", "enum",
-               "hisStart", "hisEnd", "minVal", "maxVal", "precision"}  # value tags, never markers
+               "hisStart", "hisEnd", "minVal", "maxVal", "precision", "limitLow", "limitHigh", "limitSource"}  # value tags, never markers
 # not in the values cell: what the other columns carry, what comes from links or live history, the site's tz,
 # and the connector's own tags (src*: where it read the point)
 NOT_VALUES = {"id", "dis", "navName", "navId", "unit", "kind", "tz", "mod", "curVal", "curStatus", "curErr",

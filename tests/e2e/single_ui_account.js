@@ -3,7 +3,7 @@
 const { chromium } = require("playwright");
 const { BASE, PASS } = process.env, SHOTS = process.env.SHOTS || "";
 const T = 60000;
-const SETUP = { admin: "Setup jobs connectors tagging keys users console", operator: "Setup jobs connectors tagging", viewer: "Setup jobs tagging" };
+const SETUP = { admin: "Setup jobs connectors tagging keys users audit system security console", operator: "Setup jobs connectors tagging", viewer: "Setup jobs tagging" };
 function check(cond, what) { if (!cond) throw new Error("check failed: " + what); console.log("ok", what); }
 
 (async () => {
@@ -51,7 +51,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     // the pages in groups, a role's own only (#388); each of them opens
     const nav = await p.$$eval("#tabs [role=group]", (l) => l.map((g) => [g.getAttribute("aria-label"),
       ...[...g.querySelectorAll("a")].filter((a) => a.offsetParent).map((a) => a.dataset.tab)].join(" ")));
-    check(JSON.stringify(nav) === JSON.stringify(["Every day today findings alarms", "Look closer points energy dash calcs", SETUP[role]]),
+    check(JSON.stringify(nav) === JSON.stringify(["Every day today findings alarms inhand", "Look closer points energy dash calcs", SETUP[role]]),
       `${role} sees the pages it can use, grouped: ${nav.join(" | ")}`);
     for (const tab of nav.flatMap((g) => g.split(" ")).filter((x) => /^[a-z]+$/.test(x) && !["day", "closer"].includes(x))) {
       await p.click(`a[data-tab=${tab}]`);

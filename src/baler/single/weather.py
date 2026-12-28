@@ -23,6 +23,8 @@ further from Open-Meteo's archive. A background loop syncs every
 BALER_WEATHER_EVERY_S (default 3600).
 
     GET  /weather                       sites with coordinates and their sync state
+    GET  /weather/site?site=            where one site's weather comes from, what it goes without, and its outdoor air
+                                        sensors beside that weather over the last 7 days. Any role
     POST /weather/sites {site, lat, lon, units: metric|imperial}     (admin)
     DELETE /weather/sites/<site ref>                                  (admin)
     POST /weather/sync {site?, start?}                                (admin)
@@ -38,6 +40,7 @@ from datetime import date, datetime, timezone
 
 import requests
 
+from baler import hisquery
 from baler import sparql_terms as sq
 from baler.single import write_guard
 
@@ -83,6 +86,96 @@ def sites(app) -> list[dict]:
                     "from": "set" if row else "geoCoord",
                     "last_sync": row[4] if row else None, "last_ok": None if not row or row[5] is None else bool(row[5]),
                     "last_error": row[6] if row else None, "last_samples": row[7] if row else None})
+    return out
+
+
+# ------------------------------------------------------------------ where a site's weather comes from (#536)
+
+SAYS_SOURCE = "Open-Meteo"
+KIND_SAYS = {"simulated": "simulated weather, not measured",
+             "estimated": "weather estimated by a model for the site's coordinates (" + SAYS_SOURCE + "), not measured"}
+LOSES = ("heating and cooling degree days", "an energy baseline that allows for the weather, so a cold month can look like waste",
+         "KPIs per degree day")
+COMPARE_DAYS, COMPARE_MIN_HOURS = 7, 24
+
+
+def kind(rec: dict | None, point: str | None) -> str | None:
+    """What a site's degree days are read from, when it isn't a measurement: simulated, or estimated by a model.
+    `point`: the weather point's id or uri; None for a site with none, or with a station of its own."""
+    from baler import haystack_api as ha
+
+    if not point:
+        return None
+    if "weatherSimulated" in (rec or {}):
+        return "simulated"
+    return "estimated" if ha.ref_to_uri(point).startswith("urn:point:weather/") else None
+
+
+def about(app, site: dict) -> dict:
+    """One site's weather for its page. `site`: its record. LBNL's Primer on Organizational Use of EMIS (2nd ed.,
+    2021) asks that weather feeds be verified before go-live: `compare` is that check."""
+    from baler.single import energy
+
+    sid = site["id"].id
+    point = energy._weather_by_site(app, [sid]).get(sid)
+    rec = (app.backend.read_filter(f"id=={hisquery.ref(point)}", 1) or [None])[0] if point else None
+    row = next((s for s in sites(app) if s["site_ref"] == sid), None)
+    k = kind(site, point)
+    out = {"site": sid, "dis": str(site.get("dis") or sid), "kind": k,
+           "source": "simulated" if k == "simulated" else SOURCE if k or row else "station" if point else "none",
+           "lat": row and row["lat"], "lon": row and row["lon"], "last_sync": row and row["last_sync"], "last_ok": row and row["last_ok"],
+           "last_error": f"it couldn't be read from {SAYS_SOURCE}" if row and row["last_ok"] is False else None,  # its own words are in GET /weather
+           "loses": [], "compare": []}
+    has = rec is not None and rec.get("hisEnd") is not None
+    if not has:
+        out["loses"] = list(LOSES)
+        out["says"] = "no weather yet: the source hasn't answered" if row else "no weather source"
+    else:
+        out["says"] = KIND_SAYS.get(k) or f"measured by the site's own weather station ({rec.get('dis') or point})"
+        out["dd_not_judged"] = dd_not_judged(site.get("geoCountry"), rec.get("unit"))
+        out["compare"] = compare(app, sid, rec)
+    return out
+
+
+def _hours(conn, uri: str, start_ms: int, end_ms: int) -> dict[int, float]:
+    """{hour: the mean of the readings within half an hour of it}: the weather's own readings are on the hour."""
+    from baler.single import history
+
+    ts, vals = history.read_arrays(conn, uri, start_ms, end_ms)
+    by: dict[int, list] = {}
+    for t, v in zip(ts.tolist(), history._as_list(vals)):
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            by.setdefault((t + 1_800_000) // 3_600_000, []).append(v)
+    return {hour: sum(v) / len(v) for hour, v in by.items()}
+
+
+def compare(app, sid: str, weather: dict) -> list[dict]:
+    """The site's outdoor air temperature sensors against its weather over the last COMPARE_DAYS days, in the
+    weather's unit: the mean and the largest hourly difference, over the hours both have."""
+    from baler import haystack_api as ha
+    from baler.single import units
+
+    end = int(time.time() * 1000)
+    start = end - COMPARE_DAYS * 86_400_000
+    out = []
+    with app.pool.connection() as conn:
+        base = _hours(conn, ha.ref_to_uri(weather["id"].id), start, end)
+        for p in app.backend.read_filter(f"point and outside and air and temp and sensor and not weather and siteRef=={hisquery.ref(sid)}", None):
+            row = {"point": p["id"].id, "dis": str(p.get("dis") or p["id"].id), "unit": weather.get("unit"), "hours": 0,
+                   "mean_diff": None, "max_diff": None, "says": None}
+            out.append(row)
+            try:
+                f, off = units.factor(p.get("unit"), weather.get("unit"))
+            except units.UnitError as exc:
+                row["says"] = str(exc)
+                continue
+            got = _hours(conn, ha.ref_to_uri(row["point"]), start, end)
+            diffs = [got[x] * f + off - base[x] for x in got.keys() & base.keys()]
+            row["hours"] = len(diffs)
+            if len(diffs) < COMPARE_MIN_HOURS:
+                row["says"] = f"only {len(diffs)} hours in the last {COMPARE_DAYS} days have both: too few to compare"
+                continue
+            row["mean_diff"], row["max_diff"] = round(sum(diffs) / len(diffs), 1), round(max(diffs, key=abs), 1)
     return out
 
 
@@ -220,6 +313,21 @@ def register(app) -> None:
 
             sc = access.scope(app, claims)
             send_json(h, 200, [s for s in sites(app) if not access.limited(sc) or sc.allows_site(s.get("site_uri"))])
+
+    @app.route("GET", "/weather/site")
+    def get_site(h, app, path, query, body):
+        claims = require(h, app)
+        if not claims:
+            return
+        from baler.single import access
+
+        uri = ha.ref_to_uri((query.get("site") or [""])[0].lstrip("@"))
+        sc = access.scope(app, claims)
+        rec = next((r for r in app.backend.read_filter("site", None) if ha.ref_to_uri(r["id"].id) == uri), None)
+        if rec is None or (access.limited(sc) and not sc.allows_site(uri)):
+            send_json(h, 404, {"error": "no such site"})
+            return
+        send_json(h, 200, about(app, rec))
 
     @app.route("POST", "/weather/sites")
     def set_site(h, app, path, query, body):

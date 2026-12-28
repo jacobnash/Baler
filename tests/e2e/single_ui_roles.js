@@ -88,7 +88,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
       operator: { consoleTab: false, keysTab: false, newSite: true, editTags: true, addEquip: true, whoDeletes: true, ruleForm: false, ruleEdit: false,
                   rulePacks: false, notify: false, dashNew: true, jobForm: false, consoleRoute: false },
     };
-    const adminOnly = ["alarms", "calcs", "energy", "jobs"], editorOnly = ["points", "dash", "tagging"];
+    const adminOnly = ["alarms", "calcs", "jobs"], editorOnly = ["points", "dash", "energy", "tagging"];
     const silent = { admin: [], operator: [...adminOnly, "connectors"], viewer: [...adminOnly, ...editorOnly] };  // tabs with a note
     await p.goto(BASE + "/");
     for (const role of ["admin", "viewer", "operator"]) {

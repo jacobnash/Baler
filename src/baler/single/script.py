@@ -629,6 +629,12 @@ class Console:
             parent = req.get("equip") or req.get("site")  # a KPI can belong to a whole site
             owner = ha.ref_to_uri(str(parent)) if parent else None
             kpi = bool(tags.get("kpi"))
+            if kpi and owner:
+                from baler.single import kpis
+
+                why = kpis.script_clash(app, name, owner)
+                if why:
+                    raise ValueError(why)
             topic = _legacy_topic(app, name, owner, kpi, tags) or snapshot_topic(app, name, owner, kpi)
             with edit.lock(app):  # the record lock, as every record write takes
                 uri = ingest_tags(app.store, topic, tags)
