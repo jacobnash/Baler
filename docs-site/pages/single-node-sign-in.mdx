@@ -95,6 +95,32 @@ used. A session appears with its first request after signing in. An admin can en
 is refused from its next request on. The same is at `GET /auth/sessions` and
 `DELETE /auth/sessions/{id}`. Ending one is recorded in the changes list, with who did it.
 
+## When the only person who may save code loses their password
+
+An admin who doesn't hold the code grant can't reset the password of one who does, nor give the grant. If
+one person holds it and can't sign in, someone who can run commands on the server gets them back in, with
+the server running:
+
+```sh
+python -m baler.single api-key create --data <data folder> --name recovery --role admin \
+    --user them@example.com --expires-days 1
+```
+
+It prints an admin key that acts for that person. (If the server is given `BALER_JWT_SECRET`, run the command
+with the same value, or the server won't accept the key.) With it:
+
+1. `GET /auth/users` to find the person's `id`.
+2. `POST /auth/users/<id>/password` with `{}`. The answer holds a one-time password, which they replace when
+   they sign in. Their own `POST /auth/password` needs the old password, so it is no help here.
+3. Revoke the key on the Keys tab, or with `api-key revoke --id <key id>`.
+
+Send the key as `Authorization: Bearer <key>`. The key and the reset are both in the audit. A disabled
+person's key doesn't work: another admin enables them first.
+
+`create-admin` doesn't help: on an install that has an admin, the account it makes doesn't hold the grant. If
+the only holder is deleted, or made something other than an admin, nothing in Baler gives the grant back
+except restoring a backup. So give it to a second admin.
+
 ## Behind a reverse proxy: `BALER_TRUSTED_PROXIES`
 
 Behind a proxy, every connection comes from the proxy. Without this setting, all clients share one

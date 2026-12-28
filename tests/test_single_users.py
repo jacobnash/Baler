@@ -501,6 +501,12 @@ def test_only_a_holder_of_the_code_grant_can_act_as_one(srv):
         assert acc.get_user(hid)["password_hash"] == before
         assert call(base, who, "PATCH", f"/auth/users/{pid}", {"code": True}).status_code == 403
         assert call(base, who, "POST", "/script/functions", FN).status_code == 403
+    for role in (" admin", "admin\n", "\tadmin ", "ADMIN", "Admin", ["admin"]):  # however it is spelt: refused, or no such role
+        r = call(base, plain, "POST", "/auth/api-keys", {"name": "borrowed", "role": role, "user": hid})
+        assert r.status_code == (403 if isinstance(role, str) and role.strip() == "admin" else 400), (role, r.text)
+    for who in (f"%20{hid}", f"{hid}%20", hid.upper(), f"{hid}/"):  # the reset reads the person from the path only
+        assert call(base, plain, "POST", f"/auth/users/{who}/password", {}).status_code in (403, 404), who
+    assert acc.get_user(hid)["password_hash"] == before
     assert "borrowed" not in {k["name"] for k in acc.list_api_keys()}
     # what an admin without it could do and still can: a lesser key, and a password of someone without the grant
     assert call(base, plain, "POST", "/auth/api-keys", {"name": "read", "role": "viewer", "user": hid}).status_code == 201
@@ -530,3 +536,28 @@ def test_a_reset_by_a_holder_of_the_grant_must_still_be_replaced(srv):
     assert not app.accounts.get_user(two)["must_change"]
     assert call(base, holder, "POST", f"/auth/users/{two}/password", typed).status_code == 200
     assert app.accounts.get_user(two)["must_change"]
+
+
+def test_the_command_line_gets_back_in_when_the_only_holder_of_the_grant_lost_their_password(srv):
+    """The recovery step in single-node-sign-in.mdx: `api-key create --role admin --user <them>`, beside the server."""
+    import os
+    import subprocess
+    import sys
+
+    base, app = srv
+    app.accounts.create_user("plain@example.com", PW, "admin")
+    hid = uid(app, "admin@example.com")
+    assert call(base, tok(base, "plain@example.com"), "POST", f"/auth/users/{hid}/password", {}).status_code == 403
+    r = subprocess.run([sys.executable, "-m", "baler.single", "api-key", "create", "--data", os.path.dirname(app.pool.path),
+                        "--name", "recovery", "--role", "admin", "--user", "admin@example.com", "--expires-days", "1"],
+                       capture_output=True, text=True, timeout=60, check=False)
+    assert r.returncode == 0, r.stderr
+    key = r.stdout.strip().splitlines()[-1]
+    assert next(u for u in call(base, key, "GET", "/auth/users").json() if u["email"] == "admin@example.com")["id"] == hid
+    r = call(base, key, "POST", f"/auth/users/{hid}/password", {})
+    assert r.status_code == 200, r.text
+    once = r.json()["one_time_password"]
+    r = login(base, "admin@example.com", once)
+    assert r.status_code == 200 and r.json()["user"]["must_change"] is True
+    r = call(base, r.json()["token"], "POST", "/auth/password", {"current": once, "new": NEW})
+    assert r.status_code == 200 and call(base, r.json()["token"], "POST", "/script/functions", FN).status_code < 300

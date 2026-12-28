@@ -883,7 +883,7 @@ def _core_routes(app: App) -> None:
         claims = require(h, app, "admin")
         if claims:
             req = json_body(h)
-            owner = None
+            owner, role = None, text(req, "role", "viewer")  # read once: what is checked is what the key is made with
             if req.get("user") not in (None, ""):
                 who = req["user"]
                 found = (app.accounts.get_user(who) or app.accounts.get_user_by_email(who)) if isinstance(who, str) else None
@@ -892,7 +892,7 @@ def _core_routes(app: App) -> None:
                     return
                 owner = found["id"]
                 # an admin key does what its person may, saving code included: now, or once they are given the grant
-                if (req.get("role") == "admin" and found["role"] == "admin" and owner != app.accounts.person_of(claims)
+                if (role == "admin" and found["role"] == "admin" and owner != app.accounts.person_of(claims)
                         and not app.accounts.may_save_code(claims)):
                     send_json(h, 403, {"error": "only an admin who holds the code grant may make an admin key for another "
                                                 "admin: make it for yourself, or for nobody"})
@@ -902,7 +902,7 @@ def _core_routes(app: App) -> None:
                     _who as who_is,  # a key by its name, never its id
                 )
 
-                token, meta = app.accounts.create_api_key(text(req, "name"), text(req, "role", "viewer"),
+                token, meta = app.accounts.create_api_key(text(req, "name"), role,
                                                           who_is(app, claims) or claims.get("sub"),
                                                           req.get("expires_in_days", DEFAULT_KEY_DAYS), owner,
                                                           access.sites_to_give(app, claims, req))

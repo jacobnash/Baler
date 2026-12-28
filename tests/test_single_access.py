@@ -665,3 +665,28 @@ def test_a_refusal_is_not_held_up_by_another_writer_and_a_loop_writes_little(mak
         seen.add(writes())
     assert len(seen) <= 5 and rows() == ["GET /auth/api-keys, as viewer (100 times within 10 minutes)"]  # at 16, 32, 64
     other.close()
+
+
+def test_the_failure_counts_stay_small_whatever_is_sent(make, monkeypatch):
+    _base, app, clock = make()
+    t = app.accounts.throttle
+    long = "a" * 15_000 + "@example.com"
+    t.failed(th.Throttle.login_keys("10.0.0.1", long), "wrong password", long, "10.0.0.1")
+    assert max(len(part) for key in t._fails for part in key) == 254
+    monkeypatch.setattr(th, "FAILS", 50)
+    t._sweep_at = 50
+    monkeypatch.setattr(t, "audit", lambda *a, **k: 0)
+
+    def fail(n, name):
+        for i in range(n):
+            t.failed(th.Throttle.login_keys(f"10.1.{name}.{i}", f"{name}-{i}@example.com"), "wrong password",
+                     f"{name}-{i}@example.com", None)
+
+    fail(100, 1)
+    assert len(t._fails) == 303  # none is older than FORGET: a count that still holds someone is never dropped
+    clock.t += th.FORGET + 1
+    fail(200, 2)
+    assert len(t._fails) == 600  # the first hundred's are gone
+    clock.t += th.FORGET + 1
+    fail(250, 3)
+    assert len(t._fails) < 1250

@@ -36,6 +36,7 @@ ACCOUNT_SLOW = 30
 SLOW_DELAY = 1.0
 MAX_DELAY = 300.0
 FORGET = 900.0
+FAILS = 4000  # counts held before the forgotten ones (FORGET) are dropped
 KEEP = 10_000  # audit rows kept of each event: a flood of bad keys can't fill the disk, nor push the sign-ins out
 # ponytail: a refusal, a dead key's use or a Console run repeated by the same caller from the same address is one row
 # for REPEAT_S from its first, with a count. The count is kept in memory and stored at each power of two (a loop would
@@ -62,7 +63,7 @@ def _times(detail: str, n: int) -> str:
 
 
 def _norm(email: str) -> str:
-    return email.strip().lower()
+    return email.strip().lower()[:WHO]  # as typed by anyone: no account has a longer one
 
 
 class Throttle:
@@ -70,6 +71,7 @@ class Throttle:
         self.pool, self._now, self._wall = pool, now, wall
         self._lock = threading.Lock()
         self._fails: dict[tuple, tuple[int, float]] = {}  # key -> (failures in a row, monotonic time of the last)
+        self._sweep_at = FAILS  # entries in _fails at which failed() next drops the forgotten ones
         self._rows: dict[tuple, tuple[int, int, float]] = {}  # audit_repeats: what -> (row id, times, when it began)
         with pool.connection() as conn:
             conn.execute(SCHEMA)
@@ -126,6 +128,9 @@ class Throttle:
             for k in keys + ([("account", _norm(who))] if who else []):
                 n, _ = self._count(k, now)
                 self._fails[k] = (n + 1, now)
+            if len(self._fails) > self._sweep_at:
+                self._fails = {k: v for k, v in self._fails.items() if now - v[1] <= FORGET}
+                self._sweep_at = max(FAILS, 2 * len(self._fails))  # not a pass over all of them at every failure
         self.audit(event, who, ip, detail)
 
     def succeeded(self, email: str, ip: str | None) -> None:
@@ -159,7 +164,7 @@ class Throttle:
                 yield conn
             finally:
                 if wait_ms is not None:
-                    conn.execute(f"PRAGMA busy_timeout={was}")
+                    conn.execute(f"PRAGMA busy_timeout={int(was)}")
 
     def audit_repeats(self, event: str, who: str | None, ip: str | None, detail: str = "", quick: bool = False) -> None:
         """audit() for what a client can do in a loop: the same again within REPEAT_S counts up in the row it has.

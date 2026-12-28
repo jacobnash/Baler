@@ -150,7 +150,7 @@ REVIEWED = {
     "a savepoint name of our own counter (sp1, sp2...), or a pragma value of ours": [
         ("single/db.py", "name"), ("single/db.py", "_synchronous()"), ("single/db.py", "cache_kb()"),
         # throttle.writing: how long to wait for another writer, and putting back what the connection had
-        ("single/throttle.py", "int(wait_ms)"), ("single/throttle.py", "was"),
+        ("single/throttle.py", "int(wait_ms)"), ("single/throttle.py", "int(was)"),
     ],
     "a relation or index name from the database's own catalogue, quoted there with format('%I.%I')": [
         ("history_keeper.py", "rel"), ("history_keeper.py", "sql.SQL(idx)"), ("history_keeper.py", "sql.SQL(c.compressed_rel)"),
