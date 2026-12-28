@@ -49,7 +49,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   check(c[3].startsWith("250") && c[3].includes(`30 min ending ${PEAK}`), `last month's peak is the 30-minute average, with when: "${c[3]}"`);
   check(c[6] === "3,750.00" && c[7] === "80.00", `one month: 250 kW x 15 = 3,750.00 demand, 80.00 fixed: ${c[6]}, ${c[7]}`);
   const said = await p.textContent("#en-msg");
-  check(said.startsWith(`lastMonth (${process.env.LM}, America/New_York)`), `B5: the dates the word meant: "${said}"`);
+  check(said.startsWith(`last calendar month (${process.env.LM}, America/New_York)`), `B5: the dates the word meant: "${said}"`);
 
   await show("yesterday");
   c = await cells();
@@ -61,9 +61,9 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("a[data-tab=alarms]");
   await p.waitForFunction(() => document.querySelector("#faults-info").textContent !== "", null, { timeout: T });  // its first load
   await p.selectOption("#faults-range", "lastMonth");
-  await p.waitForFunction(() => document.querySelector("#faults-info").textContent.startsWith("lastMonth ("), null, { timeout: T });
+  await p.waitForFunction(() => document.querySelector("#faults-info").textContent.startsWith("last calendar month ("), null, { timeout: T });
   const faults = await p.textContent("#faults-info");
-  check(faults.startsWith(`lastMonth (${process.env.LM}, America/New_York)`), `and fault history says the same dates: "${faults}"`);
+  check(faults.startsWith(`last calendar month (${process.env.LM}, America/New_York)`), `and fault history says the same dates: "${faults}"`);
   check(errs.length === 0, "no page errors or native dialogs: " + errs.join("; "));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });

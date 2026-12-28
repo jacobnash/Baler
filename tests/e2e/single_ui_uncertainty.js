@@ -21,7 +21,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("a[data-tab=points]");
   await p.waitForSelector("#view-points:not([hidden])", { timeout: T });
   await p.click("a[data-tab=energy]");
-  await p.waitForFunction(() => /^pastMonth \(/.test(document.querySelector("#en-msg").textContent), null, { timeout: T });
+  await p.waitForFunction(() => /^past 30 days \(/.test(document.querySelector("#en-msg").textContent), null, { timeout: T });
   await p.selectOption("#bl-site", { label: "Riverside Hospital" });
   const [from, to] = process.env.BASELINE.split("..");
   // #497: dates come from pickers, and start as the year before the period

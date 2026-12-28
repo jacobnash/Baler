@@ -63,7 +63,7 @@
     <div class="split">
       <aside class="pane tree-pane">
         <form id="search-form">
-          <label for="search" class="small">Haystack filter <span class="muted">(tags, as in read_all; or a name, e.g. VAV-1-01)</span></label>
+          <label for="search" class="small">Search <span class="muted">by name, e.g. VAV-1-01, or by tags joined with and, or, not</span></label>
           <div class="row">
             <input id="search" placeholder="e.g. point and temp and equipRef->ahu" class="mono"
                    title="A Haystack filter: tag names joined by and, or, not; e.g. ahu and not airHandlingEquip, point and unit==&quot;°F&quot;">
@@ -144,8 +144,8 @@
     <h2 class="sub">Fault history</h2>
     <div class="row wrap">
       <label>Period <select id="faults-range"><option>today</option><option>yesterday</option>
-        <option selected>pastWeek</option><option>pastMonth</option><option>thisMonth</option><option>lastMonth</option>
-        <option>pastYear</option></select></label>
+        <option value="pastWeek" selected>past 7 days</option><option value="pastMonth">past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option>
+        <option value="pastYear">past year</option></select></label>
       <span id="faults-info" class="muted small"></span>
     </div>
     <div id="faults-list"></div>
@@ -260,7 +260,7 @@
       <label>Equipment <select id="dash-equips" multiple size="3"></select></label>
       <label>Period <select id="dash-range">
         <option value="">(saved)</option><option>today</option><option>yesterday</option>
-        <option>pastWeek</option><option>pastMonth</option><option>thisMonth</option><option>lastMonth</option></select></label>
+        <option value="pastWeek">past 7 days</option><option value="pastMonth">past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option></select></label>
       <button type="button" id="dash-apply" class="primary">Show</button>
       <button type="button" id="dash-print">Report (print / PDF)</button>
       <button type="button" id="dash-copy" title="a link to this view, with these sites and period">Copy link</button>
@@ -325,8 +325,8 @@
     <div class="row wrap">
       <h1 class="grow">Energy</h1>
       <label>Sites <select id="en-sites" multiple size="3" title="none selected = every site"></select></label>
-      <label>Period <select id="en-range"><option>yesterday</option><option>pastWeek</option>
-        <option selected>pastMonth</option><option>thisMonth</option><option>lastMonth</option><option>thisYear</option></select></label>
+      <label>Period <select id="en-range"><option>yesterday</option><option value="pastWeek">past 7 days</option>
+        <option value="pastMonth" selected>past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option><option value="thisYear">this year so far</option></select></label>
       <button type="button" id="en-show" class="primary">Show</button>
       <span id="en-msg" class="small muted"></span>
     </div>
@@ -352,7 +352,7 @@
     <h2 class="sub">Site calendar</h2>
     <p class="muted small">The days a site isn't in its normal use. <b>Closed</b>: a school's breaks, a shutdown, a refit.
       <b>Holiday</b>: run as a weekend day. Baselines read them (a closed week isn't a saving), time-of-use weekday rates
-      don't apply on them, and rules' <code>occupied()</code> is false on them.</p>
+      don't apply on them, and rules that look at occupied hours count them as unoccupied.</p>
     <div class="row wrap"><label>Site <select id="cal-site"></select></label><span id="cal-msg" class="small muted"></span></div>
     <p class="small muted not-admin">Read-only: an admin changes closed days and holidays.</p>
     <div id="cal-list"></div>
@@ -444,7 +444,7 @@
   <!-- field connectors: BACnet and Modbus through Windrow, run by this server -->
   <section id="view-connectors" class="view" hidden>
     <h1>Connectors</h1>
-    <p class="muted small">BACnet (and Modbus) devices on the building's network, read by Windrow, which this server runs.
+    <p class="muted small">BACnet (and Modbus) devices on the building's network, read by the BACnet driver (a program named Windrow), which this server runs.
       Readings arrive as points with names, units and proposed tags; map each piece of equipment onto a site.
       Commands to devices go through each point's Command card, not here.</p>
     <p class="small muted not-admin">Read-only: an admin turns BACnet on or off and finds devices.</p>
@@ -488,7 +488,7 @@
             with the URL <code>https://station/haystack</code>.</p></details>
         <details data-route="bacnet"><summary><strong>BACnet</strong> (if the station exports its points as a BACnet server)</summary>
           <p><em>On the station:</em> its BACnet export (a BACnet server device) on the building network. <em>Gives:</em>
-            live values with names and units, read through Windrow by the BACnet card above, like any other BACnet device.
+            live values with names and units, read by the BACnet driver on the card above, like any other BACnet device.
             <em>Not:</em> the station's histories.</p></details>
         <details data-route="mqtt"><summary><strong>MQTT</strong> (if the station publishes to a broker)</summary>
           <p><em>On the station:</em> an MQTT driver that publishes to this server's broker (port 1883) with a Baler
@@ -634,7 +634,7 @@
   <section id="view-users" class="view" hidden>
     <h1>Users</h1>
     <p class="muted small">Viewers read; operators also acknowledge, write points and edit records; admins change
-      everything here. A <em>device</em> account is an MQTT publisher (Windrow) and can't sign in. Any change to a user
+      everything here. A <em>device</em> account is a program that sends readings, such as the BACnet driver, and can't sign in. Any change to a user
       signs them out everywhere.</p>
     <form id="user-form" class="card">
       <div class="row wrap">
@@ -710,7 +710,7 @@
   <!-- 4. python console -->
   <section id="view-console" class="view" hidden>
     <p id="console-denied" class="card error" hidden>The Python console is for admins only. Ask an admin to run scripts for you.</p>
-    <p id="confinement" class="small muted" hidden></p>
+    <div id="confinement" class="small muted" hidden></div>
     <div class="split" id="console-body">
       <div class="pane console-pane">
         <div class="row wrap">

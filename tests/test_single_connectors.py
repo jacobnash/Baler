@@ -158,7 +158,7 @@ def test_settings_are_an_admins_and_checked(node):
     assert got[0] == ("op@example.com", "POST discover", False, "admins only"), got
     assert ("admin@example.com", "settings", False, "the request body isn't valid JSON") in got
     assert ("op@example.com", "settings", False, "admins only") in got
-    assert ("admin@example.com", "settings", False, "pick the network interface Windrow speaks BACnet on first") in got
+    assert ("admin@example.com", "settings", False, "pick the network interface for BACnet first") in got
     refused = next(r for r in rows if r["who"] == "op@example.com" and r["action"] == "settings")
     assert refused["detail"] == {"enabled": True, "address": "127.0.0.1/8"}  # what was tried, too
 

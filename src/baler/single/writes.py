@@ -405,7 +405,7 @@ class Writes:
     def commander(self):
         if self._commander is None:
             if getattr(self.app, "mqtt", None) is None:  # not up yet (or off): try again later, don't fall back
-                raise WriteError("no MQTT broker running here, so no route to Windrow", 503)
+                raise WriteError("no MQTT broker running here, so no route to the BACnet driver", 503)
             self._commander = make_commander(self.app)
         return self._commander
 
@@ -415,7 +415,7 @@ class Writes:
         site, inst = (equip or {}).get("windrowSite"), (equip or {}).get("windrowInstance")
         if not isinstance(site, str) or not isinstance(inst, str):
             raise WriteError(f"no command route for {what}: its equipment has no windrowSite/windrowInstance "
-                             "(Windrow runs without --site-id, or isn't connected)")
+                             "(the BACnet driver has no site id, or isn't connected)")
         return site, inst
 
     def _settled(self):
@@ -757,7 +757,7 @@ class Writes:
         for c in conns if isinstance(conns, list) else []:
             if str(c.get("topic_prefix", "")).rstrip("/") == prefix.rstrip("/"):
                 return site, inst, c["id"]
-        raise WriteError(f"Windrow {site}/{inst} has no BACnet connection for {prefix}")
+        raise WriteError(f"the BACnet driver {site}/{inst} has no connection for {prefix}")
 
     def schedules(self, ref: str, scope) -> dict:
         uri, rec = self._equip(ref)

@@ -506,7 +506,7 @@
     fillSelect($("#dash-sites"), v.choices.sites, chosen);
     fillSelect($("#dash-equips"), v.choices.equips.filter((e) => !chosen.length || chosen.includes(e.siteRef)), v.scope.equips);
     $("#dash-range").value = range || "";
-    msg.textContent = `${chosen.length ? `${chosen.length} site${chosen.length > 1 ? "s" : ""}` : "all sites"} · ${v.range}${period(v.resolved)} · ${Math.round(performance.now() - t0)} ms`;
+    msg.textContent = `${chosen.length ? `${chosen.length} site${chosen.length > 1 ? "s" : ""}` : "all sites"} · ${rangeWords(v.range)}${period(v.resolved)} · ${Math.round(performance.now() - t0)} ms`;
     // the report's PROVISIONAL stamp, on screen too (export = screen, both ways)
     const prov = $("#dash-provisional");
     prov.hidden = !(v.provisional && v.provisional.length);
@@ -852,7 +852,7 @@
     let e;
     try { ({ data: e } = await api("GET", `/energy?${q}`)); } catch (err) { if (ok()) msg.textContent = err.message; return; }
     if (!ok()) return;
-    msg.textContent = `${e.range}${period(e.resolved)} · ${Math.round(performance.now() - t0)} ms`;
+    msg.textContent = `${rangeWords(e.range)}${period(e.resolved)} · ${Math.round(performance.now() - t0)} ms`;
     showKpis(q);
     if (!EN.baselinePicked) {  // the year before this period, until someone picks dates
       const ymd = e.resolved.first, back = (n) => BalerChart.wall(Date.parse(ymd) - n * 86400e3, "UTC").slice(0, 10);
@@ -863,7 +863,7 @@
     const cur = e.totals.currency && e.totals.currency !== "mixed" ? ` (${e.totals.currency})` : "";
     const areaUnits = [...new Set(e.sites.map((r) => r.kwh_per_area_unit).filter(Boolean))];
     const perArea = e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
-    const cols = ["Site", "Meters", "kWh", "Peak kW", `Cost${cur}`, "Energy", "Demand", "Fixed", perArea, "HDD", "CDD", "Tariff"];
+    const cols = ["Site", "Meters", "kWh", "Peak kW", `Cost${cur}`, "Energy", "Demand", "Fixed", perArea, "Heating degree days", "Cooling degree days", "Tariff"];
     // demand and fixed are billed by calendar month: a range that isn't whole months shows them as such, not as 0
     const monthly = (r, v) => (r.rates_hidden ? "hidden" : v == null && r.cost_note ? "billed monthly" : fmt2(v));
     const mixed = !!e.totals.cost_by_currency;  // each site's cost with its own currency (QA B11)
@@ -985,6 +985,9 @@
             h("td", { class: "num" }, pct(c.held_out_cv_pct)),
             h("td", { class: "num" }, pct(c.nmbe_pct)), h("td", { class: "num" }, c.r2 == null ? "–" : c.r2.toFixed(3)),
             h("td", {}, c.sign_problems.join("; ") || "ok")))))),
+      h("p", { class: "muted small", id: "bl-words" }, "HDD and CDD are heating and cooling degree days: how far, and for how long, the weather was colder or warmer than " +
+        "the site's base temperature. CV(RMSE) is how far off the model typically is on one day, and NMBE how far off it is over the whole period, " +
+        "each as a percentage of the average use. R² is how much of the day-to-day change the model explains (1 is all of it)."),
       h("p", { class: "muted small" }, "Limits from ASHRAE Guideline 14 as LBNL's M&V 2.0 guidance applies them to daily models. " +
         "The model is chosen on held-out days: fitted on four fifths of the baseline and judged on the fifth it didn't see."),
       ...(r.uncertainty_terms ? [uncertaintyWorking(r.uncertainty_terms, r.uncertainty_kwh)] : []));
@@ -1104,7 +1107,7 @@
     let rows;
     try { ({ data: rows } = await api("GET", "/sources")); } catch (e) { if (ok()) list.textContent = e.message; return; }
     if (!ok()) return;
-    if (!rows.length) { list.replaceChildren(h("p", { class: "muted small" }, "No sources. Add one with POST /sources (see ", h("a", { href: "/docs/api#sources", target: "_blank", rel: "noopener" }, "the API reference"), ").")); return; }
+    if (!rows.length) { list.replaceChildren(h("p", { class: "muted small" }, "No sources. They are added by a program, not on this page (see ", h("a", { href: "/docs/api#sources", target: "_blank", rel: "noopener" }, "the API reference"), ").")); return; }
     const ago = (s) => (s == null ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`);
     list.replaceChildren(h("table", { class: "grid small" },
       h("thead", {}, h("tr", {}, ["Source", "State", "Complete to", "Behind", "Last run", ""].map((x) => h("th", {}, x)))),
@@ -1241,7 +1244,7 @@
       const route = f.install.value === "yes" ? "nhaystack" : f.bacnet.value === "yes" ? "bacnet" : "obix";
       const why = { obix: "oBIX: nothing to install, and it gives histories too",
         nhaystack: "nhaystack: tags and histories in each point's time zone (oBIX also works, with nothing to install)",
-        bacnet: "BACnet for live values through Windrow, and oBIX as well if you want its histories" }[route];
+        bacnet: "BACnet for live values, and oBIX as well if you want its histories" }[route];
       $("#niagara-suggest").replaceChildren("Suggested: ", h("strong", {}, why));
       for (const d of document.querySelectorAll("#niagara-routes details")) d.open = d.dataset.route === route;
     };
@@ -1259,12 +1262,12 @@
     const cfg = st.settings;
     const admin = user.role === "admin";
     const state = !st.installed ? "the BACnet driver (Windrow) isn't installed on this server. Baler's standard build includes it: ask whoever looks after this server to install that build"
-      : !st.broker ? "the MQTT broker is off, so Windrow has nowhere to send readings"
+      : !st.broker ? "this server's message broker (MQTT) is off, so the BACnet driver has nowhere to send readings"
       : st.running ? `running since ${fmtEpoch(st.started_at)}` + (st.restarts ? `, restarted ${st.restarts}×` : "")
       : cfg.enabled && st.problem ? st.problem
       : cfg.enabled ? "starting…" + (st.last_exit ? ` (last exit ${st.last_exit.code} after ${st.last_exit.ran_s} s)` : "") : "off";
     const kids = [h("h2", { class: "sub" }, "BACnet"),
-      h("p", { id: "bacnet-state" }, h("strong", {}, st.running ? "On" : "Off"), ": ", state,
+      h("p", { id: "bacnet-state" }, h("strong", {}, st.running ? "On" : "Off"), state === "off" ? "" : `: ${state}`,
         cfg.address ? ` · interface ${cfg.address} · site ${cfg.site}` : "",
         cfg.changed_by ? h("span", { class: "muted small" }, ` (changed by ${cfg.changed_by}, ${fmtEpoch(cfg.changed_at)})`) : "")];
     if (admin && st.installed) {
@@ -1275,7 +1278,7 @@
         h("label", {}, "Network interface ", sel),
         h("label", {}, "UDP port ", h("input", { name: "port", type: "number", min: 1, max: 65535, style: "width:6em",
           value: cfg.address.includes(":") ? cfg.address.split(":")[1] : 47808 })),
-        h("label", {}, "Site id ", h("input", { name: "site", value: cfg.site, size: 14, title: "the name Windrow and its device account use for this building" })),
+        h("label", {}, "Site id ", h("input", { name: "site", value: cfg.site, size: 14, title: "the name the BACnet driver and its device account use for this building" })),
         h("label", { title: "for devices on other subnets: register with their BBMD" }, "BBMD (optional) ",
           h("input", { name: "foreign", value: cfg.foreign || "", size: 14, placeholder: "10.1.0.1" })),
         h("button", { type: "submit", class: "primary" }, cfg.enabled ? "Save and restart" : "Turn BACnet on"),
@@ -1288,11 +1291,11 @@
       };
       kids.push(h("p", { class: "small muted" }, "Who-Is goes to every device on the network you choose, so BACnet stays off until you pick one."), f);
     }
-    if (st.log.length) kids.push(h("details", { id: "bacnet-log" }, h("summary", {}, "Windrow's log"), h("pre", { class: "mono small" }, st.log.join("\n"))));
+    if (st.log.length) kids.push(h("details", { id: "bacnet-log" }, h("summary", {}, "The BACnet driver's log"), h("pre", { class: "mono small" }, st.log.join("\n"))));
     card.replaceChildren(...kids.filter(Boolean));
     async function save(body) {
       changing("connectors");
-      try { await api("POST", "/connectors/bacnet", body); notify(body.enabled === false ? "BACnet turned off" : "Saved: Windrow is starting"); }
+      try { await api("POST", "/connectors/bacnet", body); notify(body.enabled === false ? "BACnet turned off" : "Saved: the BACnet driver is starting"); }
       catch (e) { const m = $("#bacnet-msg"); if (m) m.textContent = e.message; return; }
       setTimeout(enterConnectors, body.enabled === false ? 500 : 2500);
     }
@@ -1421,7 +1424,7 @@
   async function connectionsCard(running) {
     const card = $("#conn-card");
     const ok = latest("connections");
-    if (!running) { card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", { class: "muted small" }, "Windrow isn't running.")); $("#modbus-card").hidden = true; return; }
+    if (!running) { card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", { class: "muted small" }, "The BACnet driver isn't running.")); $("#modbus-card").hidden = true; return; }
     let conns;
     try { ({ data: conns } = await wr("GET", "connections")); } catch (e) { if (ok()) card.replaceChildren(h("h2", { class: "sub" }, "Connections"), h("p", {}, e.message)); return; }
     const recs = {};
@@ -1832,12 +1835,18 @@
       : st === "ok" ? `Reporting · last reading ${age}` : `Status: ${st}${err ? `: ${err}` : ""}`;
   }
 
+  // what the tags whose names don't say it mean, beside them (#576)
+  const TAG_WORDS = { airRef: "the equipment its air comes from", brickClass: "what kind of thing it is", curVal: "latest value",
+    curStatus: "whether the latest value can be trusted", curErr: "why not", navId: "its place in the tree", navName: "its name in the tree",
+    equipRef: "the equipment it belongs to", siteRef: "the site it is at", his: "has a history", hisStart: "first reading", hisEnd: "last reading",
+    tz: "time zone", mod: "last changed", dis: "name", kind: "type of value" };
   function showTags(r) {
     changing("record");  // a read for the record shown before this one is no longer drawn (latest("record") below)
     P.shown = r;
     $("#point-title").textContent = dis(r);
     pointStatus(r);
-    const rows = Object.keys(r).sort().map((k) => h("tr", {}, h("td", {}, k), h("td", { class: "mono" }, show(r[k]))));
+    const rows = Object.keys(r).sort().map((k) => h("tr", {}, h("td", {}, k), h("td", { class: "mono" }, show(r[k])),
+      h("td", { class: "small muted" }, Object.hasOwn(TAG_WORDS, k) ? TAG_WORDS[k] : "")));
     $("#tags").replaceChildren(...rows);
     $("#point-calc").replaceChildren();
     if (r.calcId != null) window.BalerCalcs.pointStatus(r, $("#point-calc"));
@@ -2173,7 +2182,7 @@
       .filter(Boolean).join(" · ");
     card.replaceChildren(...[h("h3", {}, "Command"),
       h("p", { class: "small muted" }, routed
-        ? `Through Windrow (connector "${st.route.site}", instance ${st.route.instance}). A timed write is relinquished when it runs out; level 8 is the manual operator's.`
+        ? `Through the BACnet driver (connector "${st.route.site}", instance ${st.route.instance}). A timed write is relinquished when it runs out; level 8 is the manual operator's.`
         : `Not reachable for commands: ${(st.route && st.route.error) || "no route"}.`),
       routed ? commandsNote(st.site, () => pointControl(r), st.tz) : null,
       routed ? switchHistory(st.site, st.tz) : null,
@@ -2243,7 +2252,7 @@
   async function scheduleControl(r) {
     const id = refVal(r.id);
     const card = ctlCard("Schedules", h("p", { class: "small muted" },
-      `On the controller, through Windrow ${r.windrowSite} / ${r.windrowInstance || ""}. `),
+      `On the controller, through the BACnet driver ${r.windrowSite} / ${r.windrowInstance || ""}. `),
     h("button", { type: "button", id: "sched-load", onclick: () => load() }, "Read schedules"));
     async function load(note) {
       card.replaceChildren(h("h3", {}, "Schedules"), h("p", { class: "muted small" }, "Reading the controller…"));
@@ -2910,6 +2919,9 @@
   // fault history: each rule's alarms as hours (and cost) per equip, with a timeline (baler.single.faults)
   const money = (x) => (x == null ? "" : x.toLocaleString(undefined, { maximumFractionDigits: 2 }));
   // what a range word resolved to (baler.single.ranges): " (2026-11-22 to 2026-12-22, America/New_York)"
+  const RANGE_WORDS = { pastWeek: "past 7 days", pastMonth: "past 30 days", thisMonth: "this month so far", lastMonth: "last calendar month",
+    pastYear: "past year", thisYear: "this year so far" };
+  const rangeWords = (r) => (Object.hasOwn(RANGE_WORDS, r) ? RANGE_WORDS[r] : r);
   function period(r) {
     if (!r) return "";
     const days = r.first === r.last ? r.first : `${r.first} to ${r.last}`;
@@ -2957,7 +2969,7 @@
     if (!ok()) return;
     // the API's times are ISO 8601 with offset; the timeline does its arithmetic on the epoch twins
     f = { ...f, start: f.start_ts, end: f.end_ts, rows: f.rows.map((r) => ({ ...r, intervals: r.intervals_ts })) };
-    info.textContent = `${f.range}${period(f.resolved)} · ${f.totals.faults} fault${f.totals.faults === 1 ? "" : "s"} · ${money(f.totals.hours)} h` +
+    info.textContent = `${rangeWords(f.range)}${period(f.resolved)} · ${f.totals.faults} fault${f.totals.faults === 1 ? "" : "s"} · ${money(f.totals.hours)} h` +
       (f.totals.cost != null || f.totals.cost_by_currency ? ` · cost ${pricedTotal(f.totals)}${uncosted(f.totals)}` : f.totals.faults ? " · not costed" : "");
     // QA A2: time a rule could not judge (a step raised) is "we don't know", not "no fault": said first
     const unknown = (f.not_judged || []).map((n) => h("p", { class: "warn small not-judged" },
@@ -3340,10 +3352,14 @@
       const cc = (await api("GET", "/script/confinement")).data;
       if (!cc) { el.hidden = true; return; }
       const missing = cc.missing.length;
+      const off = missing === 1 ? "1 protection is" : `${missing} protections are`;
       el.className = "small " + (missing ? "warn" : "muted");
-      el.textContent = cc.summary + (missing ? `. Setting code_confinement: ${cc.policy}` +
-        (cc.policy === "refuse" ? " (code non-admins start is refused)." : " (code runs anyway).") : ".") +
-        " Not a security boundary either way.";
+      el.replaceChildren(!cc.layers ? "Code in calculations, rules, jobs and dashboards is kept apart from the rest of this server. That is checked when the first code runs."
+        : !missing ? "Code in calculations, rules, jobs and dashboards is kept apart from the rest of this server: every protection is on."
+          : `Code in calculations, rules, jobs and dashboards should be kept apart from the rest of this server, but ${off} off. ` +
+            (cc.policy === "refuse" ? "Code that anyone but an admin starts is refused." : "Code runs anyway."),
+      " This limits mistakes; it does not make code you don't trust safe to run.",
+      h("details", {}, h("summary", {}, "Technical details"), `${cc.summary}. Setting code_confinement: ${cc.policy}.`));
       el.hidden = false;
     } catch (e) { el.hidden = true; }
   }

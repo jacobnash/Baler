@@ -191,6 +191,26 @@ def test_a_page_the_account_cannot_open_says_so_instead_of_a_silent_redirect():
     assert 'why = "needs an admin account"' in js and "you are signed in as ${user.role}): showing Today instead." in js
 
 
+def test_the_pages_show_words_not_internal_names():
+    """#576: what each page's own text may not say, and the driver called the BACnet driver on every page."""
+    import re
+
+    html = re.sub(r"<!--.*?-->", "", (STATIC / "index.html").read_text(), flags=re.DOTALL)
+    parts = re.split(r'<section id="view-(\w+)"', html)
+    page = {n: re.sub(r'<(?:"[^"]*"|[^">])*>', " ", text) for n, text in zip(parts[1::2], parts[2::2])}
+    ranges = ["pastWeek", "pastMonth", "thisMonth", "lastMonth", "thisYear", "pastYear"]
+    banned = {"points": ["Haystack filter", "read_all", "airRef", "brickClass", "curVal", "navId"], "alarms": [], "dash": [],
+              "energy": ["occupied()", "HDD", "CDD", "NMBE"], "console": ["Landlock", "namespace"]}
+    assert {n: [w for w in words + ranges if w in page[n]] for n, words in banned.items()} == {n: [] for n in banned}
+    assert [n for n in page if "Windrow" in page[n]] == ["connectors"] and page["connectors"].count("Windrow") == 1  # introduced once
+    js = (STATIC / "app.js").read_text()
+    code = "\n".join(line.split("  // ")[0] for line in js.split("\n") if not line.strip().startswith("//"))
+    assert [x for x in re.findall(r"[^\n]*Windrow[^\n]*", code) if "the BACnet driver (Windrow)" not in x] == []
+    assert "POST /sources (see" not in js and 'Setting code_confinement' in js.split('"Technical details"', 1)[1][:80]
+    for tag in ("airRef", "brickClass", "curVal", "navId"):
+        assert f"{tag}: \"" in js.split("const TAG_WORDS", 1)[1].split("}", 1)[0]
+
+
 def test_the_tariffs_show_read_only_to_every_role():
     """Acceptance run 3: the tariff list sat inside the admin-only panel, so a viewer or operator never saw it.
     The list is outside it, loaded for every role; only an admin gets Edit and Delete and the form."""

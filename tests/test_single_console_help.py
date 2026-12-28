@@ -334,5 +334,5 @@ def test_a_name_typed_into_the_points_box_is_looked_up_by_name():
     js = (static / "app.js").read_text(encoding="utf-8")
     assert "looksLikeName(filter)" in js and "nameSearch(filter)" in js and "by name (not a Haystack filter)" in js
     assert "This box takes a Haystack filter, e.g. dis == " in js
-    assert "or a name, e.g. VAV-1-01" in (static / "index.html").read_text(encoding="utf-8")
+    assert "by name, e.g. VAV-1-01" in (static / "index.html").read_text(encoding="utf-8")
 

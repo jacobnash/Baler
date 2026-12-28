@@ -153,7 +153,7 @@ def check_address(value: str) -> str:
     except ValueError:
         raise ValueError("address is ip/prefix, optionally :port (e.g. 10.0.0.5/24 or 10.0.0.5/24:47808)") from None
     if "/" not in host:
-        raise ValueError("say the network's prefix too (e.g. /24): Windrow broadcasts Who-Is on it")
+        raise ValueError("say the network's prefix too (e.g. /24): the BACnet driver looks for devices on all of it")
     if str(iface.ip) not in {i["address"].split("/")[0] for i in interfaces()}:
         raise ValueError(f"{iface.ip} isn't an address of this host")
     return value
@@ -230,7 +230,7 @@ class Windrow:
         new = {**cur, **{k: req[k] for k in DEFAULTS if k in req}}
         new["enabled"] = new["enabled"] is True
         if new["enabled"] and not new["address"]:
-            raise ValueError("pick the network interface Windrow speaks BACnet on first")
+            raise ValueError("pick the network interface for BACnet first")
         if new["address"]:
             new["address"] = check_address(new["address"])
         site = str(new["site"] or "").strip()
@@ -404,7 +404,7 @@ class Windrow:
     def call(self, method: str, path: str, body: bytes | None = None, timeout: float = 30.0) -> tuple[int, bytes, str]:
         """Windrow's API: (status, body, content type)."""
         if not self.running():
-            return 503, json.dumps({"error": "Windrow isn't running: turn BACnet on in Connectors"}).encode(), "application/json"
+            return 503, json.dumps({"error": "the BACnet driver isn't running: turn BACnet on in Connectors"}).encode(), "application/json"
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}/{path.lstrip('/')}", data=body, method=method,
                                      headers={"X-Gateway-Secret": self.secret, "Content-Type": "application/json"})
         try:
@@ -413,7 +413,7 @@ class Windrow:
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read(), exc.headers.get("Content-Type", "application/json")
         except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-            return 502, json.dumps({"error": f"Windrow didn't answer: {exc}"}).encode(), "application/json"
+            return 502, json.dumps({"error": f"the BACnet driver didn't answer: {exc}"}).encode(), "application/json"
 
     def answering(self) -> bool:
         """Running and serving its API: a process that has only just started isn't yet."""
@@ -830,13 +830,13 @@ def register(app) -> None:
         conn = next((c for c in conns or [] if c.get("id") == cid), None)
         if conn is None:
             send_json(h, 503 if conns is None else 404,
-                      {"error": "Windrow isn't running" if conns is None else "no connection with that id"})
+                      {"error": "the BACnet driver isn't running" if conns is None else "no connection with that id"})
             return
         status, data, _ = answer
         audit(_who(app, claims), "retry", conn.get("topic_prefix") or cid, None, ok=status < 400,
               error=None if status < 400 else data[:200].decode("utf-8", "replace"))
         send_json(h, 200 if status < 400 else 502, {"ok": status < 400, "id": cid}
-                  if status < 400 else {"error": "Windrow refused the retry: " + data[:200].decode("utf-8", "replace")})
+                  if status < 400 else {"error": "the BACnet driver refused the retry: " + data[:200].decode("utf-8", "replace")})
 
     @app.route("GET", "/connectors/audit")
     def get_audit(h, app, path, query, body):
