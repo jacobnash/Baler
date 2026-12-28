@@ -1122,7 +1122,7 @@
     let rows;
     try { ({ data: rows } = await api("GET", "/sources")); } catch (e) { if (ok()) list.textContent = e.message; return; }
     if (!ok()) return;
-    if (!rows.length) { list.replaceChildren(h("p", { class: "muted small" }, "No sources yet: add one below.")); return; }
+    if (!rows.length) { list.replaceChildren(h("p", { class: "muted small" }, "No sources yet: add one below, or by a program (", h("a", { href: "/docs/api#sources", target: "_blank", rel: "noopener" }, "the API reference"), ").")); return; }
     const ago = (s) => (s == null ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`);
     list.replaceChildren(h("table", { class: "grid small" },
       h("thead", {}, h("tr", {}, ["Source", "State", "Complete to", "Behind", "Last run", ""].map((x) => h("th", {}, x)))),

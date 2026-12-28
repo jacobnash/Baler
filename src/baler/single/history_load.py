@@ -191,10 +191,9 @@ def register(app) -> None:
         if not claims:
             return
         sc, point = access.scope(app, claims), _uri((query.get("point") or [None])[0])
-        sql = "SELECT ts, who, file, point_uri, tz, rows, from_ts, to_ts FROM history_loads"
         with app.pool.connection() as conn:
-            rows = conn.execute(sql + (" WHERE point_uri = ?" if point else "") + " ORDER BY id DESC LIMIT 500",
-                                (point,) if point else ()).fetchall()
+            rows = conn.execute("SELECT ts, who, file, point_uri, tz, rows, from_ts, to_ts FROM history_loads "
+                                "WHERE point_uri = COALESCE(?, point_uri) ORDER BY id DESC LIMIT 500", (point,)).fetchall()
         rows = [r for r in rows if sc.allows(r[3])]
         import openhay as oh
 
@@ -225,7 +224,7 @@ def register(app) -> None:
             if req.get("dry_run", True) is not False or not new:
                 continue
             row = (time.time(), who, name, new[0][0], pt["tz"], len(new), new[0][2] / 1000, new[-1][2] / 1000)
-            with app.pool.connection() as conn:  # a point at a time, so live readings aren't kept waiting; a load cut
+            with app.pool.connection() as conn, history.own(who):  # a point at a time, so live readings aren't kept waiting; a load cut
                 # short is finished by loading the file again
                 history.write_point_values(conn, new, then=lambda c, row=row: c.execute(
                     "INSERT INTO history_loads (ts, who, file, point_uri, tz, rows, from_ts, to_ts) VALUES (?,?,?,?,?,?,?,?)", row))
