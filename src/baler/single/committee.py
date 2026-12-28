@@ -38,7 +38,7 @@ def _add(by: dict, cur: str | None, v) -> None:
 
 
 def data(app, rng: str, sites: list | None) -> dict:
-    from baler.single import compare, energy, units
+    from baler.single import compare, energy, measured, units
     from baler.single import findings as fx
 
     span = ranges.resolve_sites(app, rng, sites)
@@ -103,7 +103,7 @@ def data(app, rng: str, sites: list | None) -> dict:
         if s["cost"] and r["cost"] is not None and r["currency"] == s["currency"] and not part:
             n, x, y = budget["cost"].get(s["currency"], (0, 0, 0))
             budget["cost"][s["currency"]] = (n + 1, x + r["cost"], y + s["cost"])
-    return {"budget": budget, "first": a.isoformat(), "last": b.isoformat(), "days": days, "rows": rows, "area_unit": unit, "cost": cost,
+    return {"not_measured": measured.says(app, [r["site"] for r in rows]), "budget": budget, "first": a.isoformat(), "last": b.isoformat(), "days": days, "rows": rows, "area_unit": unit, "cost": cost,
             "kwh": sum(r["kwh"] or 0 for r in rows), "compared": len(both),
             "change_pct": 100 * (sum(r["day"] for r in both) / sum(r["day_before"] for r in both) - 1) if both else None,
             "fixed": fixed, "open": still, "part_cost": part, "saved": saved, "could": could, "zones": sorted({p["tz"] for p in per.values()})}
@@ -157,6 +157,7 @@ def render(d: dict) -> str:
             "<h2>Savings</h2>"
             f"<p><b>Estimated</b>, not measured: {yearly(d['saved'])} from what was fixed; {yearly(d['could'])} still to be had from what is open. "
             "These are the yearly figures people entered on each problem. <b>Measured</b>: none on this page. <a href=\"/ui/#energy\">Compare a building with its own baseline</a> to measure one.</p>"
+            f"<p class=note>{e(' '.join(d['not_measured']))}</p>"
             f"<p class=note>The change is of the average whole day, given only where both years have readings for at least {ENOUGH:.0%} of days; it isn't adjusted for weather. "
             f"Costs use the tariffs entered in Baler{', and leave out demand and fixed charges where the period is not whole calendar months' if d['part_cost'] else ''}. {_budget(d['budget'], e)}</p></body></html>")
 

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import subprocess
 import threading
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -19,6 +21,7 @@ requests = pytest.importorskip("requests")
 
 import synthetic_dataset as dataset
 from test_single_site_access import REF, SITE, call, two  # noqa: F401 - the two-site install
+from test_single_ui_browser import SCRIPT, _playwright
 
 NY = ZoneInfo("America/New_York")
 FIRST, LAST = date(2026, 1, 5), date(2026, 4, 12)
@@ -69,6 +72,7 @@ def live(tmp_path_factory):
             toks[who] = requests.post(base + "/auth/login", json={"email": f"{who}@example.com", "password": "correct-horse-9"}).json()["token"]
         return requests.request(method, base + path, headers={"Authorization": f"Bearer {toks[who]}"}, json=body, params=params, timeout=120)
     ids = {r["dis"]: r["id"].id for r in app.backend.read_filter("site", None)}
+    ask.base = base
     yield app, ask, ids["Riverside Hospital"], ids["Northgate Clinic"]
     srv.shutdown()
     app.close()
@@ -285,3 +289,46 @@ def test_the_shutdown_check_is_the_callers_sites_only(two):  # noqa: F811
     r = call(two, "viewer", "GET", "/energy/shutdown?from=2026-02-02&to=2026-02-06")
     assert r.status_code == 200 and len(r.json()["sites"]) == 1 and zulu not in r.text
     assert call(two, "viewer", "GET", f"/energy/shutdown?from=2026-02-02&to=2026-02-06&sites={zulu}").status_code == 404
+
+
+def test_what_a_building_does_not_measure_is_said_on_its_page_under_the_figures_and_in_print(live):
+    from baler import record_edit
+
+    app, ask, s1, s2 = live
+    site = "urn:equip:haystack:site:s2"
+    record_edit.apply_edit(app.store, site, {"set": {"primaryFunction": "K-12 School"}})
+    record_edit.apply_edit(app.store, "urn:equip:haystack:site:s2.mtr1", {"set": {"gas": True}, "remove": []})
+    try:
+        g = ask("viewer", "GET", "/energy/measured", site=s2).json()
+        assert g["type"] == "school" and g["missing"] == [
+            "No classroom air quality (CO₂) sensors (UK Department for Education, Building Bulletin 101 (2018) sets CO₂ limits for classrooms)."]
+        assert g["energy"][0] == "These energy figures are electricity only." and "Metered, but not in these figures: gas." in g["energy"]
+        assert g["energy"][-1].startswith("No meter in Baler for: steam, hot water, chilled water.")
+        plain = ask("viewer", "GET", "/energy/measured", site=s1).json()
+        assert plain["type"] is None and plain["missing"] == [] and "no building type" in plain["checked_as"]
+        said = ask("viewer", "GET", "/energy", range="2026-02").json()["not_measured"]
+        assert "Metered, but not in these figures: gas at Northgate Clinic." in said
+        assert "gas at Riverside Hospital; steam at any of the 2 buildings" in said[-1]
+        for page in (ask("viewer", "GET", "/reports/committee", range="2026-02").text,
+                     ask("viewer", "GET", "/reports/savings", site=s2, baseline=BASE, range=LATER).text):
+            assert "electricity only" in page and "No classroom air quality (CO₂) sensors" in page
+    finally:
+        record_edit.apply_edit(app.store, site, {"remove": ["primaryFunction"]})
+        record_edit.apply_edit(app.store, "urn:equip:haystack:site:s2.mtr1", {"remove": ["gas"]})
+
+
+def test_what_is_not_measured_is_told_of_the_callers_sites_only(two):  # noqa: F811
+    from baler import haystack_api as ha
+
+    zulu = ha.uri_to_ref(SITE["zulu"])
+    assert call(two, "viewer", "GET", f"/energy/measured?site={zulu}").status_code == 404
+    assert "zulu" not in str(call(two, "viewer", "GET", "/energy?range=2026-05").json()["not_measured"]).lower()
+
+
+@pytest.mark.skipif(not _playwright(), reason="needs node with the playwright package")
+def test_the_savings_parts_of_the_energy_page_in_a_browser(live):
+    _app, ask, _s1, _s2 = live
+    ask("admin", "POST", "/energy/tariffs", {"name": "Flat", "energy_rate": 0.2, "default": True})
+    env = {**os.environ, "BASE": ask.base, "PASS": "correct-horse-9", "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
+    r = subprocess.run(["node", str(SCRIPT.with_name("single_ui_savings.js"))], env=env, capture_output=True, text=True, timeout=300, check=False)
+    assert r.returncode == 0 and "ok all steps" in r.stdout, r.stdout + r.stderr

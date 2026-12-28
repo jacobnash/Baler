@@ -96,8 +96,8 @@ def _kept_running(app, site: str, start: float, end: float) -> list[dict]:
             continue
         till = np.minimum(np.append(ts[1:], b), ts + evidence._hold(ts, rec))  # each reading stands until here
         held = np.clip(till - np.maximum(ts, a), 0, None) / 3_600_000
-        word = np.array([fault_dates._off_word(v) if v is not None else None for v in history._as_list(vals)], dtype=object)
-        on, known = float(held[word == 1.0].sum()), float(held[word != None].sum())  # noqa: E711 - elementwise
+        word = np.array([fault_dates._off_word(v) for v in history._as_list(vals)], dtype=object)
+        on, known = float(held[word == 1.0].sum()), float(held[word != None].sum())
         if known and on >= 0.5 * known:
             out.append({"dis": names.get(e, e), "hours_on": round(on, 1), "hours": round(known, 1)})
     return sorted(out, key=lambda x: (-x["hours_on"], x["dis"]))

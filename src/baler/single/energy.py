@@ -1416,7 +1416,7 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
 
 def register(app) -> None:
     from baler import hisquery
-    from baler.single import access
+    from baler.single import access, measured
     from baler.single.app import json_body, require, send_json, text
 
     def arg(query, k):
@@ -1436,7 +1436,7 @@ def register(app) -> None:
         try:
             e = summary(app, (query.get("range") or ["pastMonth"])[0], sites)
             zone = (e.get("resolved") or {}).get("tz") or "UTC"  # QA B10: ISO 8601 with offset, epoch kept as *_ts
-            send_json(h, 200, {**e, "start": ranges.iso(e["start"], zone), "end": ranges.iso(e["end"], zone),
+            send_json(h, 200, {**e, "not_measured": measured.energy_says(measured.about(app, sites)), "start": ranges.iso(e["start"], zone), "end": ranges.iso(e["end"], zone),
                                "start_ts": e["start"], "end_ts": e["end"], "resolved": ranges.public(e.get("resolved"))})
         except hisquery.HisQueryError as exc:
             send_json(h, 400, {"error": str(exc)})

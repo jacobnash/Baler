@@ -133,6 +133,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('GET', '/jobs'): (),
     ('GET', '/jobs/{id}/runs'): (),
     ('GET', '/energy/shutdown'): BOTH,  # the energy program, for the sites closed between its dates
+    ('GET', '/energy/measured'): (),
     ('GET', '/reports/committee'): BOTH,
     ('GET', '/energy/compare'): BOTH,  # as /energy/baseline, for many sites
     ('GET', '/energy/budget'): BOTH,

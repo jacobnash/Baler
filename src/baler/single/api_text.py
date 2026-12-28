@@ -18,6 +18,7 @@ AREAS = {
     "savings": "A baseline comparison as a report to file, in energy and money.",
     "compare": "Every site against its own baseline at once, and yearly energy budgets.",
     "shutdown": "Whether each building shut down over a closure in its calendar.",
+    "measured": "What a building does not measure.",
     "committee": "One printed page about the buildings for people who don't run them.",
     "evidence": "A point's record against its limits: each time it went outside them, the notes on it, and a page to print.",
     "exports": "Downloads in open formats: readings as CSV, and one site or everything as a zip file.",
@@ -186,6 +187,7 @@ ROUTES = {
                            "it. Admins only.",
     "GET /energy/shutdown": "Whether each chosen site shut down on its calendar's closed days between two dates (?from=, ?to=), what the "
                             "difference cost, and the units and findings that kept on.",
+    "GET /energy/measured": "The common measurements one site (?site=) lacks for its building type, and which energy its figures leave out.",
     "GET /calendar": "The calendar entries, for one site (?site=) or all you reach.",
     "POST /calendar": "{site, from, to?, kind: closed or holiday, label?}, or a list of them: add entries. Dates are "
                       "YYYY-MM-DD, both included. Operators and admins, for the sites they reach.",

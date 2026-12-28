@@ -963,6 +963,7 @@
         `Portfolio peak (the sites' demand added at each instant): ${fmt1(e.totals.coincident_peak_kw)} kW in the 15 minutes ending `,
         fmtIso(e.totals.coincident_peak_at, BalerChart.sharedZone(e.sites.map(siteTz).filter(Boolean))),
         e.totals.coincident.sites > 1 ? `; each site's own peak added would be ${fmt1(e.totals.coincident.site_peaks_sum_kw)} kW` : "", ".")] : []),
+      ...(e.not_measured.length ? [h("p", { class: "small", id: "en-not-measured" }, e.not_measured.join(" "))] : []),
       ...["simulated", "estimated"].filter((k) => e.sites.some((r) => r.weather_kind === k && !r.dd_not_judged)).map((k) => h("p", { class: "small muted weather-note" },
         `Degree days marked "${k}" are from ${WEATHER_SAYS[k]}: ${e.sites.filter((r) => r.weather_kind === k && !r.dd_not_judged).map((r) => r.dis).join(", ")}.`)),
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
@@ -1174,7 +1175,7 @@
         h("td", {}, (r.running || []).map((u) => h("div", {}, `${u.dis}: on ${fmt1(u.hours_on)} of ${fmt1(u.hours)} h`)),
           (r.findings || []).map((f) => h("div", {}, h("a", { href: `#findings/${f.id}` }, `F-${f.number}`), ` ${f.title}: happening through the closure`)),
           r.running && !r.running.length && !r.findings.length ? "no unit's run status or finding shows it" : ""),
-        h("td", { class: "small" }, r.why || `On ${plural(r.days, "closed weekday")} it used ${fmt1(r.actual_day_kwh)} kWh a day, against ${fmt1(r.working_day_kwh)} on a working day and ${fmt1(r.shut_day_kwh)} on ${r.compared_with} (${plural(r.compared_days, "day")}).`,
+        h("td", { class: "small", style: "white-space:normal;min-width:16em" }, r.why || `On ${plural(r.days, "closed weekday")} it used ${fmt1(r.actual_day_kwh)} kWh a day, against ${fmt1(r.working_day_kwh)} on a working day and ${fmt1(r.shut_day_kwh)} on ${r.compared_with} (${plural(r.compared_days, "day")}).`,
           r.caution ? h("div", { class: "warn" }, `${r.caution}.`) : "")))))), h("p", { class: "small muted" }, says, " Extra cost is at the energy rate, without demand or fixed charges."));
   });
   // #549: every chosen site against its own baseline, ten at a time, with each one's budget for the year beside it
@@ -1201,7 +1202,7 @@
         h("td", {}, h("button", { type: "button", class: "link", onclick: () => { $("#bl-site").value = r.site; $("#bl-run").click(); $("#bl-run").scrollIntoView(); } }, r.dis)),
         ...(r.ranked ? [h("td", { class: "num" }, `${sign(r.difference_pct, fmt1)} %`), h("td", { class: "num" }, `${sign(r.difference_kwh, fmt1)} ± ${fmt1(r.uncertainty_kwh)}`),
           h("td", { class: "num" }, r.money.value == null ? "no tariff" : `${r.difference_kwh > 0 ? "+" : "-"}${fmt2(r.money.value)} ${r.money.currency}${r.money.estimated ? " (estimated)" : ""}`)]
-          : [h("td", { colspan: 3 }, h("b", {}, "Not ranked. "), r.why)]),
+          : [h("td", { colspan: 3, style: "white-space:normal" }, h("b", {}, "Not ranked. "), r.why)]),
         h("td", {}, used(x), x && x.notes.length ? h("div", { class: "small warn" }, `${x.notes.join("; ")}.`) : ""), h("td", { class: "num" }, x ? `${fmt1(x.year_pct)} %` : "")); })))),
       h("p", { class: "small muted" }, "In money: the difference at the site's energy rate, without demand or fixed charges. Use over a year is seasonal, so a share of the budget ahead of the share of the year gone isn't yet an overspend."),
       ...[...new Set(rows.map((r) => r.overlap).filter(Boolean))].slice(0, 1).map((o) => h("p", { class: "small warn" }, o)));
@@ -2111,8 +2112,11 @@
   // beside it; an admin sets the coordinates it is read for
   async function siteWeather(r, said = "") {
     const id = refVal(r.id);
+    // what the building doesn't measure (#521), beside it
+    const gaps = api("GET", `/energy/measured?${new URLSearchParams({ site: id })}`).then((x) => x.data, () => null);
     let w;
     try { ({ data: w } = await api("GET", `/weather/site?${new URLSearchParams({ site: id })}`)); } catch (e) { w = { error: e.message }; }
+    const g = await gaps;
     if (P.shown !== r) return;
     if (w.error) { $("#point-calc").replaceChildren(h("p", { class: "error" }, `Weather: ${w.error}`)); return; }
     const admin = user.role === "admin" && w.source !== "simulated";
@@ -2120,7 +2124,10 @@
     const lon = h("input", { type: "number", id: "wx-lon", step: "any", min: -180, max: 180, value: w.lon ?? "", style: "width:8em" });
     const msg = h("span", { role: "status", id: "wx-msg" }, said);
     const signed = (v) => `${v > 0 ? "+" : ""}${fmt1(v)}`;
-    $("#point-calc").replaceChildren(h("div", { class: "card", id: "site-weather" }, h("h3", {}, "Weather"),
+    $("#point-calc").replaceChildren(!g ? "" : h("div", { class: "card", id: "site-gaps" }, h("h3", {}, "What isn't measured here"),
+      g.missing.length ? h("ul", { class: "warn" }, g.missing.map((x) => h("li", {}, x))) : h("p", {}, g.type ? "The common sensors for this kind of building are there." : "It has room temperature sensors. Nothing else could be checked for."),
+      h("p", {}, g.energy.join(" ")), h("p", { class: "small muted" }, `${g.checked_as} One sensor of a kind counts: how many rooms have one isn't looked at.`)),
+    h("div", { class: "card", id: "site-weather" }, h("h3", {}, "Weather"),
       h("p", { id: "wx-says" }, w.says[0].toUpperCase() + w.says.slice(1), w.lat == null ? "." : ` (${w.lat}, ${w.lon}).`,
         w.last_error ? h("span", { class: "warn" }, ` At the last try ${w.last_error}.`) : ""),
       w.loses.length ? h("p", { class: "warn", id: "wx-loses" }, `Without weather this site has no: ${w.loses.join("; ")}.`) : "",

@@ -19,7 +19,7 @@ from __future__ import annotations
 import html
 import time
 
-from baler.single import access, ranges
+from baler.single import access
 
 DEMAND_SAYS = ("Demand and fixed charges are not in this figure. The comparison is of kWh a day, so it can't say what the "
                "month's peak kW would have been, and a fixed charge is the same either way.")
@@ -65,10 +65,10 @@ def sections(b: dict) -> list[tuple]:
     out.append(("Periods", [], ["", "First day", "Last day", "Days compared"],
                 [["Baseline", *b["periods"]["baseline"], str(m["days"])], ["This report", *b["periods"]["report"], str(r["days"])]]))
     out.append(("Method", [
-        "IPMVP option C, whole building: the site's own electricity meters, compared with what a model of the baseline period "
-        "expects for this period's days and weather. Which edition of IPMVP this follows is not confirmed.",
-        f"Model: {m['kind']}, fitted by ordinary least squares on daily kWh and chosen by its error on days held out of the fit, "
-        f"from {len(m['candidates'])} candidates. {lim['says']}"], [], []))
+        ("IPMVP option C, whole building: the site's own electricity meters, compared with what a model of the baseline period "
+        "expects for this period's days and weather. Which edition of IPMVP this follows is not confirmed."),
+        (f"Model: {m['kind']}, fitted by ordinary least squares on daily kWh and chosen by its error on days held out of the fit, "
+        f"from {len(m['candidates'])} candidates. {lim['says']}")], [], []))
     out.append(("Checks", [], ["Check", "This model", "Needs", "Result"],
                 [[c["check"], str(c["value"]), c["limit"], f"not judged: {c.get('not_judged') or 'no figure'}" if c["ok"] is None else
                   "ok" if c["ok"] else "fails"] for c in [*m["checks"], *r["checks"]]]))
@@ -82,8 +82,9 @@ def sections(b: dict) -> list[tuple]:
         weather, "Day type: weekday or weekend, where the model has that term. " + r["calendar"], *left,
         *([f"Left out, with readings for only part of the day: {', '.join(part)}."] if part else []),
         *(f"Occupancy, {s}" for s in r["occupancy_says"]),
-        "Nothing else is adjusted for. A change in floor area, equipment, hours or number of people between the two periods is in "
-        "the difference unless it is listed here."], [], []))
+        ("Nothing else is adjusted for. A change in floor area, equipment, hours or number of people between the two periods is in "
+        "the difference unless it is listed here.")], [], []))
+    out.append(("What is not measured", b["not_measured"], [], []))
     care = [*([r["overlap"]] if r["overlap"] else []), *(f"{n[0].upper()}{n[1:]}." for n in m["notes"]), *b["cautions"]]
     if care:
         out.append(("Read with care", care, [], []))
@@ -91,12 +92,12 @@ def sections(b: dict) -> list[tuple]:
         return out
     co, u = x["coefficients"], r["uncertainty_terms"]
     kwh = r["savings_kwh"]
-    how = [f"Expected kWh of a day = the sum of each coefficient times that day's value of its term (the intercept's is 1). "
+    how = [(f"Expected kWh of a day = the sum of each coefficient times that day's value of its term (the intercept's is 1). "
            f"Over the {r['days']} days below: expected {_n(r['expected_kwh'])} kWh, used {_n(r['actual_kwh'])} kWh. "
-           f"{_n(r['expected_kwh'])} - {_n(r['actual_kwh'])} = {_n(kwh)} kWh {'saved' if saved else '(more used than expected)'}.",
-           f"Uncertainty: {u['formula']}, from {u['source']}. t = {u['t']} ({u['confidence_pct']} %, {u['df']} degrees of freedom), "
+           f"{_n(r['expected_kwh'])} - {_n(r['actual_kwh'])} = {_n(kwh)} kWh {'saved' if saved else '(more used than expected)'}."),
+           (f"Uncertainty: {u['formula']}, from {u['source']}. t = {u['t']} ({u['confidence_pct']} %, {u['df']} degrees of freedom), "
            f"CV = {u['cv']}, E = {_n(u['expected_kwh'])} kWh, n = {u['n']}, ρ = {u['rho']}, n′ = {u['n_eff']}, m = {u['m']}: "
-           f"± {_n(r['uncertainty_kwh'])} kWh."]
+           f"± {_n(r['uncertainty_kwh'])} kWh.")]
     if cur.get("value") is not None:
         how.append(f"Money: tariff {cur['tariff']}, as entered today. {cur['cost_basis']}." + (
             "" if cur.get("rates_hidden") else f" {_n(abs(kwh))} kWh x {cur['energy_rate']:g} = {_n(abs(cur['value']), 2)} {cur['currency']}. "
@@ -147,7 +148,7 @@ def register(app) -> None:
 
     @app.route("GET", "/reports/savings")
     def get_report(h, app, path, query, body):
-        from baler.single import energy, exports
+        from baler.single import energy, exports, measured
         from baler.single.dashboards import send_page
 
         claims = require(h, app)
@@ -160,7 +161,7 @@ def register(app) -> None:
             return
         out = energy.baseline(app, site, b["start"], b["end"], r["start"], r["end"], detail=True)
         energy.finish(out, claims)
-        out |= {"tz": r["tz"], "periods": {"baseline": [b["first"], b["last"]], "report": [r["first"], r["last"]]}}
+        out |= {"not_measured": measured.says(app, [site]), "tz": r["tz"], "periods": {"baseline": [b["first"], b["last"]], "report": [r["first"], r["last"]]}}
         if energy.hide_rates(None):  # a page to hand round
             out = energy.redact(out)
         if (query.get("format") or [""])[0] == "csv":
