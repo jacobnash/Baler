@@ -41,7 +41,7 @@ def _yes(on) -> str:
 
 
 def controls(app) -> list[dict]:
-    from baler.single import accounts, site_settings, tls, writes
+    from baler.single import accounts, audit_log, site_settings, tls, writes
 
     def setting(k):
         return site_settings.get(app, k)
@@ -83,7 +83,7 @@ def controls(app) -> list[dict]:
         ("Audit sent to a log server", f"{log['host']}, port {log['port']}, {log['protocol'].upper()}" if log["host"] else "off"),
     ]
     return [{"name": n, "value": v} for n, v in out] + [
-        {"name": "Checked at", "value": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())}]
+        {"name": "Checked at", "value": audit_log.when(time.time(), audit_log.zone(app))}]
 
 
 def ports(app, live: list[dict] | None) -> list[dict]:

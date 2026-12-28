@@ -58,3 +58,14 @@ def test_an_update_is_told_by_its_number_and_comes_with_a_commit_to_check(monkey
     got = system_page.update_check()
     assert got["newer"] is newer and got["commit"] == "a" * 40
     assert got["url"] == system_page.RELEASES + "/tag/v2026.12.28.10"  # made here, never what the answer says
+
+
+def test_a_started_server_has_no_service_called_stopped(tmp_path):
+    from baler.single.app import App
+
+    app = App(tmp_path / "data", graph_in_memory=True)
+    try:
+        app.start_background()
+        assert [s for s in system_page.services(app) if s["state"] == "problem"] == []
+    finally:
+        app.close()
