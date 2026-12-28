@@ -178,6 +178,16 @@ def test_a_point_is_taken_off_its_equip_previewed_audited_and_undone(app):
     assert not tagchanges.preview(app, ops)["errors"]
 
 
+def test_the_change_list_names_the_site_of_each_change(app):
+    """#506: every entry names its site, an undo too (the site of what it undid)."""
+    record_edit.create_record(app.store, "site", "urn:site:t/other", {"dis": "Other", "tags": {"tz": "New_York"}})
+    record_edit.create_record(app.store, "equip", "urn:equip:t/x", {"dis": "X", "tags": {}}, "urn:site:t/other")
+    made = tagchanges.apply(app, tagops.equips_from_pattern(app, _site_id(app), "//main/b1/f1/<vav>/")[0], WHO, "main")
+    tagchanges.apply(app, [{"op": "tags", "id": "urn:equip:t/x", "set": {"fan": True}}], WHO, "other")
+    tagchanges.undo(app, made["id"], WHO)
+    assert [c["sites"] for c in tagchanges.history(app)] == [["Main"], ["Other"], ["Main"]]
+
+
 def test_move_by_pattern_onto_none_takes_points_off_their_equips(app):
     site = _site_id(app)
     tagchanges.apply(app, tagops.equips_from_pattern(app, site, "//main/b1/f1/<vav>/")[0], WHO)

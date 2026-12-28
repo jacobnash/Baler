@@ -1492,14 +1492,14 @@
     if (!ok()) return;
     card.hidden = !rows.length;
     const prefix = (r) => (r.detail && r.detail.topic_prefix) || "";
-    const words = { settings: () => "BACnet settings", retry: (r) => "retry " + r.target, "POST discover": () => "find devices (Who-Is)",
+    const words = { settings: () => "BACnet settings", retry: (r) => "retry " + r.target, "POST discover": (r) => (r.detail && r.detail.address ? "find the device at " + r.detail.address : "find devices on the whole network (Who-Is)"),
       "POST discover/routers": () => "find routers", "POST learn": (r) => "read device " + ((r.detail && r.detail.device_instance) || "") + "'s objects",
-      "POST connections": (r) => "trend " + prefix(r) };
-    const what = (r) => (words[r.action] || ((x) => x.action.replace(/^DELETE connections\/.*/, "stop a connection").replace(/^PATCH connections\/.*/, "change a connection")))(r);
+      "POST connections": (r) => "trend " + prefix(r), map: () => "put equipment on a site" };
+    const what = (r) => (words[r.action] || ((x) => x.action.replace(/^DELETE (modbus\/)?connections\/.*/, "stop reading " + x.target).replace(/^PATCH (modbus\/)?connections\/.*/, "change " + x.target).replace(/^source .*/, (a) => a + " " + x.target)))(r);
     card.replaceChildren(h("h2", { class: "sub" }, "Recent changes"), h("table", { class: "grid", id: "conn-audit-rows" },
-      h("tr", {}, ...["when", "who", "what", "result"].map((x) => h("th", {}, x))),
+      h("tr", {}, ...["when", "who", "what", "site and equipment", "result"].map((x) => h("th", {}, x))),
       ...rows.map((r) => h("tr", { class: r.ok ? "" : "refused" }, h("td", { class: "small" }, fmtEpoch(r.ts)), h("td", {}, r.who || ""),
-        h("td", { class: "mono small" }, what(r)), h("td", { class: r.ok ? "small" : "small error" }, r.ok ? "done" : r.error || "refused")))));
+        h("td", { class: "mono small" }, what(r)), h("td", { class: "small" }, [r.site, r.equip].filter(Boolean).join(", ")), h("td", { class: r.ok ? "small" : "small error" }, r.ok ? "done" : r.error || "refused")))));
   }
   function mapForm(tr, eqId, rec, sites, tpls) {
     const next = tr.nextElementSibling;

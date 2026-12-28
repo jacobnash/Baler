@@ -220,6 +220,30 @@ def test_a_connection_that_receives_alarms_is_moved_stopped_and_switched_off_und
                           ("receive alarms", "off", True, "noisy")]
 
 
+def test_the_audit_names_the_site_and_the_connection_and_a_mapping_is_in_it(node, monkeypatch):
+    """#506: what was stopped is named, not "a connection"; equipment put on a site is recorded; each row about
+    equipment gives its site; a search for one address keeps the address."""
+    from baler import record_edit
+    from baler.ingest import topic_prefix_to_equip_uri
+
+    app, base, hdr = node
+    _sent, held = _driver(app, monkeypatch)
+    api = base + "/connectors/bacnet/api/"
+    record_edit.create_record(app.store, "site", "urn:site:hq", {"dis": "HQ", "tags": {"tz": "New_York"}})
+    equip = str(topic_prefix_to_equip_uri("fbf/local/ahu-1"))
+    record_edit.create_record(app.store, "equip", equip, {"dis": "AHU-1", "tags": {}})
+    held["c1"] = {"id": "c1", "topic_prefix": "fbf/local/ahu-1", "device_address": "10.0.0.5"}
+    r = requests.post(base + "/connectors/map", headers=hdr(), json={"equip": equip, "site": "urn:site:hq"})
+    assert r.status_code == 200, r.text
+    assert requests.delete(api + "connections/c1", headers=hdr()).status_code == 200
+    requests.post(api + "discover", headers=hdr(), json={"address": "10.0.0.5"})
+    rows = requests.get(base + "/connectors/audit", headers=hdr()).json()["rows"]
+    by = {r["action"]: r for r in rows}
+    assert (by["DELETE connections/c1"]["target"], by["DELETE connections/c1"]["site"]) == ("fbf/local/ahu-1", "HQ")
+    assert (by["map"]["who"], by["map"]["equip"], by["map"]["site"]) == ("admin@example.com", "AHU-1", "HQ")
+    assert by["POST discover"]["detail"] == {"address": "10.0.0.5"} and by["POST discover"]["site"] is None
+
+
 def test_turning_commands_off_ends_receiving_alarms_even_if_the_driver_is_silent_then(node, monkeypatch):
     app, base, hdr = node
     _sent, held = _driver(app, monkeypatch)
