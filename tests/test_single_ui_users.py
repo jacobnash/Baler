@@ -53,6 +53,7 @@ def test_an_admin_limits_a_user_to_one_site_in_the_browser(tmp_path):
     app.accounts.create_user("admin@example.com", PW, "admin")
     app.accounts.create_user("viewer@example.com", PW, "viewer")
     app.accounts.create_user("second@example.com", PW, "admin")
+    app.accounts.create_user("plain@example.com", PW, "admin")
     srv = _serve(app)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     lapse, over = tmp_path / "lapse", threading.Event()
@@ -70,7 +71,7 @@ def test_an_admin_limits_a_user_to_one_site_in_the_browser(tmp_path):
                "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
         r = subprocess.run(["node", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 56, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 70, r.stdout
         scoped = app.accounts.get_user_by_email("scoped@example.com")
         assert scoped["sites"] == ["urn:equip:haystack:site:alpha"] and not scoped["must_change"]
     finally:

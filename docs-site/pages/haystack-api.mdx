@@ -35,8 +35,9 @@ lasts 12 hours at most.
 
 On single-node Baler, a password an admin set (for a new account or a reset) must be replaced before
 anything else: sign in to the UI once and choose a new one. So must an expired one, if the install has
-password expiry turned on. Until then the handshake fails just as it does for a wrong password, and
-doesn't say why, because the answer would tell a stranger which accounts exist. Single-node also ends
+password expiry turned on. Until then the handshake ends in a 403. Its `X-Haystack-Error` header says that
+the password must be changed, but only when the password sent was the right one. A wrong password, an unknown name and a
+disabled account are all answered alike, so the answer doesn't tell a stranger which accounts exist. Single-node also ends
 a session that goes unused for too long
 (see [Sign-in, proxies and CORS](/single-node-sign-in#sessions-that-go-unused)); the client signs in again.
 

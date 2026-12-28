@@ -35,6 +35,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--fg); line-height: 1.45; -webkit-font-smoothing: antialiased; }
+main:focus { outline: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 a { color: var(--accent); text-underline-offset: 2px; }
 a:hover { color: var(--accent-hover); }
@@ -43,6 +44,7 @@ header { display: flex; align-items: center; gap: .75rem; padding: .5rem .75rem;
 .brand { font-weight: 600; font-size: 17px; letter-spacing: -.01em; display: inline-flex; align-items: center; gap: 8px; }
 .brand::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: var(--accent); }
 header nav { display: flex; gap: .25rem; }
+#menu { display: none; }
 header nav a { padding: .3rem .6rem; border-radius: 6px; color: var(--muted); font-weight: 500; font-size: 13px; text-decoration: none; }
 header nav a:hover { color: var(--fg); background: var(--bg-hover); }
 header nav a.active { background: var(--accent); color: var(--accent-fg); }
@@ -146,7 +148,7 @@ pre { background: var(--panel); border: 1px solid var(--border); border-radius: 
 .fn .body { flex: 1; min-width: 0; }
 .fn .doc { color: var(--muted); font-size: .85em; }
 .row select { min-width: 0; max-width: 100%; flex: 0 1 auto; }
-#range-bar { scroll-margin-top: 6rem; }
+#range-bar { scroll-margin-top: 9rem; }
 table.grid.tags td:first-child { white-space: nowrap; overflow-wrap: normal; }
 
 /* dashboards */
@@ -179,8 +181,10 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .pack table { width: 100%; table-layout: fixed; }
 .pack td:first-child { width: 2em; }
 .pack td.num { width: 5em; }
-.pack td.small { width: 30%; overflow-wrap: anywhere; }
-.pack td { white-space: normal; }
+.pack td.small { width: 30%; }
+.pack td { overflow-wrap: anywhere; }
+.pack table.grid td { white-space: normal; }
+#packs { scroll-margin-top: 9rem; } /* clear of the header, which stays at the top */
 .pack .coarse { color: var(--warn); }
 
 /* record editing */
@@ -226,6 +230,10 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
 
 /* what a role can't use isn't shown: set once, from the body's role classes, for every view */
 body:not(.is-admin) .admin-only, body:not(.is-editor) .editor-only, body.is-limited .unlimited-only { display: none !important; }
+/* and beside it, who can: "Read-only: an admin changes ..." (#495) */
+body.is-admin .not-admin, body.is-editor .not-editor { display: none !important; }
+
+.code-why { max-width: 13rem; white-space: normal; }
 
 /* tagging workbench */
 .pill { font-size: .75em; padding: .05rem .4rem; border-radius: 9px; border: 1px solid var(--border); color: var(--muted); }
@@ -324,3 +332,22 @@ ol.mv-list { counter-reset: mv; }
   #findings-table td:nth-child(3), #findings-table th:nth-child(3), #findings-table td:nth-child(5), #findings-table th:nth-child(5) { display: none; }
 }
 .faults tr.picked td { background: #fff4e5; }  /* the fault a finding linked to (#470) */
+
+/* a phone (#500): nothing makes the page itself slide sideways. The pages are behind a Menu button; a table too wide
+   for the screen scrolls in its own frame; a field is never wider than the screen */
+@media (max-width: 760px) {
+  #menu { display: block; order: 1; }
+  #logout { order: 2; }
+  header nav { display: none; order: 3; flex-basis: 100%; flex-wrap: wrap; }
+  .menu-open nav { display: flex; }
+  header nav a { padding: .6rem .8rem; font-size: 14px; }
+  #who { display: none; order: 4; } /* one line of header: who is signed in is under the menu */
+  .menu-open #who { display: block; }
+  #range-bar { scroll-margin-top: 4rem; } /* a point picked in the list: its chart, clear of the header */
+  table.grid:not(.tags) { display: block; overflow-x: auto; }
+  .pack table.grid { display: table; }
+  input, select, textarea { max-width: 100%; min-width: 0; }
+  .grow { min-width: 0; }
+  main { overflow-wrap: break-word; } /* a checksum, a long id: it made the page wide, and a dialog centre off the screen */
+  #ui-dialog { box-sizing: border-box; width: auto; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); overflow: auto; }
+}

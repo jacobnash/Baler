@@ -161,7 +161,7 @@
   let setupMode = false;
   async function showLogin() {
     $("#login-lapsed").textContent = lapsed; $("#login-lapsed").hidden = !lapsed;
-    $("#tabs").hidden = true; $("#logout").hidden = true; $("#who").textContent = "";
+    $("#tabs").hidden = $("#menu").hidden = true; $("#logout").hidden = true; $("#who").textContent = "";
     showView("login");
     try {
       const { data } = await api("GET", "/auth/setup");
@@ -199,11 +199,15 @@
     return why[0].toUpperCase() + why.slice(1);
   }
   $("#logout").addEventListener("click", async () => {
+    forgetDrafts();
+    localStorage.setItem("baler.forget", Date.now());  // and in this browser's other tabs
     try { await api("POST", "/auth/logout"); } catch { /* token may be gone already */ }
     lapsed = "";
     signedOut();
+    forgetDrafts();  // and what was typed while the server answered
     location.hash = "";
   });
+  window.addEventListener("storage", (ev) => { if (ev.key === "baler.forget") forgetDrafts(); });
   // the session is over, by the button, by itself or by an admin: the sign-in form, and nothing of theirs left behind
   // it. The address stays unless they logged out: signing in again goes back to the page they were on
   function signedOut() {
@@ -216,6 +220,8 @@
     for (const id of ["rec-tools", "rec-panel", "rule-test-out", "user-list", "user-changes", "user-signins", "session-list", "key-list"]) $(`#${id}`).replaceChildren();
     $("#key-value").value = "";  // a key just made is shown to who made it, not to who signs in next
     $("#key-new").hidden = true;
+    $("#rule-form").reset(); $("#rule-form").id.value = ""; $("#rule-form-msg").textContent = "";
+    $("#calc-editor").replaceChildren(); $("#calc-editor").hidden = true;
     $("#user-form").site.replaceChildren();
     resetPoints();  // the tree and chart were the last user's: their sites (item 8)
     showLogin();
@@ -232,17 +238,41 @@
         ? "read-only: acknowledging, muting and changing things need an operator or admin account" : "";
     }
     if (user.must_change) {  // a one-time password: nothing else until it is replaced
-      $("#tabs").hidden = true; $("#logout").hidden = false;
+      $("#tabs").hidden = $("#menu").hidden = true; $("#logout").hidden = false;
       showView("password");
       window.BalerUsers.mustChange((data) => { localStorage.setItem(TOKEN, data.token); start(); });
       return;
     }
-    $("#tabs").hidden = false; $("#logout").hidden = false;
+    $("#tabs").hidden = $("#menu").hidden = false; $("#logout").hidden = false;
     document.body.classList.toggle("is-admin", user.role === "admin");
     document.body.classList.toggle("is-editor", user.role === "admin" || user.role === "operator");
     document.body.classList.toggle("is-limited", Array.isArray(user.sites));  // limited to some sites (item 8)
+    $$(".code-note").forEach((el) => { el.textContent = codeNote(); el.hidden = !codeNote(); });
     route();
   }
+
+  // an admin who may not save code is told so in every code editor, before typing (#494); "" for one who may
+  const codeNote = () => (user && user.may_save_code === false ? `You can't save code here: ${user.code_refused}.` : "");
+  // an edit not saved yet outlives leaving the page, a reload and a session that ends by itself (#494): kept in this
+  // browser tab, under the account that typed it, until they log out or someone else signs in. A null value forgets it.
+  function draft(name, value) {
+    const key = `baler.draft.${user.id}.${name}`;
+    try {
+      if (value === undefined) return JSON.parse(sessionStorage.getItem(key));
+      if (value === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, JSON.stringify(value));
+    } catch { /* no storage here (or it is full): the edit lasts as long as the page */ }
+    return null;
+  }
+  const drafts = (kind) => { try { return Object.keys(sessionStorage).filter((k) => k.startsWith(`baler.draft.${user.id}.${kind}`))
+    .map((k) => k.slice(`baler.draft.${user.id}.`.length)).sort(); } catch { return []; } };
+  // it can hold code, which not every account is shown: all of them go, but those of the account `keep`
+  function forgetDrafts(keep) {
+    try {
+      for (const k of Object.keys(sessionStorage)) if (k.startsWith("baler.draft.") && !(keep && k.startsWith(`baler.draft.${keep}.`))) sessionStorage.removeItem(k);
+    } catch { /* no storage here */ }
+  }
+  const typed = (f) => Object.fromEntries([...f.elements].filter((x) => x.name).map((x) => [x.name, x.type === "checkbox" ? x.checked : x.value]));
+  const retype = (f, was) => { for (const x of f.elements) if (x.name in was) x[x.type === "checkbox" ? "checked" : "value"] = was[x.name]; };
 
   // ------------------------------------------------------------ routing
   const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "password"];
@@ -250,7 +280,22 @@
     for (const v of views) $(`#view-${v}`).hidden = v !== name;
     $$("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === name));
     if (name !== "alarms") stopAlarmTimer();
+    menu(false);
   }
+  // on a phone the pages are behind a Menu button (style.css); choosing one closes it
+  function menu(open) {
+    $("#top").classList.toggle("menu-open", open);
+    $("#menu").setAttribute("aria-expanded", String(open));
+  }
+  $("#menu").addEventListener("click", () => menu(!$("#top").classList.contains("menu-open")));
+  $("#tabs").addEventListener("click", () => {  // the page it is on already, too
+    if (!$("#top").classList.contains("menu-open")) return;
+    menu(false);
+    $("main").focus({ preventScroll: true });  // the link that had the focus is gone
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && $("#top").classList.contains("menu-open")) { menu(false); $("#menu").focus(); }
+  });
   function route() {
     if (!user) { showLogin(); return; }
     const [hashName, ...rest] = location.hash.replace("#", "").split("/");
@@ -1708,7 +1753,8 @@
       k === "equip" && user.role === "admin" ? h("button", { type: "button", id: "rec-computed", title: "a point computed from this equip's points by a one-line expression",
         onclick: () => window.BalerCalcs.simple(r, $("#rec-panel")) }, "New computed point") : null,
       h("button", { type: "button", id: "rec-history", onclick: () => recHistory(r) }, "History"),
-      user.role === "admin" ? h("button", { type: "button", class: "danger", onclick: () => deleteRecord(r) }, "Delete") : null].filter(Boolean));
+      user.role === "admin" ? h("button", { type: "button", class: "danger", onclick: () => deleteRecord(r) }, "Delete")
+        : h("span", { class: "small muted" }, `An admin deletes ${k === "equip" ? "equipment and adds computed points" : `a ${k || "record"}`}.`)].filter(Boolean));
   }
   // ------------------------------------------------------------ point writes and schedules (baler.single.writes)
   // Commands go to the controller through Windrow; every one is audited, and a timed one is relinquished
@@ -2330,7 +2376,11 @@
     loadAlarms();
     const evq = (arg || "").startsWith("evidence?") ? new URLSearchParams(arg.slice(9)) : null;
     if (evq) openEvidence(evq); else loadFaults();
-    loadRules();
+    loadRules().then(() => {  // an unsaved rule comes back into an empty form
+      const f = $("#rule-form"), find = (k) => rules.find((r) => `rule.${r.id}` === k);
+      const k = user && user.role === "admin" && !f.id.value && !f.name.value && !f.code.value && drafts("rule.").find((x) => x === "rule.new" || find(x));
+      if (k) editRule(find(k) || null, false);
+    });
     loadPacks();
     if (user.role === "admin") loadNotify();
     stopAlarmTimer();
@@ -2533,7 +2583,10 @@
     if (user.role !== "admin") { $("#packs-banner").hidden = true; return; }
     const ok = latest("packs");
     let got;
-    try { got = (await api("GET", "/rules/packs")).data; } catch { return; }
+    try { got = (await api("GET", "/rules/packs")).data; } catch (e) {
+      if (open && ok()) $("#packs-list").replaceChildren(h("p", { class: "error small" }, `The rule packs could not be loaded: ${e.message}`));
+      return;
+    }
     if (!ok()) return;
     packsData = got;
     const all = packsData.flatMap((p) => p.rules);
@@ -2561,8 +2614,17 @@
           h("td", { class: "small" }, r.cost_streams && r.cost_streams.length ? `cost: ${r.cost_basis}, sized to the equipment` : r.cost_basis))))));
     }));
   }
-  $("#packs-open").addEventListener("click", () => loadPacks(true));
-  $("#packs-browse").addEventListener("click", async () => { await loadPacks(true); $("#packs").scrollIntoView({ block: "start" }); });
+  // opened in view and with the focus at once, wherever on the page it was asked for (#501): counting what each rule
+  // applies to can take a while on a large site
+  function openPacks() {
+    $("#packs").hidden = false; $("#packs-banner").hidden = true;
+    if (!packsData.length) $("#packs-list").replaceChildren(h("p", { class: "muted small", role: "status" }, "Loading the rule packs…"));
+    $("#packs-title").focus({ preventScroll: true });
+    $("#packs").scrollIntoView({ block: "start" });
+    loadPacks(true);
+  }
+  $("#packs-open").addEventListener("click", openPacks);
+  $("#packs-browse").addEventListener("click", openPacks);
   $("#packs-close").addEventListener("click", () => { $("#packs").hidden = true; loadPacks(); });
   $("#packs-apply").addEventListener("click", async () => {
     const keys = $$("#packs-list input[data-rule]:checked").map((x) => x.dataset.rule);
@@ -2814,7 +2876,11 @@
       `peak ${pk < 10 ? pk.toFixed(1) : Math.round(pk)} min, ${times(peakV)} the background`));
     return svg;
   }
-  function editRule(r) {
+  // each rule keeps its own unsaved edit, with the rule as it was when the typing began: a rule carries no version
+  let ruleBase = "";
+  const ruleKey = () => `rule.${$("#rule-form").id.value || "new"}`;
+  $("#rule-form").addEventListener("input", (ev) => draft(ruleKey(), { base: ruleBase, fields: typed(ev.currentTarget) }));
+  function editRule(r, scroll = true) {
     const f = $("#rule-form");
     f.id.value = r ? r.id : "";
     f.name.value = r ? r.name : "";
@@ -2832,10 +2898,18 @@
       `Installing the pack again on ${fmtEpoch(gone.ts)} replaced this rule's code. `,
       h("button", { type: "button", class: "rule-restore", onclick: () => { f.code.value = gone.code; f.code.focus(); } },
         "Put the replaced code back in the editor")));
+    ruleBase = JSON.stringify(typed(f));
+    const key = ruleKey(), was = draft(key);
+    if (was) {
+      retype(f, was.fields);
+      $("#rule-form-msg").replaceChildren(`Your unsaved ${r ? `changes to rule ${r.id} are` : "rule is"} back${r && was.base !== ruleBase ? "; the rule has been changed since you began them" : ""}. `,
+        h("button", { type: "button", id: "rule-draft-drop", onclick: () => { draft(key, null); editRule(r); } }, "Discard"));
+      ruleBase = was.base;
+    }
     $("#rule-test-out").replaceChildren();
-    f.scrollIntoView({ block: "nearest" });
+    if (scroll) f.scrollIntoView({ block: "nearest" });
   }
-  $("#rule-new").addEventListener("click", () => editRule(null));
+  $("#rule-new").addEventListener("click", () => { if (!$("#rule-form").id.value) draft("rule.new", null); editRule(null); });
   $("#rule-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const f = ev.target;
@@ -2847,9 +2921,16 @@
   // a moved rule with a version waiting to be accepted: 409 naming it; replacing it is the person's choice
   async function saveRule(f, body) {
     changing("rules");
+    const key = ruleKey();
     try {
       const { data } = await api("POST", "/rules", body);
       if (data && data.id != null) f.id.value = data.id;
+      draft(key, null);
+      // the form as the server keeps it and gives it back, so its next edit isn't taken for someone else's
+      f.name.value = f.name.value.trim(); f.filter.value = f.filter.value.trim();
+      if (f.cost_per_hour.value !== "") f.cost_per_hour.value = Number(f.cost_per_hour.value);
+      f.lookback_min.value = ruleShape(f).lookback_min;
+      ruleBase = JSON.stringify(typed(f));
       $("#rule-form-msg").replaceChildren(h("span", { class: "okc" }, "saved"));
       loadRules();
     } catch (e) {
@@ -3168,6 +3249,7 @@
     if (!localStorage.getItem(TOKEN)) { showLogin(); return; }
     try {
       const { data } = await api("GET", "/auth/me");
+      forgetDrafts(data.id);
       loggedIn(data);
     } catch (e) {
       if (e.status !== 401) { await showLogin(); $("#login-error").textContent = `Could not open your account: ${e.message}. Reload the page to try again.`; }
@@ -3177,6 +3259,6 @@
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
   window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, isEditor, fmtEpoch, fmtIso, plural,
-    role: () => (user || {}).role, me: () => user, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
+    role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
   start();
 })();

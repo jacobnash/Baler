@@ -243,7 +243,11 @@ things:
   `auth_api.py` itself (`auth.decode_own_token`) for handlers that need
   to know who's calling — that's not "trust the gateway already checked
   this," since `auth_api.py` *is* the identity service, not just another
-  backend behind it.
+  backend behind it. It must be long and random (`openssl rand -hex 32`),
+  never a phrase: values derived from it are public. One is what a
+  Haystack sign-in answers for a name that has no account. Changing the
+  secret changes those answers, and every session and API key signed
+  with the old one stops working.
 - **`BALER_GATEWAY_SECRET`** — a shared secret the gateway
   attaches as `X-Gateway-Secret` on every request it forwards
   (`r.variables.gateway_secret` in `main.js`, set unconditionally on

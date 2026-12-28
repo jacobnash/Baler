@@ -161,7 +161,7 @@ def test_refused_below_its_role(server, method, path, body, least):
         for how, tok in (("admin without the grant", tokens["plain"]), ("install-wide admin key", keys["admin"])):
             hdr = {"Authorization": f"Bearer {tok}", "Accept": "application/json"}
             r = requests.request(method, base + path, headers=hdr, json=body, timeout=30)
-            assert r.status_code == 403 and "code grant" in r.json()["error"], f"{method} {path} as {how}: {r.text[:200]}"
+            assert r.status_code == 403 and "may save code" in r.json()["error"], f"{method} {path} as {how}: {r.text[:200]}"
 
 
 def test_allowed_at_its_role(server):

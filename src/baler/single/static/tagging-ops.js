@@ -31,6 +31,10 @@
         skippedRows(pv)), ok: "Close", cancel: null });
       return;
     }
+    if (!ops.length && pv && !pv.points_matched && (pv.compared || []).length) {  // names to read, so not a notice that goes away
+      await uiDialog({ title, body: h("p", { class: "small op-summary" }, text), ok: "Close", cancel: null });
+      return;
+    }
     if (!ops.length) { notify(`${text ? text + " " : ""}Nothing to change.`, "done"); return; }
     if (!pv) { try { ({ data: pv } = await api("POST", "/tagging/preview", { ops })); } catch (e) { notify(e.message); return; } }
     const body = h("div", { class: "op-preview" }, text ? h("p", { class: "small op-summary" }, text) : null, skippedRows(pv), TG.previewTable(pv));
@@ -190,7 +194,10 @@
     const t = template();
     if (!t) return;
     await previewThenApply("/tagging/template-apply", { template: t }, `template ${t.name}`,
-      (d) => `${d.equips} ${kindName(t.type)} on this site; ${d.points_matched} point(s) match a row, ${d.points_unmatched} match none` +
+      (d) => !d.points_matched && d.compared.length
+        ? `${d.equips} ${kindName(t.type)} on this site; no row matched any of ${d.points_unmatched} point(s). A pattern must match all of the name or the code. ` +
+          `Compared, for example: ${d.compared.map((x) => `"${x.name}" (code ${x.code})`).join(", ")}.`
+        : `${d.equips} ${kindName(t.type)} on this site; ${d.points_matched} point(s) match a row, ${d.points_unmatched} match none` +
         (d.unmatched.length ? ` (${d.unmatched.slice(0, 6).join(", ")}${d.unmatched.length > 6 ? "…" : ""})` : "") + ".");
   }
   async function deleteTemplate() {

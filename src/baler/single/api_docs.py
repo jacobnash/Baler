@@ -2,8 +2,9 @@
 answered "unknown op: docs").
 
     GET /docs/api        the reference as a page: every route the server answers, by area, with what its module's
-                         documentation says of it (method, path, body, who may call it); a route no module
-                         describes is listed too, as served and not yet described, so the page never leaves one out
+                         documentation says of it (method, path, body, who may call it), or what baler.single.api_text
+                         says where that is empty or written for us; a route neither describes is listed too, as
+                         served and not yet described (tests/test_single_api_docs.py keeps there from being any)
     GET /docs/api.json   the same as JSON
     GET /api/docs        sends you to /docs/api (/api/ is the Haystack API's own namespace: GET /api/ops lists its ops)
 
@@ -18,6 +19,8 @@ import importlib
 import inspect
 import json
 import re
+
+from baler.single import api_text
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 _LINE = re.compile(r"^(?P<indent>\s*)(?P<meth>(?:GET|POST|PUT|PATCH|DELETE|\*)(?:\s*(?:,|/|\|)\s*(?:GET|POST|PUT|PATCH|DELETE))*)"
@@ -96,12 +99,14 @@ def reference(app) -> list[dict]:
                 d = hit[0] if hit else None
                 if d is None and (fn_doc := (inspect.getdoc(fn) or "").split("\n\n", 1)[0].strip()):
                     d = {"path": path, "text": " ".join(fn_doc.split())}  # the handler's own word
+                if text := api_text.ROUTES.get(f"{method} {k}"):
+                    d = {"path": d["path"] if d else path, "text": text}
                 routes.append({"method": method, "path": d["path"] if d and _key(d["path"]) == k
                                else re.sub(r"\{n\}", "{number}", path),
                                "text": d["text"] if d else "", "described": d is not None})
         routes.sort(key=lambda r: (r["path"], METHODS.index(r["method"]) if r["method"] in METHODS else 9))
-        summary = doc.split("\n\n", 1)[0].replace("\n", " ").strip()
-        areas.append({"area": mod.rsplit(".", 1)[-1], "summary": summary, "routes": routes})
+        area = mod.rsplit(".", 1)[-1]
+        areas.append({"area": area, "summary": api_text.AREAS.get(area, ""), "routes": routes})
     return areas
 
 

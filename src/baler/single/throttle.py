@@ -26,9 +26,10 @@ a table, and an attacker gains one restart's worth of tries."""
 from __future__ import annotations
 
 import contextlib
-import sqlite3
 import threading
 import time
+
+from baler.single import db
 
 FREE = 5
 ADDRESS_FREE = 20
@@ -198,8 +199,8 @@ class Throttle:
 
         try:
             write(QUICK_MS if quick else None)
-        except sqlite3.OperationalError:
-            if not quick:
+        except Exception as exc:
+            if not quick or not db.failed(exc, operational=True):
                 raise
             threading.Thread(target=write, name="audit", daemon=True).start()
 

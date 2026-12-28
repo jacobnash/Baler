@@ -10,6 +10,7 @@
 <header id="top">
   <strong class="brand">Baler</strong>
   <span id="build-version" class="small muted" title="Build version"></span>
+  <button type="button" id="menu" aria-expanded="false" aria-controls="tabs" hidden>Menu</button>
   <nav id="tabs" hidden>
     <a href="#today" data-tab="today">Today</a>
     <a href="#findings" data-tab="findings">Findings</a>
@@ -31,7 +32,7 @@
   <button id="logout" type="button" hidden>Log out</button>
 </header>
 
-<main>
+<main tabindex="-1">
   <!-- 1. first run / login -->
   <section id="view-login" class="view" hidden>
     <form id="login-form" class="card narrow" autocomplete="on">
@@ -67,6 +68,7 @@
           <button type="button" id="rec-new-site">New site</button>
           <button type="button" id="rec-bulk" hidden>Edit all matches</button>
         </div>
+        <p class="small muted not-editor">Read-only: an operator or admin changes sites, equipment and tags.</p>
         <div id="tree" class="tree"></div>
       </aside>
       <div class="pane detail-pane">
@@ -114,7 +116,7 @@
       <button type="button" id="packs-open" class="primary">Choose rules</button>
     </div>
     <section id="packs" class="card admin-only" hidden>
-      <h2>Rule packs</h2>
+      <h2 id="packs-title" tabindex="-1">Rule packs</h2>
       <p class="muted small">Fault rules by equipment type. Each shows how many points it applies to here. Switched on,
         a rule becomes an ordinary rule you can edit, and is run over the history already stored, so faults and their
         cost show at once. A site added later (imported, pulled, or a controller mapped onto it) is run through the
@@ -143,6 +145,10 @@
 
     <div class="row"><h2 class="sub grow">Rules</h2>
       <button type="button" id="packs-browse" class="admin-only" title="every pack rule, what it applies to here, and whether its trends are fast enough">Rule packs</button></div>
+    <p class="small muted not-admin">Read-only: an admin changes rules, rule packs and notifications.</p>
+    <p class="small muted" id="rules-limits">A rule's limits, for every site or for one, are in its tuning table, which operators and admins see under
+      <a href="#calcs/periods">Calculations, Rules and faults</a>. An admin changes them, and the site's validity setting
+      (how long a reading stands).</p>
     <div id="rules-msg" class="muted small"></div>
     <div id="rule-list" class="rule-list"></div>
     <div id="rule-lib" class="row wrap admin-only" hidden>
@@ -153,6 +159,7 @@
       <span id="rule-lib-doc" class="muted small"></span>
     </div>
     <form id="rule-form" class="card admin-only" hidden>
+      <p class="warn small code-note" hidden></p>
       <input type="hidden" name="id">
       <div class="row wrap">
         <label class="grow">Name <input name="name" required></label>
@@ -224,6 +231,8 @@
     </div>
     <p id="calc-capacity" class="card warn" role="alert" hidden></p>
     <p id="calc-intro" class="muted small"></p>
+    <p class="small muted not-admin">Read-only: an admin adds and changes calculations, KPIs and rules, and their limits.</p>
+    <p id="calc-draft" class="small" hidden></p>
     <div id="calc-list"></div>
     <div id="calc-extra"></div>
     <section id="calc-editor" class="card" hidden></section>
@@ -237,6 +246,7 @@
       <label>Dashboard <select id="dash-pick"></select></label>
       <button type="button" id="dash-new" class="editor-only">New dashboard</button>
     </div>
+    <p class="small muted not-editor">Read-only: an operator or admin changes dashboards.</p>
     <div id="dash-bar" class="row wrap card" hidden>
       <label>Sites <select id="dash-sites" multiple size="3" title="none selected = the dashboard's own scope"></select></label>
       <label>Equipment <select id="dash-equips" multiple size="3"></select></label>
@@ -334,6 +344,7 @@
       <b>Holiday</b>: run as a weekend day. Baselines read them (a closed week isn't a saving), time-of-use weekday rates
       don't apply on them, and rules' <code>occupied()</code> is false on them.</p>
     <div class="row wrap"><label>Site <select id="cal-site"></select></label><span id="cal-msg" class="small muted"></span></div>
+    <p class="small muted not-admin">Read-only: an admin changes closed days and holidays.</p>
     <div id="cal-list"></div>
     <form id="cal-form" class="card" hidden>
       <div class="row wrap">
@@ -383,7 +394,9 @@
       KPIs, imports, reports. It sees the console's API, saved functions as <code>fn.&lt;name&gt;</code>,
       <code>last_run</code> (the last successful run's start, or None) and <code>now</code>.
       Schedules: <code>every 15min</code>, <code>every 1h</code>, <code>every 1day</code>, <code>daily 06:00</code> (UTC).</p>
+    <p class="small muted not-admin">Read-only: an admin changes jobs and Haystack sources.</p>
     <form id="job-form" class="card admin-only">
+      <p class="warn small code-note" hidden></p>
       <input type="hidden" name="id">
       <div class="row wrap">
         <label class="grow">Name <input name="name" required maxlength="120" placeholder="AHU-1 supply/return delta"></label>
@@ -423,6 +436,7 @@
     <p class="muted small">BACnet (and Modbus) devices on the building's network, read by Windrow, which this server runs.
       Readings arrive as points with names, units and proposed tags; map each piece of equipment onto a site.
       Commands to devices go through each point's Command card, not here.</p>
+    <p class="small muted not-admin">Read-only: an admin turns BACnet on or off and finds devices.</p>
     <section id="bacnet-card" class="card"></section>
     <section id="discover-card" class="card admin-only" hidden></section>
     <section id="learn-card" class="card admin-only" hidden></section>
@@ -487,6 +501,7 @@
     <p class="muted small">Points and equipment as the connectors brought them in, tagged by name or through the
       problems found: each change is previewed before it is applied, and every change can be undone. Tags are Haystack 4 (with the Brick class beside
       each kind of point); after a change only the calcs and rules it reaches are worked out again.</p>
+    <p class="small muted not-editor">Read-only: an operator or admin changes tags and equipment.</p>
     <section class="card"><h2 class="sub">Sites</h2><div id="tag-progress"></div></section>
     <section id="tag-suggest-card" class="card" hidden><h2 class="sub">Suggestions <span class="pill">experimental</span></h2><div id="tag-batches"></div></section>
     <section id="tag-equip" class="card" hidden></section>
@@ -538,7 +553,10 @@
     </section>
     <section class="card editor-only" id="tag-tpl-card">
       <h2 class="sub">Templates per kind of equipment</h2>
-      <p class="muted small">Point name patterns to tags, kept on this node for the next site: one row a line, <span class="mono">pattern: tags</span> (the pattern is matched on the point's own part of its name, e.g. <span class="mono">znt: zone air temp sensor</span>).</p>
+      <p class="muted small">Point name patterns to tags, kept on this node for the next site: one row a line, <span class="mono">pattern: tags</span>. A pattern must match all of
+        one of two things, in capitals or not: the point's whole name (<span class="mono">RTU-1 Zone Air Temp</span>), or its short code, the name in letters and digits only
+        without the equipment's part, where Baler can tell it apart (<span class="mono">zoneairtemp</span>). * is any text and ? one character, so
+        <span class="mono">*zone air temp: zone air temp sensor</span> tags that point. A preview that matches nothing shows some of the names and codes it compared.</p>
       <div class="row wrap">
         <label>Saved <select id="tag-tpl-pick"><option value="">a new template</option></select></label>
         <label>Name <input id="tag-tpl-name"></label>
@@ -558,8 +576,10 @@
       <div class="row wrap">
         <button type="button" id="tag-export">Export the session as a file</button>
         <label class="editor-only">Re-apply a session file <input type="file" id="tag-reapply" accept=".json,application/json"></label>
-        <a href="/tagging/export-model" class="small" id="tag-xeto" download>Model as Xeto (optional)</a>
+        <button type="button" id="tag-xeto">Export the site's model as a Xeto file</button>
       </div>
+      <p class="muted small">The Xeto file holds the site's equipment, points and tags, to hand to an owner or load in another Haystack tool that reads
+        Xeto. Baler doesn't need it.</p>
       <div id="tag-changes"></div>
     </section>
   </section>
@@ -678,6 +698,7 @@
           <button type="button" id="from-axon" title="Turn the Axon in the editor into console Python">From Axon</button>
           <button type="button" id="fn-save">Save as function</button>
         </div>
+        <p class="warn small code-note" hidden></p>
         <textarea id="code" class="mono code" rows="10" spellcheck="false" placeholder="read_all('ahu')"></textarea>
         <div class="row wrap">
           <button type="button" id="run" class="primary">Run <span class="muted small">(Ctrl+Enter)</span></button>
