@@ -1,4 +1,4 @@
-// The admins' pages over the whole server: the audit. Built with h() only: nothing a user typed, or the server
+// The admins' pages over the whole server: the audit, and the system. Built with h() only: nothing a user typed, or the server
 // sent, goes into innerHTML.
 (function () {
   "use strict";
@@ -68,5 +68,42 @@
     loadForwarding();
   }
 
-  window.BalerAdmin = { audit };
+  // ------------------------------------------------------------ system (#554)
+  const gb = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${(n / 1e6).toFixed(1)} MB`);
+  const card = (title, ...kids) => h("div", { class: "card" }, h("h2", { class: "sub" }, title), ...kids);
+  const line = (warn, ...text) => h("p", warn ? { class: "warn" } : {}, ...text);
+  const link = (url, text) => h("a", { href: url, target: "_blank", rel: "noopener" }, text);
+  function updateLines(u) {
+    if (!u) return [line(false, "Not checked. Baler never asks by itself: the button asks GitHub once, and sends nothing about this server.")];
+    if (u.error) return [line(true, `${u.error}.`)];
+    return [line(u.newer, u.newer ? `Version ${u.latest} is available. ` : u.newer === false ? "This is the newest version. " : `The newest version is ${u.latest}; this build has no release number to compare. `,
+      link(u.url, "Release notes"), `. Checked ${when(u.at)}.`),
+    u.commit ? line(false, "To check a download is that release, its checksum (the git commit) must be ", h("code", {}, u.commit), ": run ", h("code", {}, "git rev-parse HEAD"), " in it.") : ""];
+  }
+  async function system() {
+    const ok = latest("system"), box = $("#system-body");
+    let s;
+    try { s = (await api("GET", "/system")).data; } catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error small" }, e.message)); return; }
+    if (!ok()) return;
+    const b = s.backup.backup, r = s.backup.restore;
+    const update = h("div", { id: "system-update" }, updateLines(s.update));
+    box.replaceChildren(
+      card("Backups", b ? line(false, `Last backup: ${when(b.at)} (${b.file}, ${gb(b.bytes)}).`)
+        : line(true, "Backups are not set up: none has been made with Baler's own backup command. A copy made another way isn't seen here."),
+      r ? line(!r.ok, `Last tested restore: ${when(r.at)}, ${r.ok ? "every file and count matched" : "it did NOT match: don't rely on that backup"} (${r.file}).`)
+        : line(true, "No restore has been tested. A backup is only known to work once it has been restored."),
+      h("p", { class: "small" }, "The steps are under How to back up and restore, below.")),
+      card("Version", line(false, `This is version ${s.version}. `, link(s.notes, "Release notes"), "."), update,
+        h("button", { type: "button", id: "system-check", onclick: async (ev) => {
+          ev.target.disabled = true;
+          try { update.replaceChildren(...updateLines((await api("POST", "/system/update-check")).data)); } catch (e) { notify(e.message); }
+          ev.target.disabled = false;
+        } }, "Check for an update")),
+      card("Disk", line(s.disk.low, `${gb(s.disk.free)} free of ${gb(s.disk.total)}${s.disk.low ? ": less than a tenth is left" : ""}. Baler's data is ${gb(s.disk.data)}, in `, h("code", {}, s.disk.path), ".")),
+      card("Services", grid("system-services", ["Service", "State", "Detail"], s.services.map((x) => [x.name,
+        x.state === "problem" ? h("span", { class: "warn" }, "problem") : x.state, x.detail]))),
+      card("How long data is kept", grid("system-retention", ["Data", "Kept"], s.retention.map((x) => [x.what, x.kept]))));
+  }
+
+  window.BalerAdmin = { audit, system };
 })();

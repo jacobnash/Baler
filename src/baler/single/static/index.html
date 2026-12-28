@@ -30,6 +30,7 @@
       <a href="#keys" data-tab="keys" id="tab-keys" class="admin-only">API keys</a>
       <a href="#users" data-tab="users" id="tab-users" class="admin-only">Users</a>
       <a href="#audit" data-tab="audit" class="admin-only">Audit</a>
+      <a href="#system" data-tab="system" class="admin-only">System</a>
       <a href="#console" data-tab="console" class="admin-only">Console</a>
     </div>
   </nav>
@@ -748,6 +749,22 @@
       <p id="syslog-state" class="small"></p>
       <span id="syslog-msg" class="small error"></span>
     </form>
+  </section>
+
+  <!-- System (admins): backups, updates, disk, services -->
+  <section id="view-system" class="view" hidden>
+    <h1>System</h1>
+    <div id="system-body"></div>
+    <details class="card" id="system-restore">
+      <summary>How to back up and restore</summary>
+      <p>Both are run on the server itself, by whoever looks after it, not from this page.</p>
+      <ol>
+        <li>Back up, beside the running server: <code>python -m baler.single backup --data DATA --out baler-backup.tar.gz</code>. Run it every night from the host's scheduler, and keep copies on another machine.</li>
+        <li>Test it: <code>python -m baler.single restore --from baler-backup.tar.gz --data EMPTY_FOLDER --live DATA</code>. Every file is checked against its checksum, and the counts against the backup's. This page then shows the test.</li>
+        <li>Restore for real: stop Baler, restore into an empty folder as above, start Baler with <code>--data</code> set to that folder.</li>
+      </ol>
+      <p class="small">DATA is the data folder shown above. A backup has no password of its own: it holds every account and key, so keep it where only administrators can read it.</p>
+    </details>
   </section>
 
   <!-- your own password: from the name in the header (#account), or a one-time one, replaced before anything else -->

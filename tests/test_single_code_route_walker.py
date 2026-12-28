@@ -68,6 +68,8 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('GET', '/audit.csv'): (),
     ('GET', '/audit/forwarding'): (),
     ('POST', '/audit/forwarding/test'): (),
+    ('GET', '/system'): (),
+    ('POST', '/system/update-check'): (),
     ('GET', '/auth/sessions'): (),
     ('DELETE', '/auth/sessions/{id}'): (),
     ('GET', '/auth/me'): (),

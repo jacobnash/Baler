@@ -347,6 +347,8 @@ ACCESS = {
     ("GET", "/audit.csv"): "admin",
     ("GET", "/audit/forwarding"): "admin",
     ("POST", "/audit/forwarding/test"): "admin",
+    ("GET", "/system"): "admin",
+    ("POST", "/system/update-check"): "admin",
     ("GET", "/auth/sessions"): "admin",
     ("DELETE", "/auth/sessions/{id}"): "admin",
     ("GET", "/auth/me"): "viewer",

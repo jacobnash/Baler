@@ -136,6 +136,7 @@ class App:
             site_calendar,
             site_settings,
             sources,
+            system_page,
             tagsuggest,
             tagwork,
             ui,
@@ -145,7 +146,7 @@ class App:
 
         for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, jobs, notify, weather, sources, site_calendar,
                     energy, kpis, mutes, dashboards,
-                    writes, connectors, fieldconn, audit_log, tagwork, tagsuggest, ui, api_docs):
+                    writes, connectors, fieldconn, audit_log, system_page, tagwork, tagsuggest, ui, api_docs):
             mod.register(self)
         from baler.single import write_guard
 

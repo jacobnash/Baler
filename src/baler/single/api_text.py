@@ -31,6 +31,7 @@ AREAS = {
     "site_calendar": "Each site's calendar: the holidays and closed days that energy baselines, tariffs and rules allow for.",
     "site_settings": "Settings that apply to the whole server. Each change is recorded.",
     "sources": "Other Haystack servers whose records and history are copied here on a schedule.",
+    "system_page": "Backups, updates, disk space, and whether each part of the server is working.",
     "tagsuggest": "Tagging suggestions (experimental): what Baler proposes for a site, with its reasons.",
     "tagwork": "Tagging points and equipment. Every change can be previewed first and undone after.",
     "ui": "The web pages.",
@@ -64,6 +65,10 @@ ROUTES = {
     "GET /audit/forwarding": "The log server new audit entries are sent to, and when the last was sent or failed. Set it with "
                              "PATCH /settings, {\"syslog\": {host, port, protocol}}. Admins only.",
     "POST /audit/forwarding/test": "Send one test message to the log server now. Admins only.",
+    "GET /system": "The version, the last backup and tested restore, disk space, each background service, and how long data is "
+                   "kept. Admins only.",
+    "POST /system/update-check": "Ask GitHub for the newest release now: its number, notes and commit. Nothing about this server "
+                                 "is sent, and Baler never asks by itself. Admins only.",
     # readings
     "POST /ingest/ingest": "The same as POST /ingest.",
     "GET /ingest/history": "A point's readings, [{ts, value}], from start up to end, all in epoch seconds. If a calculated "
