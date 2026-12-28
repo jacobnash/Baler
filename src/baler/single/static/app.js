@@ -322,6 +322,7 @@
     document.body.classList.toggle("is-editor", user.role === "admin" || user.role === "operator");
     document.body.classList.toggle("is-limited", Array.isArray(user.sites));  // limited to some sites (item 8)
     $$(".code-note").forEach((el) => { el.textContent = codeNote(); el.hidden = !codeNote(); });
+    window.BalerInspections.badge();
     route();
   }
 
@@ -351,7 +352,7 @@
   const retype = (f, was) => { for (const x of f.elements) if (x.name in was) x[x.type === "checkbox" ? "checked" : "value"] = was[x.name]; };
 
   // ------------------------------------------------------------ routing
-  const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "audit", "system", "security", "inhand", "password"];
+  const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "audit", "system", "security", "inhand", "inspections", "password"];
   function showView(name) {
     for (const v of views) $(`#view-${v}`).hidden = v !== name;
     $$("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === name));
@@ -394,7 +395,7 @@
       name = "today"; args = "";
     }
     showView(name);
-    const enter = { today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter(), audit: () => window.BalerAdmin.audit(), system: () => window.BalerAdmin.system(), security: () => window.BalerAdmin.security(), inhand: () => window.BalerAdmin.inHand() };
+    const enter = { today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter(), audit: () => window.BalerAdmin.audit(), system: () => window.BalerAdmin.system(), security: () => window.BalerAdmin.security(), inhand: () => window.BalerAdmin.inHand(), inspections: () => window.BalerInspections.enter() };
     if (Object.hasOwn(enter, name)) enter[name](args);  // name is one of `views` already: never an inherited property
   }
   window.addEventListener("hashchange", route);
@@ -3825,7 +3826,7 @@
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
-  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, openRecord, reloadTree: loadTree, refOf, isEditor, fmtEpoch, fmtIso, plural,
+  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, saveCsv, openRecord, reloadTree: loadTree, refOf, isEditor, fmtEpoch, fmtIso, plural,
     role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER };
   start();
 })();

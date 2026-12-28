@@ -17,6 +17,7 @@
       <a href="#findings" data-tab="findings">Findings</a>
       <a href="#alarms" data-tab="alarms">Alarms</a>
       <a href="#inhand" data-tab="inhand">In hand</a>
+      <a href="#inspections" data-tab="inspections">Inspections<span id="insp-count"></span></a>
     </div>
     <div role="group" aria-label="Look closer">
       <a href="#points" data-tab="points">Points</a>
@@ -634,6 +635,20 @@
     <div id="inhand-list"></div>
   </section>
 
+  <!-- the register of inspections (inspections.js) -->
+  <section id="view-inspections" class="view" hidden>
+    <div class="row wrap">
+      <h1 class="grow">Inspections</h1>
+      <label>Due in <select id="insp-year"><option value="">every year</option></select></label>
+      <button type="button" id="insp-csv">Download these (CSV)</button>
+      <button type="button" id="insp-add" class="primary">New inspection</button>
+    </div>
+    <p class="muted small">The inspections and verifications each building or system must have: how often, the last one, and when the next is due.
+      How often is set here, with where it comes from. HTM 03-01 Part A (2021) has critical ventilation verified yearly; Swedish ventilation
+      inspection is every 3 years for schools and preschools.</p>
+    <div id="insp-list"></div>
+  </section>
+
   <!-- API keys (admins): for unattended clients that a 12-hour login would cut off -->
   <section id="view-keys" class="view" hidden>
     <h1>API keys</h1>
@@ -863,6 +878,7 @@
 <script src="admin.js"></script>
 <script src="sites.js"></script>
 <script src="units.js"></script>
+<script src="inspections.js"></script>
 <script src="findings.js"></script>
 </body>
 </html>

@@ -64,6 +64,21 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.waitForSelector("#contacts", { timeout: T });
     check(/Sam <b>Lee<\/b>/.test(await p.textContent("#contacts")), "a contact, its name as typed");
     await shot(p, "contacts");
+    // the register (#518)
+    await p.click("a[data-tab=inspections]");
+    await p.click("#insp-add");
+    await p.fill('#ui-dialog [data-field="kind"]', "Ventilation check"); await p.fill('#ui-dialog [data-field="months"]', "12"); await p.fill('#ui-dialog [data-field="source"]', "HTM 03-01 Part A");
+    await p.click("#ui-dialog-ok");
+    await p.waitForSelector('#insp-table [data-state="never"]', { timeout: T });
+    check((await p.textContent("#insp-count")) === " (1)", "the menu counts what needs someone");
+    await p.click('#insp-table button:has-text("Record one done")');
+    await p.fill('#ui-dialog [data-field="date"]', new Date(Date.now() - 3 * 86400e3).toISOString().slice(0, 10)); await p.fill('#ui-dialog [data-field="certificate"]', "C-77");
+    await p.click("#ui-dialog-ok");
+    await p.waitForSelector('#insp-table [data-state="later"]', { timeout: T });
+    check(/C-77/.test(await p.textContent("#insp-table")) && (await p.textContent("#insp-count")) === "", "one done, and nothing is due");
+    const [d] = await Promise.all([p.waitForEvent("download", { timeout: T }), p.click("#insp-csv")]);
+    check(/^inspections/.test(d.suggestedFilename()), "the list as a file");
+    await shot(p, "inspections");
     // a new site like this one (#573)
     const a = await signIn("admin@example.com");
     await a.click("a[data-tab=points]");

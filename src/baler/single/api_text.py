@@ -25,6 +25,7 @@ AREAS = {
     "findings_handoff": "Sending a finding to someone who has no account, as a link.",
     "findings_morning": "The Today page: what changed at a site since the last shift, and the notes left for the next one.",
     "findings_pdf": "The findings log as a PDF, with each finding's charts, and the logo printed on it.",
+    "inspections": "The inspections each building or system must have, their results and when the next is due.",
     "jobs": "Jobs: console code run on a schedule. The last 50 runs of each are kept.",
     "kpis": "KPIs over a period, by site and for all sites, against their goals.",
     "mutes": "Muting a fault for a while, with the reason.",
@@ -252,6 +253,10 @@ ROUTES = {
     "GET /site-groups": "Your saved groups of sites and the shared ones, with the sites in each that you reach.",
     "POST /site-groups": "{name, sites, shared?, id?}: save a group of sites, or change the one with that id. Operators and admins may share one.",
     "DELETE /site-groups/*": "Remove a group you made. An admin removes any shared one.",
+    "GET /inspections": "The inspections kept for one site (?site=) or all you reach, each with its results and when it is next due.",
+    "POST /inspections": "{site, record?, kind, interval_months, source, id?}: add an inspection, or change the one with that id. Operators and admins.",
+    "POST /inspections/*/done": "{date, result, certificate?}: record that one was carried out. Operators and admins.",
+    "DELETE /inspections/*": "Delete an inspection with every result recorded for it. Admins only.",
     "GET /records/search": "?q=: the records you may see whose name holds every word, in any order and case; when there are none, "
                            "points and equipment tagged as that kind. The first 8 different words are read. "
                            "{rows, more, by: name or kind, none: what was searched, when nothing was found}.",

@@ -1,7 +1,9 @@
-"""What belongs to a building: who to call (#565), a copy of it (#573), saved groups and types (#559). Each with a person limited to one site."""
+"""What belongs to a building: who to call (#565), a copy of it (#573), saved groups and types (#559), and the register
+of inspections (#518). Each with a person limited to one site."""
 
 from __future__ import annotations
 
+import datetime as dt
 import threading
 
 import pytest
@@ -13,6 +15,7 @@ requests = pytest.importorskip("requests")
 from test_single_site_access import PW, _point, _rec, call
 
 from baler import haystack_api as ha
+from baler.single import inspections
 
 RECS = [_rec("alpha", site=True, tz="New_York", dis="Alpha Store", primaryFunction="Retail Store", geoCity="Boston", geoCountry="US",
              area={"_kind": "number", "val": 1000, "unit": "ft²"}),
@@ -123,3 +126,34 @@ def test_a_copy_carries_the_units_and_nothing_of_the_old_sites_own(env):
     assert [e["label"] for e in call(env, "admin", "GET", "/calendar?site=" + new).json()] == ["Christmas"]
     assert call(env, "operator", "GET", "/records/summary?id=@" + new).status_code == 404  # it is given to nobody
     assert call(env, "admin", "POST", "/records/copy-site", {**body, "dry_run": False}).status_code == 409
+
+
+def test_inspections_come_due_and_stay_on_their_site(env):
+    def add(who, site, **more):
+        return call(env, who, "POST", "/inspections", {"site": REF[site], "kind": f"{site} ventilation", "interval_months": 12,
+                                                       "source": "HTM 03-01 Part A", **more})
+
+    assert add("viewer", "alpha").status_code == 403 and add("operator", "zulu").status_code == 404
+    assert add("operator", "alpha", source="").status_code == 400
+    assert add("operator", "alpha", record="@" + ha.uri_to_ref("urn:equip:haystack:site:zulu.ahu1")).status_code == 404
+    a, z = add("operator", "alpha").json(), add("admin", "zulu").json()
+    assert a["state"] == "never" and a["due"] is None
+    day = dt.date.today() - dt.timedelta(days=400)
+    done = {"date": day.isoformat(), "result": "passed", "certificate": "C-1"}
+    assert call(env, "operator", "POST", f"/inspections/{z['id']}/done", done).status_code == 404
+    assert call(env, "operator", "POST", f"/inspections/{a['id']}/done", {**done, "date": "2999-01-01"}).status_code == 400
+    got = call(env, "operator", "POST", f"/inspections/{a['id']}/done", done).json()
+    assert got["state"] == "overdue" and got["due"] == inspections.add_months(day, 12).isoformat()
+    late = dt.date.today() - dt.timedelta(days=2)
+    got = call(env, "operator", "POST", f"/inspections/{a['id']}/done", {**done, "date": late.isoformat()}).json()
+    assert got["state"] == "later" and len(got["results"]) == 2
+    seen = call(env, "viewer", "GET", "/inspections").json()
+    assert [r["kind"] for r in seen] == ["alpha ventilation"] and "by" not in seen[0]["results"][0]
+    assert call(env, "operator", "DELETE", f"/inspections/{a['id']}").status_code == 403
+    assert call(env, "admin", "DELETE", f"/inspections/{a['id']}").status_code == 200
+
+
+def test_months_end_on_a_day_there_is():
+    assert inspections.add_months(dt.date(2027, 1, 31), 1) == dt.date(2027, 2, 28)
+    assert inspections.add_months(dt.date(2026, 11, 30), 1) == dt.date(2026, 12, 30)
+    assert inspections.add_months(dt.date(2028, 2, 29), 36) == dt.date(2031, 2, 28)
