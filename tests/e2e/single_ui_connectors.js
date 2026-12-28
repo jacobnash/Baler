@@ -75,12 +75,12 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   }
   await p.selectOption(`#learn-form [name=how${zat}]`, "cov");
   await p.fill("#learn-form [name=equip]", "AHU 9");
-  await p.fill("#learn-form [name=poll]", "10");
+  await p.fill("#learn-form [name=poll]", "60");
   await p.click("#learn-form button[type=submit]");
   await p.waitForSelector("#connections tr.conn", { timeout: T });
   // #488: the row says when the first reading is due, and changes by itself when it arrives (the page is not reopened)
   let cells = await p.$$eval("#connections tr.conn td", (tds) => tds.map((td) => td.textContent));
-  check(cells[3] === "waiting: first reading due within 10 s", `a new connection says when its first reading is due [${cells[3]}]`);
+  check(cells[3] === "waiting: first reading due within 60 s", `a new connection says when its first reading is due [${cells[3]}]`);
   await shot("waiting");
   await p.waitForFunction(() => { const c = document.querySelectorAll("#connections tr.conn td"); return c[3].textContent === "ok" && /s ago/.test(c[4].textContent); },
     null, { timeout: 120000 });
@@ -96,7 +96,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.waitForSelector("#learn-card:not([hidden]) #learn-in-use", { timeout: T });
   const used = await p.$$eval("#objects tr.obj", (rows) => Object.fromEntries(rows.map((r) => [r.children[1].textContent,
     [r.querySelector(".in-use").textContent, r.querySelector("[name=pick]").checked]])));
-  check(used["Zone Air Temp"][0] === "COV, in ahu-9" && used["Zone Temp Setpoint"][0] === "polled every 10 s, in ahu-9"
+  check(used["Zone Air Temp"][0] === "COV, in ahu-9" && used["Zone Temp Setpoint"][0] === "polled every 60 s, in ahu-9"
     && used["Fan Status"][0] === "not read" && !used["Zone Air Temp"][1], `the object list shows the setting in use for each point [${JSON.stringify(used)}]`);
   check((await p.textContent("#learn-form")).includes("Make a new connection") && (await p.textContent("#learn-in-use")).includes("already read as ahu-9"),
     "the form says it makes a new connection and leaves the current one alone");
