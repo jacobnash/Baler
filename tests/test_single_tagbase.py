@@ -386,6 +386,23 @@ def test_the_validator_finds_two_functions_and_an_unmarked_meter_total_and_leave
         "cmd and sensor on one point: pick one of sensor, cmd, sp, synthetic"]
 
 
+def test_each_problem_names_its_rule_and_what_to_do_and_an_owners_naming_is_checked_too(srv):
+    """#540: the rule and the fix in words on every problem, and the owner's own name pattern in the same list."""
+    import requests
+
+    base, _adm, viewer = srv
+    get = lambda **q: requests.get(base + "/tagging/validate", headers=viewer, params=q)
+    assert set(tagcheck.RULES) == set(tagcheck.WORDS) == set(tagcheck.SEVERITY)
+    v = get().json()
+    assert v["problems"] and all(p["rule"] and p["do"] and p["dis"] for p in v["problems"])
+    assert "naming" not in v["counts"]
+    fn = next(p for p in v["problems"] if p["code"] == "no_function")
+    assert fn["rule"] == "A point is exactly one of sensor, cmd, sp or synthetic." and "Pick one" in fn["do"]
+    named = [p["dis"] for p in get(naming="S1.AHU1.*").json()["problems"] if p["code"] == "naming"]
+    assert sorted(named) == ["S1.KWH", "S1.LOOSE"]
+    assert get(naming="<a>_<a>").status_code == 400
+
+
 def test_a_fix_keeps_the_original_beside_it(app):
     p = U("s1.ahu1.dat")
     tagchanges.apply(app, [{"op": "tags", "id": p, "set": {"unit": "°C", "srcUnit": "°F"}}], WHO, recompute=False)

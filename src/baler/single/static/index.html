@@ -509,7 +509,13 @@
     <section class="card"><h2 class="sub">Sites</h2><div id="tag-progress"></div></section>
     <section id="tag-suggest-card" class="card" hidden><h2 class="sub">Suggestions <span class="pill">experimental</span></h2><div id="tag-batches"></div></section>
     <section id="tag-equip" class="card" hidden></section>
-    <section class="card"><h2 class="sub">Problems, by damage</h2><div id="tag-problems"></div></section>
+    <section class="card"><h2 class="sub">Problems, by damage</h2>
+      <div class="row wrap">
+        <label>Check names against your pattern <input id="tag-naming" class="mono" placeholder="AHU-*_*"></label>
+        <button type="button" id="tag-naming-go">Check</button>
+        <button type="button" id="tag-sheet">Save a sign-off sheet</button>
+      </div>
+      <div id="tag-problems"></div></section>
     <section class="card">
       <h2 class="sub">Tag by name</h2>
       <div class="row wrap">
