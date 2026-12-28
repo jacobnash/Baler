@@ -387,6 +387,20 @@
       </div>
     </form>
 
+    <h3>Days the building was open</h3>
+    <p class="muted small">A deep saving can look like a closure to a meter. When an admin records that the building was open and occupied,
+      its baseline stops asking and shows the result, with who confirmed it. For the site chosen above.</p>
+    <div id="open-list"></div>
+    <form id="open-form" class="card" hidden>
+      <div class="row wrap">
+        <label>From <input type="date" name="from" required></label>
+        <label>To <input type="date" name="to"></label>
+        <label class="grow">How you know <input name="note" maxlength="500" required placeholder="open as usual; new night setback from 1 March"></label>
+        <button type="submit">Record as open</button>
+      </div>
+      <p id="open-msg" class="small muted" role="status"></p>
+    </form>
+
     <h2 class="sub">Tariffs</h2>
     <p id="tariff-note" class="small muted" hidden></p>
     <div id="tariff-list"></div>

@@ -860,6 +860,7 @@
       fillSelect($("#cal-site"), EN.choices.sites);
     }
     $("#cal-form").hidden = !canCal();
+    $("#open-form").hidden = user.role !== "admin";
     loadCalendar();
     loadTariffs();  // every role sees the tariffs, read-only; admins change them (acceptance run 3)
     showEnergy();
@@ -1084,6 +1085,7 @@
       r.overlap ? h("p", { class: "small warn", id: "bl-overlap" }, r.overlap) : "",
       m.weather_kind ? h("p", { class: "small muted", id: "bl-weather" }, `The degree days in this baseline are from ${WEATHER_SAYS[m.weather_kind]}.`) : "",
       h("p", { class: "small muted", id: "bl-calendar" }, r.calendar),
+      r.occupancy_says.length ? h("p", { class: "small", id: "bl-open" }, `Occupancy: ${r.occupancy_says.join("; ")}`) : "",
       ...((m.closed_days || m.closed_days_left_out.length || r.closed_days_left_out.length) ? [h("p", { class: "small muted", id: "bl-closed" },
         m.closed_days ? `${plural(m.closed_days, "closed day")} in the baseline, modelled as a day type of their own. ` : "",
         m.closed_days_left_out.length ? `Closed days left out of the baseline (too few to model): ${m.closed_days_left_out.join(", ")}. ` : "",
@@ -1141,6 +1143,7 @@
   async function loadCalendar() {
     const site = $("#cal-site").value;
     if (!site) return;
+    loadOpen();
     const ok = latest("calendar");
     let rows;
     try { ({ data: rows } = await api("GET", `/calendar?${new URLSearchParams({ site })}`)); } catch (e) { if (ok()) $("#cal-msg").textContent = e.message; return; }
@@ -1160,6 +1163,33 @@
           loadCalendar();
         } }, "Delete") : null))))) : h("p", { class: "muted small" }, "No closed days or holidays for this site."));
   }
+  // #608: the days an admin confirmed the building was open, so a deep saving isn't taken for a closure
+  async function loadOpen() {
+    const site = $("#cal-site").value, ok = latest("open");
+    if (!site) return;
+    let rows;
+    try { ({ data: rows } = await api("GET", `/energy/open?${new URLSearchParams({ site })}`)); } catch (e) { if (ok()) $("#open-list").replaceChildren(h("p", { class: "error small" }, e.message)); return; }
+    if (!ok()) return;
+    $("#open-list").replaceChildren(rows.length ? h("table", { class: "grid small" },
+      h("thead", {}, h("tr", {}, ["From", "To", "Note", "Recorded", ""].map((c) => h("th", {}, c)))),
+      h("tbody", {}, rows.map((o) => h("tr", {}, h("td", {}, o.from), h("td", {}, o.to), h("td", {}, o.note), h("td", {}, `${fmtIso(o.at)}${o.by ? ` by ${o.by}` : ""}`),
+        h("td", {}, user.role === "admin" ? h("button", { type: "button", class: "danger", onclick: async () => {
+          if (!(await askConfirm(`Delete the record that the building was open ${o.from} to ${o.to}?`, "Delete"))) return;
+          changing("open");
+          try { await api("DELETE", `/energy/open/${o.id}`); } catch (err) { $("#open-msg").textContent = err.message; }
+          loadOpen();
+        } }, "Delete") : null))))) : h("p", { class: "muted small" }, "None recorded for this site."));
+  }
+  $("#open-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    changing("open");
+    try { await api("POST", "/energy/open", { site: $("#cal-site").value, from: f.from.value, to: f.to.value || f.from.value, note: f.note.value }); }
+    catch (e) { $("#open-msg").textContent = e.message; return; }
+    $("#open-msg").textContent = "Recorded. Press Compare again to see the result with it.";
+    f.reset();
+    loadOpen();
+  });
   $("#cal-site").addEventListener("change", loadCalendar);
   $("#cal-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();

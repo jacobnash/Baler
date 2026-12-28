@@ -1289,7 +1289,7 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
     """Daily kWh on the baseline period against day type and weather, the best
     of the candidate models (baler.single.mv), its checks, and the report
     period's expected use, saving and uncertainty."""
-    from baler.single import mv, site_calendar
+    from baler.single import mv, occupancy, site_calendar
 
     b = summary(app, sites=[site], start=base_start, end=base_end)["sites"]
     r = summary(app, sites=[site], start=start, end=end)["sites"]
@@ -1318,7 +1318,9 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
         raise ValueError(f"{exc}" + (f"; {n} partial day{'s' if n != 1 else ''} left out (readings for only part "
                                      "of the day)" if n else "")) from exc
     cd, ca, ch, cc = series(ctx[0]) if ctx else ([], [], None, None)
-    rep = mv.savings(f, *series(r), calendar=cal, context={"days": cd, "actual": ca, "hdd": ch, "cdd": cc})
+    opened = occupancy.records(app, site)
+    rep = mv.savings(f, *series(r), calendar=cal, context={"days": cd, "actual": ca, "hdd": ch, "cdd": cc},
+                     opened=occupancy.days(opened))
     best = f["best"]
 
     def stats(c):
@@ -1341,6 +1343,8 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
     rep["calendar"] = (f"Site calendar used: it has {' and '.join(counts)} in the baseline and this period." if kinds else
                        "Site calendar not used: it has no closed days or holidays in the baseline or this period, so "
                        "every weekday counts as a working day.")
+    on = series(r)[0]
+    rep["occupancy"] = [o for o in opened if on and o["from"] <= on[-1] and o["to"] >= on[0]]  # #608: who confirmed it
     model["degree_day_unit"] = b.get("degree_day_unit")
     model["weather_kind"] = b.get("weather_kind") if f["weather"] else None
     # the days compared in both: whole ones, less the closed days a model left out
@@ -1357,7 +1361,7 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
 
 def register(app) -> None:
     from baler import hisquery
-    from baler.single import access
+    from baler.single import access, occupancy
     from baler.single.app import json_body, require, send_json, text
 
     def arg(query, k):
@@ -1420,6 +1424,9 @@ def register(app) -> None:
                 out = baseline(app, site, bs, be, rs, re_)
                 if claims.get("role") == "viewer":  # who made a change: not to a viewer, as /records/edits
                     out["limits"].pop("set_by", None)
+                    for o in out["report"]["occupancy"]:
+                        o.pop("by")
+                out["report"]["occupancy_says"] = [occupancy.says(o) for o in out["report"]["occupancy"]]
                 send_json(h, 200, {**out, "tz": r["tz"]})
             except (hisquery.HisQueryError, ValueError) as exc:
                 send_json(h, 400, {"error": str(exc)})
