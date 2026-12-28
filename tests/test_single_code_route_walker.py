@@ -129,10 +129,21 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('POST', '/morning/notes'): (),
     ('POST', '/morning/notes/{n}/dismiss'): (),
     ('GET', '/health'): (),
+    ('GET', '/history/loads'): (),
+    ('GET', '/points/list'): (),
     ('GET', '/ingest/history'): (),
     ('GET', '/jobs'): (),
     ('GET', '/jobs/{id}/runs'): (),
+    ('GET', '/energy/shutdown'): BOTH,  # the energy program, for the sites closed between its dates
+    ('GET', '/energy/measured'): (),
     ('GET', '/reports/committee'): BOTH,
+    ('GET', '/energy/compare'): BOTH,  # as /energy/baseline, for many sites
+    ('GET', '/energy/budget'): BOTH,
+    ('POST', '/energy/budget'): (),
+    ('GET', '/reports/savings'): BOTH,  # as /energy/baseline, once its parameters are good
+    ('GET', '/energy/open'): (),
+    ('POST', '/energy/open'): (),
+    ('DELETE', '/energy/open/{n}'): (),
     ('GET', '/evidence'): (),
     ('GET', '/evidence/report'): (),
     ('POST', '/evidence/notes'): (),
@@ -264,6 +275,10 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('POST', '/script/functions'): (),
     ('POST', '/script/run'): (),
     ('POST', '/sources'): (),
+    ('POST', '/history/loads'): (),
+    ('POST', '/points/list'): (),
+    ('POST', '/points/list/match'): (),
+    ('POST', '/sources/test'): (),
     ('POST', '/sources/{id}/(run|pin)'): (),
     ('POST', '/tagging/apply'): (),
     ('POST', '/tagging/csv'): (),
@@ -319,7 +334,7 @@ def _route_keys(app) -> set[tuple[str, str]]:
 def walk(tmp_path_factory):
     from baler import mailer
     from baler.haystack_import import import_records
-    from baler.single import calcs, dashboards, energy
+    from baler.single import calcs, compare, dashboards, energy
     from baler.single.app import App, make_server
 
     mp = pytest.MonkeyPatch()
@@ -338,6 +353,7 @@ def walk(tmp_path_factory):
         alarm = conn.execute("SELECT id FROM alarms").fetchone()[0]
     t = energy.save_tariff(app, {"name": "Flat"})
     energy.assign(app, site, t["id"])
+    compare.set_budget(app, {"site": site, "year": int(time.strftime("%Y")), "kwh": 1}, None)
     for email, role in (("admin@example.com", "admin"), ("viewer@example.com", "viewer"),
                         ("operator@example.com", "operator")):
         app.accounts.create_user(email, PW, role)  # the first admin has the code grant
@@ -371,6 +387,8 @@ def walk(tmp_path_factory):
                           "admin")["id"]
     assert calcs.get(app, cid)
 
+    today = time.strftime("%Y-%m-%d")  # a closure, for the shutdown check to read
+    assert requests.post(base + "/calendar", headers=admin, timeout=30, json=[{"site": site, "from": today, "to": today, "kind": "closed"}]).ok
     seen: list = []
     real = script.Console._call
 
@@ -428,12 +446,17 @@ def _call(env, h, m: str, path: str, body):
 
 def _walk_one(env, tokens, m, t) -> tuple[set, set]:
     """Who ran code through (m, t): the roles, and whether the engine ran inline."""
+    from baler.single import energy
+
+    energy._MEMO.clear()  # figures another route has just worked out would be reused, and this one look as if it ran nothing
     roles, engine = set(), False
     for role in ROLES:
         for path in _paths(env, t):
             queries = ("", "?range=pastWeek", _query(env)) if m == "GET" else ("",)  # routes refuse unknown params
-            if m == "GET" and path.endswith("/energy/baseline"):  # runs code only once its parameters are good
+            if m == "GET" and path in ("/energy/baseline", "/energy/compare", "/reports/savings"):  # runs code only once its parameters are good
                 queries += (f"?site={quote(env['site'])}&baseline=pastWeek",)
+            if path == "/energy/shutdown":
+                queries += (time.strftime("?from=%Y-%m-%d&to=%Y-%m-%d"),)
             for q, body in ((q, b) for q in queries for b in _bodies(env, m, t)):
                 env["seen"].clear()
                 _call(env, tokens[role], m, path + q, body)

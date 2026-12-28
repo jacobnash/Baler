@@ -376,3 +376,10 @@ ol.mv-list { counter-reset: mv; }
   main { overflow-wrap: break-word; } /* a checksum, a long id: it made the page wide, and a dialog centre off the screen */
   #ui-dialog { box-sizing: border-box; width: auto; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); overflow: auto; }
 }
+/* a statement printed by itself (connectors.js) */
+#print-only { display: none; }
+@media print {
+  body.printing > *:not(#print-only) { display: none !important; }
+  body.printing #print-only { display: block; color: #000; background: #fff; }
+  body.printing #print-only * { color: #000; max-height: none; overflow: visible; position: static; }
+}

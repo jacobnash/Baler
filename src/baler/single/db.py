@@ -158,6 +158,16 @@ CREATE TABLE IF NOT EXISTS baseline_limits (
     id INTEGER PRIMARY KEY AUTOINCREMENT, site_ref TEXT NOT NULL, cv_rmse_pct REAL, nmbe_pct REAL, source TEXT,
     reason TEXT NOT NULL, set_by TEXT, set_at REAL NOT NULL
 );
+-- days an admin confirmed a building was open and occupied (occupancy.py)
+CREATE TABLE IF NOT EXISTS occupancy_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, site_ref TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL,
+    note TEXT NOT NULL, created_by TEXT, created_at REAL NOT NULL
+);
+-- a site's energy budget for a calendar year (compare.py): kWh, money in the tariff's currency then, or both
+CREATE TABLE IF NOT EXISTS site_budgets (
+    site_ref TEXT NOT NULL, year INTEGER NOT NULL, kwh REAL, cost REAL, currency TEXT, set_by TEXT, set_at REAL NOT NULL,
+    PRIMARY KEY (site_ref, year)
+);
 CREATE TABLE IF NOT EXISTS weather_sites (
     site_uri TEXT PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL, units TEXT NOT NULL,
     managed INTEGER NOT NULL DEFAULT 1, last_sync REAL, last_ok INTEGER, last_error TEXT, last_samples INTEGER
@@ -852,7 +862,7 @@ def _dirty_log_autoincrement(conn) -> None:
 # id findings started from). A new alarm id at or below one of them would never be read. Every meta key the code
 # writes is either here or in META_NOT_ALARM_IDS (tests/test_single_alarm_ids.py checks the code against both)
 ALARM_ID_META = ("findings_alarm_seen", "findings_from_alarm")
-META_NOT_ALARM_IDS = ("jwt_secret", "syslog_sent", "snapshot_links_from", "findings_rescan_judged", "findings_history_taken",
+META_NOT_ALARM_IDS = ("jwt_secret", "snapshot_links_from", "findings_rescan_judged", "findings_history_taken",
                       "energy_site_days",  # a time (#614: daily-energy calcs computed again once), not an alarm id
                       "findings_replays_taken",  # a time (#396: the stored replays read once), not an alarm id
                       "system_alarms_notify_from",  # a time (#416 upgrade watermark), not an alarm id
