@@ -647,9 +647,13 @@ def test_every_unit_has_one_state_in_words_and_the_totals_add_up(app):  # noqa: 
     t = m["totals"]
     assert t["units"] == 2 == sum(t[k] for k in ("fault", "healthy", "not_judged", "not_reporting", "out_of_service"))
     # the header's parts add up to the units (the review, round 10): "reporting" overlapped them and is gone
-    assert t["healthy"] == 0 and m["health"] == {"units": 2, "judged": 1, "not_judged": 1, "not_reporting": 0,
-                                                 "never_reported": 0, "out_of_service": 0,
-                                                 "words": "1 judged, 1 not judged"}
+    # #466: one part a state; how many were fully checked is apart (the only "judged" in a total)
+    assert t["healthy"] == 0 and m["health"] == {"units": 2, "fault": 1, "fault_earlier": 0, "open_finding": 0,
+                                                 "healthy": 0, "partly_checked": 0, "not_judged": 1,
+                                                 "not_reporting": 0, "never_reported": 0, "out_of_service": 0,
+                                                 # AHU-1's trend audit could not judge it: never fully checked
+                                                 "fully_checked": 0,
+                                                 "words": "1 fault, 1 not judged · 0 of 2 units fully checked"}
     assert [u["dis"] for u in m["cant_vouch"]] == ["AHU-2"]
     # once its data stops, a unit is "not reporting", never healthy
     m = fm.morning(app, ADMIN, SITE["alpha"], now=NOW + 5 * H, record=False)

@@ -324,6 +324,7 @@ ol.mv-list { counter-reset: mv; }
 .mv-totals > .muted { align-self: center; }
 .mv-fault { --c: var(--fault); --g: "◆"; } .mv-fault_earlier { --c: var(--stale); --g: "◷"; }
 .mv-open_finding { --c: var(--warn); --g: "▲"; } .mv-healthy { --c: var(--ok); --g: "●"; }
+.mv-partly_checked { --c: var(--njudged); --g: "◐"; }
 .mv-not_judged { --c: var(--njudged); --g: "○"; } .mv-not_reporting { --c: var(--nreport); --g: "⊘"; }
 .chip { font-size: .72em; font-weight: 600; padding: .05rem .45rem; border-radius: 9px; border: 1px solid var(--border); white-space: nowrap; }
 .chip-safety, .chip-alarm { background: color-mix(in oklab, var(--fault) 16%, transparent); color: var(--fg); border-color: color-mix(in oklab, var(--fault) 45%, transparent); }

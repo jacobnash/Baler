@@ -175,8 +175,10 @@ def _breaking_rule(monkeypatch, tmp_path, code=BREAKS, key="t_each"):
     """A marked rule (like sensor_temp_range, a fault above 75) whose chunk holding p5 raises while a flag file is
     there, judged a point at a time."""
     flag = tmp_path / "broken"
+    # about the AHUs (kinds): #466, only a rule about a unit's kind of equipment makes the unit judged
     monkeypatch.setitem(rule_packs.RULES, key, {**rule_packs.RULES["sensor_temp_range"], "key": key, "was": [],
-                                               "code": code.format(flag=str(flag)), "lookback_min": 60})
+                                               "code": code.format(flag=str(flag)), "lookback_min": 60,
+                                               "kinds": ("ahu",)})
     # (its `if` is not something per_point lets through: taken as judged a point at a time, which it is)
     real = getattr(rule_packs, "each", lambda r: False)
     monkeypatch.setattr(rule_packs, "each", lambda r: r.get("pack_rule") == key or real(r), raising=False)
@@ -271,13 +273,19 @@ def _judged_views(app):
     js = {j["point_uri"]: (j["judged"], j["reason"]) for j in alarms.judgement(app)}
     # faults.judgement reads unit_health's rules as of the wall clock (#403: a stale rule judges nothing): these
     # passes run at the test's own times, so their runs are made current there while it reads, then put back
+    # and (#466: it reads unit_health's whole answer) the points report as of the wall clock too
+    from baler.single import findings as fx
+
+    real = fx.reporting
     with app.pool.connection() as conn:
         was = conn.execute("SELECT id, last_run_at FROM calcs").fetchall()
         conn.execute("UPDATE calcs SET last_run_at = ? WHERE last_run_at IS NOT NULL", (time.time() - 30,))
+    fx.reporting = lambda app, now: {**real(app, now), "stale": {}}
     try:
         eqs = {e["equip"].rsplit(":", 1)[-1]: e for e in faults.judgement(app, []
                                                                            )["equips"] if e["equip"]}  # by "s1.e"
     finally:
+        fx.reporting = real
         with app.pool.connection() as conn:
             conn.executemany("UPDATE calcs SET last_run_at = ? WHERE id = ?", [(t, i) for i, t in was])
     return js, eqs
@@ -296,7 +304,7 @@ def test_a_point_that_could_not_be_judged_reads_not_judged_with_why_and_its_equi
     c = _calc(app, "t_each")
     calc_engine.tick(app, ms(0))
     js, eqs = _judged_views(app)
-    assert js[uri(5)] == (1, None) and eqs.get("s1.e", {}).get("state") == "clean", (js.get(uri(5)), list(eqs))
+    assert js[uri(5)] == (1, None) and eqs.get("s1.e", {}).get("state") == "healthy", (js.get(uri(5)), list(eqs))
     flag.touch()
     write_pass(app, 1, {i: 72.0 for i in range(12)})
     [r] = calc_engine.tick(app, ms(1))
@@ -312,12 +320,12 @@ def test_a_point_that_could_not_be_judged_reads_not_judged_with_why_and_its_equi
             assert js.get(uri(i)) == (1, None), (i, js.get(uri(i)))
     e = eqs["s1.e"]
     assert e["state"] == "not_judged" and any("could not be judged" in x["reason"] for x in e["not_judged"]), e
-    assert all(eqs[f"s{s}.e"]["state"] == "clean" for s in (0, 2)), eqs
+    assert all(eqs[f"s{s}.e"]["state"] == "healthy" for s in (0, 2)), eqs
     flag.unlink()
     write_pass(app, 2, {i: 72.0 for i in range(12)})
     calc_engine.tick(app, ms(2))
     js, eqs = _judged_views(app)
-    assert js[uri(5)] == (1, None) and eqs["s1.e"]["state"] == "clean", "judged again: clean again"
+    assert js[uri(5)] == (1, None) and eqs["s1.e"]["state"] == "healthy", "judged again: clean again"
 
 
 def test_a_point_that_keeps_killing_its_worker_is_tried_less_and_less_on_the_live_pass(app, tmp_path, monkeypatch):

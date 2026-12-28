@@ -100,14 +100,15 @@ def test_a_unit_whose_calc_was_switched_off_after_failing_never_reads_clean(tmp_
         assert len(where) == 16, where
         units = {e for e, _s in where}
 
-        eqs = {e["equip"]: e for e in faults.judgement(app, [])["equips"]}
+        now = (END + timedelta(days=3)).timestamp() + 120
+        # #466: as of the same moment Today is read at below (each unit's state is Today's, its reporting too)
+        eqs = {e["equip"]: e for e in faults.judgement(app, [], now=now)["equips"]}
         for u in units:
             e = eqs.get(u)
             assert e is not None, (u, sorted(eqs)[:3])
             assert e["state"] == "not_judged", e
             assert any(x.get("code") in FAILED_CODES for x in e["not_judged"]), e
 
-        now = (END + timedelta(days=3)).timestamp() + 120
         for unit, site in sorted(where):
             m = findings_morning.morning(app, ADMIN, site, now, record=False)
             mine = [x for x in m["units"] if x["equip"] == unit]

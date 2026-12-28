@@ -103,7 +103,7 @@ def test_faults_judgement_never_reads_clean_when_a_rule_on_the_unit_is_stale_or_
     assert any(x.whole and x.whole[0] in ("rule_stale", "rule_never_ran") for x in by.values()), by
     eqs = {e["equip"]: e for e in faults.judgement(app, [])["equips"]}
     assert eqs, "no equipment listed"
-    clean = [k for k, e in eqs.items() if e["state"] == "clean"]
+    clean = [k for k, e in eqs.items() if e["state"] == "healthy"]
     assert not clean, (how, clean, {k: e["says"] for k, e in eqs.items()})
 
 
@@ -156,7 +156,7 @@ def test_the_latest_runs_own_star_span_reads_not_checked_now(app):  # noqa: F811
     if not rule.unchecked and not rule.whole:
         problems.append(f"every target reads checked now; star spans {star}; rows[0] {rows[:1]}")
     eqs = {e["equip"]: e for e in faults.judgement(app, [])["equips"]}
-    clean = [k for k, e in eqs.items() if e["state"] == "clean"]
+    clean = [k for k, e in eqs.items() if e["state"] == "healthy"]
     if clean:
         problems.append(f"faults.judgement clean: {clean}")
     fx.sync(app, now)

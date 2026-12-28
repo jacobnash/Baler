@@ -27,7 +27,16 @@ from baler.single import alarms, calc_engine, faults, findings_morning, unit_hea
 from baler.single import findings as fx
 
 
-def test_faults_judgement_says_a_target_unchecked_now_never_clean(app, tmp_path, monkeypatch):  # noqa: F811
+@pytest.fixture
+def reporting(monkeypatch):
+    """#466: faults.judgement reads unit_health's whole answer, whether the points report included. This history ends
+    months before the wall clock faults.judgement reads; these tests are about how a rule's run is read, so the
+    points count as reporting here."""
+    real = fx.reporting
+    monkeypatch.setattr(fx, "reporting", lambda a, now: {**real(a, now), "stale": {}})
+
+
+def test_faults_judgement_says_a_target_unchecked_now_never_clean(app, tmp_path, monkeypatch, reporting):  # noqa: F811
     """HIGH-2: a point its calc's latest run could not check (Rule.unchecked) makes its unit not judged in
     faults.judgement, with unit_health's code target_unchecked, as unit_health says it."""
     monkeypatch.setattr(alarms, "EACH_POINTS", 4, raising=False)
@@ -50,7 +59,7 @@ def test_faults_judgement_says_a_target_unchecked_now_never_clean(app, tmp_path,
     assert e["state"] == "not_judged" and any(x.get("code") == "target_unchecked" for x in e["not_judged"]), e
     assert rule.name in e["says"], e
     others = [k for k, x in eqs.items() if k != unit5]
-    assert others and all(eqs[k]["state"] == "clean" for k in others), {k: eqs[k]["says"] for k in others}
+    assert others and all(eqs[k]["state"] == "healthy" for k in others), {k: eqs[k]["says"] for k in others}
 
 
 def _whole_run_record(app, c):  # noqa: F811
@@ -104,7 +113,8 @@ TOUCHY = "(1 / 0) if (latest > 90).any() else latest > 75"  # a step that reads 
 def _touchy(app):  # noqa: F811
     from baler.single import calcs
 
-    return calcs.save(app, {"name": "Touchy", "shape": "periods", "targets": "point and his and sensor",
+    # about the AHUs (equipRef->ahu): #466, a rule naming no kind of equipment never makes a unit judged
+    return calcs.save(app, {"name": "Touchy", "shape": "periods", "targets": "point and his and sensor and equipRef->ahu",
                             "expr": TOUCHY, "form": "window", "lookback_min": 60, "step": 900, "severity": "warning"},
                       "admin@example.com")["id"]
 
@@ -114,7 +124,7 @@ def _current(app, c):  # noqa: F811
         conn.execute("UPDATE calcs SET last_run_at = ? WHERE id = ?", (time.time() - 30, c))
 
 
-def test_the_newest_step_raising_for_every_target_reads_not_checked_now_until_a_run_judges_it(app):  # noqa: F811
+def test_the_newest_step_raising_for_every_target_reads_not_checked_now_until_a_run_judges_it(app, reporting):  # noqa: F811
     """Delta review of ac247f4: the latest run's newest step raised for every target, older steps clean (no run
     error). calc_unchecked holds what the latest run could not check: the "*" row, so every target reads not
     checked now and faults.judgement not judged; the next run that judges the newest moment clears it."""
@@ -142,7 +152,7 @@ def test_the_newest_step_raising_for_every_target_reads_not_checked_now_until_a_
     assert all(row[4] is False for row in calc_unchecked.unchecked_targets(app, c))
 
 
-def test_an_older_step_raising_and_the_newest_clean_reads_checked_now_with_time_not_judged(app):  # noqa: F811
+def test_an_older_step_raising_and_the_newest_clean_reads_checked_now_with_time_not_judged(app, reporting):  # noqa: F811
     """The other side: an older step of the run raised for every target, the newest is clean. The targets are
     checked now (the reader lists them with the 5th field false), and that step's time is time_not_judged."""
     from baler.single import calc_unchecked
@@ -161,6 +171,6 @@ def test_an_older_step_raising_and_the_newest_clean_reads_checked_now_with_time_
     [rule] = [x for x in unit_health.rules(app, time.time()) if x.calc_id == c]
     assert not rule.unchecked and rule.whole is None, rule
     eqs = {e["equip"]: e for e in faults.judgement(app, [])["equips"]}
-    assert eqs and all(e["state"] == "clean" for e in eqs.values()), {k: e["says"] for k, e in eqs.items()}
+    assert eqs and all(e["state"] == "healthy" for e in eqs.values()), {k: e["says"] for k, e in eqs.items()}
     gaps = unit_health.unjudged(app, f"calc:{c}", [uri(i) for i in range(12)], ms(0) / 1000, ms(2) / 1000)
     assert any(g["code"] == "time_not_judged" for g in gaps), gaps

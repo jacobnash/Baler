@@ -122,8 +122,9 @@ def by_equip(m):
 
 def _adds_up(m):
     t, hd = m["totals"], m["health"]
-    assert sum(v for k, v in t.items() if k != "units") == t["units"] == len(m["units"]), t
-    assert sum(v for k, v in hd.items() if k not in ("units", "words")) == hd["units"] == len(m["units"]), hd
+    assert sum(v for k, v in t.items() if k not in ("units", "fully_checked")) == t["units"] == len(m["units"]), t
+    assert sum(v for k, v in hd.items() if k not in ("units", "words", "fully_checked")) == hd["units"] == \
+        len(m["units"]), hd
 
 
 def _not_judged_everywhere(a, m, units, *words):
@@ -136,7 +137,7 @@ def _not_judged_everywhere(a, m, units, *words):
         assert not x.get("fault"), x  # the fault flag: no fault was found, and none is said
         assert x in m["cant_vouch"], x
     assert m["totals"]["healthy"] == len(UNITS) - len(units), m["totals"]
-    assert m["health"]["not_judged"] >= len(units) and m["health"]["judged"] <= len(UNITS) - len(units), m["health"]
+    assert m["health"]["not_judged"] >= len(units) and m["health"]["fully_checked"] <= len(UNITS) - len(units), m["health"]
     _adds_up(m)
     rows = fm.not_judged_rows(a, SITE["alpha"], _everything(), m["now"])  # the export's not-judged sheet
     for e in units:
@@ -151,7 +152,7 @@ def test_a_unit_whose_every_rule_ran_clean_is_healthy(site):
     a, _c = site
     m = morning(a)
     assert {u["state"] for u in m["units"]} == {"healthy"}, [(u["dis"], u["words"]) for u in m["units"]]
-    assert m["totals"]["healthy"] == 4 and m["health"]["words"] == "4 judged", m["health"]
+    assert m["totals"]["healthy"] == 4 and m["health"]["words"] == "4 healthy · 4 of 4 units fully checked", m["health"]
     _adds_up(m)
 
 
@@ -163,7 +164,7 @@ def test_a_rule_that_failed_as_a_whole_makes_every_unit_it_applies_to_not_judged
     calc_ran(a, c, NOW - 60, "*: " + OOM)
     m = morning(a)
     _not_judged_everywhere(a, m, UNITS, "Sensor flatlined", "out of memory")
-    assert m["health"]["words"] == "0 judged, 4 not judged", m["health"]
+    assert m["health"]["words"] == "4 not judged · 0 of 4 units fully checked", m["health"]
 
 
 def test_a_global_last_error_with_no_row_still_covers_every_target(site):
@@ -536,6 +537,9 @@ def _scenario(name, tmp_path, monkeypatch):
             "rule_stale": ("UPDATE calcs SET last_run_at = ?", (NOW - 3 * H,)),
             "catching_up": ("UPDATE calcs SET behind = 1", ()),
             "no_rule_checks": ("UPDATE rules SET enabled = 0", ()),
+            # #466: the AHUs' one equipment rule reads a cooling valve none of them has
+            "points_missing": ("UPDATE rules SET code = ? WHERE id = 'r-hc'",
+                               ("held(his.gt(10) & sib('cool and valve and cmd').gt(10), 30)",)),
             "time_not_judged": (("INSERT INTO calc_failed (calc_id, version, stage, target, kind, from_ts, to_ts, steps, "
                                 "error, first_at, last_at) VALUES (?, 1, 0, ?, 'error', ?, ?, 4, 'boom', ?, ?)"),
                                 (c, uri("alpha.e1.dat"), NOW - 2 * H, NOW - H, NOW - H, NOW - H)),
@@ -559,6 +563,11 @@ def _scenario(name, tmp_path, monkeypatch):
         import_records(a.store, [oh.from_hayson(r) for r in [
             _rec("alpha", site=True, tz="Toronto", dis="Alpha Campus"),
             _rec("alpha.e5", equip=True, ahu=True, siteRef="@alpha", dis="AHU e5")]], "site")
+    elif name == "rule_could_not_judge":  # #466: its last word on every valve: not judged, data too coarse
+        with a.pool.connection() as conn:
+            conn.executemany("INSERT INTO rule_judgement (rule_id, point_uri, judged, reason, detail, share, at) "
+                             "VALUES ('r-hc', ?, 0, 'data too coarse', NULL, 1.0, ?)",
+                             [(uri(f"alpha.{e}.hv"), NOW - 60) for e in UNITS])
     elif name == "other_source":
         monkeypatch.setattr(fm, "NOT_JUDGED", [lambda app, site, now: [{"equip": equip("e1"), "reason": "a gap"}]])
     elif name in ("finding_not_judged", "rule_switched_off", "rule_deleted"):
@@ -576,7 +585,8 @@ def _scenario(name, tmp_path, monkeypatch):
 
 SCENARIOS = ("rule_failed", "target_unchecked", "filter_unreadable", "switched_off_after_failure", "rule_never_ran",
              "rule_stale", "catching_up", "not_reporting", "no_trended_points", "no_rule_checks", "finding_not_judged",
-             "time_not_judged", "other_source", "rule_switched_off", "rule_deleted")
+             "time_not_judged", "other_source", "rule_switched_off", "rule_deleted", "points_missing",
+             "rule_could_not_judge")
 
 
 def test_every_reason_code_is_in_reasons_and_reasons_has_none_unused(tmp_path, monkeypatch):

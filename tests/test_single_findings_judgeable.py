@@ -419,6 +419,8 @@ NAMES_FINDINGS = {
     ("findings_pdf", "register.delete_logo"): "a route", ("findings_pdf", "register.export_pdf"): "a route",
     ("findings_pdf", "register.get_logo"): "a route", ("findings_pdf", "register.put_logo"): "a route",
     ("findings_pdf", "render"): "words",
+    ("unit_health", "estate"): "reads (every site's findings, once a request, #466)",
+    ("unit_health", "site_units"): "reads (estate()'s findings)",
 }
 
 

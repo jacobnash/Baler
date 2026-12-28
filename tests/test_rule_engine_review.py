@@ -35,6 +35,12 @@ T0, T1 = datetime(2026, 3, 20, tzinfo=UTC), datetime(2026, 3, 23, tzinfo=UTC)
 STEP = timedelta(minutes=15)
 
 
+def _his_of(recs: list[dict], unit: str) -> list[tuple[str, str | None]]:
+    """The his points directly on `unit` (a bid such as "s1.ahu1"): [(bid, kind)]."""
+    return [(r["bid"], r.get("kind")) for r in recs if r.get("point") and r.get("his")
+            and r["bid"].rsplit(".", 1)[0] == unit]
+
+
 def _records():
     recs = dataset.realistic(json.loads(json.dumps(dataset.records(dataset.SMALL))))
     out = []
@@ -607,6 +613,10 @@ def test_a_unit_without_the_points_a_rule_needs_is_not_judged_never_clean(tmp_pa
                 for u in ("ahu1", "ahu2"):
                     rows += [(U + f"{s}.{u}.{p}", v, t, None) for p, v in (("dat", 55.0), ("datsp", 55.0), ("sfs", 1.0))
                              if f"{s}.{u}.{p}" not in gone]
+            # S1 AHU-1's other points report too (#466: a unit whose points mostly don't report is not judged on
+            # every page, as on Today): it is judged on the rule's inputs above
+            rows += [(U + b, False if kind == "Bool" else 50.0, t, None) for b, kind in _his_of(recs, "s1.ahu1")
+                     if b.rsplit(".", 1)[1] not in ("dat", "datsp", "sfs")]
             t += timedelta(minutes=15)
         with a.pool.connection() as conn:
             hist.write_point_values(conn, rows)
@@ -621,7 +631,7 @@ def test_a_unit_without_the_points_a_rule_needs_is_not_judged_never_clean(tmp_pa
             why = f"insufficient points ({which})"
             assert {"reason": why, "rules": [name], "detail": None} in e[dis]["not_judged"], e[dis]
             assert f"not judged: {why} ({name})" in e[dis]["says"], e[dis]["says"]
-        assert e["S1 AHU-1"]["state"] == "clean", e["S1 AHU-1"]
+        assert e["S1 AHU-1"]["state"] == "healthy", e["S1 AHU-1"]
         site = {_short(k): x for k, x in j["by_site"].items()}
         assert site["s1"]["not_judged"] >= 1 and site["s1"]["units_insufficient"] == 1, site
         assert site["s2"]["not_judged"] >= 1 and site["s2"]["units_insufficient"] == 1, site
@@ -2458,6 +2468,7 @@ def test_a_missing_optional_component_is_not_applicable_and_a_missing_must_have_
 
     from baler.haystack_import import import_records
     from baler.single import alarms, faults, rule_packs
+    from baler.single import history as hist
     from baler.single.app import App, make_server
 
     gone = {"s1.ahu1.vav01.rhv", "s1.ahu1.vav02.zatsp"}
@@ -2466,6 +2477,12 @@ def test_a_missing_optional_component_is_not_applicable_and_a_missing_must_have_
     try:
         import_records(a.store, [oh.from_hayson(r) for r in recs], "site")
         a.accounts.create_user("admin@example.com", "correct-horse-9", "admin")
+        # the two VAVs report (#466: a unit not reporting is not judged on every page, as on Today); the rest don't
+        end = datetime.fromtimestamp(datetime.now(UTC).timestamp() // 900 * 900, UTC)
+        with a.pool.connection() as conn:
+            hist.write_point_values(conn, [(U + b, False if kind == "Bool" else 50.0, end - timedelta(minutes=15 * i),
+                                            None) for v in ("s1.ahu1.vav01", "s1.ahu1.vav02")
+                                           for b, kind in _his_of(recs, v) for i in range(8)])
         rule_packs.apply(a, ["vav_reheat_cooling"], backfill_days=0)
         alarms.evaluate_all(a)
         name = rule_packs.RULES["vav_reheat_cooling"]["name"]
@@ -2473,12 +2490,14 @@ def test_a_missing_optional_component_is_not_applicable_and_a_missing_must_have_
         e = {x["equip_dis"]: x for x in j["equips"]}
         one, two = e["S1 VAV-1-01"], e["S1 VAV-1-02"]
         why = "not applicable: no reheat valve point (if it has one, it isn't pointed)"
-        assert one["state"] == "not_applicable" and one["not_applicable"] == [{"reason": why, "rules": [name]}], one
+        # #466: its state is Today's (no check for it applies: not judged); its check that does not apply is listed
+        # apart, never as a check that could not run
+        assert one["state"] == "not_judged" and one["not_applicable"] == [{"reason": why, "rules": [name]}], one
         assert not one["not_judged"] and not one.get("insufficient")
         assert two["state"] == "not_judged" and {"reason": "insufficient points (zone air temp sp)", "rules": [name],
                                                  "detail": None} in two["not_judged"], two
         site = {_short(k): x for k, x in j["by_site"].items()}["s1"]
-        assert site["not_applicable"] >= 1 and site["units_not_applicable"] >= 1 and site["clean"] == 0, site
+        assert site["units_not_applicable"] >= 1 and site["clean"] == 0, site
         assert j["units_not_applicable"] >= 1
         if subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False).returncode:
             pytest.skip("Playwright isn't available to node")

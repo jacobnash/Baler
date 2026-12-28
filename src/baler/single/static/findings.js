@@ -125,10 +125,12 @@
   function totalsBlock(m) {
     const t = m.totals;
     const cell = (k, label) => h("span", { class: `mv-total mv-${k}` }, h("b", {}, String(t[k])), ` ${label}`);
-    return card("All units", h("p", { class: "mv-totals" }, cell("fault", "fault"), cell("fault_earlier", "fault earlier, not now"),
-      cell("open_finding", "open finding, raised by hand"), cell("healthy", "healthy"),
-      cell("not_judged", "not judged"), cell("not_reporting", "not reporting"), cell("out_of_service", "out of service"),
-      h("span", { class: "muted" }, ` = ${t.units} units`)),
+    return card("All units", h("p", { class: "mv-totals" }, cell("fault", "fault"), cell("fault_earlier", "fault earlier (not now)"),
+      cell("open_finding", "open finding (raised by hand)"), cell("healthy", "healthy"),
+      cell("partly_checked", "partly checked"), cell("not_judged", "not judged"), cell("not_reporting", "not reporting"), cell("out_of_service", "out of service"),
+      h("span", { class: "muted" }, ` = ${t.units} units`),
+      // #466: apart from the states, how many had every check for their kind run (the only "judged" in a total)
+      t.fully_checked != null ? h("span", { class: "muted mv-fully-checked" }, ` · ${t.fully_checked} of ${t.units} fully checked`) : null),
     // #396: a count that grew because stored history was read says so (only what is always true of such a unit)
     ((n) => n ? h("p", { class: "small muted", id: "mv-from-history" },
       `${n} of the ${t.fault_earlier} "fault earlier" ${n === 1 ? "unit is" : "units are"} counted from findings found in stored history (faults that cleared within the last ${m.history_days} days, read from history Baler already held).`) : null)(

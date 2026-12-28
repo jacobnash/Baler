@@ -600,6 +600,8 @@
       if (d.not_applicable && d.not_applicable.length) body.push(h("ul", { class: "small muted not-applicable-tile" }, d.not_applicable.map((e) =>
         h("li", { "data-equip": e.equip_dis }, `${e.equip_dis}${e.site_dis ? ` (${e.site_dis})` : ""}: `, e.not_applicable.map((x) => x.reason).join("; ")))));
       if (d.judged_clean) body.push(h("p", { class: "small muted judged-clean-tile" }, `Judged, no fault: ${d.judged_clean} equipment`));
+      // #466: the units as Today counts them, and how many were fully checked
+      if (d.units_words) body.push(h("p", { class: "small muted units-tile" }, `Units: ${d.units_words}`));
     } else if (d.kind === "energy") {
       body.push(h("div", { class: "kpi-big" }, num(d.totals.kwh), " ", h("small", { class: "muted" }, "kWh",
         d.totals.cost != null || d.totals.cost_by_currency ? ` · cost ${pricedTotal(d.totals)}` : "",
@@ -2698,6 +2700,10 @@
   }
   // a cost always says what currency it is in (mixed: several sites' tariffs differ)
   // a not-judged reason as shown; one that says it already ("not judged for energy: ...") is shown as it is
+  // #466: a census of units in the words Today's totals use, from one answer (unit_health.STATES)
+  const censusWords = (u) => [["fault", "fault"], ["fault_earlier", "fault earlier (not now)"], ["open_finding", "open finding (raised by hand)"],
+    ["healthy", "healthy"], ["partly_checked", "partly checked"], ["not_judged", "not judged"],
+    ["not_reporting", "not reporting"], ["out_of_service", "out of service"]].filter(([k]) => u[k]).map(([k, w]) => `${u[k]} ${w}`).join(", ");
   const njText = (reason) => (reason.startsWith("not judged") ? reason : `not judged: ${reason}`);
   // a cost under half a cent but not nothing is "< 0.01", never a bare 0.00 (review round 2)
   const priced = (x, cur) => (x == null ? "" : `${x !== 0 && Math.abs(x) < 0.005 ? "< 0.01" : Number(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${cur || ""}`.trim());
@@ -2748,15 +2754,19 @@
     // rule-engine audit G6: equipment a rule could not judge now (an input unknown, a trend too coarse) is said so,
     // apart from what was judged and found clean: not judged is never shown as clean, nor counted as a fault
     const jd = f.judgement || { equips: [], clean: 0 };
-    const nj = jd.equips.filter((e) => e.not_judged.length);
-    const clean = jd.equips.filter((e) => e.state === "clean");
+    // #466: each unit's state is Today's (unit_health): listed here when something could not check it (a check that
+    // could not run, its points not reporting); "Judged, no fault" is Today's healthy count
+    const nj = jd.equips.filter((e) => e.not_judged.length || ["partly_checked", "not_reporting"].includes(e.state));
+    const clean = jd.equips.filter((e) => e.state === "healthy");
     const notJudged = nj.length ? [h("div", { id: "not-judged-equips" },
         h("p", { class: "warn not-judged-count", id: "not-judged-count" }, `${jd.points_not_judged} point${jd.points_not_judged === 1 ? "" : "s"} not judged`,
           ` (${Object.values(jd.by_site || {}).filter((x) => x.points_not_judged).map((x) => `${x.site_dis}: ${x.points_not_judged}`).join(", ")})`,
-          `: on ${nj.length} equipment an input a rule needs is unknown, so it shows no fault there and can't rule one out.`),
+          `: on ${nj.length} equipment a check could not run, so it shows no fault there and can't rule one out.`),
+        // #466: the units, as Today counts them (unit_health: the one answer)
+        h("p", { class: "small", id: "units-census" }, censusWords(jd.units || {}), jd.fully_checked != null ? ` · ${jd.fully_checked} of ${jd.equips.length} units fully checked` : ""),
         h("ul", { class: "small" }, nj.map((e) => h("li", { class: "not-judged-equip", "data-equip": e.equip_dis },
           h("b", {}, e.equip_dis), e.site_dis ? ` (${e.site_dis})` : "", ": ",
-          e.not_judged.map((x) => `${njText(x.reason)} (${x.rules.join(", ")})`).join("; "),
+          e.not_judged.map((x) => `${njText(x.reason)}${x.rules.length ? ` (${x.rules.join(", ")})` : ""}`).join("; "),
           e.faults ? h("span", { class: "muted" }, ` · ${e.faults} fault${e.faults === 1 ? "" : "s"} listed below`) : null))))] : [];
     // a flatline found only in a rule's replay over stored history: one data-quality note, not a fault per equipment
     const dqNotes = (f.data_quality || []).map((n) => h("p", { class: "muted small data-quality-note", "data-rule": n.rule },

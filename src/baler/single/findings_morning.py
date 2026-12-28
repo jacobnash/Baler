@@ -15,12 +15,14 @@ with no chart. In order:
                     where it does; top_of.left_out counts what the cap left out, by group, and the page says it
     6 came back     recurred, fixed and waiting for data, ready to confirm, overdue
     7 can't vouch   units not reporting or not judged, with the reason in words; the data items
-    8 totals        fault, fault earlier (not now), open finding (raised by hand), healthy, not judged, not
-                    reporting, out of service: they add up to the unit count
+    8 totals        fault, fault earlier (not now), open finding (raised by hand), healthy, partly checked (no
+                    fault on the checks that could run, #466), not judged, not reporting, out of service: they add
+                    up to the unit count
 
 Every unit carries exactly one state in words (§5.3), from THE one definition (unit_health.units, #403): healthy
 only if every rule that applies to it ran inside its window and found nothing. "Not judged" and "not reporting"
-are never counted as healthy. A unit no enabled rule checks is "not judged: no rule checks it".
+are never counted as healthy. A unit no enabled rule checks is "not judged: no rule checks it"; one no rule for
+its kind can run on is "not judged: none of its N checks can run" (#466).
 
 NOT_JUDGED holds further sources of "not judged" (unit, reason): the trend audit adds its own. Empty is fine.
 
@@ -160,16 +162,19 @@ def _equip_states(app, site: str, findings: list[dict], rep: dict, now: float, t
 
 
 def not_judged_rows(app, site: str, sc, now: float) -> list[dict]:
-    """For the export's not-judged sheet: every unit not judged or not reporting, then every rule that could not
-    judge, each with its reason; never blank."""
+    """For the export's not-judged sheet: every unit not judged or not reporting, every unit judged on only some of
+    its checks (#466: the checks that could not run, named), then every rule that could not judge, each with its
+    reason; never blank."""
     tz = fx.site_tz(app, site)
     rep = fx.reporting(app, now)
     every = fx.listing(app, sc, site, "all", now)
     out = []
     for u in _equip_states(app, site, every, rep, now, tz):
-        if u["state"] in ("not_judged", "not_reporting"):
-            out.append({"what": u["dis"], "reason": u["words"], "codes": [x["code"] for x in u["reasons"]],
-                        "since": fx.local(u["last"], tz) or "no readings stored"})
+        if u["state"] in ("not_judged", "not_reporting") or u["not_checked"] or u["reasons"]:
+            out.append({"what": u["dis"], "reason": u["words"],
+                        "codes": list(dict.fromkeys(x["code"] for x in u["reasons"] + u["not_checked"])),
+                        "since": fx.local(u["last"], tz) or "no readings stored", "state": u["state"],
+                        "fully_checked": u["fully_checked"]})
     for x in not_judged(app, site, now):
         out.append({"what": x.get("equip") or "the site", "reason": x["reason"],
                     "codes": [x.get("code") or "other_source"], "since": "in the last 24 hours"})
@@ -405,11 +410,15 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
     cant = [u for u in units if u["state"] in ("not_reporting", "not_judged")]
     totals = {k: sum(1 for u in units if u["state"] == k) for k in unit_health.STATES}
     totals["units"] = len(units)
-    # the census by reason: how many units not judged (or not reporting) each unit_health.REASONS code covers
-    not_judged_by = {}
+    totals["fully_checked"] = sum(1 for u in units if u["fully_checked"])
+    # the census by reason: how many units not judged (or not reporting) each unit_health.REASONS code covers; and
+    # apart, how many units with a check that could not run (partly checked, or a finding beside it) each covers
+    not_judged_by, not_checked_by = {}, {}
     for u in units:
-        for code in dict.fromkeys(x["code"] for x in u["reasons"]):
+        for code in dict.fromkeys(x["code"] for x in u["reasons"] if u["state"] in ("not_judged", "not_reporting")):
             not_judged_by[code] = not_judged_by.get(code, 0) + 1
+        for code in dict.fromkeys(x["code"] for x in u["not_checked"]):
+            not_checked_by[code] = not_checked_by.get(code, 0) + 1
     marks = _since(app, every, units, cutoff, me["who"], tz)
     with app.pool.connection() as conn:
         notes = [{"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tz), "done": json.loads(d) if d else []}
@@ -431,7 +440,8 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
         "overrides": _overrides(app, uri, rep, cutoff, now, tz), "top": top,
         "top_of": {"shown": len(top), "of": pool_n, "safety": len(safety), "cap": CAP, "left_out": left_out,
                    "rule": RANKED},
-        "came_back": came_back, "cant_vouch": cant, "not_judged_by": not_judged_by, "data_items": data_items, "totals": totals, "units": units,
+        "came_back": came_back, "cant_vouch": cant, "not_judged_by": not_judged_by,
+        "not_checked_by": not_checked_by, "data_items": data_items, "totals": totals, "units": units,
         # Today is the BUILDING: the data and connection items are one System line at the top, never building
         # faults or units (they are the findings of kind data: the list's "system" filter)
         "system": {"count": len(data_items), "link": f"#findings/system?site={quote(uri, safe='')}",
@@ -444,26 +454,28 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
     }
 
 
-HEALTH_PARTS = (("judged", "judged"), ("not_judged", "not judged"), ("not_reporting", "not reporting"),
+HEALTH_PARTS = (("fault", "fault"), ("fault_earlier", "fault earlier (not now)"),
+                ("open_finding", "open finding (raised by hand)"), ("healthy", "healthy"),
+                ("partly_checked", "partly checked"), ("not_judged", "not judged"), ("not_reporting", "not reporting"),
                 ("never_reported", "never reported"), ("out_of_service", "out of service"))
 
 
 def health(units: list[dict]) -> dict:
-    """The header: the unit count and its parts, each unit in exactly one, so the parts always add up to the
-    count (a unit not reporting is neither judged nor not judged: its own part, and one that never sent a reading
-    is "never reported"). words: the parts in words, the empty ones left out (judged always said)."""
+    """The header: the unit count and its parts, each unit in exactly one (its state, unit_health.STATES; a unit not
+    reporting that never sent a reading is "never reported"), so the parts always add up to the count. Apart from
+    the parts: how many were fully checked (every check for its kind ran, #466), the only thing "judged" means in
+    a total. words: the parts in words, the empty ones left out, then "N of M units fully checked"."""
     def part(u):
-        # every rule that applies ran (or a fault was found, or a person raised one): judged
-        if u["state"] in ("fault", "fault_earlier", "open_finding", "healthy"):
-            return "judged"
         if u["state"] == "not_reporting" and not u["last"]:
             return "never_reported"
-        return u["state"]  # not_judged, not_reporting, out_of_service
+        return u["state"]
     n = dict.fromkeys((k for k, _w in HEALTH_PARTS), 0)
     for u in units:
         n[part(u)] += 1  # a state with no part is a KeyError here, never a unit left out of the sum
-    words = ", ".join(f"{n[k]} {w}" for k, w in HEALTH_PARTS if n[k] or k == "judged")
-    return {"units": len(units), **n, "words": words}
+    full = sum(1 for u in units if u["fully_checked"])
+    words = ", ".join(f"{n[k]} {w}" for k, w in HEALTH_PARTS if n[k])
+    words += f"{' · ' if words else ''}{full} of {len(units)} unit{'s' if len(units) != 1 else ''} fully checked"
+    return {"units": len(units), **n, "fully_checked": full, "words": words}
 
 
 def _since(app, every: list[dict], units: list[dict], cutoff: float, me: str, tz: str) -> dict:

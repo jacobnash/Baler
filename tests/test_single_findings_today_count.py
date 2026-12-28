@@ -1,4 +1,4 @@
-"""Today's header (review, round 10): "N units: a judged, b not judged, ..." has parts that always add up to N,
+"""Today's header (review, round 10): "N units: a fault, b healthy, c not judged, ..." has parts that always add up to N,
 whatever the mix of units judged, not judged, not reporting, never reported, data-only (no fault rule checks it)
 and out of service. Each test names what it holds."""
 
@@ -28,8 +28,8 @@ from baler.single import findings as fx
 from baler.single import findings_morning as fm
 
 ADMIN = {"role": "admin", "sub": "admin@example.com", "email": "admin@example.com"}
-# each kind of unit, and the header part it belongs to
-KINDS = {"healthy": "judged", "fault": "judged", "partial": "not_judged", "data_only": "not_judged",
+# each kind of unit, and the header part it belongs to (#466: its state; how many were fully checked is apart)
+KINDS = {"healthy": "healthy", "fault": "fault", "partial": "not_judged", "data_only": "not_judged",
          "no_points": "not_judged", "quiet": "not_reporting", "never": "never_reported", "oos": "out_of_service"}
 
 
@@ -79,7 +79,7 @@ def _build(tmp_path, counts: dict[str, int]):
 def _check(m, counts):
     hd, units = m["health"], m["units"]
     # every count the header gives beside the total is a part of it, and they add up
-    assert sum(v for k, v in hd.items() if k not in ("units", "words")) == hd["units"], hd
+    assert sum(v for k, v in hd.items() if k not in ("units", "words", "fully_checked")) == hd["units"], hd
     parts = [k for k, _w in fm.HEALTH_PARTS]
     assert hd["units"] == len(units) == sum(counts.values())
     assert sum(hd[k] for k in parts) == hd["units"]  # the parts add up to the total, always
@@ -87,9 +87,15 @@ def _check(m, counts):
     for kind, n in counts.items():
         want[KINDS[kind]] += n
     assert {k: hd[k] for k in parts} == want, [(u["dis"], u["state"], u["words"]) for u in units]
-    said = [w.split(" ", 1) for w in hd["words"].split(", ")]
+    parts_said, full = hd["words"].split(" · ")
+    said = [w.split(" ", 1) for w in parts_said.split(", ")]
     assert sum(int(n) for n, _w in said) == hd["units"]  # and so do the words
-    assert [w for _n, w in said] == [w for k, w in fm.HEALTH_PARTS if want[k] or k == "judged"]
+    assert [w for _n, w in said] == [w for k, w in fm.HEALTH_PARTS if want[k]]
+    # apart from the parts: how many were fully checked (#466: the only thing "judged" means in a total)
+    n = hd["units"]
+    assert full == f"{hd['fully_checked']} of {n} unit{'s' if n != 1 else ''} fully checked", hd["words"]
+    assert hd["fully_checked"] == sum(1 for u in units if u["fully_checked"]) == counts.get("healthy", 0) + \
+        counts.get("fault", 0), hd
 
 
 @pytest.mark.parametrize("seed", range(8))
@@ -111,6 +117,7 @@ def test_the_operators_33_units_say_where_the_third_one_is(tmp_path):
     try:
         m = fm.morning(a, ADMIN, SITE["alpha"], NOW, record=False)
         _check(m, counts)
-        assert m["health"]["words"] == "31 judged, 1 not judged, 1 never reported"
+        assert m["health"]["words"] == ("1 fault, 30 healthy, 1 not judged, 1 never reported · 31 of 33 units fully "
+                                        "checked")
     finally:
         a.close()

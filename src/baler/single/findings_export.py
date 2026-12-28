@@ -10,7 +10,8 @@ Sheets:
   version it was judged with: every figure comes from its creation snapshot.
 - Charts: each finding's frozen chart (and the after-fix chart beside it once verification was proposed), with
   its legend written in the cells under it.
-- Not judged: every unit and rule that could not be judged, with the reason and what is missing.
+- Not judged: every unit and rule that could not be judged, and every unit judged on only some of its checks (#466),
+  with the reason and what is missing.
 - Evidence data: the samples behind each chart, so a reviewer can redraw and re-check it.
 - History: every change, who, when, from, to.
 
@@ -241,8 +242,8 @@ def provisional(m: dict) -> list[str]:
                    f"({', '.join(loose[:10])}{', ...' if len(loose) > 10 else ''}): a snapshot that is not the "
                    "finding's evidence (no event of it produced that snapshot, or it no longer matches its checksum)")
     if m["not_judged"]:
-        why.append(f"{len(m['not_judged'])} unit{'s' if len(m['not_judged']) != 1 else ''} or rules not judged or "
-                   "not reporting: findings may be missing for them")
+        why.append(f"{len(m['not_judged'])} unit{'s' if len(m['not_judged']) != 1 else ''} or rules not judged, "
+                   "not reporting or checked on only some of their checks: findings may be missing for them")
     broken = [f"{r['full']['ref']} snapshot {s['id']}" for r in m["rows"]
               for s in r["full"]["snapshots"] + (r["full"].get("unlinked_evidence") or []) if not s.get("intact", True)]
     if broken:

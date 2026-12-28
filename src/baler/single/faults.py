@@ -61,6 +61,8 @@ def _records(app, ids: list[str]) -> dict[str, dict]:
 
 
 def history(app, rng: str = "pastWeek", sites: list | None = None, equips: list | None = None, scope=None) -> dict:
+    from baler.single import unit_health
+
     resolved = ranges.resolve_sites(app, rng, sites)
     start, end = resolved["start"], resolved["end"]
     spans = {sid: (x["start"], x["end"]) for sid, x in resolved["sites"].items()}
@@ -74,8 +76,10 @@ def history(app, rng: str = "pastWeek", sites: list | None = None, equips: list 
     out["judgement"] = judgement(app, out["rows"], sites, equips, scope)
     for s in out["by_site"]:  # a site's equipment that couldn't be judged, beside its faults
         j = out["judgement"]["by_site"].get(s["site"]) or {}
-        s.update(not_judged=j.get("not_judged", 0), judged_clean=j.get("clean", 0),
-                 not_applicable=j.get("not_applicable", 0),
+        # #466: the site's units by state, as Today counts them; judged_clean is its healthy count
+        # (units_<state>: never confused with the row's own "faults", the faults counted in the range)
+        s.update(**{f"units_{k}": j.get(k, 0) for k in unit_health.STATES}, fully_checked=j.get("fully_checked", 0),
+                 judged_clean=j.get("healthy", 0), not_applicable=j.get("units_not_applicable", 0),
                  points_not_judged=j.get("points_not_judged", 0))
     return out | {"range": rng, "resolved": resolved}
 
@@ -83,180 +87,126 @@ def history(app, rng: str = "pastWeek", sites: list | None = None, equips: list 
 def _says(e: dict) -> str:
     from baler.single.health_safety import text
 
-    bits = [f"{text(x['reason'])} ({', '.join(x['rules'])})" for x in e["not_judged"]]
-    bits += [f"{x['reason']} ({', '.join(x['rules'])})" for x in e.get("not_applicable") or []]
+    def named(x):  # a reason of the unit's own (not reporting, a sensor rule failed) names its rule in its words
+        return f" ({', '.join(x['rules'])})" if x["rules"] else ""
+    bits = [f"{text(x['reason'])}{named(x)}" for x in e["not_judged"]]
+    bits += [f"{x['reason']}{named(x)}" for x in e.get("not_applicable") or []]
     if e["faults"]:
         bits.insert(0, f"{e['faults']} fault{'s' if e['faults'] != 1 else ''}")
-    elif e["judged_rules"]:
-        bits.append(f"judged by {e['judged_rules']} rule{'s' if e['judged_rules'] != 1 else ''}, no fault"
-                    if e["not_judged"] else "judged, no fault")
+    elif e["fully_checked"] and e["state"] == "healthy":  # judged: every check for its kind ran (#466)
+        bits.append("judged, no fault")
+    elif e["checked"]:
+        bits.append(f"checked on {e['checked']} of {e['of']} check{'s' if e['of'] != 1 else ''}, no fault")
     return "; ".join(bits)
 
 
-def _insufficient(app) -> dict[str, dict[str, set[str]]]:
-    """rule_packs.insufficient over the enabled pack rules (a moved rule: its calc's on/off)."""
-    from baler.single import rule_packs
+def judgement(app, rows: list, sites: list | None = None, equips: list | None = None, scope=None,
+              now: float | None = None) -> dict:
+    """What the rules said about each unit, beside its faults in the range: {"equips": [{equip, equip_dis, site,
+    site_dis, state, health, fully_checked, faults, judged_rules, checked, of, not_judged: [{reason, rules, detail}],
+    not_applicable, says}], "by_site": {site: {<state>: n, ..., "fully_checked", "clean", "units": {state: n}}},
+    "not_judged", "clean", "fully_checked", "units"}.
 
-    with app.pool.connection() as conn:
-        rules = [{"name": n, "pack_rule": k, "filter": f, "enabled": True} for n, k, f in conn.execute(
-            "SELECT r.name, r.pack_rule, r.filter FROM rules r LEFT JOIN calcs c ON c.id = r.calc_id "
-            "WHERE r.pack_rule IS NOT NULL AND CASE WHEN r.calc_id IS NULL THEN r.enabled ELSE c.enabled END = 1"
-        ).fetchall()]
-    return rule_packs.insufficient(app, rules) if rules else {}
-
-
-def _missed_rules(app, eq: dict, recs: dict, ref, sites, equips, scope, names: dict):
-    """(unit entry, reason, rule name, unit_health code) for each unit a rule could not check as of now, by
-    unit_health's one reading (rules(): Rule.whole, which holds Rule.failed: switched_off_after_failure, rule_failed,
-    filter_unreadable, rule_stale, rule_never_ran, catching_up; and Rule.unchecked: target_unchecked for the targets
-    it lists), adding the unit's entry to `eq` when no rule's last word put it there. A rule whose targets can't be
-    told may apply to any: every unit listed. Its targets are points or equipment, as unit_health reads them."""
+    Every unit of every site in scope, and its state, is unit_health's one answer (#466: units(), the census Today
+    reads; never a second definition here). `state` (and `health`, the same) is its state on Today, the same word
+    (unit_health.STATES); `fully_checked` whether every check for its kind ran; `checked` of `of` the checks for its
+    kind that ran, and not_judged/not_applicable its checks that did not run, by why; `faults` its faults in the
+    range. by_site counts are Today's for the same site. "clean" (top level and by site) is Today's healthy count,
+    kept for older readers: the only "judged, no fault" number a page prints.
+    points_not_judged: the points some rule's last word called not judged (alarms.judgement), by site; a rule not
+    about the unit's kind that could not judge one of its points is listed with the unit too (it never changes the
+    unit's state: Today's)."""
     import time as _t
 
     from baler import haystack_api as ha
-    from baler.single import unit_health
+    from baler.single import access, unit_health
+    from baler.single import findings as fx
 
-    out_rules = []  # (rule, {target: (code, words)} or None: every unit listed)
-    for r in unit_health.rules(app, _t.time()):
-        if r.off:
-            continue
-        if r.whole:
-            out_rules.append((r, None if r.targets is None else dict.fromkeys(r.targets, r.whole)))
-        elif r.unchecked:
-            miss = {t: ("target_unchecked", why) for t, (_at, why) in r.unchecked.items()
-                    if r.targets is None or t in r.targets}
-            if miss:
-                out_rules.append((r, miss))
-    if not out_rules:
-        return []
-    refs = list(dict.fromkeys(ha.uri_to_ref(t) for _r, m in out_rules for t in (m or ())))
-    more = _records(app, [p for p in refs if p not in recs])
-    allrecs = {**recs, **more}
-    sids = {ref(x, "siteRef") for x in more.values()} - set(names) - {None}
-    names.update({k: str(x.get("dis") or k) for k, x in _records(app, list(sids)).items()})
-    out = []
-    for r, miss in out_rules:
-        if miss is None:
-            code, words = r.whole
-            out += [(e, f"{words[:1].upper()}{words[1:]}", r.name, code) for e in eq.values()]
-            continue
-        for t, (code, words) in miss.items():
-            why = f"{words[:1].upper()}{words[1:]}"
-            pid = ha.uri_to_ref(t)
-            rec = allrecs.get(pid)
-            if rec is None:
-                continue
-            equip = pid if "equip" in rec else ref(rec, "equipRef")
-            site = ref(rec, "siteRef")
-            if (sites and site not in sites) or (equips and equip not in equips) or (
-                    scope is not None and not scope.allows(t)):
-                continue
-            key = equip or pid
-            if key not in eq:
-                dis = allrecs.get(equip) or _records(app, [equip]).get(equip) if equip else rec
-                eq[key] = {"equip": equip, "equip_dis": str((dis or {}).get("dis") or key), "site": site,
-                           "site_dis": names.get(site, site) if site else None, "_judged": set(), "_nj": {}}
-            out.append((eq[key], why, r.name, code))
-    return out
-
-
-def judgement(app, rows: list, sites: list | None = None, equips: list | None = None, scope=None) -> dict:
-    """What the rules said about each equipment at their last run, beside its faults in the range: {"equips":
-    [{equip, equip_dis, site, site_dis, state, faults, judged_rules, not_judged: [{reason, rules, detail}],
-    says}], "by_site": {site: {clean, not_judged, fault}}, "not_judged", "clean"}. state: "fault" (faults in the
-    range), "not_judged" (a rule could not judge it now, and no fault), "clean" (judged, no fault)."""
-    from baler import haystack_api as ha
-    from baler.single import alarms
-
-    js = [j for j in alarms.judgement(app) if scope is None or scope.allows(j["point_uri"])]
-    pids = list(dict.fromkeys(ha.uri_to_ref(j["point_uri"]) for j in js))
-    recs = _records(app, pids)
-
-    def ref(rec, tag):
-        return getattr(rec.get(tag), "id", None) if rec else None
-    names = {k: str(r.get("dis") or k) for k, r in _records(
-        app, list({x for p in pids for x in (ref(recs.get(p), "equipRef"), ref(recs.get(p), "siteRef")) if x})).items()}
-    eq: dict = {}
-    nj_points: dict = {}  # site: the points some rule could not judge now
+    now = _t.time() if now is None else now
+    ctx = unit_health.estate(app, now)  # the whole estate's inputs, read once for every site (not per site)
+    js = [j for j in ctx["judgement"] if not j["judged"] and (scope is None or scope.allows(j["point_uri"]))]
+    pm = fx._point_map(app)
+    point_nj: dict = {}  # equip URI: [(rule key, rule, reason, detail)]: what point rules could not judge on it
     for j in js:
-        pid = ha.uri_to_ref(j["point_uri"])
-        equip, site = ref(recs.get(pid), "equipRef"), ref(recs.get(pid), "siteRef")
-        if (sites and site not in sites) or (equips and equip not in equips):
-            continue
-        key = equip or pid
-        e = eq.setdefault(key, {"equip": equip, "equip_dis": names.get(equip) if equip else
-                                str((recs.get(pid) or {}).get("dis") or pid), "site": site,
-                                "site_dis": names.get(site, site) if site else None, "_judged": set(), "_nj": {}})
-        if j["judged"]:
-            e["_judged"].add(j["rule"])
-        else:
-            nj_points.setdefault(site, set()).add(pid)
-            x = e["_nj"].setdefault(j["reason"] or "an input unknown", {"rules": set(), "detail": j["detail"]})
-            x["rules"].add(j["rule"])
-    # a unit lacking the points a rule needs (no target point at all, or none of the setpoint/valve it reads
-    # beside one) was never tried by it: "not judged: insufficient points (<which>)", never clean (CX-1)
-    short = _insufficient(app)
-    if short:
-        srecs = _records(app, [e for e in short if e not in eq])
-        for sid in {ref(r, "siteRef") for r in srecs.values()} - set(names) - {None}:
-            names.update({k: str(r.get("dis") or k) for k, r in _records(app, [sid]).items()})
-        for equip, whys in short.items():
-            recs_e = rec = srecs.get(equip)
-            if equip in eq:
-                e = eq[equip]
-            else:
-                site = ref(recs_e, "siteRef")
-                if rec is None or (sites and site not in sites) or (equips and equip not in equips) or (
-                        scope is not None and not scope.allows(ha.ref_to_uri(equip))):
-                    continue
-                e = eq.setdefault(equip, {"equip": equip, "equip_dis": str(rec.get("dis") or equip), "site": site,
-                                          "site_dis": names.get(site, site) if site else None, "_judged": set(),
-                                          "_nj": {}})
-            for why, rules in whys.items():
-                # an optional component the unit may not have: not applicable, counted apart from not judged
-                into = e.setdefault("_na", {}) if why.startswith("not applicable") else e["_nj"]
-                into.setdefault(why, {"rules": set(), "detail": None})["rules"].update(rules)
-            short_rules = {r for w, v in whys.items() if not w.startswith("not applicable") for r in v}
-            if short_rules:
-                e["insufficient"] = sorted(short_rules)
-    # a rule that could not check a unit as of now (unit_health, the one definition, #403): failed, switched off
-    # after failing, a filter that can't be read, stale, never ran, catching up, or a target it could not check now.
-    # Its last words on its points may be missing above or old (a switched-off calc's are left out of
-    # alarms.judgement), so without this a unit it covers read "clean" on what the other rules said
-    for e, why, rule, code in _missed_rules(app, eq, recs, ref, sites, equips, scope, names):
-        e["_nj"].setdefault(why, {"rules": set(), "detail": None, "code": code})["rules"].add(rule)
+        unit = (pm.get(j["point_uri"]) or (None, None))[0]
+        if unit:
+            point_nj.setdefault(unit, []).append((j["rule_id"], j["rule"], j["reason"], j["detail"]))
+    pids = list(dict.fromkeys(ha.uri_to_ref(j["point_uri"]) for j in js))
+    nj_points: dict = {}  # site: the points some rule could not judge now
+    for pid, rec in _records(app, pids).items():
+        site = getattr(rec.get("siteRef"), "id", None)
+        nj_points.setdefault(site, set()).add(pid)
     faults: dict = {}
     for r in rows:
         k = r["equip"] or (r["point_ids"][0] if r.get("point_ids") else None)
         faults[k] = faults.get(k, 0) + 1
-    out, by_site = [], {}
-    for key, e in eq.items():
-        nj = [{"reason": k, "rules": sorted(v["rules"]), "detail": v["detail"], **({"code": v["code"]} if v.get("code") else {})}
-              for k, v in sorted(e.pop("_nj").items())]
-        na = [{"reason": k, "rules": sorted(v["rules"])} for k, v in sorted(e.pop("_na", {}).items())]
-        judged = e.pop("_judged") - {r for x in nj + na for r in x["rules"]}
-        e.update(faults=faults.get(key, 0), judged_rules=len(judged), not_judged=nj, not_applicable=na)
-        # never clean when a rule was not applicable to it: what it doesn't have was not judged either
-        e["state"] = "fault" if e["faults"] else "not_judged" if nj else "not_applicable" if na else "clean"
-        # its health in words with the rules that could not check it (#403: every statement of a unit's health names
-        # them): "words" as unit_health states it, the same text as "says"
-        e["says"] = e["words"] = _says(e)
-        out.append(e)
-        b = by_site.setdefault(e["site"], {"site_dis": e["site_dis"], "clean": 0, "not_judged": 0, "fault": 0,
-                                           "not_applicable": 0, "points_not_judged": len(nj_points.get(e["site"], ())),
-                                           "units_insufficient": 0, "units_not_applicable": 0})
-        b[e["state"]] += 1
-        b["units_insufficient"] += bool(e.get("insufficient"))
-        b["units_not_applicable"] += bool(na)
-        if nj and e["state"] == "fault":
-            b["not_judged"] += 1  # its faults show; what a rule couldn't judge on it is counted too
-    order = {"not_judged": 0, "fault": 1, "not_applicable": 2, "clean": 3}
+    out, by_site, units = [], {}, {}
+    for s in access.all_sites(app):
+        if (sites and s["id"] not in sites) or (scope is not None and not scope.allows(s["uri"])):
+            continue
+        for u in unit_health.site_units(app, s["uri"], now, ctx):
+            eid = ha.uri_to_ref(u["equip"])
+            if (equips and eid not in equips) or (scope is not None and not scope.allows(u["equip"])):
+                continue
+            nj: dict = {}
+            na: dict = {}
+            for x in u["checks"]:
+                if x["state"] == "not_run":
+                    why = x["why"] if x["code"] not in unit_health.RULE_CODES else f"{x['why'][:1].upper()}{x['why'][1:]}"
+                    got = nj.setdefault(why, {"rules": set(), "detail": x.get("detail"),
+                                              **({"code": x["code"]} if x["code"] in unit_health.RULE_CODES else {})})
+                    got["rules"].add(x["rule"])
+                elif x["state"] == "not_applicable":
+                    na.setdefault(x["why"], set()).add(x["rule"])
+            for _key, rule, why, detail in point_nj.get(u["equip"], ()):
+                # each rule's last word on each of its points that it could not judge (its own words: one not about
+                # its kind, or a check that judged its other points, too): said beside its checks, never its state
+                nj.setdefault(why or "an input unknown", {"rules": set(), "detail": detail})["rules"].add(rule)
+            # a unit whose only checks do not apply (a cooling-only VAV with the reheat check alone): not judged on
+            # Today, listed apart here as not applicable (never clean, never a check that could not run)
+            only_na = na and u["state"] == "not_judged" and all(x["code"] == "no_rule_checks" for x in u["reasons"])
+            named = tuple(f"{x['rule']}: " for x in u["checks"] if x["state"] == "not_run")
+            # the unit's own: not reporting, no rule checks it, a rule not about its kind (a sensor rule) that could
+            # not check it now (unit_health.missed, in any state: a unit not reporting names its failed rules too)
+            for x in ([] if only_na else u["reasons"]) + u["missed"]:
+                if not x["words"].startswith(named or ("\0",)):
+                    nj.setdefault(x["words"], {"rules": set(), "detail": None, "code": x["code"]})
+            e = {"equip": eid, "equip_dis": u["dis"], "site": s["id"], "site_dis": s["dis"],
+                 # #466: its state is Today's, the same word (unit_health.STATES); `health` the same, kept for readers
+                 "state": u["state"], "health": u["state"], "fully_checked": u["fully_checked"],
+                 "faults": faults.get(eid, 0), "judged_rules": u["checked"], "checked": u["checked"], "of": u["of"],
+                 "not_judged": [{"reason": k, "rules": sorted(v["rules"]), "detail": v["detail"],
+                                 **({"code": v["code"]} if v.get("code") else {})} for k, v in sorted(nj.items())],
+                 "not_applicable": [{"reason": k, "rules": sorted(v)} for k, v in sorted(na.items())],
+                 "health_words": u["words"]}
+            short = sorted({x["rule"] for x in u["checks"] if x["code"] == "points_missing"})
+            if short:
+                e["insufficient"] = short
+            # its health in words with the rules that could not check it (#403): the same text as "says"
+            e["says"] = e["words"] = _says(e)
+            out.append(e)
+            units[u["state"]] = units.get(u["state"], 0) + 1
+            # the site's counts are Today's for the same site: one per state, and how many were fully checked
+            b = by_site.setdefault(s["id"], {"site_dis": s["dis"], **dict.fromkeys(unit_health.STATES, 0),
+                                             "fully_checked": 0, "clean": 0,
+                                             "points_not_judged": len(nj_points.get(s["id"], ())),
+                                             "units_insufficient": 0, "units_not_applicable": 0, "units": {}})
+            b[u["state"]] += 1
+            b["fully_checked"] += u["fully_checked"]
+            b["clean"] = b["healthy"]  # older readers' "judged, no fault": Today's healthy, nothing else
+            b["units"][u["state"]] = b["units"].get(u["state"], 0) + 1
+            b["units_insufficient"] += bool(short)
+            b["units_not_applicable"] += bool(na)
+    order = {k: i for i, k in enumerate(("not_judged", "not_reporting", "fault", "open_finding", "fault_earlier",
+                                         "partly_checked", "healthy", "out_of_service"))}
     out.sort(key=lambda e: (order[e["state"]], str(e["site_dis"]), str(e["equip_dis"])))
     return {"equips": out, "by_site": by_site, "not_judged": sum(1 for e in out if e["not_judged"]),
-            "points_not_judged": sum(len(v) for v in nj_points.values()),
+            "points_not_judged": sum(len(v) for k, v in nj_points.items()
+                                     if not sites or k in sites),
             "units_insufficient": sum(1 for e in out if e.get("insufficient")),
             "units_not_applicable": sum(1 for e in out if e["not_applicable"]),
-            "clean": sum(1 for e in out if e["state"] == "clean")}
+            "clean": units.get("healthy", 0), "fully_checked": sum(1 for e in out if e["fully_checked"]),
+            "units": units}
 
 
 def _rejudging_says(n: int) -> str | None:

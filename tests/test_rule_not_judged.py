@@ -51,7 +51,13 @@ def live(tmp_path_factory):
     app.accounts.create_user("admin@example.com", PASS, "admin")
     end = datetime.fromtimestamp(time.time() // 900 * 900, UTC)
     rows, t = [], end - timedelta(days=2)
+    # every other point of the AHUs and chillers reports a steady value (#466: an AHU whose points mostly don't report
+    # is "not judged" on every page, as on Today): what is judged here is the rules' inputs below
+    quiet = [(r["bid"], r.get("kind")) for r in _records() if r.get("point") and r.get("his") and r["bid"].count(".") == 2
+             and r["bid"].split(".")[1] in ("ahu1", "ahu2", "ch1") and r["bid"].rsplit(".", 1)[1] not in
+             ("dat", "datsp", "sfs", "chwst", "chwsp", "run")]
     while t <= end:
+        rows += [(U + b, False if kind == "Bool" else 50.0, t, None) for b, kind in quiet]
         for s in ("s1", "s2"):
             for a in ("ahu1", "ahu2"):
                 rows += [(U + f"{s}.{a}.dat", 55.0 if s == "s1" else 70.0, t, None),
@@ -100,8 +106,8 @@ def test_a_running_fan_and_no_fault_is_judged_clean(live):
 
     app, _ = live
     e = _by_equip(faults.history(app, "today")["judgement"])
-    assert e["S1 AHU-1"]["state"] == "clean" and e["S1 AHU-1"]["says"] == "judged, no fault", e["S1 AHU-1"]
-    assert e["S1 CH-1"]["state"] == "clean", e["S1 CH-1"]
+    assert e["S1 AHU-1"]["state"] == "healthy" and e["S1 AHU-1"]["says"] == "judged, no fault", e["S1 AHU-1"]
+    assert e["S1 CH-1"]["state"] == "healthy", e["S1 CH-1"]
 
 
 def test_the_api_and_a_dashboard_say_not_judged(live):
@@ -131,7 +137,8 @@ def test_too_coarse_data_shows_not_judged(live):
     e = _by_equip(faults.history(app, "today")["judgement"])
     assert {"reason": "data too coarse", "rules": ["AHU discharge air temperature oscillating"]}.items() <= \
         e["S1 AHU-1"]["not_judged"][0].items(), e["S1 AHU-1"]
-    assert "judged by 1 rule, no fault" in e["S1 AHU-1"]["says"], e["S1 AHU-1"]["says"]
+    # #466: checked on some of its checks is never "judged" (fully checked): it says how many
+    assert "checked on 1 of 2 checks, no fault" in e["S1 AHU-1"]["says"], e["S1 AHU-1"]["says"]
 
 
 def test_an_installed_old_form_says_not_judged_through_the_shared_helper(live):

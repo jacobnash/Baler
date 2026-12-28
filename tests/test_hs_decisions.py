@@ -359,11 +359,11 @@ def test_undecided_counts_as_not_judged_on_every_surface(app):  # noqa: F811
     h = faults.history(app, f"{T0.date()}..{T1.date()}")
     eq = {e["equip"]: e for e in h["judgement"]["equips"]}
     card = eq[_id(app, "s2.ahu2")]
-    assert card["state"] in ("not_judged", "fault") and any(str(x["reason"]).startswith(words)
+    assert card["state"] in ("not_judged", "not_reporting", "fault") and any(str(x["reason"]).startswith(words)
                                                              for x in card["not_judged"]), card
-    assert card["state"] != "clean" and words in card["says"], card["says"]
+    assert card["state"] != "healthy" and words in card["says"], card["says"]
     site = h["judgement"]["by_site"][card["site"]]
-    assert site["not_judged"] >= 1 and site["points_not_judged"] >= 1, site
+    assert site["not_judged"] + site["not_reporting"] >= 1 and site["points_not_judged"] >= 1, site
     assert h["judgement"]["points_not_judged"] >= 1
     tile = dashboards._faults_tile(app, None, None, f"{T0.date()}..{T1.date()}")
     assert any(words in x for x in dashboards._not_judged_lines(tile)), dashboards._not_judged_lines(tile)

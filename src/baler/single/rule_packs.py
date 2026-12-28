@@ -54,7 +54,9 @@ from baler.single import validity as _validity
 
 __doc__ = __doc__.replace("@@VALIDITY@@", _validity.allowance_range())  # the rule's numbers from validity's constants
 
+import functools
 import json
+import re
 import time
 import uuid
 
@@ -107,7 +109,7 @@ VALIDITY_PARAMS = {
 
 
 def _r(key, name, desc, needs, flt, code, severity="warning", cost=0.0, basis="", lookback=60, fast=False, was=(),
-       step=900, each=False):
+       step=900, each=False, kinds=None):
     # was: the rule's earlier code, so a copy installed before a fix is known as the pack's, not as edited
     # each: judged a point at a time (each() below)
     if not was and _was_gate(code) != code:
@@ -115,7 +117,7 @@ def _r(key, name, desc, needs, flt, code, severity="warning", cost=0.0, basis=""
     return {"key": key, "name": name, "description": desc, "needs": needs, "filter": flt, "code": code,
             "severity": severity, "cost_per_hour": cost, "cost_basis": basis, "lookback_min": lookback,
             "fast": fast, "was": list(was), "step": step, "thresholds": OWN, "each": each,
-            "params": {k: dict(v) for k, v in VALIDITY_PARAMS.items()}}
+            "params": {k: dict(v) for k, v in VALIDITY_PARAMS.items()}, **({"kinds": tuple(kinds)} if kinds else {})}
 
 
 OWN = ("Thresholds are Baler's own choice, not taken from a published guideline (ASHRAE Guideline 36, NIST APAR, "
@@ -154,7 +156,7 @@ def _cycle(key, name, what, needs, flt, min_on, min_off, cost, basis, analog=Fal
 
 
 PACKS: list[dict] = [
-    {"key": "ahu", "name": "Air handlers", "rules": [
+    {"key": "ahu", "name": "Air handlers", "kinds": ("ahu",), "rules": [
         _r("ahu_dat_sp", "AHU discharge air off setpoint",
            "Discharge air more than 5°F from its setpoint for 30 minutes while the supply fan runs.",
            ["discharge air temp sensor", "discharge air temp sp"],
@@ -252,7 +254,7 @@ PACKS: list[dict] = [
            ["return air humidity sensor"], "return and air and humidity and sensor", "held(his.gt(60), 120)",
            severity="info", cost=0.0, basis="comfort and mould risk", lookback=120),
     ]},
-    {"key": "vav", "name": "VAV and terminal units", "rules": [
+    {"key": "vav", "name": "VAV and terminal units", "kinds": ("vav",), "rules": [
         _r("vav_zone_sp", "Zone off setpoint",
            "Zone temperature more than 3°F from its setpoint for an hour while the zone is occupied.",
            ["zone air temp sensor", "zone air temp sp", "occupied sensor (if any)"], "zone and air and temp and sensor",
@@ -300,7 +302,7 @@ PACKS: list[dict] = [
               "zone and air and temp and sensor", 0.1, "comfort complaints",
               loop=("zone and air and temp and sp", ["damper and cmd", "reheat and valve and cmd"])),
     ]},
-    {"key": "chw", "name": "Chilled water plant", "rules": [
+    {"key": "chw", "name": "Chilled water plant", "kinds": ("chiller",), "rules": [
         _r("chw_supply_sp", "Chilled water supply above setpoint",
            "Chilled water leaving more than 2°F above setpoint for 30 minutes while the chiller runs.",
            ["leaving chilled water temp sensor", "leaving chilled water temp sp", "run sensor"],
@@ -333,7 +335,7 @@ PACKS: list[dict] = [
                "elec and power and sensor and (equipRef->chiller or equipRef->pump or equipRef->boiler)", 600, 300,
                0.4, "wear and start-up losses", analog=True),
     ]},
-    {"key": "hw", "name": "Boilers and hot water", "rules": [
+    {"key": "hw", "name": "Boilers and hot water", "kinds": ("boiler",), "rules": [
         _r("hw_supply_low", "Hot water supply below setpoint",
            "Hot water leaving more than 10°F below setpoint for 30 minutes while the boiler runs.",
            ["leaving hot water temp sensor", "leaving hot water temp sp", "run sensor"],
@@ -354,7 +356,7 @@ PACKS: list[dict] = [
         _cycle("boiler_cycling", "Boiler short cycling", "The boiler", ["run sensor (events or 1-minute)"],
                "run and sensor and equipRef->boiler", 600, 300, 0.3, "purge losses and wear"),
     ]},
-    {"key": "rtu", "name": "Heat pumps and rooftop units", "rules": [
+    {"key": "rtu", "name": "Heat pumps and rooftop units", "kinds": ("rtu", "heatPump"), "rules": [
         _r("rtu_dat_sp", "RTU discharge air off setpoint",
            "Discharge air more than 5°F from setpoint for 30 minutes while the fan runs.",
            ["discharge air temp sensor", "discharge air temp sp"],
@@ -373,13 +375,13 @@ PACKS: list[dict] = [
            "Auxiliary (resistance) heat on while it is above 40°F outside, for 30 minutes.",
            ["aux heat cmd", "outside air temp (sensor or weather)"], "aux and heat and cmd",
            "held(his.astype(float).gt(0) & site_oat().gt(40), 30)", cost=1.2,
-           basis="about 10 kW of resistance heat at $0.12/kWh"),
+           basis="about 10 kW of resistance heat at $0.12/kWh", kinds=("heatPump",)),
         _r("rtu_fan_24h", "RTU fan running around the clock", "Supply fan on for 24 hours straight.",
            ["fan run sensor"], "fan and run and sensor and (equipRef->rtu or equipRef->heatPump)",
            f"held(his.astype(float).eq(1) & {NO_VENT}, 1440)", lookback=1500, was=["held(his.astype(float).eq(1), 1440)"],
            cost=0.5, basis="about 4 kW overnight"),
     ]},
-    {"key": "meter", "name": "Meters and energy", "rules": [
+    {"key": "meter", "name": "Meters and energy", "kinds": ("meter",), "rules": [
         _r("meter_night_load", "High load overnight",
            "Demand between midnight and 5am above 60% of the past week's peak.", ["elec power sensor on a meter"],
            "elec and power and sensor and equipRef->meter",
@@ -404,7 +406,7 @@ PACKS: list[dict] = [
            ["elec energy sensor"], "elec and energy and sensor", "raw.diff().lt(0)", severity="info",
            cost=0.0, basis="energy reports undercount"),
     ]},
-    {"key": "sensors", "name": "Sensor health", "rules": [
+    {"key": "sensors", "name": "Sensor health", "kinds": (), "rules": [
         _r("sensor_stale", "Sensor not reporting",
            "The point's reading is no longer valid: nothing stored for " + _validity.allowance_range() + " (the "
            "floor and the multiple are our defaults, not from a standard: the site's validity setting, or this "
@@ -432,7 +434,9 @@ PACKS: list[dict] = [
     ]},
 ]
 
-RULES = {r["key"]: {**r, "pack": p["key"], "pack_name": p["name"]} for p in PACKS for r in p["rules"]}
+# a rule's kinds: its own, else its pack's (the sensor health pack judges points, not equipment: none)
+RULES = {r["key"]: {**r, "pack": p["key"], "pack_name": p["name"], "kinds": tuple(r.get("kinds") or p["kinds"])}
+         for p in PACKS for r in p["rules"]}
 
 # The units the pack's limits are written in. A pack rule (its code still the pack's own) reads every point in
 # these, converted as read from the point's unit tag (alarms.FRAME_HELPERS): a site trending °C, Pa or L/s is
@@ -849,12 +853,6 @@ def upgrade_moved(app) -> list[str]:
     return out
 
 
-# the equipment kind a pack rule judges, where its filter doesn't say (equipRef->ahu): by the rule's key
-_KIND_OF = {"ahu_": ("ahu",), "vav_": ("vav",), "rtu_": ("rtu", "heatPump"), "hp_": ("heatPump",),
-            "chw_": ("chiller",), "chiller_": ("chiller",), "pump_": ("pump",), "hw_": ("boiler",),
-            "boiler_": ("boiler",), "meter_": ("meter",)}
-
-
 def _says_points(flt: str) -> str:
     """A point filter in words: "discharge and air and temp and sp and equipRef->ahu" is "discharge air temp sp"."""
     import re
@@ -865,15 +863,75 @@ def _says_points(flt: str) -> str:
     return " ".join(w for w in re.split(r"\s+and\s+|\s+", f) if w and w != "and").strip()
 
 
-def needs(key: str) -> tuple[tuple[str, ...], list[str]]:
-    """(the equipment kinds a pack rule judges, the sibling point filters its code reads with sib()): a unit of
-    that kind without the target point, or a target without a sibling, can't be judged by it (CX-1)."""
-    import re
+_KIND_REF = re.compile(r"equipRef->(\w+)")
+_SIB = re.compile(r"sib\('([^']+)'\)(\.fillna)?")
 
+
+def kinds(key: str | None, flt: str | None = None) -> tuple[str, ...]:
+    """The kinds of equipment a rule judges (#466), a property of the rule, never a list of rule names: the kinds its
+    filter names (`flt`, the filter it runs with; else its pack's filter: equipRef->ahu), else, for a pack rule, its
+    own or its pack's (PACKS "kinds"). () for a rule about points wherever they are (the sensor health pack, a rule
+    a person wrote whose filter names no kind of equipment): such a rule never makes a unit judged."""
+    spec = RULES.get(key or "") or {}
+    for f in (flt, spec.get("filter")):
+        got = tuple(dict.fromkeys(_KIND_REF.findall(f or "")))
+        if got:
+            return got
+    return tuple(spec.get("kinds") or ())
+
+
+def point_filter(flt: str) -> str:
+    """A rule's target filter without its equipment part: what a point of the unit has to match."""
+    return re.sub(r"\s*and\s*\(?equipRef->\w+(\s*or\s*equipRef->\w+)*\)?", "", flt or "").strip()
+
+
+def sibs_needed(code: str | None) -> list[str]:
+    """The filters a rule's code reads beside its target with sib() and has no fallback for (.fillna): without a
+    point matching one on the unit, the rule can't run on it."""
+    return sorted({f for f, fill in _SIB.findall(code or "") if not fill})
+
+
+def needs(key: str) -> tuple[tuple[str, ...], list[str]]:
+    """(the equipment kinds a pack rule judges, the sibling point filters its code reads with sib())."""
     spec = RULES[key]
-    kinds = tuple(re.findall(r"equipRef->(\w+)", spec["filter"])) or next(
-        (v for k, v in _KIND_OF.items() if key.startswith(k)), ())
-    return kinds, re.findall(r"sib\('([^']+)'\)", spec["code"])
+    return kinds(key), _SIB_ANY.findall(spec["code"])
+
+
+_SIB_ANY = re.compile(r"sib\('([^']+)'\)")
+
+
+def can_run(flt: str, code: str | None, point_markers: list, has_target: bool | None = None) -> dict:
+    """THE one answer (#466) to "can this rule run on a unit with these points": Tagging (tagbase.runnable), Today
+    and Alarms (unit_health) ask it. `flt` the rule's target filter, `code` its code, `point_markers` a set of
+    markers for each of the unit's points; `has_target` whether a point of the unit matches the filter, when the
+    caller has read the filter itself (the store's answer, not this marker test). {"runs": bool, "missing":
+    [filters, the optional components' apart], "lacking": [every filter it lacks], "why": words, "not_applicable":
+    component names}. A missing optional component (OPTIONAL_COMPONENTS) makes the rule not applicable to the unit,
+    not a gap: "runs" False, "missing" empty."""
+    got = _can_run(flt, code, frozenset(frozenset(m) for m in point_markers), has_target)
+    return {**got, "missing": list(got["missing"]), "lacking": list(got["lacking"]),
+            "not_applicable": list(got["not_applicable"])}
+
+
+@functools.lru_cache(maxsize=65536)
+def _can_run(flt: str, code: str | None, point_markers: frozenset, has_target: bool | None) -> dict:
+    """can_run, worked out once for each rule and each set of points: units built alike share the answer (a census
+    of thousands of units asks it for every rule about each one's kind)."""
+    from baler.single.tagbase import matches
+
+    base = point_filter(flt)
+    tgt = has_target if has_target is not None else any(matches(set(m), base) for m in point_markers)
+    lack = ([] if tgt else [base]) + [f for f in sibs_needed(code) if not any(matches(set(m), f) for m in point_markers)]
+    opt = [c for c in (_optional(f) for f in lack) if c]
+    missing = [f for f in lack if not _optional(f)]
+    if missing:
+        why = f"insufficient points ({', '.join(_says_points(f) for f in missing)})"
+    elif opt:
+        why = "; ".join(not_applicable_reason(c) for c in opt)
+    else:
+        why = None
+    return {"runs": not lack, "missing": tuple(missing), "lacking": tuple(lack), "why": why,
+            "not_applicable": tuple(opt)}
 
 
 # Components a unit may simply not have (a cooling-only VAV has no reheat valve; an AHU without an economizer no
@@ -898,46 +956,6 @@ def _optional(flt: str) -> str | None:
 
 def not_applicable_reason(name: str) -> str:
     return f"not applicable: no {name} point (if it has one, it isn't pointed)"
-
-
-def insufficient(app, rules: list[dict]) -> dict[str, dict[str, set[str]]]:
-    """{equip id: {"insufficient points (<which>)" or "not applicable: no <component> point ...": rule names} for
-    the enabled pack rules among `rules` (a missing optional component, OPTIONAL_COMPONENTS, is not applicable): a unit
-    of the kind a rule judges that has no point the rule looks at, or a target point whose equip lacks a point the
-    rule reads beside it (a setpoint, a valve). Such a unit is "not judged", never clean because nothing on it was
-    tried (CX-1: per-unit sufficiency; the rule's own run only ever sees the points it has)."""
-    cache: dict[str, list] = {}
-
-    def equips_of(flt: str) -> set[str]:
-        if flt not in cache:
-            try:
-                cache[flt] = app.backend.read_filter(flt, 100000)
-            except Exception:  # noqa: BLE001 - a filter the store can't read says nothing here
-                cache[flt] = []
-        return {getattr(r.get("equipRef"), "id", None) for r in cache[flt]} - {None}
-
-    def ids_of(flt: str) -> set[str]:
-        equips_of(flt)
-        return {r["id"].id for r in cache[flt]}
-
-    out: dict[str, dict[str, set[str]]] = {}
-    for rule in rules:
-        key = rule.get("pack_rule")
-        if key not in RULES or not rule.get("enabled", True):
-            continue
-        kinds, sibs = needs(key)
-        covered = equips_of(rule.get("filter") or RULES[key]["filter"])
-        if kinds:
-            opt = _optional(RULES[key]["filter"])
-            why = not_applicable_reason(opt) if opt else f"insufficient points ({_says_points(RULES[key]['filter'])})"
-            for e in ids_of("equip and (" + " or ".join(kinds) + ")") - covered:
-                out.setdefault(e, {}).setdefault(why, set()).add(rule["name"])
-        for f in sibs:
-            opt = _optional(f)
-            why = not_applicable_reason(opt) if opt else f"insufficient points ({_says_points(f)})"
-            for e in covered - equips_of(f"point and ({f})"):
-                out.setdefault(e, {}).setdefault(why, set()).add(rule["name"])
-    return out
 
 
 def register(app) -> None:

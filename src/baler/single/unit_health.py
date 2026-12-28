@@ -19,8 +19,20 @@ applicability (a filter that can't be read, a rule with no recorded run) is not 
     finding_missed(app, f, now)   the same for one finding's own rule and unit (judgeable() asks it)
     reporting_check(app, now, pack_rule)   for point_status: which points a reporting rule covers, and which of
                              them it could not check
+    checks_of(rec, uris, points, checks, markers, words)   #466: which rules judge a unit (a rule about its kind of
+                             equipment: Rule.kinds, rule_packs.kinds) and which of them ran on it now, could not
+                             (points missing: rule_packs.can_run, the answer Tagging reads too; data too coarse or
+                             an input unknown: the rule's last word, rule_judgement; a failure: missed), are not
+                             applicable (an optional component) or are switched off
     units(app, site, findings, rep, now, tz)   every unit of a site in exactly one state, in words: Today's
-                             census, header and Every unit, the export's not-judged sheet and the API read it
+                             census, header and Every unit, the export's not-judged sheet, Alarms and the dashboard
+                             report (faults.judgement), a dashboard's caveat and the API read it
+
+A unit no check for its kind ran on is not judged ("none of its 15 checks can run: ..."); one some ran on and found
+nothing, the others unable to run for want of points or data, is "partly checked" ("Healthy on 11 of 15 checks; not
+checked: ..."), never counted healthy; a failure of any rule that applies (#403) still makes it not judged. A rule
+naming no kind of equipment (the sensor health pack, a person's rule over "point and his") never makes a unit
+judged, but its failure on the unit's points is still a reason it is not.
 
 A rule's freshness window: WINDOW_RUNS of its runs (a calc's refresh_s, the rules loop's LOOP_EVERY_S), at least
 WINDOW_MIN_S. A series calc never judges a unit, so its skipped targets (caveat iii) don't arise here; a staged
@@ -65,6 +77,10 @@ REASONS = (
                                    # gave no code of its own, or one that raised
     "rule_switched_off",           # a stored open fault's own rule is switched off by a person: nothing judges it now
     "rule_deleted",                # a stored open fault's own rule no longer exists: nothing judges it now
+    "points_missing",              # a rule for its kind can't run on it: a point it looks at, or reads beside that
+                                   # one, is missing (rule_packs.can_run, #466)
+    "rule_could_not_judge",        # a rule for its kind ran, and its last word on the unit's points was "not judged"
+                                   # (data too coarse, no run status: rule_judgement, #466)
 )
 
 # A reason's cause in a few words, by code, for a sentence about many (the export's cover, a dashboard tile): what
@@ -77,7 +93,8 @@ CAUSE = {
     "no_trended_points": "it has no trended points", "no_rule_checks": "no rule checks it",
     "finding_not_judged": "its data can't be judged", "time_not_judged": "a rule could not judge some of its time",
     "other_source": "another check failed", "rule_switched_off": "its rule is switched off",
-    "rule_deleted": "its rule was deleted",
+    "rule_deleted": "its rule was deleted", "points_missing": "points a rule needs are missing",
+    "rule_could_not_judge": "a rule could not judge its data",
 }
 RULE_CODES = ("rule_failed", "target_unchecked", "filter_unreadable", "switched_off_after_failure", "rule_never_ran",
               "rule_stale", "catching_up", "rule_switched_off", "rule_deleted")
@@ -90,7 +107,25 @@ def reason(code: str, words: str) -> dict:
     return {"code": code, "words": words}
 
 
-STATES = ("fault", "fault_earlier", "open_finding", "healthy", "not_judged", "not_reporting", "out_of_service")
+STATES = ("fault", "fault_earlier", "open_finding", "healthy", "partly_checked", "not_judged", "not_reporting",
+          "out_of_service")
+# Each state in the words Today's header uses (a list joined with commas: no comma inside one): a census said
+# anywhere else (the dashboard tile, the Alarms page)
+STATE_WORDS = {"fault": "fault", "fault_earlier": "fault earlier (not now)", "open_finding": "open finding (raised by hand)",
+               "healthy": "healthy", "partly_checked": "partly checked", "not_judged": "not judged",
+               "not_reporting": "not reporting", "out_of_service": "out of service"}
+
+
+def census_words(counts: dict, full: int | None = None) -> str:
+    """{state: units} in words, in STATES order, the empty ones left out: "1 fault, 2 healthy, 1 not judged"; with
+    `full` (how many were fully checked), then " · 2 of 4 units fully checked", as Today's header says it."""
+    words = ", ".join(f"{counts[k]} {STATE_WORDS[k]}" for k in STATES if counts.get(k))
+    n = sum(counts.get(k, 0) for k in STATES)
+    if full is None or not n:  # no units in scope (a scope naming no site that exists): nothing to say
+        return words
+    return f"{words}{' · ' if words else ''}{full} of {n} unit{'s' if n != 1 else ''} fully checked"
+
+
 _TARGETED = re.compile(r"(urn:\S+?): (.+)", re.DOTALL)
 
 
@@ -147,12 +182,15 @@ class Rule:
     every_s: float = LOOP_EVERY_S
     failed: tuple | None = None   # (code, words): a failure that covers every target (before the freshness check)
     behind: bool = False
+    kinds: tuple = ()             # the kinds of equipment it judges (rule_packs.kinds); () : not about a unit (#466)
+    flt: str | None = None        # the filter it runs with
+    code: str | None = None       # its code: the points it reads beside its target (rule_packs.can_run)
 
     def applies(self, uris) -> set | None:
         """The ones of `uris` it applies to (None: it might apply to any: its targets can't be read)."""
         if self.off:
             return set()
-        return None if self.targets is None else set(self.targets) & set(uris)
+        return None if self.targets is None else {u for u in uris if u in self.targets}
 
     def missed(self, uris) -> tuple[str, str, float | None] | None:
         """(code, why, since) when it applies to any of `uris` and could not check them as of now; None when it checked
@@ -410,8 +448,8 @@ def _signature(conn) -> tuple:
         "':' || coalesce(last_error, '') || ':' || behind, '|') FROM calcs WHERE shape = 'periods'), "
         "(SELECT group_concat(calc_id || ':' || target || ':' || at || ':' || reason, '|') FROM calc_unchecked), "
         "(SELECT group_concat(id || ':' || enabled || ':' || coalesce(calc_id, '') || ':' || filter || ':' || "
-        "coalesce(last_run_at, '') || ':' || coalesce(last_error, '') || ':' || coalesce(pack_rule, ''), '|') "
-        "FROM rules)").fetchone())
+        "coalesce(last_run_at, '') || ':' || coalesce(last_error, '') || ':' || coalesce(pack_rule, '') || ':' || "
+        "code, '|') FROM rules)").fetchone())
 
 
 def _targets(app, flt: str | None) -> frozenset | None:
@@ -435,7 +473,7 @@ def _targets(app, flt: str | None) -> frozenset | None:
 
 def _load(app) -> list[Rule]:
     """Every rule as stored (cached until a run, a failure, a switch or the graph changes); `as_of` adds time."""
-    from baler.single import calc_engine, calc_quality, calc_unchecked
+    from baler.single import calc_engine, calc_quality, calc_unchecked, rule_packs
 
     with app.pool.connection() as conn:
         sig = _signature(conn)
@@ -450,9 +488,9 @@ def _load(app) -> list[Rule]:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(rules)")}
         # two fixed statements, nothing pasted in (tests/test_query_values.py): a database before the run columns
         loop_rows = conn.execute(
-            "SELECT id, name, filter, enabled, pack_rule, last_run_at, last_error FROM rules WHERE calc_id IS NULL "
-            "ORDER BY id" if "last_run_at" in cols else
-            "SELECT id, name, filter, enabled, pack_rule, NULL, NULL FROM rules WHERE calc_id IS NULL ORDER BY id"
+            "SELECT id, name, filter, enabled, pack_rule, last_run_at, last_error, code FROM rules WHERE calc_id IS "
+            "NULL ORDER BY id" if "last_run_at" in cols else
+            "SELECT id, name, filter, enabled, pack_rule, NULL, NULL, code FROM rules WHERE calc_id IS NULL ORDER BY id"
         ).fetchall()
     out: list[Rule] = []
     for cid, name, enabled, last_error, last_run, behind, definition in calcs_rows:
@@ -460,7 +498,9 @@ def _load(app) -> list[Rule]:
         r = Rule(key=d.get("rule_id") or f"calc:{cid}", name=d.get("name") or name, pack_rule=d.get("pack_rule"),
                  data_health=d.get("pack_rule") in calc_quality.HEALTH, off=not enabled and not last_error,
                  targets=_targets(app, d.get("targets")), calc_id=cid, last_ran=last_run,
-                 every_s=calc_engine.refresh_s(d), behind=bool(behind))
+                 every_s=calc_engine.refresh_s(d), behind=bool(behind),
+                 kinds=rule_packs.kinds(d.get("pack_rule"), d.get("targets")), flt=d.get("targets"),
+                 code=d.get("expr"))
         if r.off:
             out.append(r)
             continue
@@ -490,9 +530,10 @@ def _load(app) -> list[Rule]:
             r.failed = ("switched_off_after_failure",
                         "switched off after failing: " + (r.failed[1] if r.failed else failed_words(last_error)))
         out.append(r)
-    for rid, name, flt, enabled, pack, last_run, last_error in loop_rows:
+    for rid, name, flt, enabled, pack, last_run, last_error, code in loop_rows:
         r = Rule(key=rid, name=name, pack_rule=pack, data_health=pack in calc_quality.HEALTH, off=not enabled,
-                 targets=_targets(app, flt), last_ran=last_run, every_s=LOOP_EVERY_S)
+                 targets=_targets(app, flt), last_ran=last_run, every_s=LOOP_EVERY_S,
+                 kinds=rule_packs.kinds(pack, flt), flt=flt, code=code)
         if not r.off:
             if r.targets is None:
                 r.failed = ("filter_unreadable", "what it applies to can't be read (its filter doesn't read)")
@@ -610,9 +651,138 @@ def reporting_check(app, now: float, pack_rule: str) -> tuple[bool, set[str], di
     return on, covered, miss
 
 
-def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str) -> list[dict]:
+def _his_markers(app) -> dict[str, frozenset]:
+    """Every his point's markers ({point URI: markers}), cached until the graph changes: what rule_packs.can_run
+    reads of a unit's points."""
+    import openhay as oh
+
+    from baler import haystack_api as ha
+
+    key = ("m", id(app.store), app.store.generation)
+    got = _CACHE.get("markers")
+    if got and got[0] == key:
+        return got[1]
+    out: dict[str, frozenset] = {}
+    try:
+        for r in app.backend.read_filter("point and his", None):
+            out[ha.ref_to_uri(r["id"].id)] = frozenset(k for k, v in r.items() if v is oh.MARKER)
+    except Exception:  # no markers: every rule's sibling reads as missing, never as there
+        log.warning("unit_health: point markers not readable", exc_info=True)
+    _CACHE["markers"] = (key, out)
+    return out
+
+
+def last_words(app) -> dict[tuple[str, str], tuple]:
+    """{(rule key, point URI): (judged, reason, detail)}: each enabled rule's last word on each of its points
+    (alarms.judgement: "not judged: data too coarse", "no run status"), read once for a census."""
+    from baler.single import alarms
+
+    try:
+        return {(j["rule_id"], j["point_uri"]): (j["judged"], j["reason"], j["detail"]) for j in alarms.judgement(app)}
+    except Exception:  # unreadable: each rule's own run says whether it checked the unit
+        log.warning("unit_health: rule_judgement not readable", exc_info=True)
+        return {}
+
+
+def checks_of(rec, uris: set, points, checks: list[Rule], markers: dict, words: dict) -> list[dict]:
+    """THE one answer (#466) to "which rules judge this unit, and which of them can run on it now": every rule
+    about equipment of the unit's kind (Rule.kinds: rule_packs.kinds, a property of the rule; a rule with no kind,
+    such as the sensor health pack, is about points and never makes a unit judged), each with its state:
+
+        ran             it applies, and checked the unit as of now
+        not_run         it applies and did not check it: code points_missing (rule_packs.can_run: a point it looks
+                        at or reads beside it is missing), rule_could_not_judge (it ran and its last word on every
+                        point of the unit it looks at was "not judged": data too coarse, no run status), or a
+                        failure (RULE_CODES: Rule.missed, #403)
+        not_applicable  an optional component the unit has no point for (a cooling-only VAV's reheat valve)
+        off             switched off by a person: it does not apply (units() names it where its targets are)
+
+    [{"rule", "key", "state", "code", "why"}]. `rec` the unit's record, `uris` it and its points, `points` its
+    his points, `markers` _his_markers, `words` last_words."""
+    from baler.single import rule_packs
+
+    out = []
+    for c in checks:
+        if not c.kinds or not any(k in rec for k in c.kinds):
+            continue
+        item = {"rule": c.name, "key": c.key}
+        hit = None if c.targets is None else c.targets & uris
+        if c.off:  # never counted; units() names it where its targets are, as before #466
+            out.append({**item, "state": "off", "code": "rule_switched_off", "why": "switched off"})
+            continue
+        m = c.missed(uris) if hit is None else None  # what it applies to can't be read: its failure says so
+        got = None if m else rule_packs.can_run(c.flt or "", c.code, [markers.get(p, ()) for p in points], bool(hit))
+        if got and not got["runs"] and not got["missing"]:
+            out.append({**item, "state": "not_applicable", "code": None, "why": got["why"]})
+            continue
+        if got and got["missing"]:
+            out.append({**item, "state": "not_run", "code": "points_missing", "why": got["why"]})
+            continue
+        m = m or c.missed(uris)
+        if m:
+            out.append({**item, "state": "not_run", "code": m[0], "why": m[1], "since": m[2]})
+            continue
+        said = [words[(c.key, p)] for p in sorted(hit or ()) if (c.key, p) in words]
+        if said and not any(j for j, _r, _d in said):
+            out.append({**item, "state": "not_run", "code": "rule_could_not_judge",
+                        "why": said[0][1] or "an input unknown", "detail": said[0][2]})
+            continue
+        out.append({**item, "state": "ran", "code": None, "why": None})
+    return out
+
+
+def _no_check_words(checks: list[Rule], uris: set) -> str:
+    """Why no check applies to a unit: none at all, or rules that read its points but name no kind of equipment."""
+    kindless = sorted({c.name for c in checks if not c.kinds and not c.off and not c.data_health and c.targets
+                       and c.targets & uris})
+    if not kindless:
+        return "Not judged: no rule checks it"
+    n = len(kindless)
+    return (f"Not judged: no check for this kind of equipment. {n} rule{'s' if n != 1 else ''} "
+            f"read{'s' if n == 1 else ''} its points ({', '.join(kindless)}) but "
+            f"{'does' if n == 1 else 'do'} not say what kind of equipment {'it checks' if n == 1 else 'they check'}; "
+            "add the kind to the rule or switch on a rule pack")
+
+
+def not_checked_words(items: list[dict]) -> str:
+    """The checks that could not run, grouped by why: "AHU fan speed hunting, AHU duct static hunting: data too
+    coarse; AHU discharge air off setpoint: insufficient points (discharge air temp sp)"."""
+    by: dict[str, list[str]] = {}
+    for x in items:
+        by.setdefault(x["why"], []).append(x["rule"])
+    return "; ".join(f"{', '.join(names)}: {why}" for why, names in by.items())
+
+
+def _of(checks: list[dict]) -> tuple[int, int, list[dict]]:
+    """(checks that ran, checks that apply, the ones that apply and did not run apart from failures: those are
+    the unit's reasons already, from missed())."""
+    ran = sum(1 for x in checks if x["state"] == "ran")
+    of = sum(1 for x in checks if x["state"] in ("ran", "not_run"))
+    return ran, of, [x for x in checks if x["state"] == "not_run" and x["code"] not in RULE_CODES]
+
+
+def estate(app, now: float) -> dict:
+    """The whole-estate inputs of units(), read once for a request that asks about many sites (GET /faults, a
+    dashboard's caveat): every site's findings, the reporting census, the rules, the points' markers and each
+    rule's last word."""
+    from baler.scope import EVERYTHING
+    from baler.single import alarms
+    from baler.single import findings as fx
+
+    try:
+        said = alarms.judgement(app)
+    except Exception:  # unreadable: each rule's own run says whether it checked the unit
+        log.warning("unit_health: rule_judgement not readable", exc_info=True)
+        said = []
+    return {"findings": fx.listing(app, EVERYTHING, None, "all", now, closed_since=now), "rep": fx.reporting(app, now),
+            "checks": rules(app, now), "markers": _his_markers(app), "judgement": said,
+            "words": {(j["rule_id"], j["point_uri"]): (j["judged"], j["reason"], j["detail"]) for j in said}}
+
+
+def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str, ctx: dict | None = None) -> list[dict]:
     """Every unit of the site in exactly one state (STATES), with its words: what Today's census, header and
-    Every unit, the export's not-judged sheet and the API say."""
+    Every unit, the export's not-judged sheet and the API say. Each also says whether it was fully checked: every
+    check for its kind that applies ran (#466), whatever its state. `ctx`: estate(), when the caller has it."""
     from baler import haystack_api as ha
     from baler import hisquery as _hq  # record ids into filters: _hq.ref
     from baler.single import findings as fx
@@ -626,7 +796,8 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str) 
     for u, (e, s) in rep["map"].items():
         if e and s == site:
             pts.setdefault(e, []).append(u)
-    checks = rules(app, now)
+    checks = ctx["checks"] if ctx else rules(app, now)
+    markers, words = (ctx["markers"], ctx["words"]) if ctx else (_his_markers(app), last_words(app))
     nj: dict[str, list[dict]] = {}
     site_wide: list[dict] = []  # one that names no unit (a source that raised): every unit of the site
     for x in fm.not_judged(app, site, now):  # the other sources of "not judged" (a rule's time not judged, ...)
@@ -647,10 +818,15 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str) 
         mine = pts.get(e, [])
         uris = {e, *mine}
         stale = [u for u in mine if u in rep["stale"]]
+        miss = missed(app, uris, now, tz, checks=checks)  # the rules that could not check it now (#403), any state
         last = max((rep["last"].get(u) or 0 for u in mine), default=0) or None
         hand = by_hand.get(e, [])
+        cov = checks_of(r, uris, mine, checks, markers, words)
+        ran, of, short = _of(cov)
         off = sorted({c.name for c in checks if c.off and c.targets and c.targets & uris})
         reasons: list[dict] = []
+        unjudged = False
+        partly = ""  # what a unit judged on some of its checks says of the rest
         said: set = set()  # a fault earlier: what its findings say of history (#396)
         if "outOfService" in r:
             st, why = "out_of_service", "Out of service"
@@ -670,37 +846,76 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str) 
             if stale:
                 reasons.append(reason("not_reporting", f"{len(stale)} of its {len(mine)} points not reporting"))
             reasons += nj.get(e, []) + site_wide
-            reasons += missed(app, uris, now, tz, checks=checks)
+            reasons += miss
+            if short:  # #466: the checks for its kind that could not run, named: never read as checked
+                partly = f"on {ran} of {of} checks; not checked: {not_checked_words(short)}"
+            own = (f"none of its {of} own check{'s' if of != 1 else ''} can run: {not_checked_words(short)}"
+                   if of and not ran else partly)  # what its words add to a finding: what its own checks could do
+            # main's states and precedence stand (#403, #396); #466 changes only what main called healthy
             judged_by = [c for c in checks if not c.off and not c.data_health and c.targets and c.targets & uris]
+            unjudged = bool(reasons or denied)  # anything on it that could not be judged: never fully checked
             if on:  # a fault found is a fault
                 j = on[0]["judgeable"]
                 st, why = "fault", j.get("persists") or j["fault_now"]
+                # a rule that failed on it is still said, as GET /faults says it (#403); its points not reporting
+                # are in its fault's own words already ("1 of 2 points; ... not reporting"), as on main
+                reasons = [x for x in reasons if x["code"] in RULE_CODES]
+                if reasons:
+                    why += " · not judged: " + "; ".join(x["words"] for x in reasons)
+                why += f" · checked {own}" if own.startswith("on ") else f" · {own}" if own else ""
             elif denied:  # never "not now"
                 word = "Fixed finding" if all(f["state"] == "fixed" for f in denied) else "Open finding"
                 reasons.insert(0, reason("finding_not_judged", f"{word}, " + denied[0]["judgeable"]["words"]))
+                reasons += [reason(x["code"], f"{x['rule']}: {x['why']}") for x in short]
                 st, why = "not_judged", "; ".join(x["words"] for x in reasons)
             elif reasons:
+                reasons += [reason(x["code"], f"{x['rule']}: {x['why']}") for x in short]
                 st, why = "not_judged", "Not judged: " + "; ".join(x["words"] for x in reasons)
             elif not judged_by:
                 st, why = "not_judged", "Not judged: no rule checks it"
                 reasons = [reason("no_rule_checks", "no rule checks it")]
             elif mine_open:  # every rule ran, nothing now: a fault earlier (found in history: fx.HISTORY, or a
-                # rule pack's replay, fx.REPLAYED, in the words its findings say)
+                # rule pack's replay, fx.REPLAYED, in the words its findings say); what its own checks could do
                 said = {f.get("from_history") for f in mine_open}
                 st, why = "fault_earlier", "Fault earlier, not now" + (
                     f" ({next(iter(said))})" if len(said) == 1 and None not in said else
                     " (found in stored history)" if None not in said else "")
+                why += f" · checked {own}" if own.startswith("on ") else f" · {own}" if own else ""
             elif hand:
                 st = "open_finding"
                 why = "; ".join(f"Open finding {ref}, raised by hand ({w}; no rule judges it)" for ref, w in hand)
+                why += f" · checked {own}" if own.startswith("on ") else f" · {own}" if own else ""
+            # what main called healthy: #466 says how much of it was checked
+            elif not of:
+                st, why = "not_judged", _no_check_words(checks, uris)
+                reasons = [reason("no_rule_checks", why.removeprefix("Not judged: "))]
+            elif not ran:  # rules apply to its kind and none of them can run on it
+                reasons = [reason(x["code"], f"{x['rule']}: {x['why']}") for x in short]
+                st = "not_judged"
+                why = (f"Not judged: none of its {of} check{'s' if of != 1 else ''} can run: "
+                       f"{not_checked_words(short)}")
+            elif partly:  # no fault on the checks that ran; the others named: never "Healthy" alone
+                st, why = "partly_checked", f"Healthy {partly}"
             else:
                 st, why = "healthy", "Healthy"
-        if hand and st != "open_finding":
+            if mine_open and not on and not denied and st not in ("fault_earlier",):  # the earlier fault, still said
+                why += " · fault earlier, not now"
+        if hand and st not in ("open_finding",):
             why += " · raised by hand: " + ", ".join(f"{ref} ({w}; no rule judges it)" for ref, w in hand)
         if off and st not in ("out_of_service",):
             why += " · not checked by " + ", ".join(f"{n} (switched off)" for n in off)
+        nc = ([reason(x["code"], f"{x['rule']}: {x['why']}") for x in short]
+              if partly and st not in ("not_judged", "not_reporting") else [])
         out.append({"equip": e, "dis": str(r.get("dis") or e), "state": st, "words": why, "last": last,
-                    "fault": st == "fault", "reasons": reasons if st in ("not_judged", "not_reporting") else [],
+                    # every not-judged reason it has, in any state (a fault now beside a failure says both)
+                    "fault": st == "fault", "reasons": reasons,
+                    # #466: how many of the checks for its kind ran, and the ones that could not (partly checked)
+                    "checked": ran, "of": of, "not_checked": nc, "missed": miss,
+                    # every check for its kind that applies ran, now: the only thing "judged" means in a total
+                    # and nothing it has could not be judged (no stale point, no failure, no finding unjudgeable)
+                    "fully_checked": bool(of and ran == of and not reasons and not unjudged and st not in (
+                        "not_judged", "not_reporting", "out_of_service")),
+                    "checks": [{k: x.get(k) for k in ("rule", "key", "state", "code", "why", "detail")} for x in cov],
                     "went_quiet": bool(st == "not_reporting" and last),
                     # a fault earlier known only from stored history (#396): the census says how many
                     "from_history": bool(st == "fault_earlier" and said and None not in said),
@@ -708,35 +923,47 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str) 
     return sorted(out, key=lambda x: x["dis"].lower())
 
 
+def site_units(app, site: str, now: float, ctx: dict | None = None) -> list[dict]:
+    """units() for one site, read the way every surface but Today reads it (Today passes the findings it lists
+    anyway): the site's findings, its reporting and its zone (#466: the one answer, not a second census). `ctx`:
+    estate(), read once for a request about many sites."""
+    from baler.single import findings as fx
+
+    ctx = ctx or estate(app, now)
+    return units(app, site, ctx["findings"], ctx["rep"], now, fx.site_tz(app, site), ctx)
+
+
 def caveat(app, sites, equips, now: float) -> dict | None:
     """For a figure that only counts what rules found (a dashboard's open alarms, its fault hours): how many units in
     scope (`sites`, `equips`: URIs or refs; empty: every site, every unit) are not judged now, and why, by REASONS
-    code. None when every one is judged. {"not_judged", "of", "by": {code: units}, "words"}."""
+    code, and how many of the rest were checked on only some of their checks (not fully checked, #466). None when
+    every one is fully checked. {"not_judged", "not_fully_checked", "of", "by": {code: units}, "words"}."""
     from baler import haystack_api as ha
-    from baler.scope import EVERYTHING
     from baler.single import access
-    from baler.single import findings as fx
 
     def to_uri(x):
         return str(x) if str(x).startswith("urn:") else ha.ref_to_uri(str(x))
 
     want = [to_uri(s) for s in sites] if sites else [s["uri"] for s in access.all_sites(app)]
     only = {to_uri(e) for e in equips} if equips else None
-    rep = fx.reporting(app, now)
-    of, bad, by = 0, 0, {}
+    of, bad, part, by = 0, 0, 0, {}
+    ctx = estate(app, now)
     for site in want:
-        found = fx.listing(app, EVERYTHING, site, "all", now, closed_since=now)
-        for u in units(app, site, found, rep, now, fx.site_tz(app, site)):
+        for u in site_units(app, site, now, ctx):
             if only is not None and u["equip"] not in only:
                 continue
             of += 1
+            # judged on some of its checks only (partly checked, or a finding beside checks that could not run)
+            part += not u["fully_checked"] and u["state"] not in ("not_judged", "not_reporting", "out_of_service")
             if u["state"] in ("not_judged", "not_reporting"):
                 bad += 1
                 for c in dict.fromkeys(x["code"] for x in u["reasons"]) or ["not_reporting"]:
                     by[c] = by.get(c, 0) + 1
-    if not bad:
+    if not bad and not part:
         return None
+    unit = f"unit{'s' if of != 1 else ''}"
     why = "; ".join(f"{re.sub(r'^(its|it) ', '', CAUSE[c])}: {n}" for c, n in sorted(by.items(), key=lambda x: -x[1]))
-    return {"not_judged": bad, "of": of, "by": by,
-            "words": f"{bad} of {of} unit{'s' if of != 1 else ''} in scope not judged ({why}): what rules would have "
-                     "found on them is missing here"}
+    words = (f"{bad} of {of} {unit} in scope not judged ({why})" if bad else "") + (
+        f"{'; ' if bad else ''}{part} of {of} {unit} in scope checked on only some of their checks" if part else "")
+    return {"not_judged": bad, "not_fully_checked": part, "of": of, "by": by,
+            "words": f"{words}: what rules would have found on them is missing here"}

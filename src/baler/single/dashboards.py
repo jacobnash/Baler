@@ -477,6 +477,8 @@ def _not_judged_lines(d: dict) -> list[str]:
             + "; ".join(x["reason"] for x in e["not_applicable"]) for e in d.get("not_applicable") or []]
     if d.get("judged_clean"):
         out.append(f"Judged, no fault: {d['judged_clean']} equipment")
+    if d.get("units_words"):  # #466: the units as Today counts them
+        out.append(f"Units: {d['units_words']}")
     return out
 
 
@@ -521,7 +523,7 @@ def _cost_cell(r: dict, tot: dict):
 
 
 def _faults_tile(app, sites: list | None, equips: list | None, rng: str) -> dict:
-    from baler.single import faults
+    from baler.single import faults, unit_health
 
     f = faults.history(app, rng, sites, equips)
     return {"kind": "faults", "totals": f["totals"], "by_site": f["by_site"], "range": rng, "resolved": f["resolved"],
@@ -530,15 +532,18 @@ def _faults_tile(app, sites: list | None, equips: list | None, rng: str) -> dict
                                             "cost_shared_with", "cost_shared_hours", "cost_counted_elsewhere", "cost_below_cent",
                                             "finding_class")}
                      for r in f["rows"][:50]],
-            # equipment a rule couldn't judge now, and how many were judged clean: not judged is not clean
+            # equipment a rule couldn't judge now, and how many are healthy (Today's count): not judged is not clean
             "not_judged": [{k: e[k] for k in ("equip", "equip_dis", "site_dis", "says", "not_judged")}
                            for e in f["judgement"]["equips"] if e["not_judged"]],
+            # #466: the units as Today counts them (unit_health: one answer)
+            "units": f["judgement"]["units"], "fully_checked": f["judgement"]["fully_checked"],
+            "units_words": unit_health.census_words(f["judgement"]["units"], f["judgement"]["fully_checked"]),
             # a backfill's flatlines: one data-quality note each rule, not rows (faults.BACKFILL_NOTE_ONLY)
             "data_quality": f.get("data_quality") or [],
             # a rule not applicable to a unit (an optional component it doesn't have): apart from not judged
             "not_applicable": [{k: e[k] for k in ("equip_dis", "site_dis", "not_applicable")}
                                for e in f["judgement"]["equips"] if e.get("not_applicable")][:50],
-            "judged_clean": f["judgement"]["clean"], "points_not_judged": f["judgement"]["points_not_judged"],
+            "judged_clean": f["judgement"]["units"].get("healthy", 0), "points_not_judged": f["judgement"]["points_not_judged"],
             "sites_not_judged": [{"site_dis": s["site_dis"], "points_not_judged": s["points_not_judged"]}
                                  for s in f["judgement"]["by_site"].values() if s.get("points_not_judged")]}
 

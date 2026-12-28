@@ -237,25 +237,19 @@ def existing_type(markers) -> str | None:
 
 # ------------------------------------------------------------------ what the rule packs need
 
-_SIB = re.compile(r"sib\('([^']+)'\)(\.fillna)?")
-
-
 def pack_needs() -> dict[str, list[dict]]:
     """Per equipment kind, the pack rules that apply to it: {type: [{key, name, pack, point: filter, sibs:
-    [filters its code reads with no fallback]}]}."""
+    [filters its code reads with no fallback], filter, code}]}. The kinds and the points are rule_packs' (kinds,
+    point_filter, sibs_needed: the one reading unit_health uses too, #466); a heat pump is typed rtu here."""
     from baler.single import rule_packs
 
     out: dict[str, list[dict]] = defaultdict(list)
     for pack in rule_packs.PACKS:
         for r in pack["rules"]:
-            flt = r["filter"]
-            types = re.findall(r"equipRef->(\w+)", flt) or {
-                "ahu": ["ahu"], "vav": ["vav"], "chw": ["chiller"], "hw": ["boiler"], "rtu": ["rtu"],
-                "meter": ["meter"]}.get(pack["key"], [])
-            sibs = sorted({f for f, fill in _SIB.findall(r["code"]) if not fill})
-            base = re.sub(r"\s*and\s*\(?equipRef->\w+(\s*or\s*equipRef->\w+)*\)?", "", flt).strip()
-            for t in dict.fromkeys("rtu" if t == "heatPump" else t for t in types):
-                out[t].append({"key": r["key"], "name": r["name"], "pack": pack["key"], "point": base, "sibs": sibs})
+            for t in dict.fromkeys("rtu" if t == "heatPump" else t for t in rule_packs.kinds(r["key"])):
+                out[t].append({"key": r["key"], "name": r["name"], "pack": pack["key"],
+                               "point": rule_packs.point_filter(r["filter"]), "sibs": rule_packs.sibs_needed(r["code"]),
+                               "filter": r["filter"], "code": r["code"]})
     return out
 
 
@@ -301,17 +295,19 @@ def matches(markers: set[str], flt: str) -> bool:
 
 def runnable(etype: str | None, point_markers: list[set[str]]) -> dict:
     """Which pack rules can run on one equip with these points: {runnable: [keys], blocked: [{key, name,
-    missing}], possible}. A rule runs when a point matches its filter and every sibling its code reads without
-    a fallback exists."""
+    missing}], possible}. Each rule's answer is rule_packs.can_run (#466: the one Today and Alarms read); a rule
+    whose missing points are an optional component (OPTIONAL_COMPONENTS) is blocked here too, with those points:
+    tagging is where a component that exists but isn't pointed gets found."""
+    from baler.single import rule_packs
+
     ok, blocked = [], []
     needs = pack_needs().get(etype or "", [])
     for r in needs:
-        miss = [] if any(matches(m, r["point"]) for m in point_markers) else [r["point"]]
-        miss += [s for s in r["sibs"] if not any(matches(m, s) for m in point_markers)]
-        if miss:
-            blocked.append({"key": r["key"], "name": r["name"], "missing": miss})
-        else:
+        got = rule_packs.can_run(r["filter"], r["code"], point_markers)
+        if got["runs"]:
             ok.append(r["key"])
+        else:
+            blocked.append({"key": r["key"], "name": r["name"], "missing": got["lacking"]})
     return {"runnable": ok, "blocked": blocked, "possible": len(needs)}
 
 

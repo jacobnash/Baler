@@ -146,7 +146,7 @@ def test_not_judged_and_doubtful_are_said_and_the_pdf_is_provisional_while_figur
     m = fe.model(app, op, SITE["alpha"], now=NOW)
     why = " | ".join(m["provisional"])
     assert "the period runs to now: 1 finding is still happening (F-1)" in why
-    assert m["not_judged"] and "not judged or not reporting" in why
+    assert m["not_judged"] and "not judged, not reporting or checked on only some of their checks" in why
     texts, _ = _pdf(fp.render(app, m))
     assert all(t.startswith("PROVISIONAL") for t in texts)  # the stamp on every page, not only the cover
     nj = next(t for t in texts if t.startswith("PROVISIONAL") and "Not judged Every unit and rule" in t)
