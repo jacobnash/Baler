@@ -178,6 +178,20 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await waitChanges(++n);
   check(true, "the refs table is one change set");
 
+  // the kind of one unit, or of many at once, set in one dialog (#574)
+  await p.click("#tag-kinds");
+  await p.waitForSelector('#ui-dialog select[data-kind="HWP-2"]', { timeout: T });
+  check((await p.locator("#ui-dialog select[data-kind]").count()) === 6 && (await p.inputValue('#ui-dialog select[data-kind="HWP-2"]')) === "pump", "the dialog lists every unit with its kind");
+  await p.selectOption('#ui-dialog select[data-kind="HWP-2"]', "fan");
+  if (SHOTS) await p.screenshot({ path: `${SHOTS}/tagging-kinds.png` });
+  await p.click("#ui-dialog-ok");
+  await p.waitForSelector("#ui-dialog .op-preview", { timeout: T });
+  await ok();
+  await waitChanges(++n);
+  await p.waitForFunction(() => document.querySelector('#tag-equip-table tr[data-equip="HWP-2"]').children[1].textContent === "Fan", null, { timeout: T });
+  check((await p.textContent("#tag-changes tbody tr")).includes("Main"), "the kind is changed, and the change names its site");
+  await undoLatest();
+
   // the model as a file, or why not (#508)
   const [file] = await Promise.all([p.waitForEvent("download", { timeout: T }), p.click("#tag-xeto")]);
   const xeto = require("fs").readFileSync(await file.path(), "utf8");

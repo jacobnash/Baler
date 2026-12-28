@@ -1905,6 +1905,10 @@
     bar.replaceChildren(...[
       h("button", { type: "button", id: "rec-edit", onclick: () => editRecord(r) }, "Edit tags"),
       k !== "point" ? h("button", { type: "button", id: "rec-add-equip", onclick: () => newEquip(r) }, "Add equipment here") : null,
+      k === "equip" ? h("button", { type: "button", id: "rec-kind", onclick: async () => {
+        const ok = latest("record");
+        if (await window.BalerTagging.setKind(refVal(r.id), r.siteRef && refVal(r.siteRef))) afterChange(refVal(r.id), ok);
+      } }, "Set kind…") : null,
       k === "equip" ? h("button", { type: "button", id: "rec-add-point", onclick: () => newPoint(r) }, "Add point") : null,
       k === "equip" ? h("button", { type: "button", id: "rec-save-tpl", onclick: () => saveTemplate(r) }, "Save as template") : null,
       k === "equip" && user.role === "admin" ? h("button", { type: "button", id: "rec-computed", title: "a point computed from this equip's points by a one-line expression",
