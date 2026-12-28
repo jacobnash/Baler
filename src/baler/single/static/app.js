@@ -1238,14 +1238,24 @@
     catch (e) { card.replaceChildren(h("h2", { class: "sub" }, `Device ${d.device_instance}`), h("p", { class: "error" }, e.message)); return; }
     CX.learned = pts; CX.device = d;
     const site = (await api("GET", "/connectors")).data.settings.site;
+    // what is running for this device now, by object: a point's own setting, else its connection's
+    let conns = [], unknown = false;
+    try { conns = (await wr("GET", "connections")).data.filter((c) => c.device_instance === d.device_instance && c.device_address === d.address); } catch { unknown = true; }
+    const inUse = {};
+    for (const c of conns) for (const x of c.points) {
+      (inUse[x.object_identifier] = inUse[x.object_identifier] || []).push(`${(x.subscribe_cov ?? c.subscribe_cov) ? "COV" : `polled every ${x.poll_interval ?? c.poll_interval} s`}, in ${c.topic_prefix.split("/").pop()}`);
+    }
     const rows = pts.map((p, i) => h("tr", { class: "obj" },
-      h("td", {}, h("input", { type: "checkbox", name: "pick", value: i, checked: !/^(device|network-port|structured-view|schedule|calendar|notification-class|trend-log)/.test(p.object_type || "") })),
+      h("td", {}, h("input", { type: "checkbox", name: "pick", value: i, checked: !inUse[p.object_identifier] && !/^(device|network-port|structured-view|schedule|calendar|notification-class|trend-log)/.test(p.object_type || "") })),
       h("td", {}, p.dis || p.label), h("td", { class: "mono small" }, p.object_identifier),
       h("td", { class: "mono" }, shortVal(p.present_value)), h("td", {}, p.units && p.units !== "no-units" ? p.units : ""),
+      h("td", { class: "in-use" }, unknown ? "not known" : inUse[p.object_identifier] ? inUse[p.object_identifier].join("; ") : h("span", { class: "muted" }, "not read")),
       h("td", {}, h("select", { name: "how" + i }, h("option", { value: "poll" }, "poll"), h("option", { value: "cov" }, "COV"))),
       h("td", {}, h("input", { name: "every" + i, type: "number", min: 1, step: "any", placeholder: "–", title: "blank: the equipment's poll interval", style: "width:5em" }))));
     const f = h("form", { id: "learn-form" },
-      h("table", { class: "grid", id: "objects" }, h("tr", {}, ...["", "name", "object", "value", "units", "trend by", "every (s)"].map((x) => h("th", {}, x))), ...rows),
+      h("table", { class: "grid", id: "objects" }, h("tr", {}, ...["", "name", "object", "value", "units", "in use now", "new: trend by", "new: every (s)"].map((x) => h("th", {}, x))), ...rows),
+      h("h3", { class: "sub" }, "Make a new connection from the ticked objects"),
+      conns.length ? h("p", { class: "small", id: "learn-in-use" }, `This device is already read as ${conns.map((c) => c.topic_prefix.split("/").pop()).join(", ")}: "in use now" shows those settings. What you choose here adds a connection and doesn't change them.`) : null,
       h("div", { class: "row wrap" },
         h("label", {}, "Equipment ", h("input", { name: "equip", required: true, size: 16, placeholder: "ahu-1" })),
         h("label", {}, "Poll every ", h("input", { name: "poll", type: "number", min: 1, value: 60, style: "width:5em" }), " s"),

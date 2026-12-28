@@ -87,6 +87,17 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   check(row.includes("not on a site"), "until it's mapped, the equipment is on no site");
   await shot("connection");
 
+  // #490: the device's objects again: each with the setting in use, and the form says it makes a new connection
+  await p.click("#devices tr.device .learn");
+  await p.waitForSelector("#learn-card:not([hidden]) #learn-in-use", { timeout: T });
+  const used = await p.$$eval("#objects tr.obj", (rows) => Object.fromEntries(rows.map((r) => [r.children[1].textContent,
+    [r.querySelector(".in-use").textContent, r.querySelector("[name=pick]").checked]])));
+  check(used["Zone Air Temp"][0] === "COV, in ahu-9" && used["Zone Temp Setpoint"][0] === "polled every 10 s, in ahu-9"
+    && used["Fan Status"][0] === "not read" && !used["Zone Air Temp"][1], `the object list shows the setting in use for each point [${JSON.stringify(used)}]`);
+  check((await p.textContent("#learn-form")).includes("Make a new connection") && (await p.textContent("#learn-in-use")).includes("already read as ahu-9"),
+    "the form says it makes a new connection and leaves the current one alone");
+  await shot("objects-in-use");
+
   await p.click("#connections tr.conn .map");
   await p.selectOption(".map-form [name=site]", { label: "HQ" });
   await p.fill(".map-form [name=dis]", "AHU-9");
