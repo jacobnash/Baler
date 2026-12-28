@@ -256,7 +256,9 @@ _ONE_UNIT = re.compile(r"(?:geo|bacnet|modbus|windrow|obix|opcua|snmp|sql|haysta
 def _general(tpl: dict) -> dict:
     """A template without the values that belong to one unit: its site, time zone, controller address or identity."""
     def keep(tags):
-        return {k: v for k, v in (tags or {}).items() if k not in _KEEP and not _ONE_UNIT.fullmatch(k)}
+        # a command-affecting tag stays, so using an old template that has one is still refused, not quietly cleaned
+        return {k: v for k, v in (tags or {}).items()
+                if command_affecting(k) or (k not in _KEEP and not _ONE_UNIT.fullmatch(k))}
 
     return {**tpl, "equip": keep(tpl.get("equip")),
             "points": [{**p, "tags": keep(p.get("tags"))} for p in tpl.get("points") or []]}
