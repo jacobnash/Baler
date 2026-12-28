@@ -1442,18 +1442,23 @@
     if (!ok()) return;
     // it receives its controller's alarms: with commands off (since before this followed the switch, or the server's
     // own BALER_WRITES=off) that is a warning, with the way out
+    // starting or stopping it: both ask why, and the server holds starting to the command switch (#620)
+    const alarmsButton = (c, on) => h("button", { type: "button", class: on ? "alarms-start" : "alarms-stop", onclick: async () => {
+      const got = await uiDialog({ title: `${on ? "Receive" : "Stop receiving"} alarms from ${c.topic_prefix}`,
+        text: [on ? "This changes the controller: this server is added to its lists of who is told of alarms. Turning commands off ends it. Why? It goes in the "
+          : "This server is taken off the controller's lists. Starting again needs commands to be on. Why? It goes in the ", writeAuditLink(), "."],
+        ok: on ? "Receive alarms" : "Stop receiving", danger: !on, fields: [{ name: "reason", label: "Reason", value: "" }] });
+      if (!got) return;
+      if (!got.reason.trim()) { notify("Say why: it goes in the write audit"); return; }
+      changing("connections");
+      try { await wr("PATCH", "connections/" + c.id, { forward_alarms: on, reason: got.reason.trim() }); connectionsCard(true); } catch (e) { notify(e.message); }
+    } }, on ? "Receive alarms" : "Stop receiving");
     const alarmsNote = (c) => {
-      if (!c.forward_alarms) return "";
+      if (!c.forward_alarms) return user.role !== "admin" ? "" : h("div", { class: "small muted alarms-off" },
+        cmd && !cmd.enabled ? "doesn't receive alarms (starting needs commands to be on)" : alarmsButton(c, true));
       if (!cmd || cmd.enabled) return h("div", { class: "small muted alarms-on" }, "receives alarms");
       return h("div", { class: "small warn alarms-on" }, "receives alarms, though commands are off: this server stays on the controller's list of who is told ",
-        user.role === "admin" ? h("button", { type: "button", class: "alarms-stop", onclick: async () => {
-          const got = await uiDialog({ title: `Stop receiving alarms from ${c.topic_prefix}`, text: ["This server is taken off the controller's lists. It can't be started again from this page. Why? It goes in the ", writeAuditLink(), "."],
-            ok: "Stop receiving", danger: true, fields: [{ name: "reason", label: "Reason", value: "" }] });
-          if (!got) return;
-          if (!got.reason.trim()) { notify("Say why: it goes in the write audit"); return; }
-          changing("connections");
-          try { await wr("PATCH", "connections/" + c.id, { forward_alarms: false, reason: got.reason.trim() }); connectionsCard(true); } catch (e) { notify(e.message); }
-        } }, "Stop receiving") : "");
+        user.role === "admin" ? alarmsButton(c, false) : "");
     };
     const body = conns.map((c) => {
       const ps = c.poll_status || {};
@@ -3290,11 +3295,17 @@
     "df = his_read(read_all('point and equipRef->ahu and kind==\"Number\"'), '2026-06-01', '2026-07-01')\nrollup(df, '1D', 'mean')",
   ];
   let consoleInit = false, lastResult = null;
+  function consoleDenied(why) {  // "": open
+    $("#console-denied").textContent = why;
+    $("#console-denied").hidden = !why;
+    $("#console-body").hidden = !!why;
+    if (why) $("#confinement").hidden = true;
+  }
   function enterConsole() {
-    const admin = user.role === "admin";
-    $("#console-denied").hidden = admin;
-    $("#console-body").hidden = !admin;
-    if (!admin) return;
+    // it runs any code, so it needs what saving code needs; the server refuses the run either way (#611)
+    const why = user.may_save_code === false ? `You can't use the Console: ${user.code_refused}.` : "";
+    consoleDenied(why);
+    if (why) return;
     if (!consoleInit) {
       consoleInit = true;
       for (const ex of EXAMPLES) $("#examples").append(h("option", { value: ex }, ex.split("\n").pop().slice(0, 70)));
@@ -3423,7 +3434,7 @@
       if (!data.ok && !reason && NEEDS_REASON.test(data.error || "")) askReason(code);
     } catch (e) {
       if (user !== who) return;
-      if (e.status === 403) { $("#console-denied").hidden = false; $("#console-body").hidden = true; }
+      if (e.status === 403) consoleDenied(e.message);
       $("#run-info").textContent = "";
       $("#out").replaceChildren(h("pre", { class: "error" }, e.message));
     } finally { btn.disabled = false; }

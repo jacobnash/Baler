@@ -146,7 +146,7 @@ def test_an_unknown_method_is_a_405_where_the_path_exists(served):
 # test now). "public": no login; "never": refused to every role (commands go through guarded writes). A new
 # route fails test_every_route_is_in_the_access_table until it is added here with its role.
 ACCESS = {
-    ("POST", "/script/run"): "admin",
+    ("POST", "/script/run"): "code",
     ("POST", "/script/axon"): "admin",
     ("GET", "/script/confinement"): "admin",
     ("GET", "/script/reference"): "admin",

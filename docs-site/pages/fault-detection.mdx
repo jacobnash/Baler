@@ -234,7 +234,8 @@ each one into a fault. No rule is needed.
 Registering writes to the controller. On a single-node install, turning it on through Baler (or moving
 such a connection to another controller) therefore needs commands to be on for that connector and a
 reason, and is recorded in the write audit. Turning commands off, or moving the connector to a site
-where they are off, also turns it off; turning commands on again doesn't bring it back.
+where they are off, also turns it off; turning commands on again doesn't bring it back. An admin starts it
+again with **Receive alarms** on the connection's row on the Connectors page, under the same rules.
 
 Some connections still receive alarms with commands off: those from before this rule, and any on a
 server started with `BALER_WRITES=off`. Nothing turns them off unasked: the Connectors page marks each one

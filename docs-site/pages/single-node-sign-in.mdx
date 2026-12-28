@@ -97,7 +97,7 @@ is refused from its next request on. The same is at `GET /auth/sessions` and
 
 ## When the only person who may save code loses their password
 
-Saving code (calc expressions, rule code, saved functions, jobs) is a separate permission of an admin's: "may save
+Saving code (calc expressions, rule code, saved functions, jobs) and running it in the Console is a separate permission of an admin's: "may save
 code" on the Users page. An admin without it can't allow it for anyone, can't make an admin key for another admin,
 and can't reset the password of one who has it; each refusal names the admins who can. If
 only one person has it and can't sign in, someone who can run commands on the server gets them back in, with
@@ -123,9 +123,10 @@ account, and a new secret changes those answers.
 Send the key as `Authorization: Bearer <key>`. The key and the reset are both in the audit. A disabled
 person's key doesn't work: another admin enables them first.
 
-`create-admin` doesn't help: on an install that has an admin, the account it makes may not save code. If
-the only person who may is deleted, or made something other than an admin, nothing in Baler gives the permission back
-except restoring a backup. So give it to a second admin.
+`create-admin` doesn't help: on an install that has an admin, the account it makes may not save code. Baler
+refuses to delete the last person who may, to make them something other than an admin, or to take the permission from
+them, because nothing but restoring a backup would bring it back. They can be disabled, and another admin can enable
+them again. So give it to a second admin.
 
 ## Behind a reverse proxy: `BALER_TRUSTED_PROXIES`
 

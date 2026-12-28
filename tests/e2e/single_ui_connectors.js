@@ -116,13 +116,28 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
 
   // receiving the controller's alarms is on the row; with commands off (as on an install from before it followed the
   // switch: the page is told so here) it is a warning, with a way out that asks why
+  // #620: one that doesn't receive them can be started from its row, once commands are on, saying why
+  check(/doesn't receive alarms.*needs commands to be on/.test(await p.textContent("#connections .alarms-off")) && !(await p.locator(".alarms-start").count()),
+    "with commands off, the row says that receiving alarms needs them on");
   await p.evaluate(async () => {
     const call = (m, path, body) => fetch(path, { method: m, body: JSON.stringify(body), headers: { "Content-Type": "application/json", Authorization: "Bearer " + localStorage.getItem("baler.token") } });
     await call("POST", "/writes/sites", { site: "site-a", enabled: true, reason: "signed off" });
-    const id = document.querySelector("#connections tr.conn").dataset.conn;
-    const r = await call("PATCH", "/connectors/bacnet/api/connections/" + id, { forward_alarms: true, reason: "alarms wanted" });
-    if (!r.ok) throw new Error(await r.text());
   });
+  await p.click("#tabs a[data-tab=points]");
+  await p.click("#tabs a[data-tab=connectors]");
+  const patched = [];
+  p.on("request", (r) => { if (r.method() === "PATCH") patched.push(r.postData()); });
+  await p.click(".alarms-start", { timeout: T });
+  check((await p.textContent("#ui-dialog")).includes("This changes the controller"), "Receive alarms says it changes the controller, and asks why");
+  await shot("alarms-start");
+  await p.click("#ui-dialog-ok");
+  await p.waitForSelector("#toast .toast:has-text('Say why')", { timeout: T });
+  check(!patched.length, "with no reason nothing is sent");
+  await p.click(".alarms-start");
+  await p.fill("#ui-dialog [data-field=reason]", "alarms wanted");
+  await p.click("#ui-dialog-ok");
+  await p.waitForSelector("#connections .alarms-on", { timeout: T });
+  check(patched.length === 1 && JSON.parse(patched[0]).reason === "alarms wanted" && !(await p.locator(".alarms-start").count()), "with one, the row says it receives alarms");
   const again = async () => { await p.click("#tabs a[data-tab=points]"); await p.click("#tabs a[data-tab=connectors]"); await p.waitForSelector("#connections tr.conn .alarms-on", { timeout: T }); };
   await again();
   check((await p.textContent("#connections .alarms-on")) === "receives alarms" && !(await p.locator(".alarms-stop").count()), "a connection that receives its controller's alarms says so");

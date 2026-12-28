@@ -57,7 +57,7 @@
       h("td", {}, u.disabled ? "disabled" : u.must_change ? "must choose a password" : "active"),
       h("td", { class: "small", "data-sites-of": u.email }, sitesText(u),
         limitable(u) ? [" ", h("button", { type: "button", class: "link small", "data-act": "sites", onclick: () => pickSites(u) }, "change")] : null),
-      h("td", { class: "small" }, u.role === "admin" ? h("label", { title: "may save calc expressions, rule code, saved functions and jobs" },
+      h("td", { class: "small" }, u.role === "admin" ? h("label", { title: "may save calc expressions, rule code, saved functions and jobs, and use the Console" },
         h("input", { type: "checkbox", "data-code-of": u.email, checked: !!u.code, disabled: !u.code && !mayGive,
           onchange: (ev) => grantCode(u, ev.target) }), " may save code",
         !u.code && !mayGive ? h("div", { class: "muted code-why" }, `You can't allow this: only an admin who may save code can (${givers.join(", ") || "no account here now"}).`) : null) : ""),
@@ -97,8 +97,13 @@
   // saving code is its own grant: asked, because it is audited and signs them out
   async function grantCode(u, box) {
     const on = box.checked;
-    const sure = await askConfirm(on ? `Let ${u.email} save calc expressions, rule code, saved functions and jobs? It goes in the audit, and signs them out.`
-      : `Stop ${u.email} saving code? It goes in the audit, and signs them out.`, on ? "Grant" : "Take away");
+    let keys = "";
+    if (on) try {  // an admin key made for them earlier, by whoever, can do it too from then on (#611)
+      const theirs = (await api("GET", "/auth/api-keys")).data.filter((k) => k.user_id === u.id && k.role === "admin" && k.state === "active");
+      if (theirs.length) keys = ` Whoever holds an admin API key made for them can then do the same: ${theirs.map((k) => `${k.name} (made by ${k.created_by || "not known"})`).join(", ")}. Revoke any you don't know on the API keys page first.`;
+    } catch (e) { notify(e.message); box.checked = false; return; }
+    const sure = await askConfirm(on ? `Let ${u.email} save calc expressions, rule code, saved functions and jobs, and run code in the Console?${keys} It goes in the audit, and signs them out.`
+      : `Stop ${u.email} saving code and using the Console? It goes in the audit, and signs them out.`, on ? "Grant" : "Take away");
     if (!sure) { box.checked = !on; return; }
     change(u, { code: on }, () => { box.checked = !on; });
   }

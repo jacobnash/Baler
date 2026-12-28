@@ -7,11 +7,13 @@ data and shows the result as a grid, and as a chart when the result is a time se
 Axon user types into SkySpark's Tools app. Results are [pandas](https://pandas.pydata.org/)
 DataFrames, so vectorised work over a year of samples is fast.
 
-The console is **admin-only**. Each run happens in a separate worker process with a CPU limit
+The console is for **admins who may save code** (a permission on the Users page: see
+[Signing in](/single-node-sign-in)). Each run happens in a separate worker process with a CPU limit
 (`BALER_SCRIPT_CPU_S`, default 30 s), a memory limit (`BALER_SCRIPT_MEM_MB`, default 1024) and a
 wall-clock limit (`BALER_SCRIPT_WALL_S`, default 60 s). The worker reads and writes data only through
 the server. That limits resources but is not a security boundary: console code keeps the server's
-environment, can read the server's files and use the network, which is why only admins may run it.
+environment, can read the server's files and use the network, which is why running it needs the
+same permission as saving code. An API key can run it only if it was made for such an admin.
 
 Calcs, rules, jobs and dashboard tiles (saved functions included, when one of those calls them) run in a
 sandboxed worker instead:
