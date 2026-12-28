@@ -67,6 +67,7 @@
           <button type="button" id="rec-new-site">New site</button>
           <button type="button" id="rec-bulk" hidden>Edit all matches</button>
         </div>
+        <p class="small muted not-editor">Read-only: an operator or admin changes sites, equipment and tags.</p>
         <div id="tree" class="tree"></div>
       </aside>
       <div class="pane detail-pane">
@@ -143,6 +144,10 @@
 
     <div class="row"><h2 class="sub grow">Rules</h2>
       <button type="button" id="packs-browse" class="admin-only" title="every pack rule, what it applies to here, and whether its trends are fast enough">Rule packs</button></div>
+    <p class="small muted not-admin">Read-only: an admin changes rules, rule packs and notifications.</p>
+    <p class="small muted" id="rules-limits">A rule's limits, for every site or for one, are in its tuning table, which operators and admins see under
+      <a href="#calcs/periods">Calculations, Rules and faults</a>. An admin changes them, and the site's validity setting
+      (how long a reading stands).</p>
     <div id="rules-msg" class="muted small"></div>
     <div id="rule-list" class="rule-list"></div>
     <div id="rule-lib" class="row wrap admin-only" hidden>
@@ -224,6 +229,7 @@
     </div>
     <p id="calc-capacity" class="card warn" role="alert" hidden></p>
     <p id="calc-intro" class="muted small"></p>
+    <p class="small muted not-admin">Read-only: an admin adds and changes calculations, KPIs and rules, and their limits.</p>
     <div id="calc-list"></div>
     <div id="calc-extra"></div>
     <section id="calc-editor" class="card" hidden></section>
@@ -237,6 +243,7 @@
       <label>Dashboard <select id="dash-pick"></select></label>
       <button type="button" id="dash-new" class="editor-only">New dashboard</button>
     </div>
+    <p class="small muted not-editor">Read-only: an operator or admin changes dashboards.</p>
     <div id="dash-bar" class="row wrap card" hidden>
       <label>Sites <select id="dash-sites" multiple size="3" title="none selected = the dashboard's own scope"></select></label>
       <label>Equipment <select id="dash-equips" multiple size="3"></select></label>
@@ -334,6 +341,7 @@
       <b>Holiday</b>: run as a weekend day. Baselines read them (a closed week isn't a saving), time-of-use weekday rates
       don't apply on them, and rules' <code>occupied()</code> is false on them.</p>
     <div class="row wrap"><label>Site <select id="cal-site"></select></label><span id="cal-msg" class="small muted"></span></div>
+    <p class="small muted not-admin">Read-only: an admin changes closed days and holidays.</p>
     <div id="cal-list"></div>
     <form id="cal-form" class="card" hidden>
       <div class="row wrap">
@@ -383,6 +391,7 @@
       KPIs, imports, reports. It sees the console's API, saved functions as <code>fn.&lt;name&gt;</code>,
       <code>last_run</code> (the last successful run's start, or None) and <code>now</code>.
       Schedules: <code>every 15min</code>, <code>every 1h</code>, <code>every 1day</code>, <code>daily 06:00</code> (UTC).</p>
+    <p class="small muted not-admin">Read-only: an admin changes jobs and Haystack sources.</p>
     <form id="job-form" class="card admin-only">
       <input type="hidden" name="id">
       <div class="row wrap">
@@ -423,6 +432,7 @@
     <p class="muted small">BACnet (and Modbus) devices on the building's network, read by Windrow, which this server runs.
       Readings arrive as points with names, units and proposed tags; map each piece of equipment onto a site.
       Commands to devices go through each point's Command card, not here.</p>
+    <p class="small muted not-admin">Read-only: an admin turns BACnet on or off and finds devices.</p>
     <section id="bacnet-card" class="card"></section>
     <section id="discover-card" class="card admin-only" hidden></section>
     <section id="learn-card" class="card admin-only" hidden></section>
@@ -487,6 +497,7 @@
     <p class="muted small">Points and equipment as the connectors brought them in, tagged by name or through the
       problems found: each change is previewed before it is applied, and every change can be undone. Tags are Haystack 4 (with the Brick class beside
       each kind of point); after a change only the calcs and rules it reaches are worked out again.</p>
+    <p class="small muted not-editor">Read-only: an operator or admin changes tags and equipment.</p>
     <section class="card"><h2 class="sub">Sites</h2><div id="tag-progress"></div></section>
     <section id="tag-suggest-card" class="card" hidden><h2 class="sub">Suggestions <span class="pill">experimental</span></h2><div id="tag-batches"></div></section>
     <section id="tag-equip" class="card" hidden></section>

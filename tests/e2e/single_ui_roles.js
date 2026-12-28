@@ -19,7 +19,8 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const p = await b.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
   const errs = [];
   p.on("pageerror", (e) => errs.push("pageerror " + e));
-  p.on("console", (m) => { if (m.type() === "error" && !(/status of 403/.test(m.text()) && CLOSED.test(m.location().url))) errs.push(m.text()); });
+  // Tagging asks for suggestions, which are off on this server: a 404 the page hides that card on
+  p.on("console", (m) => { if (m.type() === "error" && !(/status of 404/.test(m.text()) && /\/tagging\/workbench/.test(m.location().url)) && !(/status of 403/.test(m.text()) && CLOSED.test(m.location().url))) errs.push(m.text()); });
   p.on("dialog", (d) => { errs.push(`native ${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
   const vis = (sel) => p.isVisible(sel);
   async function login(email) {
@@ -39,8 +40,17 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   }
   const landed = {}, shotLanding = {};
   // what one role is shown, tab by tab
+  // the notes that say who can do what this role can't, on the page shown
+  const notes = () => p.$$eval("section.view:not([hidden]) .not-admin, section.view:not([hidden]) .not-editor",
+    (l) => l.filter((x) => x.offsetParent).map((x) => x.textContent.trim()));
   async function shown() {
-    const out = {};
+    const out = {}, said = out.said = {};
+    for (const tab of ["points", "alarms", "calcs", "dash", "energy", "jobs", "connectors", "tagging"]) {
+      if (!(await vis(`a[data-tab=${tab}]`))) continue;
+      await p.click(`a[data-tab=${tab}]`);
+      await p.waitForSelector(`#view-${tab}:not([hidden])`);
+      said[tab] = await notes();
+    }
     await p.click("a[data-tab=points]");
     await p.waitForSelector("#tree > ul > li");
     await p.click("#tree > ul > li:first-child > .node");
@@ -50,6 +60,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     out.newSite = await vis("#rec-new-site");
     out.editTags = await vis("#rec-edit");
     out.addEquip = await vis("#rec-add-equip");
+    out.whoDeletes = /An admin deletes/.test(await p.textContent("#rec-tools"));
     await p.click("a[data-tab=alarms]");
     await p.waitForTimeout(600);
     out.ruleForm = await vis("#rule-form");
@@ -70,13 +81,15 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   }
   try {
     const want = {
-      admin: { consoleTab: true, keysTab: true, newSite: true, editTags: true, addEquip: true, ruleForm: true, ruleEdit: true,
+      admin: { consoleTab: true, keysTab: true, newSite: true, editTags: true, addEquip: true, whoDeletes: false, ruleForm: true, ruleEdit: true,
                rulePacks: true, notify: true, dashNew: true, jobForm: true, consoleRoute: true },
-      viewer: { consoleTab: false, keysTab: false, newSite: false, editTags: false, addEquip: false, ruleForm: false, ruleEdit: false,
+      viewer: { consoleTab: false, keysTab: false, newSite: false, editTags: false, addEquip: false, whoDeletes: false, ruleForm: false, ruleEdit: false,
                 rulePacks: false, notify: false, dashNew: false, jobForm: false, consoleRoute: false },
-      operator: { consoleTab: false, keysTab: false, newSite: true, editTags: true, addEquip: true, ruleForm: false, ruleEdit: false,
+      operator: { consoleTab: false, keysTab: false, newSite: true, editTags: true, addEquip: true, whoDeletes: true, ruleForm: false, ruleEdit: false,
                   rulePacks: false, notify: false, dashNew: true, jobForm: false, consoleRoute: false },
     };
+    const adminOnly = ["alarms", "calcs", "energy", "jobs"], editorOnly = ["points", "dash", "tagging"];
+    const silent = { admin: [], operator: [...adminOnly, "connectors"], viewer: [...adminOnly, ...editorOnly] };  // tabs with a note
     await p.goto(BASE + "/");
     for (const role of ["admin", "viewer", "operator"]) {
       await login(`${role}@example.com`);
@@ -84,7 +97,16 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
       const wrong = Object.keys(want[role]).filter((k) => got[k] !== want[role][k]);
       check(!wrong.length && got.ruleFilterRaw === 0,
         `${role} is shown what it can use: ${wrong.length ? "WRONG " + wrong.map((k) => `${k}=${got[k]}`).join(", ") : Object.entries(got).filter(([, v]) => v === true).map(([k]) => k).join(", ") || "read-only views"}`);
-      if (SHOTS) await p.screenshot({ path: SHOTS + `roles-${role}.png` });
+      const noted = Object.keys(got.said).filter((t) => got.said[t].length).sort();
+      check(noted.join() === [...silent[role]].sort().join()
+        && Object.values(got.said).flat().every((x) => /^Read-only: an (operator or )?admin /.test(x)),
+        `${role} is told who can do what is not shown, on: ${noted.join(", ") || "no page (all is shown)"}`);
+      if (SHOTS) {
+        await p.click("a[data-tab=calcs]"); await p.click('a[data-cview="library"]'); await p.waitForTimeout(400);
+        await p.screenshot({ path: SHOTS + `roles-${role}-library.png` });
+        await p.click("a[data-tab=alarms]"); await p.waitForTimeout(400);
+        await p.screenshot({ path: SHOTS + `roles-${role}.png`, fullPage: true });
+      }
       const l = landed[role], writer = role !== "viewer";
       check(l.hash === "" && l.noteForm === writer && (writer || l.buttons.length === 0),
         `${role} lands on Today${writer ? ", with the shift note form" : ", read-only (no note form, no buttons)"}: ${JSON.stringify(l)}`);

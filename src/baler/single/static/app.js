@@ -1708,7 +1708,8 @@
       k === "equip" && user.role === "admin" ? h("button", { type: "button", id: "rec-computed", title: "a point computed from this equip's points by a one-line expression",
         onclick: () => window.BalerCalcs.simple(r, $("#rec-panel")) }, "New computed point") : null,
       h("button", { type: "button", id: "rec-history", onclick: () => recHistory(r) }, "History"),
-      user.role === "admin" ? h("button", { type: "button", class: "danger", onclick: () => deleteRecord(r) }, "Delete") : null].filter(Boolean));
+      user.role === "admin" ? h("button", { type: "button", class: "danger", onclick: () => deleteRecord(r) }, "Delete")
+        : h("span", { class: "small muted" }, `An admin deletes ${k === "equip" ? "equipment and adds computed points" : `a ${k || "record"}`}.`)].filter(Boolean));
   }
   // ------------------------------------------------------------ point writes and schedules (baler.single.writes)
   // Commands go to the controller through Windrow; every one is audited, and a timed one is relinquished
