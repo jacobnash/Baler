@@ -783,7 +783,7 @@
   });
 
   // ------------------------------------------------------------ energy
-  const EN = { choices: null, tariffs: [] };
+  const EN = { choices: null, tariffs: [], sort: { i: 2, up: false } };
   const fmt1 = (x) => (x == null ? "–" : Number(x).toLocaleString(undefined, { maximumFractionDigits: 1 }));
   const fmt2 = (x) => (x == null ? "–" : Number(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
   async function enterEnergy() {
@@ -857,8 +857,10 @@
     const siteTz = (r) => ((e.resolved.sites || {})[r.site] || {}).tz || r.tz;
     const cur = e.totals.currency && e.totals.currency !== "mixed" ? ` (${e.totals.currency})` : "";
     const areaUnits = [...new Set(e.sites.map((r) => r.kwh_per_area_unit).filter(Boolean))];
-    const perArea = e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
-    const cols = ["Site", "Meters", "kWh", "Peak kW", `Cost${cur}`, "Energy", "Demand", "Fixed", perArea, "HDD", "CDD", "Tariff"];
+    const inArea = $("#en-area").value;  // one unit of area for every site, when one is chosen (#558)
+    const perArea = inArea ? `kWh/${inArea === "ft2" ? "ft²" : "m²"}` : e.totals.kwh_per_area_unit || (areaUnits.length === 1 ? areaUnits[0] : "kWh per area");
+    const areaFig = (r) => { const v = inArea ? r[`kwh_per_${inArea}`] : r.kwh_per_area; return v == null ? "–" : v.toFixed(3); };
+    const cols = ["Site", "Meters", "kWh", "Peak kW", `Cost${cur}`, "Energy", "Demand", "Fixed", perArea, "HDD", "CDD", "Tariff", "Units in fault now"];
     // demand and fixed are billed by calendar month: a range that isn't whole months shows them as such, not as 0
     const monthly = (r, v) => (r.rates_hidden ? "hidden" : v == null && r.cost_note ? "billed monthly" : fmt2(v));
     const mixed = !!e.totals.cost_by_currency;  // each site's cost with its own currency (QA B11)
@@ -866,14 +868,14 @@
     // each figure with its unit (°F·day, °C·day): sites in several jurisdictions share the column (round-3 review)
     const dd = (r, v) => (r.dd_not_judged ? "not judged" : v == null ? "–" : `${fmt1(v)} ${r.degree_day_unit || ""}`.trim());
     const row = (r) => [r.dis, r.meter_points, fmt1(r.kwh), fmt1(r.peak_kw), cost(r, r.cost), r.rates_hidden ? "hidden" : cost(r, r.cost_energy), monthly(r, r.cost_demand),
-      monthly(r, r.cost_fixed), r.kwh_per_area == null ? "–" : r.kwh_per_area.toFixed(3) + (e.totals.kwh_per_area_unit ? "" : ` ${r.kwh_per_area_unit || ""}`),
-      dd(r, r.hdd), dd(r, r.cdd), r.tariff || ""];
+      monthly(r, r.cost_fixed), areaFig(r) + (inArea || r.kwh_per_area == null || e.totals.kwh_per_area_unit ? "" : ` ${r.kwh_per_area_unit || ""}`),
+      dd(r, r.hdd), dd(r, r.cdd), r.tariff || "", "…"];
     const byCur = (k, f) => (e.totals.cost_by_currency ? Object.entries(e.totals.cost_by_currency).map(([c, x]) => `${fmt2(x[k])} ${c}`).join("; ") : f);
     const tot = ["All sites", "", fmt1(e.totals.kwh), "", byCur("cost", fmt2(e.totals.cost)), e.totals.rates_hidden ? "hidden" : byCur("cost_energy", fmt2(e.totals.cost_energy)),
       e.totals.rates_hidden ? "hidden" : byCur("cost_demand", monthly(e.totals, e.totals.cost_demand)),
-      e.totals.rates_hidden ? "hidden" : byCur("cost_fixed", monthly(e.totals, e.totals.cost_fixed)), e.totals.kwh_per_area == null ? "–" : e.totals.kwh_per_area.toFixed(3), "", "", ""];
-    $("#en-table").replaceChildren(h("table", { class: "grid small energy" },
-      h("thead", {}, h("tr", {}, cols.map((c) => h("th", {}, c)))),
+      e.totals.rates_hidden ? "hidden" : byCur("cost_fixed", monthly(e.totals, e.totals.cost_fixed)), areaFig(e.totals), "", "", "", ""];
+    $("#en-table").replaceChildren(h("div", { class: "scroll" }, h("table", { class: "grid small energy" },
+      h("thead", {}, h("tr", {}, cols.map((c, i) => h("th", {}, h("button", { type: "button", class: "sort", onclick: () => sortSites(i) }, c))))),
       h("tbody", {}, e.sites.map((r) => h("tr", { "data-site": r.dis }, row(r).map((x, i) => i === 2 && r.doubtful
           ? h("td", { class: "num doubtful", title: r.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
           : i === 3 && r.peak_at  // the peak's interval and when it ended (interval-ending, as readings are)
@@ -884,7 +886,7 @@
               : h("td", { class: i ? "num" : "" }, x)))),
         h("tr", { class: "total" }, tot.map((x, i) => i === 2 && e.totals.doubtful
           ? h("td", { class: "num doubtful", title: e.totals.doubtful_reason }, x, h("span", { class: "warn" }, " ⚠ doubtful"))
-          : h("td", { class: i ? "num" : "" }, x))))),
+          : h("td", { class: i ? "num" : "" }, x)))))),
       ...(e.totals.coincident_peak_kw != null ? [h("p", { class: "small coincident-peak" },
         `Portfolio peak (the sites' demand added at each instant): ${fmt1(e.totals.coincident_peak_kw)} kW in the 15 minutes ending `,
         fmtIso(e.totals.coincident_peak_at, BalerChart.sharedZone(e.sites.map(siteTz).filter(Boolean))),
@@ -892,7 +894,9 @@
       ...(e.totals.cost_note ? [h("p", { class: "small muted cost-note" }, e.totals.cost_note, ".")] : []),
       ...(e.totals.zone_note ? [h("p", { class: "small muted zone-note" }, e.totals.zone_note[0].toUpperCase() + e.totals.zone_note.slice(1), ".")] : []),
       ...(e.totals.currency_note ? [h("p", { class: "small warn currency-note" }, "Costs ", e.totals.currency_note.replace(/^costs /, ""), ".")] : []),
-      ...(e.totals.area_note ? [h("p", { class: "small muted area-note" }, e.totals.area_note[0].toUpperCase() + e.totals.area_note.slice(1), ".")] : []),
+      ...(e.sites.some((r) => r.kwh_per_m2 == null) ? [h("p", { class: "small muted no-area" },
+        `Not ranked by energy per area (no area, area unit or use): ${e.sites.filter((r) => r.kwh_per_m2 == null).map((r) => r.dis).join(", ")}.`)] : []),
+      ...(e.totals.area_note && !inArea ? [h("p", { class: "small muted area-note" }, e.totals.area_note[0].toUpperCase() + e.totals.area_note.slice(1), ".")] : []),
       // why a figure is doubtful, and what was estimated: said in words, not only on hover
       ...e.sites.filter((r) => r.doubtful || (r.energy_check && r.energy_check.reasons.length)).map((r) =>
         h("p", { class: "small energy-note " + (r.doubtful ? "warn" : "muted") }, `${r.dis}: `,
@@ -903,6 +907,33 @@
         h("p", { class: "small muted partial-note" }, `${r.dis}: `,
           `${plural(Object.keys(r.partial_days).length, "partial day")} (dashed, left out of the daily mean${r.daily_mean == null ? "" : ` of ${fmt1(r.daily_mean)} kWh over ${plural(r.whole_days, "whole day")}`} and of baselines): `,
           Object.entries(r.partial_days).sort().map(([d, c]) => `${d} (${fmt1(c.hours)} of ${c.of} h)`).join(", "), ".")));
+    // any column ranks the sites (#558): one with no figure is listed last, never ranked; costs in several currencies
+    // and degree days on several bases are ranked each within its own
+    const trs = $$("#en-table tbody tr[data-site]").map((tr, i) => ({ tr, r: e.sites[i] }));
+    const key = (r, i) => [r.dis, r.meter_points, r.kwh, r.peak_kw, r.cost, r.cost_energy, r.cost_demand, r.cost_fixed, r.kwh_per_m2,
+      r.hdd, r.cdd, r.tariff, r.faulted][i] ?? null;
+    const kind = (r, i) => (i >= 4 && i <= 7 && mixed ? r.currency : i === 9 || i === 10 ? r.degree_day_unit : "") || "";
+    const sortSites = (i) => {
+      if (i !== undefined) EN.sort = { i, up: EN.sort.i === i ? !EN.sort.up : i === 0 || i === 11 };
+      const { i: c, up } = EN.sort;
+      trs.sort((a, b) => {
+        const x = key(a.r, c), y = key(b.r, c);
+        if (x === null || y === null) return (x === null) - (y === null);
+        return kind(a.r, c).localeCompare(kind(b.r, c)) || (typeof x === "string" ? x.localeCompare(y) : x - y) * (up ? 1 : -1);
+      });
+      $("#en-table tbody").prepend(...trs.map((t) => t.tr));
+      $$("#en-table table.energy > thead th").forEach((th, n) => (n === c ? th.setAttribute("aria-sort", up ? "ascending" : "descending") : th.removeAttribute("aria-sort")));
+    };
+    sortSites();
+    api("GET", `/faults?${q}`).then(({ data }) => data.judgement.by_site, () => ({})).then((by) => {  // the count Today and Alarms show
+      if (!ok()) return;
+      trs.forEach(({ tr, r }) => {
+        const u = by[r.site];
+        r.faulted = u ? u.fault : null;
+        tr.lastChild.textContent = !u ? "–" : u.not_judged ? `${u.fault} (${u.not_judged} not judged)` : u.fault;
+      });
+      if (EN.sort.i === 12) sortSites();
+    });
     const drawn = e.sites.filter((r) => Object.keys(r.daily).length);
     const zone = BalerChart.sharedZone(drawn.map((r) => r.tz));  // sites in several zones: a day is each site's own, and the axis says so
     const series = drawn.flatMap((r) => {
@@ -923,6 +954,7 @@
     $("#en-legend").replaceChildren(...series.map((x) => h("span", {}, h("span", { class: "sw", style: `background:${x.color}` }), `${x.name} (kWh/day)`)));
   }
   $("#en-show").addEventListener("click", showEnergy);
+  $("#en-area").addEventListener("change", showEnergy);
   // QA B9: the ± worked out in the open, with its source, so it can be checked by hand
   function uncertaintyWorking(u, total) {
     const f = (x, d = 0) => Number(x).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
