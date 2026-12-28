@@ -697,7 +697,14 @@ def test_the_connectors_page_in_a_browser(node, tmp_path):
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr + "\n".join(app.windrow.log)
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 32, r.stdout
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 35, r.stdout
+        # the listed points are the ones that read: no second record beside them, one unit each
+        import openhay as oh
+
+        ahu = [r for r in app.backend.read_filter("point and equipRef->dis==\"AHU 20\"", None)]
+        assert sorted((r["dis"], "curVal" in r) for r in ahu) == [("Fan Status", True), ("Return Temp", False), ("Zone Temp", True)], ahu
+        zone = next(r for r in ahu if r["dis"] == "Zone Temp")
+        assert (zone["unit"], zone["siteRef"].id.endswith("hq"), isinstance(zone["curVal"], oh.Number)) == ("°F", True, True)
     finally:
         dev.terminate()
         dev.wait(10)

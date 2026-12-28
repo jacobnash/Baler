@@ -273,7 +273,7 @@
   // ---- history from a file (#538): previewed, then loaded
   const span = (s) => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${+(s / 3600).toFixed(1)} h` : `${+(s / 86400).toFixed(1)} days`);
   const tableOf = (cls, head, rows) => h("table", { class: "grid small " + cls }, h("tr", {}, head.map((x) => h("th", {}, x))), ...rows.map((r) => h("tr", {}, r.map((x) => h("td", {}, x)))));
-  const listed = (title, rows) => (rows.length ? h("details", { class: "small warn", open: rows.length <= 12 }, h("summary", {}, title), h("ul", {}, rows.map((x) => h("li", {}, x)))) : null);
+  const listed = (title, rows) => (rows.length ? h("details", { class: "small warn", open: rows.length <= 12 }, h("summary", {}, title), h("ul", {}, rows.map((x) => h("li", {}, x)))) : "");
   async function loadForm() {
     const f = document.querySelector("#history-load-form"), out = document.querySelector("#history-load-out"), past = document.querySelector("#history-loads");
     const sites = (await readAll("site").catch(() => ({ rows: [] }))).rows;
@@ -313,9 +313,67 @@
   }
   // on a point's page: which part of its history came from a file
   async function pointNotes(el, id, ok) {
+    const [plan] = await api("GET", `/points/list?point=${encodeURIComponent("@" + id)}`).then((r) => r.data, () => []);
+    if (ok() && plan) el.append(h("p", { class: "small muted from-list" }, plan.connected ? `Made from the points list ${plan.file}, and connected.` : `Not connected yet: made from the points list ${plan.file}, and no controller has sent a reading for it.`));
     const rows = await api("GET", `/history/loads?point=${encodeURIComponent("@" + id)}`).then((r) => r.data, () => []);
     if (ok() && rows.length) el.append(h("p", { class: "small muted from-file" }, "From a file: ", rows.map((r) => `${r.file}, ${r.rows.toLocaleString()} readings from ${fmtEpoch(r.from, r.tz)} to ${fmtEpoch(r.to, r.tz)}, loaded ${fmtEpoch(r.ts, r.tz)}${r.who ? ` by ${r.who}` : ""}`).join("; ") + "."));
   }
 
-  window.BalerConnect = { sourceForm, loadForm, pointNotes, siteState, sitesCard, rate, perMinute, estimateNote, loadCard, covNote, readingForm };
+  // ---- a points list (#539): made into points before any controller, then matched to a controller's objects
+  async function listCard() {
+    const f = document.querySelector("#points-list-form"), out = document.querySelector("#points-list-out"), el = document.querySelector("#points-list-waiting"), ok = latest("points-list");
+    const [sites, all] = await Promise.all([readAll("site").then((r) => r.rows, () => []), api("GET", "/points/list").then((r) => r.data, () => [])]);
+    if (!ok()) return;
+    const waiting = all.filter((x) => !x.connected), siteName = (id) => (sites.find((s) => refVal(s.id) === id) || {}).dis || "";
+    el.replaceChildren(...(all.length ? [h("p", {}, `${plural(all.length, "point")} made from a list: ${all.length - waiting.length} connected, ${waiting.length} not connected yet.`),
+      waiting.length ? h("details", { open: waiting.length <= 12 }, h("summary", {}, "Not connected yet"), tableOf("waiting", ["Site", "Equipment", "Point", "Object", "List"], waiting.map((x) => [siteName(x.site), x.equip, x.dis, x.object || "", x.file]))) : ""] : []));
+    if (!window.BalerUI.isEditor() || f.childElementCount) return;
+    f.append(h("div", { class: "row wrap" }, h("label", {}, "File ", h("input", { name: "file", type: "file", accept: ".csv,text/csv", required: true })),
+      h("label", {}, "Site ", h("select", { name: "site", required: true }, h("option", { value: "" }, "choose…"), ...sites.map((s) => h("option", { value: "@" + refVal(s.id) }, s.dis || refVal(s.id))))),
+      h("button", { type: "submit" }, "Preview"), h("span", { class: "small list-msg", role: "status" })));
+    f.onchange = () => out.replaceChildren();
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const say = (t) => { f.querySelector(".list-msg").textContent = t; }, file = f.file.files[0], req = { file: file.name, csv: await file.text(), site: f.site.value };
+      let pv;
+      try { ({ data: pv } = await api("POST", "/points/list", { ...req, dry_run: true })); } catch (e2) { say(e2.message); return; }
+      say("");
+      const fresh = pv.points.filter((x) => !x.exists);
+      const go = h("button", { type: "button", class: "primary", id: "points-list-go", disabled: !fresh.length, onclick: async () => {
+        go.disabled = true;
+        try { const { data } = await api("POST", "/points/list", { ...req, dry_run: false }); notify(`${plural(data.made, "point")} made, waiting for a controller`, "done"); out.replaceChildren(); listCard(); } catch (e2) { say(e2.message); go.disabled = false; }
+      } }, `Make ${plural(fresh.length, "point")}`);
+      out.replaceChildren(tableOf("list-preview", ["Equipment", "Point", "Object", "Tags", ""], pv.points.map((x) => [x.equip, x.dis, x.object || "", x.tags.join(", "), x.exists ? "here already, left as it is" : "new"])),
+        listed(`${plural(pv.not_imported.length, "row")} can't be used`, pv.not_imported.map((x) => `row ${x.row}${x.name ? `, ${x.name}` : ""}: ${x.why}`)), h("div", { class: "row" }, go));
+    };
+  }
+  // in the connect form: which listed equipment this controller is. f.matched: { prefix, by: object -> its listed point, labels }
+  async function planPick(f, pts, site) {
+    const all = (await api("GET", "/points/list")).data.filter((x) => !x.connected && x.prefix.startsWith(`fbf/${site}/`));
+    if (!all.length) return;
+    const eq = new Map(all.map((x) => [x.equip_id, x])), out = h("div", { id: "plan-out" });
+    const sel = h("select", { name: "plan" }, h("option", { value: "" }, "none: new points"), ...[...eq].map(([id, x]) => h("option", { value: id }, `${x.equip} (${plural(all.filter((y) => y.equip_id === id).length, "point")} waiting)`)));
+    sel.onchange = async () => {
+      f.matched = null; f.equip.readOnly = false; out.replaceChildren();
+      if (!sel.value) return;
+      const at = sel.value, { data } = await api("POST", "/points/list/match", { equip: at, objects: pts.map((p) => ({ object_identifier: p.object_identifier, name: p.dis || p.label, units: p.units })) });
+      if (sel.value !== at) return;
+      const hit = data.filter((m) => m.object);
+      f.matched = { prefix: eq.get(at).prefix, by: Object.fromEntries(hit.map((m) => [m.object, m])), labels: new Set(data.map((m) => m.label)) };
+      f.equip.value = eq.get(at).equip; f.equip.readOnly = true;
+      f.querySelectorAll("[name=pick]").forEach((c) => { c.checked = !!f.matched.by[pts[Number(c.value)].object_identifier]; });
+      f.oninput();
+      out.replaceChildren(h("p", {}, `${hit.length} of ${plural(data.length, "listed point")} matched and ticked. Check them before connecting.`),
+        tableOf("plan-match", ["Listed point", "Object", ""], data.map((m) => [m.dis, m.object ? `${(pts.find((p) => p.object_identifier === m.object) || {}).dis || ""} (${m.object})` : "–", m.why ? `not matched: ${m.why}` : ""])));
+    };
+    f.querySelector("#learn-load").before(h("div", {}, h("label", {}, "From the points list ", sel)), out);
+  }
+  // what a ticked object is sent as: the listed point it is, or itself, never under a listed point's own name
+  function planned(f, p) {
+    const m = f.matched && f.matched.by[p.object_identifier];
+    if (m) return { label: m.label, dis: m.dis, ...(!p.units || p.units === "no-units" ? (m.unit ? { unit: m.unit } : {}) : {}) };
+    return f.matched && f.matched.labels.has(p.label) ? { label: p.label + "-2" } : {};
+  }
+
+  window.BalerConnect = { listCard, planPick, planned, sourceForm, loadForm, pointNotes, siteState, sitesCard, rate, perMinute, estimateNote, loadCard, covNote, readingForm };
 })();

@@ -1325,6 +1325,7 @@
     if (!(admin && st.running)) $("#learn-card").hidden = true;
     connectionsCard(st.running);
     window.BalerConnect.sitesCard($("#sites-state-card"));
+    window.BalerConnect.listCard();
   }
   function discoverCard() {
     const card = $("#discover-card");
@@ -1393,6 +1394,7 @@
     f.oninput = () => window.BalerConnect.estimateNote(f.querySelector("#learn-load"),
       { device_address: d.address, max_apdu: d.max_apdu, poll_interval: Number(f.poll.value) || 60, points: chosen() }, every, limits);
     f.oninput();
+    window.BalerConnect.planPick(f, pts, site).catch((e) => { $("#learn-msg").textContent = e.message; });
     // receiving alarms writes to the controller, so it follows the command switch, and says so without hovering
     async function alarmsBox() {
       const st = (await api("GET", "/connectors")).data.commands;
@@ -1411,11 +1413,11 @@
       const slug = f.equip.value.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "");
       const points = picked.map((i) => {
         const p = pts[i], every = f["every" + i].value;
-        return { object_identifier: p.object_identifier, label: p.label, dis: p.dis || p.label, units: p.units,
+        return { object_identifier: p.object_identifier, label: p.label, dis: p.dis || p.label, units: p.units, ...window.BalerConnect.planned(f, p),
           ...(f["how" + i].value === "cov" ? { subscribe_cov: true } : {}), ...(every ? { poll_interval: Number(every) } : {}) };
       });
       try {
-        await wr("POST", "connections", { device_address: d.address, device_instance: d.device_instance, topic_prefix: `fbf/${site}/${slug}`,
+        await wr("POST", "connections", { device_address: d.address, device_instance: d.device_instance, topic_prefix: f.matched ? f.matched.prefix : `fbf/${site}/${slug}`,
           poll_interval: Number(f.poll.value) || 60, points, ...(f.alarms && f.alarms.checked ? { forward_alarms: true, reason: f.alarmsWhy.value.trim() } : {}) });
       } catch (e2) { $("#learn-msg").textContent = e2.message; return; }
       notify(`Trending ${points.length} points as ${slug}`);

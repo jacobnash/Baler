@@ -229,11 +229,37 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const panel = await p.textContent("main");
   check(panel.includes("°F") && panel.includes("AHU-9"), "the point reads in °F, on equipment AHU-9");
 
+  // #539: a points list makes the points first; the controller's objects are then matched to them, and what isn't matched is listed
+  await connectors();
+  await p.setInputFiles("#points-list-form [name=file]", { name: "points.csv", mimeType: "text/csv", buffer: Buffer.from(
+    "equip,point,function,kind,unit,object,tags\nAHU 20,Zone Temp,sensor,Number,°F,AV1,zone air temp\nAHU 20,Fan Status,sensor,Bool,,,fan run\nAHU 20,Return Temp,sensor,Number,°F,AI99,\nAHU 20,Bad,,Number,°F,,\n") });
+  await p.selectOption("#points-list-form [name=site]", { label: "HQ" });
+  await p.click("#points-list-form [type=submit]");
+  await p.waitForSelector("#points-list-go", { timeout: T });
+  check(/row 5, AHU 20 Bad: function is exactly one/.test(await p.textContent("#points-list-out")), "the preview names the row it can't use and why");
+  await shot("points-list");
+  await p.click("#points-list-go");
+  await p.waitForSelector("#points-list-waiting .waiting", { timeout: T });
+  await p.waitForSelector("#discover-form", { timeout: T });
+  if (!(await p.locator("#devices tr.device .learn").count())) throw new Error("the device found above is gone from the page");
+  await p.click("#devices tr.device .learn");
+  await p.waitForSelector("#learn-form [name=plan]", { timeout: T });
+  await p.selectOption("#learn-form [name=plan]", { index: 1 });
+  await p.waitForSelector("#plan-out .plan-match", { timeout: T });
+  const matched = await p.textContent("#plan-out");
+  check(/2 of 3 listed points matched/.test(matched) && /the controller has no analog-input,99/.test(matched), `the controller's objects are matched to the listed points [${matched}]`);
+  await shot("points-list-match");
+  await p.fill("#learn-form [name=poll]", "2");
+  await p.click("#learn-form button[type=submit]");
+  for (const more = until(90000); more() && !/2 connected, 1 not connected yet/.test(await p.textContent("#points-list-waiting"));) { await p.waitForTimeout(3000); await connectors(); await p.waitForSelector("#points-list-waiting p"); }
+  const left = await p.textContent("#points-list-waiting");
+  check(/3 points made from a list: 2 connected, 1 not connected yet/.test(left) && /Return Temp/.test(left), `the listed point no object matched is still listed [${left}]`);
+
   await login("op@example.com");
   await connectors();
   await p.waitForSelector("#connections tr.conn", { timeout: T });
   check(!(await p.locator("#bacnet-form").count()) && await p.locator("#discover-card").isHidden()
-    && await p.locator("#connections tr.conn").count() === 1 && !(await p.locator("#connections .del").count()),
+    && await p.locator("#connections tr.conn").count() === 2 && !(await p.locator("#connections .del").count()),
   "an operator sees the connections and their health, without the admin's controls");
   await p.waitForSelector("#conn-audit:not([hidden]) #conn-audit-rows tr", { timeout: T });
   const audit = await p.$$eval("#conn-audit-rows tr", (rows) => rows.slice(1).map((r) => [...r.children].map((td) => td.textContent)));
