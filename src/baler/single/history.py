@@ -586,6 +586,38 @@ def read_arrays(conn, uri: str, start_ms: int | None = None, end_ms: int | None 
     return ts, vals  # strings, mixed kinds, or a real NaN (which the float form would read as null)
 
 
+def read_many(conn, spans: dict) -> dict:
+    """read_arrays for many points at once, each over its own [start ms, end ms): {uri: (ts ms int64 array, values
+    as a list: numbers, bools, text, None)}. Two queries whatever their number (#476 review M4: a page of fan faults
+    read each unit's occupancy and cooling readings one point at a time)."""
+    ids = conn.point_ids(list(spans))
+    if not ids:
+        return {}
+    want = [[pid, int(spans[u][0]), int(spans[u][1])] for u, pid in ids.items()]
+    arg = json.dumps([[p, a - a % CHUNK_MS, b] for p, a, b in want])
+    parts: dict = {}
+    for p, blob in conn.execute(
+            "SELECT c.p, c.b FROM json_each(?) j JOIN chunks c ON c.p = json_extract(j.value, '$[0]') "
+            "AND c.c0 >= json_extract(j.value, '$[1]') AND c.c0 < json_extract(j.value, '$[2]') ORDER BY c.p, c.c0",
+            (arg,)):
+        parts.setdefault(p, []).append(_decode(blob))
+    hot: dict = {}
+    for p, ms, k, v, s in conn.execute(
+            "SELECT h.p, h.ts, h.kind, h.v, h.s FROM json_each(?) j JOIN hot h ON h.p = json_extract(j.value, '$[0]') "
+            "AND h.ts >= json_extract(j.value, '$[1]') AND h.ts < json_extract(j.value, '$[2]') ORDER BY h.p, h.ts",
+            (json.dumps(want),)):
+        hot.setdefault(p, []).append((ms, _value(k, v, s)))
+    out = {}
+    for (u, pid), (_p, a, b) in zip(ids.items(), want):
+        merged: dict[int, object] = {}
+        for t, v in parts.get(pid, []):
+            merged.update(zip(t.tolist(), _as_list(v)))
+        merged.update(hot.get(pid, []))
+        keys = [k for k in sorted(merged) if a <= k < b]
+        out[u] = (np.array(keys, dtype=np.int64), [merged[k] for k in keys])
+    return out
+
+
 _ZINC_UNIT_OK = re.compile(r"^[A-Za-z%_/$\u0080-\uffff]+$")
 
 

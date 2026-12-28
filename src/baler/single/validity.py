@@ -95,6 +95,29 @@ def _allow(seg: np.ndarray, factor: float, floor_s: float) -> tuple[float, bool]
     return max(a, BOUND * gap), BOUND * gap > a
 
 
+def held_until(times, factor: float = FACTOR, floor_s: float = FLOOR_S, cov: bool = False) -> np.ndarray:
+    """Until when each of a point's readings stands on its own, by the rule above (validity() at each moment, as
+    intervals): for sorted sample times, each time plus its allowance (a polled point's from the median of its last
+    N_GAPS intervals ending there, the floor while it has fewer than 2 samples; a change-of-value point's
+    cov_allowance, after which it stands only while its equipment reports: the caller asks that of its equipment).
+    The caller ends each at the next reading too. (#476: a cost priced from a reading uses it no longer than the
+    "not reporting" rule calls it valid.)"""
+    t = np.asarray(times, float)
+    if cov or not len(t):
+        return t + cov_allowance(floor_s)
+    gaps = np.diff(t)
+    out = np.full(len(t), float(floor_s))
+    if len(gaps):
+        # the median of the gaps ending at sample k + 1, at most N_GAPS of them (fewer at the start: NaN-padded)
+        pad = np.concatenate([np.full(N_GAPS - 1, np.nan), gaps])
+        s = np.sort(np.lib.stride_tricks.sliding_window_view(pad, N_GAPS), axis=1)  # NaN sorts last
+        c = np.minimum(np.arange(1, len(gaps) + 1), N_GAPS)[:, None]  # how many gaps each window has
+        med = (np.take_along_axis(s, (c - 1) // 2, 1) + np.take_along_axis(s, c // 2, 1))[:, 0] / 2
+        a = np.maximum(floor_s, np.minimum(CEILING_S, factor * med))
+        out[1:] = np.maximum(a, BOUND * med)
+    return t + out
+
+
 def allowance(times, at: float, factor: float = FACTOR, floor_s: float = FLOOR_S) -> float:
     """How long (s) a polled point's reading at `at` is held from its last sample, by its samples `times`: its
     allowance, or the floor while its cadence is unknown; 0 with no sample yet."""

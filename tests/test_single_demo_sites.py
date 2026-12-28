@@ -99,7 +99,8 @@ def test_the_report_lists_each_currency(app):
 
     d = {"id": "p", "name": "Portfolio", "range": RANGE, "scope": {}, "tiles": [{"type": "energy", "title": "Energy"}]}
     text = dashboards.render_text(dashboards.view(app, d))
-    line = next(x for x in text.splitlines() if "kWh, cost" in x and x.startswith("  ") and ":" not in x)
+    # the portfolio's line, not a site's ("Demo Office: ..."); its "(cost includes ...)" note (#477) may hold a colon
+    line = next(x for x in text.splitlines() if "kWh, cost" in x and x.startswith("  ") and ":" not in x.split(" (")[0])
     assert " CAD; " in line or line.rstrip().endswith(" USD") and " CAD" in line, line
 
 

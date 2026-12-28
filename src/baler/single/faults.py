@@ -34,9 +34,13 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
+import math
 import weakref
 
 from baler.single import ranges
+
+log = logging.getLogger(__name__)
 
 UNKNOWN = "(no equip)"
 
@@ -51,13 +55,28 @@ def _merge(spans: list[tuple[float, float]]) -> list[list[float]]:
     return out
 
 
+_RECS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # app -> (graph generation, {id: record or None})
+
+
 def _records(app, ids: list[str]) -> dict[str, dict]:
+    """The records of these ids that exist, kept until the graph changes (#478: the findings list prices its
+    findings on every read, from the same points)."""
     import openhay as oh
 
     if not ids:
         return {}
-    recs = app.backend.read_ids([oh.Ref(i) for i in ids])
-    return {r["id"].id: r for r in recs if r}
+    gen = getattr(app.store, "generation", None)
+    got = _RECS.get(app)
+    if gen is None or not got or got[0] != gen:
+        got = (gen, {})
+        if gen is not None:
+            _RECS[app] = got
+    known = got[1]
+    want = [i for i in ids if i not in known]
+    if want:
+        for i, r in zip(want, app.backend.read_ids([oh.Ref(i) for i in want])):
+            known[i] = r or None
+    return {i: known[i] for i in ids if known.get(i)}
 
 
 def history(app, rng: str = "pastWeek", sites: list | None = None, equips: list | None = None, scope=None) -> dict:
@@ -272,18 +291,24 @@ def _rejudge_mark(app, cid: int) -> tuple | None:
                               "ORDER BY target", (cid,)).fetchall()
     return row[0], tuple(map(tuple, ovs)), tuple(map(tuple, hashes))
 
-def rules_and_calcs(app) -> dict:
+def rules_and_calcs(app, only: set | None = None) -> dict:
     """Every fault source by its alarms' rule_id: the rules, and each periods calc's current version, which
     names and costs its faults (QA B1: a calc made as a calc wrote `calc:<id>` faults that showed by that
-    id with no cost). A rule moved to a calc is read from the calc: its current definition is what judged."""
+    id with no cost). A rule moved to a calc is read from the calc: its current definition is what judged.
+    only: these rule_ids' calcs are read, not every calc's (#478: a list's few faults)."""
     import json
 
     from baler.single import alarms, calc_periods
 
     out = {r["id"]: r for r in alarms.rules(app)}
+    cids = None if only is None else sorted(
+        {int(r[5:]) for r in only if r.startswith("calc:") and r[5:].isdigit()}
+        | {int(out[r]["calc_id"]) for r in only if (out.get(r) or {}).get("calc_id")})
     with app.pool.connection() as conn:
         rows = conn.execute("SELECT c.id, v.definition FROM calcs c JOIN calc_versions v ON v.calc_id = c.id "
-                            "AND v.version = c.version WHERE c.shape = 'periods'").fetchall()
+                            "AND v.version = c.version WHERE c.shape = 'periods' AND (? IS NULL OR c.id IN "
+                            "(SELECT value FROM json_each(?)))",
+                            (None if cids is None else 1, json.dumps(cids or []))).fetchall()
     for cid, definition in rows:
         r = calc_periods.rule_of(cid, json.loads(definition))
         out[r["id"]] = {**out.get(r["id"], {}), **r}
@@ -322,6 +347,94 @@ def evidence_kind(code) -> dict | None:
         return {"kind": "cycling", "min_on": arg("min_on", 600), "min_off": arg("min_off", 300),
                 "per_hour": int(arg("per_hour", 3))}
     return None
+
+
+def _price(pricer, rule: dict, g: dict, intervals: list, hours: float, safety: bool) -> dict:
+    """One fault group's price: {"cph", "exact" (per hour), "price" (per_hour's answer), "iv" (the spans priced),
+    "off" (fault_cost.off_schedule's answer, #476), "cost" (its cost where worked out part by part), "streams"
+    ({stream: (kW, rate kind)}, for _count_streams_once)}."""
+    from baler.single import fault_cost
+
+    cph = exact = rule.get("cost_per_hour")
+    out = {"iv": intervals, "off": None, "cost": None, "streams": None}
+    if safety:  # a health and safety finding: no cost, no savings, no "not costed"
+        return {**out, "cph": None, "exact": None, "price": None}
+    if cph is not None:  # a figure a person set on the rule
+        return {**out, "cph": cph, "exact": exact, "price": {
+            "cost_per_hour": cph, "basis": "set on the rule", "currency": pricer.tariff(g["site"]).get("currency") or None}}
+    if rule.get("pack_rule") in fault_cost.OFF_SCHEDULE:  # #476: only its time outside the unit's schedule
+        off = pricer.off_schedule(rule.get("pack_rule"), g["equip"], g["site"], intervals)
+        price = off["price"]
+        out["off"] = off
+        if not price or price.get("cost_per_hour") is None:
+            return {**out, "cph": None, "exact": None, "price": price}
+        cur = price.get("currency") or ""
+        hp = off["hours_priced"]
+        out["iv"] = off["schedule"]["priced"]
+        if "range" in off:  # hours with no occupancy data: a range, never one figure
+            lo, hi = (_money(x) for x in off["range"])
+            un = off["hours_unknown"]
+            first = (f"{un:,.3f} of {hours:,.3f} h have no occupancy data; " if un > hours / 2 else "")
+            return {**out, "cph": None, "exact": None, "price": {
+                **price, "cost_per_hour": None,
+                "not_costed": f"{first}between {lo:,.2f} and {hi:,.2f} {cur}".rstrip()
+                              + f": {un:,.3f} h with no occupancy data, priced only in the higher figure "
+                                f"({off['schedule']['source']})" + "".join(f"; {x}" for x in off["cool_left"])}}
+        cost = sum(round(p["cost"], 2) for p in off["parts"])  # part by part, each to the cent (its formula adds up)
+        eff = cost / hp if hp else 0.0
+        return {**out, "cph": round(eff, 2), "exact": eff, "price": price, "cost": cost,
+                "streams": {p["stream"]: (*price["coef"][p["stream"]], p["iv"]) for p in off["parts"]} or None}
+    price = pricer.per_hour(rule.get("pack_rule"), g["equip"], g["site"], intervals)
+    cph = price["cost_per_hour"] if price else None
+    exact = price.get("exact_per_hour", cph) if price else None
+    return {**out, "cph": cph, "exact": exact, "price": price,
+            "streams": {s: (*c, None) for s, c in price["coef"].items()} if exact is not None and price.get("coef")
+            else None}
+
+
+def _week_part(pricer, rule: dict, g: dict, intervals: list, got: dict, w0: float) -> dict:
+    """#476 review H4/M4: the part of a costed fault's cost from w0 on (its past week), in the same pass as its whole
+    cost: {"w0", "cost" (unrounded, or None), "hours_priced"}. Priced as the fault's own hours from w0 would be: a fan
+    fault's parts over their own spans from w0, each to the cent; a rule's figure; or the fault's own kW (its shares
+    as worked out over the whole fault) at the rates in force from w0, so the week and the time before it add up to
+    the whole."""
+    from baler.single.fault_cost import _clip, _hours
+
+    cut = [[w0, float("inf")]]
+    off = got["off"]
+    if off and "parts" in off:
+        coef = off["price"]["coef"]
+        return {"w0": w0, "hours_priced": _hours(_clip(off["schedule"]["priced"], cut)),
+                "cost": sum(round(pricer.stream_cost(g["site"], coef[p["stream"]], _clip(p["iv"], cut)), 2)
+                            for p in off["parts"])}
+    iv = _clip(intervals, cut)
+    h = _hours(iv)
+    if rule.get("cost_per_hour") is not None:
+        return {"w0": w0, "hours_priced": h, "cost": h * rule["cost_per_hour"]}
+    price = got["price"] or {}
+    if price.get("coef") and not price.get("partial"):
+        # the fault's own kW (a measured share or load: its mean over the whole fault, so the week and the weeks
+        # before add up to the whole), at the rates in force in the week
+        return {"w0": w0, "hours_priced": h,
+                "cost": sum(pricer.stream_cost(g["site"], c, iv) for c in price["coef"].values()) if iv else 0.0}
+    price = pricer.per_hour(rule.get("pack_rule"), g["equip"], g["site"], iv) if iv else None
+    exact = price.get("exact_per_hour", price.get("cost_per_hour")) if price else None
+    return {"w0": w0, "hours_priced": h, "cost": h * exact if exact is not None else (0.0 if not iv else None)}
+
+
+def _off_fields(off: dict, hours: float) -> dict:
+    """#476: a fan-running-when-it-should-be-off row's schedule, hours and parts, as every page shows them."""
+    s = off["schedule"]
+    out = {"schedule": s["source"], "closed_days": s["closed"]}
+    if "parts" in off:
+        out.update(hours_priced=round(off["hours_priced"], 3), hours_in_schedule=round(off["hours_in_schedule"], 3),
+                   hours_unknown=round(off["hours_unknown"], 3),
+                   cost_parts=[{"what": p["what"], "hours": round(p["hours"], 3), "cost": p["cost"]}
+                               for p in off["parts"]],
+                   season_measured=off["measured"], **({"season_left": off["cool_left"]} if off["cool_left"] else {}))
+    if "range" in off:
+        out["cost_range"] = [_money(x) for x in off["range"]]
+    return out
 
 
 def _money(x: float) -> float:
@@ -392,17 +505,39 @@ def _covered(span, spans) -> bool:
     return False
 
 
+_SERVING: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # app -> (graph generation, health_safety.serving)
+
+
+def _serving(app) -> set[str]:
+    """health_safety.serving, read again only when the graph changes (#478: the findings list prices on each read)."""
+    from baler.single import health_safety as hs
+
+    gen = getattr(app.store, "generation", None)
+    got = _SERVING.get(app)
+    if gen is not None and got and got[0] == gen:
+        return got[1]
+    out = hs.serving(app)
+    if gen is not None:
+        _SERVING[app] = (gen, out)
+    return out
+
+
 def summarize(app, rows: list, start: float, end: float, rules: dict, sites: list | None = None,
               equips: list | None = None, spans: dict | None = None, pricer=None,
-              waiting: dict | None = None, backfill_notes: bool = False) -> dict:
+              waiting: dict | None = None, backfill_notes: bool = False, windows: dict | None = None,
+              week_from: dict | None = None) -> dict:
     """Fault rows from (rule_id, point uri, opened_at, cleared_at, backfilled) intervals, each clipped to
     its site's own range when `spans` ({site: (start, end)}) gives one, else to start..end. `backfill_notes`
     (fault history): a BACKFILL_NOTE_ONLY rule's equipment found only in a backfill is one data-quality note per
-    rule, not a row (a replay's preview, where every row is backfilled, lists them all)."""
+    rule, not a row (a replay's preview, where every row is backfilled, lists them all). `windows` (#478: a
+    finding's whole fault, faults.priced): {(rule_id, equip): (start, end)}, with (None, equip) for the other rules
+    on that equipment; a row of equipment not in it is left out. `week_from` ({(rule_id, equip): w0}): such a
+    costed row also carries "week", the part of its cost from w0 on, worked out in the same pass."""
     from baler import haystack_api as ha
     from baler.bacnet_alarms import RULE_ID as CONTROLLER
 
-    point_ids = list(dict.fromkeys(ha.uri_to_ref(r[1]) for r in rows))
+    ref_of = {u: ha.uri_to_ref(u) for u in dict.fromkeys(r[1] for r in rows)}  # each point's id, worked out once
+    point_ids = list(dict.fromkeys(ref_of.values()))
     points = _records(app, point_ids)
 
     def ref(rec, tag):
@@ -413,11 +548,16 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
 
     groups: dict[tuple, dict] = {}
     for rule_id, uri, opened, cleared, backfilled, *period in rows:  # period: the alarm's id, when it is one
-        pid = ha.uri_to_ref(uri)
+        pid = ref_of[uri]
         equip, site = owners.get(pid, (None, None))
         if (sites and site not in sites) or (equips and equip not in equips):
             continue
         s0, e0 = (spans or {}).get(site, (start, end))
+        if windows is not None:
+            w = windows.get((rule_id, equip)) or windows.get((None, equip))
+            if w is None:
+                continue
+            s0, e0 = w
         a, b = max(opened, s0), min(cleared if cleared is not None else e0, e0)
         if b <= a:  # nothing of it inside the range (QA B7: a future range had an open fault of -239.851 h)
             continue
@@ -430,6 +570,8 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
         g["by_point"].setdefault(pid, []).append((a, b, bool(backfilled), period[0] if period else None))
         g["open"] = g["open"] or cleared is None
         g["spans"].append((a, b))
+        # when the period really began, whatever the window: its stored row (the chain it is in: _real_starts)
+        g.setdefault("real", []).append((opened, cleared, period[0] if period else None))
     # each fault span once (_occurrences): one point's periods are one occurrence only across a split or a backfill
     # over live time; a real clear and a new open are two, even at the same instant
     links = _continues(app, [x[3] for g in groups.values() for ps in g["by_point"].values() for x in ps])
@@ -444,10 +586,20 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
 
     pricer = pricer or fault_cost.Pricer(app)
     out = []
-    serving = hs.serving(app) if groups else set()
+    serving = _serving(app) if groups else set()
     withheld = undecided = 0
     gate: dict = {}  # rule_id: the not-judged reason it gives on such equipment, or None (the stored decision)
     dq: dict = {}  # rule_id: the flatlines found only in a rule's replay over stored history (one note each)
+    try:  # #476 review M4: every fan fault's occupancy and command readings, read together (a failure: one by one)
+        wants = []
+        for (rule_id, _k), g in groups.items():
+            if (rules.get(rule_id) or {}).get("pack_rule") in fault_cost.OFF_SCHEDULE and g["equip"] and g["spans"]:
+                a, b = min(x for x, _y in g["spans"]), max(y for _x, y in g["spans"])
+                for flt in (fault_cost.OCCUPANCY, *(f for f, _w in fault_cost.SEASON.values())):
+                    wants += [(p, a, b) for p in pricer._equip_points(g["equip"], flt)]
+        pricer.prefetch(wants)
+    except Exception:  # each fault reads its own then, and one that fails is priced "could not be priced"
+        log.warning("could not read the fan faults' readings together", exc_info=True)
     for (rule_id, key), g in groups.items():
         rule = rules.get(rule_id) or {}
         if backfill_notes and rule.get("pack_rule") in BACKFILL_NOTE_ONLY and g["backfilled"] == g["occurrences"]:
@@ -467,17 +619,20 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
         intervals = _merge(g["spans"])
         assert all(b > a for a, b in intervals), f"a fault interval of negative or no length: {intervals}"
         hours = sum(b - a for a, b in intervals) / 3600
-        cph = exact = rule.get("cost_per_hour")
-        if safety:  # a health and safety finding: no cost, no savings, no "not costed"
-            cph = exact = price = None
-        elif cph is not None:  # a figure a person set on the rule
-            price = {"cost_per_hour": cph, "basis": "set on the rule",
-                     "currency": pricer.tariff(g["site"]).get("currency") or None}
-        else:
-            price = pricer.per_hour(rule.get("pack_rule"), g["equip"], g["site"], intervals)
-            cph = price["cost_per_hour"] if price else None
-            exact = price.get("exact_per_hour", cph) if price else None
+        try:
+            got = _price(pricer, rule, g, intervals, hours, safety)
+        except Exception:  # #476 review H1: one fault that can't be priced never breaks a page
+            log.warning("could not price %s on %s", rule_id, g["equip"], exc_info=True)
+            got = {"cph": None, "exact": None, "price": {"cost_per_hour": None, "basis": None, "currency": (
+                pricer.tariff(g["site"]).get("currency") or None) if g["site"] else None,
+                "not_costed": "could not be priced"}, "iv": intervals, "off": None,  # the reason: in the log
+                "cost": None}
+        cph, exact, price, priced_iv, off = got["cph"], got["exact"], got["price"], got["iv"], got["off"]
+        hours_priced = sum(b - a for a, b in priced_iv) / 3600
+        cost_exact = got["cost"] if got["cost"] is not None else (hours_priced * exact if exact is not None else None)
         point_dis = str((points.get(key) or {}).get("dis") or key)
+        w0 = (week_from or {}).get((rule_id, g["equip"]))
+        week = _week_part(pricer, rule, g, intervals, got, w0) if w0 is not None and cost_exact is not None else None
         out.append({"rule_id": rule_id, "rule": rule.get("name") or ("Controller alarm" if rule_id == CONTROLLER
                                                                      else rule_id),
                     "severity": rule.get("severity"), "equip": g["equip"],
@@ -490,9 +645,12 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
                     "evidence": evidence_kind(rule.get("code")),
                     "occurrences": g["occurrences"], "open": g["open"], "open_periods": g["open_periods"][:50],
                     "backfilled": g["backfilled"],
-                    "hours": round(hours, 3), "cost": _money(hours * exact) if exact is not None else None,
-                    "cost_below_cent": exact is not None and 0 < abs(hours * exact) < 0.005,
-                    "cost_per_hour": cph, "cost_basis": price["basis"] if price else None,
+                    "hours": round(hours, 3), "cost": _money(cost_exact) if cost_exact is not None else None,
+                    "cost_below_cent": cost_exact is not None and 0 < abs(cost_exact) < 0.005,
+                    # #476: a fault of running when it should be off counts only its hours outside the schedule
+                    **(_off_fields(off, hours) if off else {}),
+                    **({"left_out": price["left_out"]} if (price or {}).get("left_out") else {}),
+                    "cost_per_hour": cph, "exact_per_hour": exact, "cost_basis": price["basis"] if price else None,
                     # QA B8: null is "not costed", with why; it is never shown or added as 0
                     "not_costed": None if cph is not None or safety else (price or {}).get("not_costed") or
                     "no cost model for this rule: set a cost per hour on the rule to cost it",
@@ -505,9 +663,12 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
                     # review M6: a stream the tariff has no rate for is left out of the cost: said on the row
                     "partial": (price or {}).get("partial") if cph is not None else None,
                     "intervals": [[round(a), round(b)] for a, b in intervals],
-                    "_iv": intervals, "_streams": (price or {}).get("streams") if rule.get("cost_per_hour") is None
-                    and not safety else None})
-    _count_streams_once(out)
+                    "_iv": priced_iv, "_exact": cost_exact, **({"_week": week} if week else {}),
+                    "_real": g.get("real", []),
+                    "_streams": got.get("streams") if rule.get("cost_per_hour") is None and not safety
+                    and cost_exact is not None else None})
+    _real_starts(app, out)
+    _count_streams_once(out, pricer)
     out.sort(key=lambda r: (r["finding_class"] != hs.CLASS, -(r["cost"] or 0), -r["hours"], r["rule"],
                             str(r["equip_dis"])))
 
@@ -547,6 +708,13 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
         rolled = [{**{k: v for k, v in a.items() if k != "_rows"}, **money(a["_rows"])} for a in acc.values()]
         return sorted(rolled, key=lambda a: (-a["health_and_safety"], -(a["cost"] or 0), -a["hours"]))
     tm = money(out)
+    ranged: dict = {}  # #476 review M5: faults with a cost range are left out of the total, and the total says so
+    for r in out:
+        if r["cost"] is None and r.get("cost_range"):
+            x = ranged.setdefault(r.get("currency") or "", {"faults": 0, "low": 0.0, "high": 0.0})
+            x["faults"] += 1
+            x["low"] = _money(x["low"] + r["cost_range"][0])
+            x["high"] = _money(x["high"] + r["cost_range"][1])
     notes = [{"rule_id": n["rule_id"], "rule": n["rule"], "points": len(n["points"]), "equips": len(n["equips"]),
               "sites": len(n["sites"] - {None}), "kind": "data quality",
               "says": f"{len(n['points'])} sensor{'s' if len(n['points']) != 1 else ''} on {len(n['equips'])} "
@@ -559,7 +727,13 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
                        "currency": tm["currency"], "cost": tm["cost"], "cost_by_currency": tm["cost_by_currency"],
                        "cost_below_cent": tm["cost_below_cent"],
                        # what the cost total leaves out: faults with no cost basis, by count and hours
-                       "faults_not_costed": sum(r["cost"] is None and priced(r) for r in out),
+                       "faults_not_costed": sum(r["cost"] is None and priced(r) and not r.get("cost_range")
+                                                for r in out),
+                       # and those with a cost range (no occupancy data for some of their hours), left out too
+                       "cost_ranges": dict(sorted(ranged.items())) or None,
+                       "cost_ranges_says": "; ".join(
+                           f"plus {x['faults']} with a cost range, {x['low']:,.2f} to {x['high']:,.2f} {c}".rstrip()
+                           for c, x in sorted(ranged.items())) or None,
                        # health and safety findings (no cost by design), and energy-saving findings withheld from
                        # equipment serving a clinical, lab or collection space
                        "health_and_safety": sum(not priced(r) for r in out), "energy_withheld_for_safety": withheld,
@@ -570,16 +744,96 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
                        # review M6: faults costed without one of their energy streams (no rate for it)
                        "faults_partly_costed": sum(bool(r.get("partial")) for r in out),
                        "faults_counted_elsewhere": sum(bool(r.get("cost_counted_elsewhere")) for r in out),
-                       "hours_not_costed": round(sum(r["hours"] for r in out if r["cost"] is None and priced(r)), 3)}}
+                       "hours_not_costed": round(sum(r["hours"] for r in out if r["cost"] is None and priced(r)
+                                                     and not r.get("cost_range")), 3)}}
 
 
-def _count_streams_once(rows: list[dict]) -> None:
+def priced(app, keys: list[tuple], pricer=None, points: set | None = None, week_from: dict | None = None) -> dict:
+    """#478: what each fault cost over its own period, priced by the one function every cost page reads (summarize,
+    as fault history and the dashboard's faults tile price it). keys: [(rule_id, equip ref, start, end)]; the
+    answer {(rule_id, equip): fault history's row for that rule and equipment over start..end, or None when no fault
+    period of it is stored there}. The other rules' faults on the same equipment are read too, so a stream two faults
+    share is counted once, as fault history counts it. One read of the alarms for the whole list, not one a row.
+    points: the URIs of those equipments' points, when the caller knows them (only their alarms are read).
+    week_from ({(rule_id, equip): w0}): each such costed row also carries "week" {"cost", "hours_priced"}, the part
+    of its cost from w0 on (#476 review H4: its past week), from the same pass."""
+    if not keys:
+        return {}
+    windows: dict = {}
+    for rid, eq, a, b in keys:
+        windows[(rid, eq)] = (a, b)
+        w = windows.get((None, eq))
+        windows[(None, eq)] = (min(a, w[0]), max(b, w[1])) if w else (a, b)
+    lo, hi = min(k[2] for k in keys), max(k[3] for k in keys)
+    with app.pool.connection() as conn:  # as history() reads them: a connector down is no equipment fault
+        rows = conn.execute("SELECT rule_id, point_uri, opened_at, cleared_at, backfilled, id FROM alarms "
+                            "WHERE opened_at < ? AND (cleared_at IS NULL OR cleared_at > ?) AND rule_id NOT LIKE "
+                            "'connector:%' AND (? IS NULL OR point_uri IN (SELECT value FROM json_each(?)))",
+                            (hi, lo, None if points is None else 1, json.dumps(sorted(points or ())))).fetchall()
+    got = summarize(app, rows, lo, hi, rules_and_calcs(app, {r[0] for r in rows}), equips=sorted({k[1] for k in keys}),
+                    windows=windows, pricer=pricer, backfill_notes=True, week_from=week_from)
+    by = {(r["rule_id"], r["equip"]): r for r in got["rows"]}
+    return {(k[0], k[1]): by.get((k[0], k[1])) for k in keys}
+
+
+_CHAINS = """
+WITH RECURSIVE pe(uri, eq) AS (SELECT key, value FROM json_each(?)),
+seed(id, eq) AS (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)),
+ch(id, rid, eq, o, c, cont) AS (
+    SELECT a.id, a.rule_id, s.eq, a.opened_at, a.cleared_at, a.continues FROM seed s JOIN alarms a ON a.id = s.id
+    UNION
+    SELECT p.id, p.rule_id, ch.eq, p.opened_at, p.cleared_at, p.continues FROM ch JOIN alarms p
+        ON p.rule_id = ch.rid AND p.opened_at < ch.o AND (p.cleared_at IS NULL OR p.cleared_at >= ch.o)
+        JOIN pe ON pe.uri = p.point_uri AND pe.eq = ch.eq
+    UNION
+    SELECT p.id, p.rule_id, ch.eq, p.opened_at, p.cleared_at, p.continues FROM ch JOIN alarms p ON p.id = ch.cont)
+SELECT rid, eq, o, c FROM ch"""
+
+
+def _real_starts(app, rows: list[dict]) -> None:
+    """Each row that may share a stream with another fault on its equipment gets _starts [(start, end, start)]:
+    its fault's periods as stored, never as a window clips or filters them, so a fault ties the same priced alone,
+    in a list or over any range (#478). A period runs back through every alarm of the rule on any point of that
+    equipment that it touches or overlaps, and through the period a split part `continues`, even one that ended
+    before the window; it began at the earliest opening among them. One read for the whole page."""
+    by: dict = {}
+    for r in rows:
+        if r.get("_streams") and r["equip"] and r["cost"] is not None:
+            by.setdefault(r["equip"], []).append(r)
+    by = {e: rs for e, rs in by.items() if len(rs) > 1}
+    if not by:
+        return
+    from baler import haystack_api as ha
+    from baler.single import fault_dates
+
+    pts = fault_dates._by_equip(app)
+    pe = {u: e for e in by for u in pts.get(ha.ref_to_uri(e), ())}
+    seed = [[i, r["equip"]] for rs in by.values() for r in rs for _o, _c, i in r["_real"] if i is not None]
+    got: dict = {}
+    if seed:
+        with app.pool.connection() as conn:
+            for rid, eq, o, c in conn.execute(_CHAINS, (json.dumps(pe), json.dumps(seed))):
+                got.setdefault((rid, eq), []).append((o, c))
+    for rs in by.values():
+        for r in rs:
+            spans = got.get((r["rule_id"], r["equip"]), []) + [(o, c) for o, c, i in r["_real"] if i is None]
+            r["_starts"] = [(x, y, x) for x, y in _merge([(o, math.inf if c is None else c) for o, c in spans])]
+
+
+def _count_streams_once(rows: list[dict], pricer=None) -> None:
     """Faults on the same equipment at the same time that cost the same energy stream (its cooling, its fan)
     count that stream once (rule-engine audit): a discharge temperature off setpoint, a missed economizer and a
     saturated coil on one AHU each priced a share of its cooling, and added up to more than all of it. At each
-    moment each stream is charged to the costliest of the faults then open that cost it; the others' cost
-    leaves that time out and says under which fault it is counted (cost_shared_with). A cost a person set on a
-    rule is theirs and is not shared. Rows are changed in place; the working fields are removed."""
+    moment each stream is charged to the fault then open that costs it the most kW; of equals, to the one in
+    fault since earlier (when the period that moment is in really began: its earliest alarm's opening, never the
+    edge of the window or of a stream's own spans, so a fault costs the same priced alone, in a list or in any
+    range holding its period), then by rule id, so the same every read. The
+    others' cost leaves that time out and says under which fault it is counted (cost_shared_with). A cost a person
+    set on a rule is theirs and is not shared. Rows are changed in place; the working fields are removed. Each
+    stretch is charged at the rate in force in it (pricer.stream_cost; #476 review M1: not the fault's mean rate
+    over all its hours, another fault's peak hours among them). _streams: {stream: (kW, rate kind, its own spans or
+    None: the row's _iv)}. A row's _week (summarize's week_from) gets the same sharing over the stretches from its
+    w0 on, and becomes its "week" {"cost", "hours_priced"}."""
     by: dict = {}
     for r in rows:
         if r.get("_streams") and r["equip"] and r["cost"] is not None:
@@ -587,22 +841,41 @@ def _count_streams_once(rows: list[dict]) -> None:
     for rs in by.values():
         if len(rs) < 2:
             continue
-        cuts = sorted({x for r in rs for a, b in r["_iv"] for x in (a, b)})
+
+        def ivs(r, stream):
+            own = r["_streams"][stream][2]
+            return r["_iv"] if own is None else own
+
+        def since(r, t):  # when the fault period t is in really began (its stream's spans lie inside its periods)
+            return next((s for x, y, s in r.get("_starts") or () if x <= t <= y), t)
+        cuts = sorted({x for r in rs for st in r["_streams"] for a, b in ivs(r, st) for x in (a, b)}
+                      | {r["_week"]["w0"] for r in rs if r.get("_week")})
         charged = {id(r): 0.0 for r in rs}
+        charged_w = {id(r): 0.0 for r in rs}  # from the row's own w0 on
         shared: dict = {id(r): set() for r in rs}
+        shared_w = {id(r): False for r in rs}
         shared_s = {id(r): 0.0 for r in rs}
         for a, b in itertools.pairwise(cuts):
             mid = (a + b) / 2
-            live = [r for r in rs if any(x <= mid < y for x, y in r["_iv"])]
             elsewhere = set()
-            for stream in {st for r in live for st in r["_streams"]}:
-                have = [r for r in live if stream in r["_streams"]]
-                top = max(have, key=lambda r: (r["_streams"][stream], r["rule_id"]))
-                charged[id(top)] += top["_streams"][stream] * (b - a) / 3600
+            live = {st: [r for r in rs if st in r["_streams"] and any(x <= mid < y for x, y in ivs(r, st))]
+                    for st in {st for r in rs for st in r["_streams"]}}
+            for stream, have in live.items():
+                if not have:
+                    continue
+                # the most kW; of equals, the one in fault since earlier: when its fault period really began, the
+                # same whatever window or list it is priced in (then the rule id: the same every read)
+                top = max(have, key=lambda r: (r["_streams"][stream][0], -since(r, mid), r["rule_id"]))
+                c = top["_streams"][stream]
+                x = pricer.stream_cost(top["site"], c[:2], [[a, b]]) if pricer else c[0] * (b - a) / 3600
+                charged[id(top)] += x
+                if top.get("_week") and a >= top["_week"]["w0"]:
+                    charged_w[id(top)] += x
                 for r in have:
                     if r is not top:
                         shared[id(r)].add(top["rule"])
                         elsewhere.add(id(r))
+                        shared_w[id(r)] = shared_w[id(r)] or bool(r.get("_week") and a >= r["_week"]["w0"])
             for k in elsewhere:
                 shared_s[k] += b - a
         for r in rs:
@@ -614,9 +887,18 @@ def _count_streams_once(rows: list[dict]) -> None:
                 # counted there shows that, never a bare 0.00
                 r["cost_shared_hours"] = round(min(shared_s[id(r)] / 3600, r["hours"]), 3)
                 r["cost_counted_elsewhere"] = charged[id(r)] == 0
+            if shared_w[id(r)]:
+                r["_week"]["cost"] = charged_w[id(r)]
     for r in rows:
+        w = r.pop("_week", None)
+        if w:
+            r["week"] = {"cost": _money(w["cost"]) if w["cost"] is not None else None,
+                         "hours_priced": w["hours_priced"]}
         r.pop("_iv", None)
         r.pop("_streams", None)
+        r.pop("_exact", None)
+        r.pop("_starts", None)
+        r.pop("_real", None)
 
 
 def not_judged(app, start: float | None, end: float | None) -> list[dict]:

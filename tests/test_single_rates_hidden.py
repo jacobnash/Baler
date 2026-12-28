@@ -142,7 +142,9 @@ def test_a_non_admin_still_sees_the_costs_and_an_admin_sees_everything(world, mo
     fv = requests.get(base + "/faults", headers=hdr("op@example.com"), params={"range": "pastWeek"}).json()
     fa = requests.get(base + "/faults", headers=hdr(), params={"range": "pastWeek"}).json()
     assert [x["cost"] for x in fv["rows"]] == [x["cost"] for x in fa["rows"]]
-    assert {x["cost_basis"] for x in fv["rows"] if x["cost"] is not None} == {"rates are hidden on this installation"}
+    # (#476: the fixture's fan fault has no occupancy data, so a cost range: its basis is hidden the same)
+    assert {x["cost_basis"] for x in fv["rows"] if x["cost"] is not None or x.get("cost_range")} == {
+        "rates are hidden on this installation"}
     tile = requests.get(base + f"/dashboards/{did}/data", headers=hdr()).json()["tiles"][0]["data"]
     assert "fixed for the month" in tile["totals"]["cost_note"]  # the admin's own screen: everything
     monkeypatch.delenv("BALER_HIDE_TARIFF_RATES")

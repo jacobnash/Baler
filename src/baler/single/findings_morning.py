@@ -167,7 +167,7 @@ def not_judged_rows(app, site: str, sc, now: float) -> list[dict]:
     reason; never blank."""
     tz = fx.site_tz(app, site)
     rep = fx.reporting(app, now)
-    every = fx.listing(app, sc, site, "all", now)
+    every = fx.listing(app, sc, site, "all", now, costed=False)  # a unit's state: no cost read
     out = []
     for u in _equip_states(app, site, every, rep, now, tz):
         if u["state"] in ("not_judged", "not_reporting") or u["not_checked"] or u["reasons"]:
@@ -307,8 +307,15 @@ def rank(f: dict, comfort_equips: set[str]) -> tuple[tuple, str]:
         tier, chip = 0, "SAFETY"
     elif f["class"] == "comfort" or f["subject"] in comfort_equips:
         tier, chip = 1, "COMFORT"
-    elif cost.get("costed"):
-        tier, chip = 2, f"{cost['per_day']:,.0f} {cost.get('currency') or ''}/day{' est' if cost.get('estimated') else ''}"
+    elif cost.get("costed") and cost.get("per_day") is not None:  # #476 review H4: the past week's cost a day
+        tier, chip = 2, (f"{cost['per_day']:,.0f} {cost.get('currency') or ''}".rstrip() + "/day, past week"
+                         f"{' est' if cost.get('estimated') else ''}")
+    elif cost.get("costed"):  # no priced hours in the past week: its total with its period, ranked as not costed
+        p = cost.get("period") or {}
+        tier, chip = 3, (f"{cost['cost']:,.2f} {cost.get('currency') or ''}".rstrip()
+                         + f", {(p.get('start_local') or '')[:10]} to {(p.get('end_local') or p.get('at_local') or '')[:10]}")
+    elif cost.get("range"):  # #476: hours with no occupancy data: a range, never one figure, so not ranked by it
+        tier, chip = 3, "cost range"
     else:
         tier, chip = 3, "no tariff" if cost.get("tariff") == "no tariff" else "not costed"
     # RANKED (#387): safety before all, whatever its group; then the group, whatever the class; then the class
