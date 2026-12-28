@@ -85,6 +85,8 @@
       showLogin();
       throw new ApiError(401, "log in first");
     }
+    // a password that expired while the page was open: the page to choose another, as at sign-in
+    if (res.status === 403 && data && data.must_change && user && !user.must_change) start();
     if (!res.ok) {
       const msg = (data && (data.error || data.dis || (data.meta && data.meta.dis))) || `${res.status} ${res.statusText}`;
       throw Object.assign(new ApiError(res.status, typeof msg === "string" ? msg : JSON.stringify(msg)), { data });

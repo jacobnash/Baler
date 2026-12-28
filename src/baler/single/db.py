@@ -549,6 +549,8 @@ COLUMNS_ADDED = [
     ("users", "tokens_after", "REAL NOT NULL DEFAULT 0"),
     # a one-time password an admin handed over: its sessions may only replace it (accounts.MUST_CHANGE_ALLOWED)
     ("users", "must_change", "INTEGER NOT NULL DEFAULT 0"),
+    # when the password was set (sign_in.password_days); NULL: before this was kept, so the account's age stands in
+    ("users", "password_at", "REAL"),
     # the sites a viewer or operator is limited to (JSON list of site URIs); NULL: every site (baler.single.access)
     ("users", "sites", "TEXT"),
     # the user an API key was made for: it takes that user's sites, and stops when the user can't sign in

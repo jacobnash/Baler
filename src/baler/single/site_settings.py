@@ -25,7 +25,9 @@ DEFAULTS = {"reason_required": {"accept": True, "rollback": True, "delete": True
             "findings": {"clear_days": 7, "clear_coverage": 0.8, "confirmer_must_differ": False,
                          "comfort_off_by_f": 2.0, "comfort_minutes": 30, "not_reporting_minutes": 120,
                          "link_days": 14, "new_since_days": 30},
-            "finding_rules": {}}
+            "finding_rules": {},
+            "sign_in": {"password_kinds": 1, "password_days": 0}}
+SIGN_IN_LIMITS = {"password_kinds": (1, 4), "password_days": (0, 3650)}
 FINDING_LIMITS = {"clear_days": (1, 90), "clear_coverage": (0.1, 1.0), "comfort_off_by_f": (0.5, 20.0),
                   "comfort_minutes": (5, 240), "not_reporting_minutes": (5, 10080), "link_days": (1, 30),
                   "new_since_days": (1, 3650)}
@@ -49,7 +51,21 @@ DOCS = {"reason_required": "for which calc actions a reason must be given: " + "
                     "likely\"; not_reporting_minutes, no reading for that long is \"not reporting\"; link_days, how "
                     "long a hand-off link works; new_since_days, how far back a fault opens a finding",
         "finding_rules": "per rule id: {clear_days, clear_coverage, class}, overriding findings for that rule's "
-                         "findings (class: " + ", ".join(FINDING_CLASSES) + ")"}
+                         "findings (class: " + ", ".join(FINDING_CLASSES) + ")",
+        "sign_in": "password_kinds, how many of lower case, upper case, numbers and symbols a new password must mix; "
+                   "password_days, how old a password may be before its owner must choose another at sign-in (0: any "
+                   "age). `rules` says what always applies"}
+
+
+def _sign_in_rules() -> list[str]:
+    """What always applies to passwords and sign-ins, in words an admin reads on the Users page (#595)."""
+    from baler.single import passwords
+    from baler.single import throttle as th
+
+    return [f"A new password has {passwords.RULES}. A password already in use is not checked again.",
+            (f"After {th.FREE} wrong passwords in a row for one account from one address, or {th.ADDRESS_FREE} from one "
+             "address for any accounts, that address must wait before it can try again: 2 seconds, then twice as long "
+             f"each time, up to {th.MAX_DELAY / 60:g} minutes. No account is ever locked for good.")]
 
 
 def _validity_doc() -> str:
@@ -137,6 +153,13 @@ def _check(key: str, value):
                                or not FINDING_LIMITS[k][0] <= v[k] <= FINDING_LIMITS[k][1]):
                     raise SettingError(f"finding_rules.{rid}.{k} is a number from {FINDING_LIMITS[k][0]} to "
                                        f"{FINDING_LIMITS[k][1]}")
+    if key == "sign_in":
+        if not isinstance(value, dict) or set(value) - set(SIGN_IN_LIMITS):
+            raise SettingError("sign_in is {" + ", ".join(SIGN_IN_LIMITS) + "}")
+        for k, v in value.items():
+            lo, hi = SIGN_IN_LIMITS[k]
+            if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+                raise SettingError(f"sign_in.{k} is a whole number from {lo} to {hi}")
     if key == "display_units" and value not in ("SI", "IP"):
         raise SettingError("display_units is SI or IP")
     return value
@@ -164,7 +187,8 @@ def put(app, changes: dict, who: str, reason: str | None = None) -> dict:
 
 def listing(app) -> list[dict]:
     return [{"key": k, "value": get(app, k), "default": default(k), "doc": DOCS[k],
-             **({"basis": BASIS[k]} if k in BASIS else {})} for k in DEFAULTS]
+             **({"basis": BASIS[k]} if k in BASIS else {}),
+             **({"rules": _sign_in_rules()} if k == "sign_in" else {})} for k in DEFAULTS]
 
 
 def is_set(app, key: str) -> bool:

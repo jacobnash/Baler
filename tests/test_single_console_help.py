@@ -22,7 +22,7 @@ requests = pytest.importorskip("requests")
 ROOT = Path(__file__).resolve().parents[1]
 import synthetic_dataset as dataset
 
-PW = "console-help-pass-9"
+PW = "correct-horse-9"
 
 
 @pytest.fixture(scope="module")

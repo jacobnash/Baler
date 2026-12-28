@@ -475,7 +475,8 @@ def require(handler, app: App, role: str | None = None) -> dict | None:
         return None
     if claims.get("must_change") and urlsplit(handler.path).path not in MUST_CHANGE_ALLOWED:
         send_json(handler, 403, {"error": "choose a new password first (POST /auth/password): "
-                                          "this one was set by an admin for one use", "must_change": True})
+                                          "this one was set by an admin for one use, or has expired",
+                                 "must_change": True})
         return None
     from baler.single import script
 
@@ -635,7 +636,7 @@ def _core_routes(app: App) -> None:
             send_json(h, 200, {"apiKey": key.get("name"), "role": claims.get("role"), **_reach(app, claims)})
         elif claims:
             me = _public(app.accounts.get_user(claims["sub"]) or {})
-            send_json(h, 200, {**me, **_reach(app, claims)})
+            send_json(h, 200, {**me, "must_change": bool(claims.get("must_change")), **_reach(app, claims)})
 
     @app.route("POST", "/auth/logout")
     def logout(h, app, path, query, body):
@@ -1000,7 +1001,7 @@ def _audit(h, app: App, claims: dict, event: str, target: str | None, before=Non
 
 
 def _one_time_password() -> str:
-    return secrets.token_urlsafe(15)  # 20 characters, 120 bits
+    return secrets.token_urlsafe(15) + "-aA1"  # 120 bits, and every kind of character a setting may ask for
 
 
 _HEAVY = threading.BoundedSemaphore(int(os.environ["BALER_HEAVY_READS"])) \

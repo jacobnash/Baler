@@ -15,7 +15,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const p = await b.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1 });
   const errs = [];
   p.on("pageerror", (e) => errs.push("pageerror " + e));
-  p.on("console", (m) => { if (m.type() === "error" && !/status of 40[34]/.test(m.text())) errs.push(m.text()); });
+  p.on("console", (m) => { if (m.type() === "error" && !/status of 40[0134]/.test(m.text())) errs.push(m.text()); });
   p.on("dialog", (d) => { errs.push(`native ${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
   const shot = async (name) => { if (SHOTS) await p.screenshot({ path: `${SHOTS}/users-${name}.png`, fullPage: true }); };
   async function signIn(email, pw, landing = "#view-today:not([hidden])") {
@@ -182,6 +182,24 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.unroute(SITE_READ);
   check(!(await p.evaluate(async () => (await fetch("/auth/users", { headers: { Authorization: "Bearer " + localStorage.getItem("baler.token") } })).text())).includes("nolist@"),
         "and no such account was made");
+
+  // the sign-in rules: what always applies in words, and what an admin can add (#595)
+  const rules = await p.locator("#sign-in-always").textContent();
+  check(/commonly used/.test(rules) && /first part of their email/.test(rules), "the Users page says what a password must be");
+  check(/5 wrong passwords in a row/.test(rules) && /must wait/.test(rules), "and how repeated sign-in attempts are held");
+  await p.selectOption("#sign-in-rules [name=password_kinds]", "3");
+  await p.click("#sign-in-save");
+  await p.waitForSelector("#toast:has-text('Sign-in rules saved')", { timeout: T });
+  await p.click("a[data-tab=points]");
+  await p.click("a[data-tab=users]");
+  await p.waitForFunction(() => document.querySelector("#sign-in-rules").password_kinds.value === "3", null, { timeout: T });
+  check(true, "a stricter rule is kept");
+  await shot("10-sign-in-rules");
+  await row.locator("[data-act=password]").click();
+  await p.fill("#ui-dialog [name=password]", "Sunshine-2024");
+  await p.click("#ui-dialog-ok");
+  await p.waitForSelector("#toast:has-text('commonly used')", { timeout: T });
+  check(!(await p.textContent("#toast")).includes("Sunshine-2024"), "a weak password is refused with the reason, not repeated");
 
   // 4. a viewer (every site) can't open Users, from the tab or the address bar, nor read it from the API
   await signIn("viewer@example.com", PASS);

@@ -179,6 +179,23 @@
     });
   }
 
+  // what a password must be and how sign-ins are held: what always applies, in the server's words, and what an admin sets
+  async function loadRules() {
+    const ok = latest("rules"), f = $("#sign-in-rules");
+    let row;
+    try { row = (await api("GET", "/settings")).data.find((s) => s.key === "sign_in"); } catch (e) { if (ok()) $("#sign-in-msg").textContent = e.message; return; }
+    if (!ok()) return;
+    $("#sign-in-always").replaceChildren(...row.rules.map((t) => h("p", {}, t)));
+    for (const [k, v] of Object.entries(row.value)) f[k].value = v;
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      $("#sign-in-msg").textContent = "";
+      const sign_in = Object.fromEntries(Object.keys(row.value).map((k) => [k, Number(f[k].value)]));
+      try { await api("PATCH", "/settings", { sign_in }); notify("Sign-in rules saved.", "done"); } catch (e) { $("#sign-in-msg").textContent = e.message; return; }
+      loadRules();
+    };
+  }
+
   // a session opened with a one-time password: choose a new one before anything else
   function mustChange(done) {
     const f = $("#password-form");
@@ -232,6 +249,7 @@
     const box = $("#user-audit-box");
     if (!box.dataset.wired) { box.dataset.wired = "1"; box.addEventListener("toggle", () => { if (box.open) loadAudit(); }); }
     load();
+    loadRules();
   }
 
   window.BalerUsers = { enter, mustChange, sites: () => SITES, loadSites };
