@@ -326,13 +326,13 @@ def test_the_points_filter_box_is_labelled_a_haystack_filter_with_an_example():
 
 def test_a_name_typed_into_the_points_box_is_looked_up_by_name():
     """'VAV-1-01' isn't a filter (the server says: unexpected '-1'): the box looks it up by name instead, and says
-    so; nothing named so says the box takes a filter, with an example. In a browser: the hand-back's Playwright
+    so; nothing named so says what was searched (#410: the server's words). In a browser: the hand-back's Playwright
     check (points-name-search.png)."""
     import baler.single
 
     static = Path(baler.single.__file__).parent / "static"
     js = (static / "app.js").read_text(encoding="utf-8")
-    assert "looksLikeName(filter)" in js and "nameSearch(filter)" in js and "by name (not a Haystack filter)" in js
-    assert "This box takes a Haystack filter, e.g. dis == " in js
+    assert "looksLikeName(filter)" in js and "nameSearch(filter)" in js and '" by name"' in js
+    assert "/records/search?" in js
     assert "or a name, e.g. VAV-1-01" in (static / "index.html").read_text(encoding="utf-8")
 

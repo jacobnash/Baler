@@ -7,6 +7,7 @@
                                      go too with cascade=1 (without it, 409 and the count)
     POST   /records/bulk             the same edit on every match of a filter (or a list of ids); dry_run counts
     GET    /records/edits?id=        a record's edit history, newest first
+    GET    /records/search?q=        records by the words in their names; none: points of that kind, by their tags
     GET    /records/units            the unit names a number may be followed by, in tags typed as text
     GET    /records/templates        equipment templates: built in, and saved from an existing equip
     POST   /records/templates        save one from an equip {from: id, name}
@@ -22,6 +23,7 @@ import json
 import re
 import threading
 import time
+import unicodedata
 import uuid
 
 from baler import haystack_api as ha
@@ -216,6 +218,55 @@ def forget(app, uris: list[str]) -> dict:
 
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-") or "x"
+
+
+# ------------------------------------------------------------ search
+
+SEARCH_MAX = 500
+
+
+def _fold(text) -> str:
+    return unicodedata.normalize("NFKC", str(text)).casefold()  # CO₂ is found by co2
+
+
+def search(app, text: str, sc) -> dict:
+    """The caller's records whose name holds every word of `text`, in any order and case, a part of a word counting
+    (#410). With none, the points tagged as the kind the words name. {rows, more, by: "name" or "kind", none}: `none`
+    says what was looked through when there is nothing, naming only sites in the caller's scope `sc`."""
+    import openhay as oh
+
+    from baler.single import access
+    from baler.single import tagvocab as tv
+
+    words = _fold(text).split()
+    recs = app.backend.read_filter("id", None)
+    if access.limited(sc):
+        recs = [r for r in recs if sc.allows(ha.ref_to_uri(r["id"].id))]
+    # "meters" finds "Meter 1"
+    forms = [(w, w[:-1]) if len(w) > 3 and w.endswith("s") else (w,) for w in words]
+
+    def named(r) -> bool:
+        name = _fold(f"{r.get('dis') or ''} {r.get('navName') or ''}")
+        return all(any(x in name for x in f) for f in forms)
+
+    by, hits = "name", [r for r in recs if named(r)]
+    kind = tv.asked_kind(text)
+    if not hits and kind:
+        by, hits = "kind", [r for r in recs if "point" in r and kind <= set(r)]
+    hits.sort(key=lambda r: ("site" not in r, "point" in r, _fold(r.get("dis") or ""), r["id"].id))
+    none = None
+    if not hits:
+        sites = [str(r.get("dis") or r["id"].id) for r in recs if "site" in r]
+        where = sites[0] if len(sites) == 1 else f"any of your {len(sites)} sites" if sites else "this server"
+        points = sum("point" in r for r in recs)
+        none = f'Nothing on {where} has "{text}" in its name'
+        none += (f", and no point there is tagged as {tv.plain(kind)}. There is no such data here."
+                 if kind else ".")
+        none += (f" Searched the names of {len(recs)} record{'' if len(recs) == 1 else 's'} (sites, equipment, rooms and "
+                 f"points), {points} of them points.")
+    rows = app.backend.read_ids([oh.Ref(r["id"].id) for r in hits[:SEARCH_MAX]], sc)
+    return {"rows": [json.loads(r.hayson()) for r in rows if r is not None], "more": len(hits) > SEARCH_MAX,
+            "by": by, "none": none}
 
 
 # ------------------------------------------------------------ templates
@@ -536,6 +587,17 @@ def register(app) -> None:
             out.append({"ts": ts, "action": action, "detail": d, "tz": tz,
                         **({} if claims.get("role") == "viewer" else {"by": by})})
         send_json(h, 200, out)
+
+    @app.route("GET", "/records/search")
+    def find(h, app, path, query, body):
+        claims = require(h, app, "viewer")
+        if not claims:
+            return
+        text = " ".join((query.get("q") or [""])[0].split())
+        if not text or len(text) > 200:
+            send_json(h, 400, {"error": "q is the words to look for, up to 200 characters"})
+            return
+        send_json(h, 200, search(app, text, access.scope(app, claims)))
 
     @app.route("GET", "/records/units")
     def unit_names(h, app, path, query, body):

@@ -126,6 +126,7 @@
     const text = $("#tag-pick-q").value.trim();
     let rows;
     try { ({ data: rows } = await api("GET", `/tagging/picklist?q=${encodeURIComponent(text)}`)); } catch (e) { notify(e.message); return; }
+    if (!rows.length) { put($("#tag-pick-out"), h("p", { class: "muted small" }, `No kind of point is called "${text}". Try fewer words, or the quantity on its own: temperature, pressure, flow.`)); return; }
     put($("#tag-pick-out"), h("table", { class: "grid small" },
       h("thead", {}, h("tr", {}, ["Kind of point", "Haystack 4 tags", "Brick class", "Value", "Read by"].map((x) => h("th", {}, x)))),
       h("tbody", {}, rows.slice(0, 40).map((e) => h("tr", { class: "pick", onclick: () => { $("#tag-pat-tags").value = e.markers.join(" "); } },

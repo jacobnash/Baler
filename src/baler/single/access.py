@@ -308,6 +308,7 @@ ROUTES = {
     ("PATCH", "/records"): SCOPED,
     ("POST", "/records/bulk"): SCOPED,
     ("GET", "/records/edits"): SCOPED,
+    ("GET", "/records/search"): SCOPED,
     ("GET", "/records/units"): GLOBAL,
     ("GET", "/records/templates"): GLOBAL,
     ("POST", "/records/templates"): GLOBAL,

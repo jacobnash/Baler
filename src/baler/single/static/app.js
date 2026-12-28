@@ -1751,28 +1751,31 @@
     const ok = latest("tree");
     try {
       const t = performance.now();
-      let rows, more, byName = false;
+      let rows = [], more, by = null, none = null;
       try {
         ({ rows, more } = await readAll(filter));
       } catch (e) {
-        // a name typed into the box (VAV-1-01, Riverside Hospital): not a filter, so look it up by name
         if (e.status !== 400 || !looksLikeName(filter)) throw e;
-        ({ rows, more } = await nameSearch(filter));
-        byName = true;
       }
+      // words typed into the box (VAV-1-01, hot water; "steam" is a filter too, that matched nothing): look them up by name
+      if (!rows.length && looksLikeName(filter)) ({ rows, more, by, none } = await nameSearch(filter));
+      const siteName = new Map((await readAll("site")).rows.map((s) => [refVal(s.id), dis(s)]));
       if (!ok()) return;
       const ul = h("ul");
       for (const r of rows) {
         if (r.point) ul.append(pointNode(r));
         else if (r.navId || r.equip) ul.append(equipFolder(r));
         else ul.append(h("li", {}, h("div", { class: "node", onclick: () => showTags(r) }, h("span", { class: "tw" }, ""), h("span", { class: "nm" }, dis(r)))));
+        // each match says whose it is: "AHU-1" is on every site
+        const where = siteName.get(refVal(r.siteRef));
+        if (where) ul.lastChild.querySelector(".node").append(h("span", { class: "kd site" }, where));
       }
       $("#tree").replaceChildren(ul);
-      const tip = rows.length ? null : byName ? nameTip(filter) : markerTip(filter);
+      const tip = rows.length ? null : none || markerTip(filter);
       if (tip) $("#tree").append(h("p", { class: "warn small" }, tip));
-      $("#rec-bulk").hidden = !isEditor() || !rows.length || byName;
+      $("#rec-bulk").hidden = !isEditor() || !rows.length || !!by;
       $("#rec-bulk").textContent = rows.length === 1 && !more ? "Edit this match" : `Edit all ${rows.length}${more ? "+" : ""} matches`;
-      info.replaceChildren(`${rows.length}${more ? "+" : ""} ${rows.length === 1 && !more ? "match" : "matches"}${byName ? " by name (not a Haystack filter)" : ""} in ${Math.round(performance.now() - t)} ms `,
+      info.replaceChildren(`${rows.length}${more ? "+" : ""} ${rows.length === 1 && !more ? "match" : "matches"}${by === "name" ? " by name" : by ? ", none by name: these are tagged as that" : ""} in ${Math.round(performance.now() - t)} ms `,
         h("button", { type: "button", onclick: () => { $("#search").value = ""; info.textContent = ""; loadTree(); } }, "Back to tree"));
     } catch (e) {
       if (e.status !== 401) info.replaceChildren(h("span", { class: "error" }, e.status === 400 ? filterError(e.message) : e.message));
@@ -1782,19 +1785,9 @@
   function looksLikeName(text) {
     return !/==|!=|<|>|["@()]|->/.test(text) && !/(^|\s)(and|or|not)(\s|$)/.test(text);
   }
-  // records named like the text: dis or navName equal to it, and sites and equips whose name contains it
+  // records with every word in their name, else points tagged as that kind; the server says what it looked through
   async function nameSearch(text) {
-    const q = JSON.stringify(text), low = text.toLowerCase();
-    const exact = (await readAll(`dis==${q} or navName==${q}`)).rows;
-    const near = (await readAll("site or equip")).rows.filter((r) => [r.dis, r.navName].some((x) => typeof x === "string" && x.toLowerCase().includes(low)));
-    const seen = new Set(), rows = [];
-    for (const r of exact.concat(near)) { const k = r.id && r.id.val; if (!seen.has(k)) { seen.add(k); rows.push(r); } }
-    return { rows, more: false };
-  }
-  function nameTip(text) {
-    return `Nothing is named like "${text}". This box takes a Haystack filter, e.g. dis == ${JSON.stringify(text)} or ` +
-      "equip and navName == \"AHU-1\"; a name with no filter in it is looked up by name (sites and equips containing it, " +
-      "any record named exactly so).";
+    return (await api("GET", `/records/search?${new URLSearchParams({ q: text })}`)).data;
   }
   // a bad filter, said as one: what was wrong (the server's words) and what a filter looks like
   function filterError(msg) {

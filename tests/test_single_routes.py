@@ -239,6 +239,7 @@ ACCESS = {
     ("DELETE", "/records"): "admin",  # deliberate: was operator until 2026-12-24 (config delete)
     ("POST", "/records/bulk"): "operator",
     ("GET", "/records/edits"): "viewer",
+    ("GET", "/records/search"): "viewer",
     ("GET", "/records/units"): "viewer",
     ("GET", "/records/templates"): "viewer",
     ("POST", "/records/templates"): "operator",

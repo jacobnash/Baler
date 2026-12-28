@@ -336,8 +336,10 @@ def register(app) -> None:
         if not require(h, app, "viewer"):
             return
         text, t = (q(query, "q") or "").lower(), q(query, "type")
-        out = [e for e in tv.picklist() if (not text or all(w in (e["words"].lower() + " " + " ".join(e["markers"]))
-                                                            for w in text.split()))
+        kind = tv.asked_kind(text)  # "supply fan command": the list calls it discharge (#410)
+        out = [e for e in tv.picklist() if (not text or (kind and kind <= set(e["markers"]))
+                                            or all(w in (e["words"].lower() + " " + " ".join(e["markers"]))
+                                                   for w in text.split()))
                and (not t or t in e["equips"])]
         send_json(h, 200, [{k: e[k] for k in ("words", "markers", "brick", "kind", "equips", "pack", "doc")}
                            for e in out[:200]])

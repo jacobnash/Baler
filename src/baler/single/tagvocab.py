@@ -218,6 +218,18 @@ def _concepts(text: str | None) -> set[str]:
     return out
 
 
+_ASKED = {"@supply": "discharge", "@return": "return", "@setpoint": "sp", "@command": "cmd"}
+
+
+def asked_kind(text: str | None) -> set[str]:
+    """The markers of the kind of point a person asked for in words ("room pressure": zone, pressure; "supply fan
+    command": discharge, fan, cmd), or none when any of the words isn't one that names a kind (a number, "defrost")."""
+    words = [w for w in tokens(text) if w not in STOP]
+    if not all(w in LEXICON for w in words):
+        return set()
+    return {_ASKED.get(c, c) for w in words for c in LEXICON[w]}
+
+
 def equip_evidence(etype: str, name: str | None, point_names=()) -> list[str]:
     """What an equip of this type carries, from evidence only: its name first (CHWP-1, HWB-2, EF-3); failing
     that, its points' names, when they point one way only. No evidence, or evidence both ways: nothing."""
