@@ -153,8 +153,12 @@ def test_settings_are_an_admins_and_checked(node):
 
     # every change and every refused attempt is in the audit, newest first; operators may read it
     assert requests.get(base + "/connectors/audit", headers=hdr("viewer@example.com")).status_code == 403
-    rows = requests.get(base + "/connectors/audit", headers=hdr("op@example.com")).json()["rows"]
-    got = [(r["who"], r["action"], r["ok"], r["error"]) for r in rows]
+    for _ in range(40):  # a refusal is answered, then written to the audit: on a busy machine the row can be a moment behind
+        rows = requests.get(base + "/connectors/audit", headers=hdr("op@example.com")).json()["rows"]
+        got = [(r["who"], r["action"], r["ok"], r["error"]) for r in rows]
+        if got[0][1] == "POST discover":
+            break
+        time.sleep(0.05)
     assert got[0] == ("op@example.com", "POST discover", False, "admins only"), got
     assert ("admin@example.com", "settings", False, "the request body isn't valid JSON") in got
     assert ("op@example.com", "settings", False, "admins only") in got

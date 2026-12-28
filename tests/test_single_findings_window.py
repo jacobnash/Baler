@@ -25,6 +25,16 @@ from test_single_findings_dates import (  # noqa: F401 - fixtures
 
 requests = pytest.importorskip("requests")
 
+
+@pytest.fixture(autouse=True)
+def _r0_is_now():
+    """R0 is taken when each test starts, here and in the file the fixtures come from: the copy imported above is
+    from when the files were collected, and in a long run readings that end that long ago are too old to judge."""
+    import test_single_findings_dates as dates
+
+    global R0
+    R0 = dates.R0 = float(int(time.time()) // 900 * 900)
+
 MARGIN_MIN_S = 3 * H  # the rule (fault_dates.chart_window), written out: at least 3 hours either side
 WINDOW_MAX_S = 7 * D  # and seven days at most
 
