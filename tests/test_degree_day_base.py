@@ -32,7 +32,9 @@ def test_bases_are_per_jurisdiction_in_the_points_unit():
     assert weather.dd_base_for("US", "°C") == pytest.approx(18.33, abs=0.01)
     assert weather.dd_base_for(None, "°F") is None and weather.dd_base_for("ZZ", "°C") is None
     # Canada's 18 °C had no primary source: unknown, not a guess; Sweden: a known base, its method not implemented
-    assert weather.dd_base_for("CA", "°C") is None and weather.dd_not_judged("CA") == weather.UNKNOWN_BASE
+    assert weather.dd_base_for("CA", "°C") is None and weather.dd_not_judged("CA") == \
+        "degree-day base unknown: Baler has none for this site's country (geoCountry CA)"  # #496: it has a country
+    assert weather.dd_not_judged(None) == weather.dd_not_judged(float("nan")) == weather.dd_not_judged(" ") == weather.UNKNOWN_BASE
     assert weather.dd_base_for("SE", "°C") is None
     assert weather.dd_not_judged("Sweden", "°C").startswith("degree-day method not yet implemented (SE)")
     assert weather.dd_base_for("US", "kW") is None and weather.dd_base_for("US", None) is None

@@ -411,15 +411,14 @@
     if (!d) { $("#dash-tiles").replaceChildren(); return; }
     pick.value = d.id;
     const q = new URLSearchParams(qs || "");
-    showDash(d, q.get("sites") ? q.get("sites").split(",") : null, q.get("range") || "");
+    showDash(d, q.get("sites") ? q.get("sites").split(",") : null, q.get("range") || "", q.get("equips") ? q.get("equips").split(",") : []);
   }
-  async function showDash(d, sites, range) {
+  async function showDash(d, sites, range, eq = []) {
     D.current = d;
     const msg = $("#dash-msg");
     msg.textContent = "loading…";
     const q = new URLSearchParams();
     if (sites && sites.length) q.set("sites", sites.join(","));
-    const eq = D.choices.equips.length ? selected($("#dash-equips")) : [];
     if (eq.length) q.set("equips", eq.join(","));
     if (range) q.set("range", range);
     const t0 = performance.now();
@@ -431,7 +430,7 @@
     D.choices = v.choices;
     const chosen = sites && sites.length ? sites : v.scope.sites;
     fillSelect($("#dash-sites"), v.choices.sites, chosen);
-    fillSelect($("#dash-equips"), v.choices.equips.filter((e) => !chosen.length || chosen.includes(e.siteRef)), eq);
+    fillSelect($("#dash-equips"), v.choices.equips.filter((e) => !chosen.length || chosen.includes(e.siteRef)), v.scope.equips);
     $("#dash-range").value = range || "";
     msg.textContent = `${chosen.length ? `${chosen.length} site${chosen.length > 1 ? "s" : ""}` : "all sites"} · ${v.range}${period(v.resolved)} · ${Math.round(performance.now() - t0)} ms`;
     // the report's PROVISIONAL stamp, on screen too (export = screen, both ways)
@@ -534,9 +533,12 @@
       // not judged is not clean (rule-engine audit G6)
       if (d.points_not_judged) body.push(h("p", { class: "warn not-judged-count" }, `${d.points_not_judged} point${d.points_not_judged === 1 ? "" : "s"} not judged`,
         d.sites_not_judged && d.sites_not_judged.length > 1 ? ` (${d.sites_not_judged.map((x) => `${x.site_dis}: ${x.points_not_judged}`).join(", ")})` : "", ": faults there are unknown, not absent"));
-      if (d.not_judged && d.not_judged.length) body.push(h("ul", { class: "small warn not-judged-tile" }, d.not_judged.map((e) =>
+      // the units the NOT JUDGED line counts, each of them, then the others some rule couldn't check (#496)
+      const njList = (key, cls) => h("ul", { class: `small warn ${cls}` }, d[key].map((e) =>
         h("li", { "data-equip": e.equip_dis }, `${e.equip_dis}${e.site_dis ? ` (${e.site_dis})` : ""}: `,
-          e.not_judged.map((x) => njText(x.reason)).join("; ")))));
+          e.not_judged.map((x) => njText(x.reason)).join("; "))), d[`${key}_more`] ? h("li", {}, `and ${d[`${key}_more`]} more not judged`) : "");
+      if (d.not_judged && d.not_judged.length) body.push(njList("not_judged", "not-judged-tile"));
+      if (d.partly_judged && d.partly_judged.length) body.push(h("p", { class: "small warn" }, d.partly_judged_says), njList("partly_judged", "partly-judged-tile"));
       // a backfill's flatlines: one data-quality note, as on the fault page (not a fault row)
       (d.data_quality || []).forEach((n) => body.push(h("p", { class: "small muted data-quality-note", "data-rule": n.rule },
         h("b", {}, `Data quality (${n.rule}): `), n.says)));
@@ -569,6 +571,7 @@
     (d.caution || []).forEach((w) => body.push(h("p", { class: "small warn caution-says" }, "Caution: ", w)));
     // a figure computed without a mixed point its calc's filter matched: which one
     (d.without || []).forEach((w) => body.push(h("p", { class: "small muted without-says" }, w)));
+    if (d.scope_says) body.push(h("p", { class: "small muted scope-says" }, d.scope_says));  // the period or units it doesn't follow (#496)
     return h("section", { class: `card tile tile-${t.type}`, "data-tile": i }, h("h3", {}, tileTitle(t)), body);
   }
   function drawTileChart(d, i, zone) {
@@ -582,13 +585,14 @@
   function dashQuery() {
     const q = new URLSearchParams();
     const s = selected($("#dash-sites")); if (s.length) q.set("sites", s.join(","));
+    const eq = selected($("#dash-equips")); if (eq.length) q.set("equips", eq.join(","));
     if ($("#dash-range").value) q.set("range", $("#dash-range").value);
     return q;
   }
   $("#dash-apply").addEventListener("click", () => {
     const q = dashQuery();
     window.history.replaceState(null, "", `#dash/${D.current.id}${q.toString() ? `?${q}` : ""}`);
-    showDash(D.current, selected($("#dash-sites")), $("#dash-range").value);
+    showDash(D.current, selected($("#dash-sites")), $("#dash-range").value, selected($("#dash-equips")));
   });
   $("#dash-copy").addEventListener("click", async () => {
     const q = dashQuery();

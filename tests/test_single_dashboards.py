@@ -532,3 +532,41 @@ def test_every_mark_the_screen_shows_is_on_every_channel(every_channel, mark, ch
         assert on_screen(got), f"{mark} isn't in the page's data"
     else:
         assert words in got, f"{mark}: {words!r} missing from the {channel}"
+
+
+# ------------------------------------------------------------------ #496: a report that agrees with itself
+
+def test_a_report_narrowed_to_a_unit_names_it_and_each_tile_says_what_it_does_not_follow(live):
+    _, base, hdr, sites, _ = live
+    h = hdr()
+    did = requests.post(base + "/dashboards", headers=h, json={"name": "One room", "range": "lastMonth", "tiles": [
+        {"type": "alarms", "title": "Alarms"}, {"type": "faults", "title": "Faults"}, {"type": "energy", "title": "Energy"},
+        {"type": "table", "title": "AHUs", "filter": "ahu", "columns": ["dis"]}]}).json()["id"]
+    sid = sites["Riverside Hospital"]
+    v = requests.get(base + f"/dashboards/{did}/data", headers=h, params={"sites": sid}).json()
+    unit = next(e for e in v["choices"]["equips"] if e["siteRef"] == sid)
+    says = {t["type"]: t["data"].get("scope_says") for t in v["tiles"]}
+    assert says["energy"] is None and "doesn't follow the period" in says["alarms"] and "doesn't follow the period" in says["table"]
+    q = {"sites": sid, "equips": unit["id"]}
+    page = requests.get(base + f"/dashboards/{did}/report", headers=h, params=q).text
+    assert f"1 site (Riverside Hospital), 1 unit ({unit['dis']})" in page, page[:1500]
+    assert "lists the alarms open when this was generated, whenever they opened" in _plain(page)
+    assert "doesn't follow the equipment chosen: it shows each site's whole use" in _plain(page)
+
+
+def test_the_count_of_units_not_judged_is_the_length_of_its_list():
+    from baler import haystack_api as ha
+    from baler.single import dashboards as db
+
+    def e(n):
+        return {"equip": f"site/u{n}", "equip_dis": f"Unit {n}", "site_dis": "Hospital", "says": "x",
+                "not_judged": [{"reason": f"insufficient points {n}"}]}
+    ch = {"sites": [{"id": "site/h", "dis": "Hospital"}], "equips": [{"id": "site/u99", "dis": "Unit 99", "siteRef": "site/h"}]}
+    units = [{"equip": ha.ref_to_uri(f"site/u{n}"), "dis": f"Unit {n}", "words": "Not judged: no rule checks it"} for n in (3, 99)]
+    d = db._match_not_judged({"kind": "faults", "not_judged": [e(n) for n in range(1, 81)]}, {"units": units}, ch)
+    assert [x["equip_dis"] for x in d["not_judged"]] == ["Unit 3", "Unit 99"]  # the two counted, each once
+    lines = db._not_judged_lines(d)
+    assert lines[0].startswith("Unit 3 (Hospital): ") and lines[1] == "Unit 99 (Hospital): not judged: no rule checks it"
+    assert lines[2] == ("79 other units had a rule that could not check them as of now; only what that rule would have "
+                        "found is missing:")
+    assert len(lines) == 3 + 50 + 1 and lines[-1] == "and 29 more not judged"

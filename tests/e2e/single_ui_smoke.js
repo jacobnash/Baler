@@ -255,6 +255,11 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.click("#dash-apply");
     await p.waitForFunction(() => /^30\b/.test(document.querySelector("#dash-tiles .tile-kpi .kpi-big").textContent.trim()),
       null, { timeout: T });
+    // one unit as well (#496): in the link, and in the report, which names it
+    const unit = await p.$eval("#dash-equips", (s) => ({ id: s.options[0].value, dis: s.options[0].text }));
+    await p.selectOption("#dash-equips", [unit.id]);
+    await Promise.all([p.waitForResponse((r) => r.url().includes("equips=")), p.click("#dash-apply")]);
+    await p.waitForFunction((id) => document.querySelector("#dash-equips").value === id && !/loading/.test(document.querySelector("#dash-msg").textContent), unit.id, { timeout: T });
     const link = await p.evaluate(() => location.hash);
     const popup = p.waitForEvent("popup");
     await p.click("#dash-print");
@@ -262,8 +267,8 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await rep.waitForFunction(() => /Smoke portfolio/.test(document.body ? document.body.textContent : ""), null, { timeout: T });
     const repText = await rep.textContent("body");
     await rep.close();
-    check(link.includes("sites=") && /Northgate Clinic/.test(repText) && !/Riverside Hospital/.test(repText),
-      "the site picker narrows the dashboard to one site, the link keeps it, and the report shows that site");
+    check(link.includes("sites=") && link.includes("equips=") && repText.includes(`1 site (Northgate Clinic), 1 unit (${unit.dis})`) && !/Riverside Hospital/.test(repText),
+      "the site picker narrows the dashboard to one site and one unit, the link keeps them, and the report shows only those");
 
     // 11. fault history: the step-3 rule given a cost per hour; its alarm shows as hours, cost and a timeline bar
     await p.click("a[data-tab=alarms]");

@@ -711,7 +711,8 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str) 
 def caveat(app, sites, equips, now: float) -> dict | None:
     """For a figure that only counts what rules found (a dashboard's open alarms, its fault hours): how many units in
     scope (`sites`, `equips`: URIs or refs; empty: every site, every unit) are not judged now, and why, by REASONS
-    code. None when every one is judged. {"not_judged", "of", "by": {code: units}, "words"}."""
+    code. None when every one is judged. {"not_judged", "of", "by": {code: units}, "words", "units": the ones
+    counted, [{equip, dis, words}]}."""
     from baler import haystack_api as ha
     from baler.scope import EVERYTHING
     from baler.single import access
@@ -723,7 +724,7 @@ def caveat(app, sites, equips, now: float) -> dict | None:
     want = [to_uri(s) for s in sites] if sites else [s["uri"] for s in access.all_sites(app)]
     only = {to_uri(e) for e in equips} if equips else None
     rep = fx.reporting(app, now)
-    of, bad, by = 0, 0, {}
+    of, bad, by, named = 0, 0, {}, []
     for site in want:
         found = fx.listing(app, EVERYTHING, site, "all", now, closed_since=now)
         for u in units(app, site, found, rep, now, fx.site_tz(app, site)):
@@ -732,11 +733,12 @@ def caveat(app, sites, equips, now: float) -> dict | None:
             of += 1
             if u["state"] in ("not_judged", "not_reporting"):
                 bad += 1
+                named.append({"equip": u["equip"], "dis": u["dis"], "words": u["words"]})
                 for c in dict.fromkeys(x["code"] for x in u["reasons"]) or ["not_reporting"]:
                     by[c] = by.get(c, 0) + 1
     if not bad:
         return None
     why = "; ".join(f"{re.sub(r'^(its|it) ', '', CAUSE[c])}: {n}" for c, n in sorted(by.items(), key=lambda x: -x[1]))
-    return {"not_judged": bad, "of": of, "by": by,
+    return {"not_judged": bad, "of": of, "by": by, "units": named,
             "words": f"{bad} of {of} unit{'s' if of != 1 else ''} in scope not judged ({why}): what rules would have "
                      "found on them is missing here"}
