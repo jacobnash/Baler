@@ -349,13 +349,16 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     // #485: the floor area has a field, and tags typed as text take a unit with or without a space; the form says what it reads
     await p.fill("#rec-site-area", "20000");
     const reads = [];
-    for (const typed of ["area:20000 ft² geoCity:Boston", "area:20000ft² geoCity:Boston", "area:20,000 ft2, geoCity:Boston", "floors:3 meter elec load:5 kW", "critical 7up"]) {
+    for (const typed of ["area:20000 ft² geoCity:Boston", "area:20000ft² geoCity:Boston", "area:20,000 ft2, geoCity:Boston", "floors:3 meter elec load:5 kW", "critical 7up",
+      "ids:101,102,103 codes:100,200,3", "a:20,000 ft² b:1,234.5 kW c:-20,000 Btu/h d:.5 kW"]) {
       await p.fill("#rec-site-area", "");
       await p.fill("#rec-site-tags", typed);
       reads.push(await p.textContent("#rec-will-save"));
     }
     check(reads[0] === 'Will save: area 20,000 ft², geoCity "Boston", tz "New_York"' && reads[1] === reads[0] && /^Will save: area 20,000 ft2, geoCity "Boston"/.test(reads[2])
-      && /^Will save: floors 3, meter, elec, load 5 kW/.test(reads[3]) && /^"7up" isn't a tag/.test(reads[4]), `the site form says what it will save [${reads.join(" | ")}]`);
+      && /^Will save: floors 3, meter, elec, load 5 kW/.test(reads[3]) && /^"7up" isn't a tag/.test(reads[4])
+      && /^Will save: ids "101,102,103", codes "100,200,3", tz/.test(reads[5])
+      && /^Will save: a 20,000 ft², b 1,234.5 kW, c -20,000 Btu\/h, d 0.5 kW, tz/.test(reads[6]), `the site form says what it will save [${reads.join(" | ")}]`);
     await p.fill("#rec-site-tags", "area:20000 ft² geoCity:Boston");  // the form's old example, typed exactly
     if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-new-site.png", fullPage: true });
     await p.click("#rec-site-create");
@@ -391,6 +394,14 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     check(true, "the tree's count follows equipment added elsewhere, without a reload");
     await p.click("#rec-edit");
     await p.fill("#rec-add-tags", 'critical floor:"2"');
+    // an edited row is in what it will save too, and a removed one
+    const cell = p.locator("#rec-panel tbody tr:first-child input"), was = await cell.inputValue();
+    await cell.fill("1,234 kW");
+    const will = [await p.textContent("#rec-will-save")];
+    await cell.fill(was);
+    for (let i = 0; i < 2; i++) { await p.click("#rec-panel tbody tr:first-child button"); will.push(await p.textContent("#rec-will-save")); }
+    check(/^Will save: \w+ 1,234 kW, critical, floor "2"$/.test(will[0]) && /^Will save: critical, floor "2", without \w+$/.test(will[1])
+      && will[2] === 'Will save: critical, floor "2"', `the edit form says what each change will save [${will.join(" | ")}]`);
     await p.click("#rec-save");
     await p.waitForFunction(() => /saved: critical, floor/.test((document.querySelector("#rec-msg") || {}).textContent || ""), null, { timeout: T });
     const tagText = await p.textContent("#tags");

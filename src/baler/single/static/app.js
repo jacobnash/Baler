@@ -1494,7 +1494,7 @@
 
   async function enterPoints() {
     $("#rec-bar").hidden = !isEditor();
-    if (isEditor() && !unitNames) api("GET", "/records/units").then(({ data }) => { unitNames = new Set(data); }).catch(() => {});
+    if (isEditor()) loadUnits();
     loadOverrides();
     if (P.loaded) { if (P.recount) P.recount(); return; }
     P.loaded = true;
@@ -1724,12 +1724,16 @@
   // tags as text: `name` is a marker, name:72°F or name:72 °F a number, name:"text" (or name:text) a string
   const RESERVED = new Set(["id", "equipRef", "siteRef", "navId", "curVal", "curStatus", "his", "hisStart", "hisEnd",
     "mod", "writeVal", "brickClass", "brickHasPart", "brickFeeds", "dis", "site", "equip", "point"]);
-  function parseValue(text) {
-    const t = text.trim().replace(/^-?\d{1,3}(,\d{3})+(?!\d)/, (x) => x.replaceAll(",", ""));  // 20,000
+  // commas are taken out of a number only when the whole value is one, in thousands, and something says it is a
+  // number: a unit, a decimal part, or (`num`) that the tag holds one already. ids:101,102,103 stays as typed
+  function parseValue(text, num = false) {
+    let t = text.trim();
+    const g = t.match(/^(-?\d{1,3}(?:,\d{3})+)(\.\d+)?\s*([^\s,\d.][^\s,]*)?$/);
+    if (g && (num || g[2] || g[3])) t = `${g[1].replaceAll(",", "")}${g[2] || ""} ${g[3] || ""}`.trim();
     if (t === "" || t === "✓") return true;
     const q = t.match(/^"(.*)"$/);
     if (q) return q[1];
-    const n = t.match(/^(-?\d+(?:\.\d+)?)\s*(\S*)$/);
+    const n = t.match(/^(-?(?:\d+(?:\.\d+)?|\.\d+))\s*([^\s\d.,:-]\S*)?$/);
     if (n) return n[2] ? { val: Number(n[1]), unit: n[2] } : Number(n[1]);
     return t;
   }
@@ -1740,13 +1744,20 @@
       if (!m) throw new Error(`"${words[i]}" isn't a tag: write a name (critical), or name:value (area:1200 ft², floor:"2")`);
       let v = m[2];
       // a number and the unit after it are one value, with or without the space between them
-      if (v && /^-?[\d,]*\.?\d+$/.test(v) && words[i + 1] && isUnit(words[i + 1])) v += " " + words[++i];
+      if (v && /^-?(\d{1,3}(,\d{3})+|\d+)?(\.\d+)?$/.test(v) && /\d/.test(v) && words[i + 1] && isUnit(words[i + 1])) v += " " + words[++i];
       out[m[1]] = v === undefined ? true : parseValue(v);
     }
     return out;
   }
-  let unitNames = null;  // GET /records/units; until it is read, only a word that can't be a tag's name is a unit
-  const isUnit = (w) => (unitNames ? unitNames.has(w) : !/[:"]/.test(w) && !/^[A-Za-z_]\w*$/.test(w));
+  let unitNames = null, unitsAsked = null;  // GET /records/units, once; asked again if it failed
+  const loadUnits = () => (unitsAsked = unitsAsked || api("GET", "/records/units").then(({ data }) => {
+    unitNames = new Set([...data, ...data.map((u) => u.toLowerCase()).filter((u) => !/^\w+$/.test(u))]);
+  }).catch(() => { unitsAsked = null; }));
+  // as the server reads one: by its name, or in any case (Btu/h) where the word can't be a tag's name
+  function isUnit(w) {
+    if (!unitNames) { loadUnits(); throw new Error("The list of units hasn't loaded yet, so this can't be read: try again in a moment"); }
+    return unitNames.has(w) || unitNames.has(w.toLowerCase()) && !/^\w+$/.test(w);
+  }
   const tagWords = (tags) => Object.entries(tags).map(([k, v]) => (v === true ? k : `${k} ${typeof v === "string" ? `"${v}"`
     : typeof v === "object" ? `${v.val.toLocaleString("en-US", { maximumFractionDigits: 10 })} ${v.unit}` : v}`)).join(", ");
   // under a form that reads tags from text: what it will save, as it is typed
@@ -1756,6 +1767,7 @@
     msg.before(p);
     msg.closest(".rec-card").addEventListener("input", draw);
     draw();
+    if (!unitNames) loadUnits().then(draw);
   }
   const valueText = (v) => (v && v._kind === "marker") ? "✓" : (v && v._kind === "number") ? `${v.val}${v.unit ? " " + v.unit : ""}`
     : typeof v === "string" ? v : show(v);
@@ -2184,9 +2196,9 @@
     const keys = Object.keys(r).filter((k) => !RESERVED.has(k)).sort();
     const name = h("input", { name: "dis", value: r.dis || "", size: 40 });
     const tbody = h("tbody", {}, keys.map((k) => {
-      const inp = h("input", { value: valueText(r[k]), "data-tag": k, "data-orig": valueText(r[k]), "data-str": typeof r[k] === "string" ? "1" : "" });
+      const inp = h("input", { value: valueText(r[k]), "data-tag": k, "data-orig": valueText(r[k]), "data-str": typeof r[k] === "string" ? "1" : "", "data-num": typeof r[k] === "number" || (r[k] && r[k]._kind === "number") ? "1" : "" });
       const tr = h("tr", {}, h("td", {}, k), h("td", {}, inp),
-        h("td", {}, h("button", { type: "button", title: "remove tag", onclick: () => { tr.classList.toggle("removed"); } }, "×")));
+        h("td", {}, h("button", { type: "button", title: "remove tag", onclick: () => { tr.classList.toggle("removed"); tr.dispatchEvent(new Event("input", { bubbles: true })); } }, "×")));
       rows.push(tr);
       return tr;
     }));
@@ -2194,15 +2206,19 @@
     const save = h("button", { type: "button", class: "primary", id: "rec-save" }, "Save");
     const msg = panel(`Edit ${recKind(r)}`, h("label", {}, "Name ", name),
       h("table", { class: "grid small" }, tbody), h("div", { class: "row" }, add), h("div", { class: "row" }, save, " "));
-    willSave(msg, () => tagWords(parseTags(add.value)));
-    save.addEventListener("click", async () => {
+    const edits = () => {
       const set = {}, remove = [];
       for (const tr of rows) {
         const inp = tr.querySelector("input");
         if (tr.classList.contains("removed")) remove.push(inp.dataset.tag);
-        else if (inp.value !== inp.dataset.orig) set[inp.dataset.tag] = inp.dataset.str ? inp.value : parseValue(inp.value);
+        else if (inp.value !== inp.dataset.orig) set[inp.dataset.tag] = inp.dataset.str ? inp.value : parseValue(inp.value, !!inp.dataset.num);
       }
-      try { Object.assign(set, parseTags(add.value)); } catch (e) { msg.textContent = e.message; return; }
+      return { set: Object.assign(set, parseTags(add.value)), remove };
+    };
+    willSave(msg, () => { const { set, remove } = edits(); return [tagWords(set), ...remove.map((x) => `without ${x}`)].filter(Boolean).join(", "); });
+    save.addEventListener("click", async () => {
+      let set, remove;
+      try { ({ set, remove } = edits()); } catch (e) { msg.textContent = e.message; return; }
       const body = { id: "@" + refVal(r.id) };
       if (name.value.trim() !== (r.dis || "")) body.dis = name.value.trim();
       if (Object.keys(set).length) body.set = set;

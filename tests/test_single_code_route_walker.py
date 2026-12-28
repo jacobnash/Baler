@@ -127,6 +127,7 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('GET', '/notify/targets'): (),
     ('GET', '/records/edits'): (),
     ('GET', '/records/templates'): (),
+    ('GET', '/records/units'): (),
     ('GET', '/rules'): (),
     ('GET', '/rules/library'): (),
     ('GET', '/rules/packs'): (),
