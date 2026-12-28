@@ -381,15 +381,11 @@ class SingleAccounts:
     def _brief_write(self):
         """The connection, for a write made while answering a read: it waits LOST_WRITE_MS for another writer, not
         the usual 30 s, and one that can't be made is dropped, so it neither fails nor holds up the request."""
-        with self.pool.connection() as conn:
-            was = conn.execute("PRAGMA busy_timeout").fetchone()[0]
-            conn.execute(f"PRAGMA busy_timeout={LOST_WRITE_MS}")
+        with self.throttle.writing(LOST_WRITE_MS) as conn:
             try:
                 yield conn
             except sqlite3.Error as exc:
                 print(f"sessions: not recorded this time: {exc}", flush=True)
-            finally:
-                conn.execute(f"PRAGMA busy_timeout={was}")
 
     def touch(self, claims: dict, handler) -> None:
         """This session was used now, from here. Not for an API key. A request marked BACKGROUND is not use: it only

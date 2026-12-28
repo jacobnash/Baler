@@ -140,7 +140,7 @@ class Throttle:
 
     def audit(self, event: str, who: str | None, ip: str | None, detail: str = "", wait_ms: int | None = None) -> int:
         """One row; its id. `wait_ms`: how long to wait for another writer (sqlite3.OperationalError after it)."""
-        with self._writing(wait_ms) as conn, conn.transaction():
+        with self.writing(wait_ms) as conn, conn.transaction():
             rid = conn.execute("INSERT INTO auth_audit (ts, event, who, ip, detail) VALUES (?,?,?,?,?) RETURNING id",
                                (self._wall(), event, who and who[:WHO], ip, detail[:500])).fetchone()[0]
             if event not in KEPT:
@@ -149,7 +149,8 @@ class Throttle:
         return rid
 
     @contextlib.contextmanager
-    def _writing(self, wait_ms: int | None):
+    def writing(self, wait_ms: int | None):
+        """The connection, waiting `wait_ms` for another writer (None: the usual 30 s)."""
         with self.pool.connection() as conn:
             was = conn.execute("PRAGMA busy_timeout").fetchone()[0]
             if wait_ms is not None:
@@ -182,7 +183,7 @@ class Throttle:
                 if row[0] is None:
                     row[0] = self.audit(event, who, ip, detail, wait_ms)
                 else:
-                    with self._writing(wait_ms) as conn:
+                    with self.writing(wait_ms) as conn:
                         conn.execute("UPDATE auth_audit SET detail = ? WHERE id = ?", (_times(detail, row[1]), row[0]))
             except Exception:
                 if wait_ms is None and row[0] is None:
