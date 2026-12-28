@@ -245,5 +245,77 @@
     }
   }
 
-  window.BalerConnect = { siteState, sitesCard, rate, perMinute, estimateNote, loadCard, covNote, readingForm };
+  // ---- another Haystack server, added, tested and changed on the Jobs page (#538)
+  function sourceForm(s, reload) {
+    const f = document.querySelector("#source-form"), text = (name, label, value, more) => h("label", {}, label + " ", h("input", { name, value: value ?? "", ...more }));
+    f.replaceChildren(h("h3", { class: "sub" }, s ? `Change ${s.name}` : "Add a source"),
+      h("div", { class: "row wrap" }, text("name", "Name", s && s.name, { required: true, size: 16, maxlength: 80, readonly: !!s, title: s ? "Its points are kept under this name" : null }),
+        text("url", "URL", s && s.url, { required: true, size: 34, type: "url", placeholder: "https://host/api/demo" }),
+        text("username", "User", s && s.username, { required: true, size: 16 }), text("password", "Password", "", { type: "password", size: 16, required: !s, placeholder: s ? "(kept)" : "", autocomplete: "new-password" })),
+      h("div", { class: "row wrap" }, text("since", "History from", s ? s.since : "", { type: "date", required: true }), text("schedule", "Schedule", s ? s.schedule : "every 15min", { size: 12 }),
+        text("point_filter", "Points", s ? s.point_filter : "point", { size: 14, title: "a Haystack filter" }), text("equip_filter", "Other records", s ? s.equip_filter : "site or equip", { size: 14, title: "a Haystack filter" }),
+        h("label", { class: "row" }, h("input", { name: "enabled", type: "checkbox", checked: s ? s.enabled : true }), " Enabled")),
+      h("div", { class: "row" }, h("button", { type: "submit", class: "primary" }, "Save"), h("button", { type: "button", id: "source-test" }, "Test connection"),
+        s ? h("button", { type: "button", onclick: () => sourceForm(null, reload) }, "New") : null, h("span", { id: "source-msg", class: "small", role: "status" })));
+    const say = (t, bad) => { const m = f.querySelector("#source-msg"); m.textContent = t; m.className = bad ? "small error" : "small"; };
+    const body = () => ({ ...(s ? { id: s.id, overlap_s: s.overlap_s, recheck_days: s.recheck_days } : {}), ...Object.fromEntries(["name", "url", "username", "since", "schedule", "point_filter", "equip_filter"].map((k) => [k, f.elements[k].value.trim()])),
+      enabled: f.enabled.checked, ...(f.password.value ? { password: f.password.value } : {}) });
+    f.querySelector("#source-test").onclick = async () => {
+      say("Testing…");
+      try { const { data } = await api("POST", "/sources/test", body()); say(data.ok ? `OK: ${data.detail}` : data.error, !data.ok); } catch (e) { say(e.message, true); }
+    };
+    f.onsubmit = async (e) => {
+      e.preventDefault(); changing("sources");
+      try { await api("POST", "/sources", body()); notify("Saved: its first run starts within a minute", "done"); sourceForm(null, reload); reload(); } catch (e2) { say(e2.message, true); }
+    };
+  }
+
+  // ---- history from a file (#538): previewed, then loaded
+  const span = (s) => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${+(s / 3600).toFixed(1)} h` : `${+(s / 86400).toFixed(1)} days`);
+  const tableOf = (cls, head, rows) => h("table", { class: "grid small " + cls }, h("tr", {}, head.map((x) => h("th", {}, x))), ...rows.map((r) => h("tr", {}, r.map((x) => h("td", {}, x)))));
+  const listed = (title, rows) => (rows.length ? h("details", { class: "small warn", open: rows.length <= 12 }, h("summary", {}, title), h("ul", {}, rows.map((x) => h("li", {}, x)))) : null);
+  async function loadForm() {
+    const f = document.querySelector("#history-load-form"), out = document.querySelector("#history-load-out"), past = document.querySelector("#history-loads");
+    const sites = (await readAll("site").catch(() => ({ rows: [] }))).rows;
+    const showPast = async () => {
+      let rows = [];
+      try { ({ data: rows } = await api("GET", "/history/loads")); } catch { /* the form still works */ }
+      past.replaceChildren(...(rows.length ? [h("h3", { class: "sub" }, "Loaded so far"), tableOf("loads", ["Point", "File", "Period", "Readings", "Time zone", "When", "Who"],
+        rows.map((r) => [r.dis || r.point, r.file, `${fmtEpoch(r.from, r.tz)} to ${fmtEpoch(r.to, r.tz)}`, r.rows.toLocaleString(), r.tz, fmtEpoch(r.ts), r.who || ""]))] : []));
+    };
+    f.replaceChildren(h("div", { class: "row wrap" }, h("label", {}, "File ", h("input", { name: "file", type: "file", accept: ".csv,text/csv", required: true })),
+      h("label", {}, "Site ", h("select", { name: "site" }, h("option", { value: "" }, "any"), ...sites.map((s) => h("option", { value: refVal(s.id) }, s.dis || refVal(s.id))))),
+      h("label", { title: "for times with no offset" }, "Times are in ", h("input", { name: "tz", list: "tz-names", placeholder: "the site's time zone", size: 20 })),
+      h("datalist", { id: "tz-names" }, (Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : []).map((z) => h("option", { value: z }))),
+      h("label", {}, "Dates like 3/4/2025 are ", h("select", { name: "dates" }, [["", "not used"], ["mdy", "month first"], ["dmy", "day first"]].map(([v, t]) => h("option", { value: v }, t)))),
+      h("button", { type: "submit" }, "Preview"), h("span", { class: "small load-msg", role: "status" })));
+    f.onchange = () => out.replaceChildren();
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const say = (t) => { f.querySelector(".load-msg").textContent = t; }, file = f.file.files[0];
+      const req = { file: file.name, csv: await file.text(), site: f.site.value || undefined, tz: f.tz.value.trim() || undefined, dates: f.dates.value || undefined };
+      say("Reading…");
+      let pv;
+      try { ({ data: pv } = await api("POST", "/history/loads", { ...req, dry_run: true })); } catch (e2) { say(e2.message); return; }
+      say("");
+      const fresh = pv.points.reduce((n, x) => n + x.new, 0);
+      const go = h("button", { type: "button", class: "primary", id: "history-load-go", disabled: !fresh, onclick: async () => {
+        go.disabled = true; say("Loading…");
+        try { const { data } = await api("POST", "/history/loads", { ...req, dry_run: false }); say(""); out.replaceChildren(h("p", { class: "okc" }, `Loaded ${plural(data.loaded, "reading")}.`)); showPast(); } catch (e2) { say(e2.message); go.disabled = false; }
+      } }, `Load ${plural(fresh, "reading")}`);
+      out.replaceChildren(tableOf("preview", ["Point", "In the file as", "Period", "Readings", "New", "Gaps", "Time zone", "Unit"], pv.points.map((x) => [[x.equip, x.dis].filter(Boolean).join(" "), x.name,
+        `${fmtEpoch(x.from, x.tz)} to ${fmtEpoch(x.to, x.tz)}`, `${x.readings.toLocaleString()}, usually every ${span(x.every_s)}`, `${x.new.toLocaleString()}${x.held ? ` (${x.held.toLocaleString()} times already held, left as they are)` : ""}${x.repeated ? `; ${x.repeated} repeated in the file` : ""}`,
+        x.gaps ? `${x.gaps}, the longest ${span(x.longest_gap_s)}` : "none", x.tz, x.unit ? (x.unit_given ? x.unit : `taken as ${x.unit}`) : "none"])),
+      listed(`${plural(pv.unmatched.length, "name")} in the file with no point`, pv.unmatched.map((x) => `${x.name}: ${x.why}`)),
+      listed(`${plural(pv.unreadable, "reading")} can't be used and would be left out`, pv.problems.map((x) => `row ${x.row}, ${x.point}: ${x.why}`)), h("div", { class: "row" }, go));
+    };
+    showPast();
+  }
+  // on a point's page: which part of its history came from a file
+  async function pointNotes(el, id, ok) {
+    const rows = await api("GET", `/history/loads?point=${encodeURIComponent("@" + id)}`).then((r) => r.data, () => []);
+    if (ok() && rows.length) el.append(h("p", { class: "small muted from-file" }, "From a file: ", rows.map((r) => `${r.file}, ${r.rows.toLocaleString()} readings from ${fmtEpoch(r.from, r.tz)} to ${fmtEpoch(r.to, r.tz)}, loaded ${fmtEpoch(r.ts, r.tz)}${r.who ? ` by ${r.who}` : ""}`).join("; ") + "."));
+  }
+
+  window.BalerConnect = { sourceForm, loadForm, pointNotes, siteState, sitesCard, rate, perMinute, estimateNote, loadCard, covNote, readingForm };
 })();

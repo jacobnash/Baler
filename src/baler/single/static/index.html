@@ -442,6 +442,17 @@
         installed on their side. "Complete to" is how far every point's history is held: a source that was
         unreachable is caught up from there on its next good run.</p>
       <div id="source-list"></div>
+      <form id="source-form" autocomplete="off"></form>
+    </section>
+    <section id="history-load-card" class="card admin-only">
+      <h2 class="sub">History from a file</h2>
+      <p class="muted small">Readings kept by the system being replaced, exported as CSV, for points that are here already: a
+        column of times and one for each point, or the columns ts, point and value. The preview says what matched. A
+        reading already held is never changed. On set-up with historical data: LBNL, A Primer on Organizational Use of
+        EMIS, 2nd ed. (2021).</p>
+      <form id="history-load-form" autocomplete="off"></form>
+      <div id="history-load-out"></div>
+      <div id="history-loads"></div>
     </section>
     <section id="field-sources-card" class="card editor-only">
       <h2 class="sub">Field connections</h2>

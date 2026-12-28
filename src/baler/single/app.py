@@ -125,6 +125,7 @@ class App:
             findings_handoff,
             findings_morning,
             findings_pdf,
+            history_load,
             jobs,
             kpis,
             mutes,
@@ -142,7 +143,7 @@ class App:
             writes,
         )
 
-        for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, jobs, notify, weather, sources, site_calendar,
+        for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, jobs, notify, weather, sources, history_load, site_calendar,
                     energy, kpis, mutes, dashboards,
                     writes, connectors, fieldconn, tagwork, tagsuggest, ui, api_docs):
             mod.register(self)

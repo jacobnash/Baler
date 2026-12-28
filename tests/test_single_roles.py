@@ -67,6 +67,8 @@ WRITES = [
     ("POST", "/script/functions", {"name": "f", "code": "def f():\n    return 1\n"}, "code"),
     ("DELETE", f"/script/functions/{X}", None, "admin"),
     ("POST", "/sources", {"name": "s"}, "admin"),
+    ("POST", "/sources/test", {"name": "s"}, "admin"),
+    ("POST", "/history/loads", {"file": "x", "csv": "ts,a"}, "admin"),
     ("POST", f"/sources/{X}/run", None, "admin"),
     ("DELETE", f"/sources/{X}", None, "admin"),
     ("POST", "/weather/sites", {"site": X}, "admin"),

@@ -19,6 +19,7 @@ AREAS = {
     "findings_export": "The findings log as a spreadsheet.",
     "findings_handoff": "Sending a finding to someone who has no account, as a link.",
     "findings_morning": "The Today page: what changed at a site since the last shift, and the notes left for the next one.",
+    "history_load": "History kept by another system, loaded from a CSV file.",
     "findings_pdf": "The findings log as a PDF, with each finding's charts, and the logo printed on it.",
     "jobs": "Jobs: console code run on a schedule. The last 50 runs of each are kept.",
     "kpis": "KPIs over a period, by site and for all sites, against their goals.",
@@ -171,6 +172,10 @@ ROUTES = {
     "GET /sources": "Every source, with its last run; never its password. Admins only.",
     "POST /sources": "{name, url, username, password, point_filter?, equip_filter?, since?, schedule?, enabled?, overlap_s?, "
                      "recheck_days?}: add a source, or change the one of that name. Admins only.",
+    "POST /sources/test": "The same body: sign in there and say what it is and how many points this user sees. Keeps nothing. Admins only.",
+    "GET /history/loads": "The history loaded from files, newest first: file, point, period, readings and time zone. ?point= for one.",
+    "POST /history/loads": "{file, csv, site?, tz?, dates?, dry_run?}: history from a CSV file onto points already here. dry_run "
+                           "(the default) says what matched, the period and the gaps; readings held already are never changed. Admins only.",
     "DELETE /sources/*": "Remove a source. Admins only.",
     "POST /sources/*/run": "Read a source now. Admins only.",
     # connectors

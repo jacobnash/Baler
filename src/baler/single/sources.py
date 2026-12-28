@@ -127,6 +127,35 @@ def save(app, req: dict) -> dict:
     return next(s for s in sources(app) if s["id"] == sid)
 
 
+def test(app, req: dict) -> dict:
+    """Sign in as a run would and read what the server says it is, and whether this user sees points there. Stores
+    nothing. A stored password goes only to its own server (as in save)."""
+    from baler.single import niagara_pull, pull
+
+    url, user = str(req.get("url") or "").strip(), str(req.get("username") or "").strip()
+    old = next((s for s in sources(app, with_password=True) if s["id"] == str(req.get("id") or "") and s["url"] == url), {})
+    password = str(req.get("password") or old.get("password") or "")
+    if not url.startswith(("http://", "https://")) or not user or not password:
+        raise ValueError("a test needs the url (http/https), the username and the password")
+    refused: list = []
+    try:
+        found = niagara_pull.probe(url, user, password, old.get("tls_pin"), refused)
+        if refused and not pull._trusted(url):
+            raise refused[0]
+        if found:
+            return {"ok": True, "detail": f"signed in to {found[1].get('serverName') or 'a Niagara station'} (nhaystack)"}
+        import openhay as oh
+
+        client = oh.Client(url)
+        client.login(user, password)
+        about, points = client.about(), client.read(str(req.get("point_filter") or "point"), limit=100)
+    except Exception as exc:  # noqa: BLE001 - whatever is wrong is the answer
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:1000]}
+    about, n = dict(next(iter(about), {})) if not isinstance(about, dict) else about, len(list(points))
+    return {"ok": True, "detail": f"signed in to {about.get('serverName') or about.get('productName') or 'a Haystack server'}; this user sees "
+            + ("100 or more points" if n >= 100 else f"{n} points" if n else "no points: check its rights and the point filter")}
+
+
 def pin(app, src: dict, fingerprint) -> dict:
     """Accept (or, with None, forget) the station's own certificate for this one source."""
     from baler.single import tlspin
@@ -252,6 +281,20 @@ def register(app) -> None:
         audit(app, who, "source save", f"haystack:{out['name']}", {"before": _public(before) or None, "after": _public(out)})
         send_json(h, 200, out)
 
+    @app.route("POST", "/sources/test")
+    def test_source(h, app, path, query, body):
+        claims = _admin(h, "source test", "haystack:?")
+        if not claims:
+            return
+        req = json_body(h)
+        try:
+            out = test(app, req if isinstance(req, dict) else {})
+        except ValueError as exc:
+            send_json(h, 400, {"error": str(exc)})
+            return
+        audit(app, _who(app, claims), "source test", f"haystack:{req.get('name') or req['url']}", {"url": req["url"]}, ok=out["ok"], error=out.get("error"))
+        send_json(h, 200, out)
+
     @app.route("POST", "/sources/", "/sources/{id}/(run|pin)")
     def run_source(h, app, path, query, body):
         src, action = _one(path)
@@ -300,9 +343,13 @@ def register(app) -> None:
 
     @app.route("DELETE", "/sources/", "/sources/{id}")
     def del_source(h, app, path, query, body):
-        if not require(h, app, "admin"):
+        src, _ = _one(path)
+        claims = _admin(h, "source delete", f"haystack:{src['name'] if src else '?'}")
+        if not claims:
             return
         sid = path.strip("/").split("/")[1]
         with app.pool.connection() as conn:
             n = conn.execute("DELETE FROM haystack_sources WHERE id = ?", (sid,)).rowcount
+        if n and src:
+            audit(app, _who(app, claims), "source delete", f"haystack:{src['name']}", _public(src))
         send_json(h, 200 if n else 404, {"deleted": n} if n else {"deleted": 0, "error": "no such source"})

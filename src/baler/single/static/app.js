@@ -1122,7 +1122,7 @@
     let rows;
     try { ({ data: rows } = await api("GET", "/sources")); } catch (e) { if (ok()) list.textContent = e.message; return; }
     if (!ok()) return;
-    if (!rows.length) { list.replaceChildren(h("p", { class: "muted small" }, "No sources. They are added by a program, not on this page (see ", h("a", { href: "/docs/api#sources", target: "_blank", rel: "noopener" }, "the API reference"), ").")); return; }
+    if (!rows.length) { list.replaceChildren(h("p", { class: "muted small" }, "No sources yet: add one below.")); return; }
     const ago = (s) => (s == null ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`);
     list.replaceChildren(h("table", { class: "grid small" },
       h("thead", {}, h("tr", {}, ["Source", "State", "Complete to", "Behind", "Last run", ""].map((x) => h("th", {}, x)))),
@@ -1139,7 +1139,13 @@
           changing("sources");
           try { await api("POST", `/sources/${encodeURIComponent(s.id)}/run`); } catch (e) { notify(e.message); }
           loadSources();
-        } }, "Run now")))))));
+        } }, "Run now"), h("button", { type: "button", class: "edit", onclick: () => window.BalerConnect.sourceForm(s, loadSources) }, "Edit"),
+        h("button", { type: "button", class: "delete", onclick: async () => {
+          if (!(await uiDialog({ title: `Delete ${s.name}?`, text: "Its points and their history stay.", ok: "Delete", danger: true }))) return;
+          changing("sources");
+          try { await api("DELETE", `/sources/${encodeURIComponent(s.id)}`); } catch (e) { notify(e.message); }
+          loadSources();
+        } }, "Delete")))))));
   }
   // A station's own certificate, refused with its SHA-256 fingerprint (baler.single.tlspin): an admin may accept
   // the fingerprint it presents (the last one in the message) for this one source, after checking it with the owner
@@ -1564,7 +1570,7 @@
 
   async function enterJobs() {
     $("#job-form").hidden = user.role !== "admin";
-    if (user.role === "admin") loadSources();
+    if (user.role === "admin") { loadSources(); window.BalerConnect.sourceForm(null, loadSources); window.BalerConnect.loadForm(); }
     if (isEditor()) loadFieldSources();
     window.BalerCalcs.capacity($("#jobs-capacity"));
     const list = $("#job-list");
@@ -1874,6 +1880,7 @@
     $("#tags").replaceChildren(...rows);
     $("#point-calc").replaceChildren();
     if (r.calcId != null) window.BalerCalcs.pointStatus(r, $("#point-calc"));
+    else if (r.point) window.BalerConnect.pointNotes($("#point-calc"), refVal(r.id), latest("record"));
     recTools(r);
     controls(r);
   }
