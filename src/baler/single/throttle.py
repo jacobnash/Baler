@@ -212,6 +212,6 @@ class Throttle:
         where = [w for w, v in (("event = ?", event), ("ts < ?", before)) if v is not None]
         with self.pool.connection() as conn:
             rows = conn.execute("SELECT id, ts, event, who, ip, detail FROM auth_audit"
-                                + (f" WHERE {' AND '.join(where)}" if where else "") + " ORDER BY id DESC LIMIT ?",
+                                + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT ?",
                                 (*(v for v in (event, before) if v is not None), limit)).fetchall()
         return [dict(zip(("ts", "event", "who", "ip", "detail"), (*r[1:5], counts.get(r[0], r[5])))) for r in rows]
