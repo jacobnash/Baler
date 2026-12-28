@@ -522,6 +522,9 @@ def _cost_cell(r: dict, tot: dict):
     return f"{_fmt(out) if isinstance(out, float) else out} (partial)" if r.get("partial") else out
 
 
+NOT_JUDGED = ("not_judged", "not_reporting")  # the states "n of m units not judged" counts (unit_health.caveat)
+
+
 def _faults_tile(app, sites: list | None, equips: list | None, rng: str) -> dict:
     from baler.single import faults, unit_health
 
@@ -533,8 +536,9 @@ def _faults_tile(app, sites: list | None, equips: list | None, rng: str) -> dict
                                             "finding_class")}
                      for r in f["rows"][:50]],
             # equipment a rule couldn't judge now, and how many are healthy (Today's count): not judged is not clean
-            "not_judged": [{k: e[k] for k in ("equip", "equip_dis", "site_dis", "says", "not_judged")}
-                           for e in f["judgement"]["equips"] if e["not_judged"]],
+            "not_judged": [{k: e[k] for k in ("equip", "equip_dis", "site_dis", "state", "says")}
+                           | {"not_judged": e["not_judged"] or [{"reason": re.sub("^Not judged: ", "", e["health_words"])}]}
+                           for e in f["judgement"]["equips"] if e["not_judged"] or e["state"] in NOT_JUDGED],
             # #466: the units as Today counts them (unit_health: one answer)
             "units": f["judgement"]["units"], "fully_checked": f["judgement"]["fully_checked"],
             "units_words": unit_health.census_words(f["judgement"]["units"], f["judgement"]["fully_checked"]),
@@ -581,23 +585,11 @@ def _energy_tile(app, sites: list | None, equips: list | None, rng: str) -> dict
                       for r in e["sites"]]}
 
 
-def _match_not_judged(r: dict, cav: dict | None, ch: dict) -> dict:
-    """A faults tile's units in two lists (#496): "not_judged", the units the caveat counts, each of them, so its
-    count is the list's; and "partly_judged", the others some rule could not check. At most 50 of each are named.
-    `ch`: choices(), for the site of a unit no rule spoke of."""
-    from baler import haystack_api as ha
-
-    if not cav or "units" not in cav:  # it doesn't name them: one list, as it can't be said which were only partly judged
-        n = len(r["not_judged"])
-        return {**r, "not_judged": r["not_judged"][:50], **({"not_judged_more": n - 50} if n > 50 else {})}
-    counted = {u["equip"]: u for u in (cav or {}).get("units") or []}
-    listed = {ha.ref_to_uri(e["equip"]) if e.get("equip") else None: e for e in r["not_judged"]}
-    dis = {s["id"]: s["dis"] for s in ch["sites"]}
-    sites = {ha.ref_to_uri(e["id"]): dis.get(e["siteRef"]) for e in ch["equips"]}
-    whole = [listed.get(uri) or {"equip_dis": u["dis"], "site_dis": sites.get(uri), "says": u["words"],
-                                 "not_judged": [{"reason": re.sub(r"^Not judged: ", "", u["words"])}]}
-             for uri, u in counted.items()]
-    part = [e for e in r["not_judged"] if not e.get("equip") or ha.ref_to_uri(e["equip"]) not in counted]
+def _match_not_judged(r: dict) -> dict:
+    """A faults tile's units in two lists (#496): "not_judged", each unit the NOT JUDGED line counts, by its state, so
+    its count is the list's; and "partly_judged", the others some rule could not check. At most 50 of each are named."""
+    whole = [e for e in r["not_judged"] if e["state"] in NOT_JUDGED]
+    part = [e for e in r["not_judged"] if e["state"] not in NOT_JUDGED]
     n = len(part)
     out = {**r, "not_judged": whole[:50], "partly_judged": part[:50]}
     out |= {f"{k}_more": len(v) - 50 for k, v in (("not_judged", whole), ("partly_judged", part)) if len(v) > 50}
@@ -719,7 +711,7 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
         if isinstance(r, dict) and r.get("kind") in ("alarms", "faults") and not_judged():
             r = {**r, "units_not_judged": not_judged()}  # (not "not_judged": the faults tile's list of equipment)
         if isinstance(r, dict) and r.get("kind") == "faults":
-            r = _match_not_judged(r, not_judged(), ch)
+            r = _match_not_judged(r)
         if isinstance(r, dict) and _scope_says(t, r, e_arg):
             r = {**r, "scope_says": _scope_says(t, r, e_arg)}
         if t["type"] == "kpi" and isinstance(r, dict) and r.get("kind") == "kpi":

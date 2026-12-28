@@ -570,28 +570,25 @@ def test_a_report_narrowed_to_a_unit_names_it_and_each_tile_says_what_it_does_no
     assert "doesn't follow the equipment chosen: it shows each site's whole use" in _plain(page)
 
 
-def test_the_count_of_units_not_judged_is_the_length_of_its_list():
-    from baler import haystack_api as ha
+def test_the_count_of_units_not_judged_is_the_length_of_its_list(live):
     from baler.single import dashboards as db
 
     def e(n):
         return {"equip": f"site/u{n}", "equip_dis": f"Unit {n}", "site_dis": "Hospital", "says": "x",
+                "state": "not_judged" if n in (3, 9) else "partly_checked",
                 "not_judged": [{"reason": f"insufficient points {n}"}]}
-    ch = {"sites": [{"id": "site/h", "dis": "Hospital"}], "equips": [{"id": "site/u99", "dis": "Unit 99", "siteRef": "site/h"}]}
-    units = [{"equip": ha.ref_to_uri(f"site/u{n}"), "dis": f"Unit {n}", "words": "Not judged: no rule checks it"} for n in (3, 99)]
-    d = db._match_not_judged({"kind": "faults", "not_judged": [e(n) for n in range(1, 81)]}, {"units": units}, ch)
-    assert [x["equip_dis"] for x in d["not_judged"]] == ["Unit 3", "Unit 99"]  # the two counted, each once
+    d = db._match_not_judged({"kind": "faults", "not_judged": [e(n) for n in range(1, 82)]})
+    assert [x["equip_dis"] for x in d["not_judged"]] == ["Unit 3", "Unit 9"]  # the two counted, each once
     lines = db._not_judged_lines(d)
-    assert lines[0].startswith("Unit 3 (Hospital): ") and lines[1] == "Unit 99 (Hospital): not judged: no rule checks it"
+    assert lines[0] == "Unit 3 (Hospital): not judged: insufficient points 3"
     assert lines[2] == ("79 other units had a rule that could not check them as of now; only what that rule would have "
                         "found is missing:")
     assert len(lines) == 3 + 50 + 1 and lines[-1] == "and 29 more not judged"
-    # no caveat (every unit judged by some rule), or one that doesn't name its units: one list, none left out
-    d = db._match_not_judged({"kind": "faults", "not_judged": [e(n) for n in range(1, 4)]}, None, ch)
-    assert "partly_judged" not in d and [x["equip_dis"] for x in d["not_judged"]] == ["Unit 1", "Unit 2", "Unit 3"]
-    # a caveat that doesn't name its units: none is said to be only partly judged
-    d = db._match_not_judged({"kind": "faults", "not_judged": [e(n) for n in range(1, 81)]}, {"words": "1 of 80"}, ch)
-    assert "partly_judged" not in d and len(d["not_judged"]) == 50 and db._not_judged_lines(d)[-1] == "and 30 more not judged"
+    # and on a real install: the line's count is the list's
+    app = live[0]
+    tile = db.view(app, {"id": "d", "name": "D", "range": "pastWeek", "scope": {}, "tiles": [{"type": "faults"}]})["tiles"][0]["data"]
+    assert tile["units_not_judged"]["not_judged"] == len(tile["not_judged"]) + tile.get("not_judged_more", 0) > 0
+    assert all(x["not_judged"] for x in tile["not_judged"])  # each with why
 
 
 def test_no_two_lines_of_a_reports_chart_share_colour_and_dash():
