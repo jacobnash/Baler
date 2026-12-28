@@ -646,18 +646,24 @@ class SingleAccounts:
             return cur.rowcount > 0 or conn.execute("SELECT 1 FROM api_keys WHERE id = ?",
                                                     (key_id,)).fetchone() is not None
 
+    def person_of(self, claims: dict) -> str | None:
+        """The id of the user a caller is: their own, or the one an API key was made for (None: made for nobody)."""
+        if claims.get("kind") != "api_key":
+            return claims.get("sub")
+        with self.pool.connection() as conn:
+            got = conn.execute("SELECT user_id FROM api_keys WHERE id = ? AND revoked_at IS NULL",
+                               (claims.get("sub"),)).fetchone()
+        return got[0] if got else None
+
     def may_save_code(self, claims: dict | None) -> bool:
         """Saving calc expressions, rule code, saved functions and jobs: an admin with the code grant. An API key
         made for such an admin may; an install-wide key (made for no user) may not, whatever its role."""
         if not claims or claims.get("role") != "admin":
             return False
-        uid = claims.get("sub")
+        uid = self.person_of(claims)
+        if uid is None:
+            return False
         with self.pool.connection() as conn:
-            if claims.get("kind") == "api_key":
-                got = conn.execute("SELECT user_id FROM api_keys WHERE id = ? AND revoked_at IS NULL", (uid,)).fetchone()
-                uid = got[0] if got else None
-            if uid is None:
-                return False
             row = conn.execute("SELECT role, disabled, code FROM users WHERE id = ?", (uid,)).fetchone()
         return row is not None and row[0] == "admin" and not row[1] and bool(row[2])
 

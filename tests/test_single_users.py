@@ -478,3 +478,43 @@ def test_a_device_account_name_says_one_plain_site(srv):
         assert r.status_code == 400, (name, r.text)
     assert call(base, admin, "POST", "/auth/users", {"email": "w@site-a.b_c", "password": PW,
                                                      "role": "device"}).status_code == 201
+
+
+def test_only_a_holder_of_the_code_grant_can_act_as_one(srv):
+    """An admin without the grant can't take it through another admin's key or password; a holder can do both."""
+    base, app = srv
+    acc = app.accounts
+    acc.create_user("plain@example.com", PW, "admin")
+    acc.create_user("later@example.com", PW, "admin")
+    holder, plain = tok(base, "admin@example.com"), tok(base, "plain@example.com")
+    hid, pid = uid(app, "admin@example.com"), uid(app, "plain@example.com")
+    assert acc.get_user(hid)["code"] and not acc.get_user(pid)["code"]
+    mine = call(base, plain, "POST", "/auth/api-keys", {"name": "own", "role": "admin", "user": pid})
+    wide = call(base, plain, "POST", "/auth/api-keys", {"name": "wide", "role": "admin"})
+    assert mine.status_code == wide.status_code == 201
+    for who in (plain, mine.json()["key"], wide.json()["key"]):
+        before = acc.get_user(hid)["password_hash"]
+        for owner in (hid, "admin@example.com", "later@example.com"):  # nor one who may be given the grant later
+            r = call(base, who, "POST", "/auth/api-keys", {"name": "borrowed", "role": "admin", "user": owner})
+            assert r.status_code == 403 and "code grant" in r.json()["error"], (owner, r.text)
+        for body in ({}, {"password": "another long password 1"}):
+            r = call(base, who, "POST", f"/auth/users/{hid}/password", body)
+            assert r.status_code == 403 and "code grant" in r.json()["error"], r.text
+        assert acc.get_user(hid)["password_hash"] == before
+        assert call(base, who, "PATCH", f"/auth/users/{pid}", {"code": True}).status_code == 403
+        assert call(base, who, "POST", "/script/functions", FN).status_code == 403
+    assert "borrowed" not in {k["name"] for k in acc.list_api_keys()}
+    # what an admin without it could do and still can: a lesser key, and a password of someone without the grant
+    assert call(base, plain, "POST", "/auth/api-keys", {"name": "read", "role": "viewer", "user": hid}).status_code == 201
+    assert call(base, plain, "POST", f"/auth/users/{uid(app, 'viewer@example.com')}/password", {}).status_code == 200
+    # nor is the grant left behind by a demotion, a removal or being disabled: no way round through those
+    assert call(base, holder, "POST", "/auth/api-keys", {"name": "ok", "role": "admin", "user": pid}).status_code == 201
+    assert call(base, holder, "PATCH", f"/auth/users/{pid}", {"code": True}).status_code == 200
+    other = uid(app, "later@example.com")
+    later = tok(base, "later@example.com")
+    assert call(base, later, "PATCH", f"/auth/users/{pid}", {"disabled": True}).status_code == 200
+    assert call(base, later, "POST", f"/auth/users/{pid}/password", {}).status_code == 403  # disabled, still a holder
+    assert call(base, later, "PATCH", f"/auth/users/{pid}", {"role": "viewer"}).status_code == 200
+    assert call(base, later, "PATCH", f"/auth/users/{pid}", {"role": "admin", "disabled": False}).json()["code"] is False
+    assert not acc.get_user(other)["code"]
+    assert call(base, holder, "POST", f"/auth/users/{hid}/password", {"password": PW}).status_code == 200

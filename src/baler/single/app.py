@@ -761,6 +761,10 @@ def _core_routes(app: App) -> None:
         one_time = given is None or given == ""
         password = _one_time_password() if one_time else given
         uid = path.rstrip("/").split("/")[-2]
+        if (app.accounts.get_user(uid) or {}).get("code") and not app.accounts.may_save_code(claims):
+            send_json(h, 403, {"error": "this person may save code: only an admin who holds the code grant may reset "
+                                        "their password"})
+            return
         try:
             found = app.accounts.set_password(uid, password, must_change=one_time)
         except (ValueError, TypeError) as exc:
@@ -845,6 +849,12 @@ def _core_routes(app: App) -> None:
                     send_json(h, 400, {"error": "user: no such user"})
                     return
                 owner = found["id"]
+                # an admin key does what its person may, saving code included: now, or once they are given the grant
+                if (req.get("role") == "admin" and found["role"] == "admin" and owner != app.accounts.person_of(claims)
+                        and not app.accounts.may_save_code(claims)):
+                    send_json(h, 403, {"error": "only an admin who holds the code grant may make an admin key for another "
+                                                "admin: make it for yourself, or for nobody"})
+                    return
             try:
                 from baler.single.edit import (
                     _who as who_is,  # a key by its name, never its id
