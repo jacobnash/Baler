@@ -858,9 +858,11 @@
       fillSelect($("#bl-site"), EN.choices.sites);
       fillSelect($("#tariff-site"), EN.choices.sites);
       fillSelect($("#cal-site"), EN.choices.sites);
+      fillSelect($("#bu-site"), EN.choices.sites);
+      $("#bu-form").year.value = BalerChart.wall(Date.now(), "UTC").slice(0, 4);
     }
     $("#cal-form").hidden = !canCal();
-    $("#open-form").hidden = user.role !== "admin";
+    $("#open-form").hidden = $("#bu-form").hidden = user.role !== "admin";
     loadCalendar();
     loadTariffs();  // every role sees the tariffs, read-only; admins change them (acceptance run 3)
     showEnergy();
@@ -1133,6 +1135,49 @@
       { name: "expected", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.expected) },
       { name: "expected, low", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.low), color: "#999", faint: true },
       { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], { ...closed, zone: r.tz });
+  });
+  // #549: every chosen site against its own baseline, ten at a time, with each one's budget for the year beside it
+  $("#ba-run").addEventListener("click", async () => {
+    const from = $("#bl-from").value, to = $("#bl-to").value, msg = $("#ba-msg"), ok = latest("compare-all");
+    if (!from || !to || from > to) { msg.textContent = "Choose the baseline's first and last day above."; return; }
+    const picked = selected($("#en-sites")), ids = picked.length ? picked : EN.choices.sites.map((s) => s.id);
+    const rows = [], budget = {}, range = $("#en-range").value;
+    $("#ba-out").replaceChildren();
+    try {
+      for (let i = 0; i < ids.length; i += 10) {
+        msg.textContent = `comparing: ${i} of ${plural(ids.length, "site")} done…`;
+        const sites = ids.slice(i, i + 10).join(",");
+        const { data } = await api("GET", `/energy/compare?${new URLSearchParams({ baseline: `${from}..${to}`, range, sites })}`);
+        if (!ok()) return;
+        rows.push(...data.sites);
+        const { data: b } = await api("GET", `/energy/budget?${new URLSearchParams({ year: data.sites[0].last.slice(0, 4), sites })}`);
+        if (!ok()) return;
+        b.sites.forEach((x) => { budget[x.site] = x; });
+      }
+    } catch (e) { if (ok()) msg.textContent = e.message; return; }
+    rows.sort((a, b) => b.ranked - a.ranked || (a.ranked ? b.difference_pct - a.difference_pct : a.dis.localeCompare(b.dis)));
+    const sign = (v, f) => `${v > 0 ? "+" : ""}${f(v)}`, n = rows.filter((r) => r.ranked).length;
+    msg.textContent = `${n} ranked, ${rows.length - n} not ranked`;
+    const used = (x) => (!x ? "no budget set" : [["kwh", (v) => `${fmt1(v)} kWh`], ["cost", (v) => `${fmt2(v)} ${x.currency}`]].filter(([k]) => x[`budget_${k}`] != null)
+      .map(([k, f]) => `${x[`${k}_pct`] == null ? "use not known" : `${fmt1(x[`${k}_pct`])} % used`} of ${f(x[`budget_${k}`])}`).join("; "));
+    $("#ba-out").replaceChildren(h("div", { class: "scroll" }, h("table", { class: "grid small", id: "ba-table" },
+      h("thead", {}, h("tr", {}, ["", "Site", "Against its baseline", "Difference (kWh)", "In money", "Budget for the year", "Year gone"].map((c) => h("th", {}, c)))),
+      h("tbody", {}, rows.map((r, i) => { const x = budget[r.site]; return h("tr", { "data-site": r.dis, class: r.ranked ? "" : "not-judged" },
+        h("td", { class: "num" }, r.ranked ? i + 1 : ""),
+        h("td", {}, h("button", { type: "button", class: "link", onclick: () => { $("#bl-site").value = r.site; $("#bl-run").click(); $("#bl-run").scrollIntoView(); } }, r.dis)),
+        ...(r.ranked ? [h("td", { class: "num" }, `${sign(r.difference_pct, fmt1)} %`), h("td", { class: "num" }, `${sign(r.difference_kwh, fmt1)} ± ${fmt1(r.uncertainty_kwh)}`),
+          h("td", { class: "num" }, r.money.value == null ? "no tariff" : `${r.difference_kwh > 0 ? "+" : "-"}${fmt2(r.money.value)} ${r.money.currency}${r.money.estimated ? " (estimated)" : ""}`)]
+          : [h("td", { colspan: 3 }, h("b", {}, "Not ranked. "), r.why)]),
+        h("td", {}, used(x), x && x.notes.length ? h("div", { class: "small warn" }, `${x.notes.join("; ")}.`) : ""), h("td", { class: "num" }, x ? `${fmt1(x.year_pct)} %` : "")); })))),
+      h("p", { class: "small muted" }, "In money: the difference at the site's energy rate, without demand or fixed charges. Use over a year is seasonal, so a share of the budget ahead of the share of the year gone isn't yet an overspend."),
+      ...[...new Set(rows.map((r) => r.overlap).filter(Boolean))].slice(0, 1).map((o) => h("p", { class: "small warn" }, o)));
+  });
+  $("#bu-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target, num1 = (x) => (x.value === "" ? null : Number(x.value));
+    try { await api("POST", "/energy/budget", { site: $("#bu-site").value, year: Number(f.year.value), kwh: num1(f.kwh), cost: num1(f.cost) }); }
+    catch (e) { $("#bu-msg").textContent = e.message; return; }
+    $("#bu-msg").textContent = "Saved. Press Compare every chosen site to see it.";
   });
   async function saveLimits(cv, nmbe) {
     const f = $("#lim-form");

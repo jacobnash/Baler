@@ -163,6 +163,11 @@ CREATE TABLE IF NOT EXISTS occupancy_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT, site_ref TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL,
     note TEXT NOT NULL, created_by TEXT, created_at REAL NOT NULL
 );
+-- a site's energy budget for a calendar year (compare.py): kWh, money in the tariff's currency then, or both
+CREATE TABLE IF NOT EXISTS site_budgets (
+    site_ref TEXT NOT NULL, year INTEGER NOT NULL, kwh REAL, cost REAL, currency TEXT, set_by TEXT, set_at REAL NOT NULL,
+    PRIMARY KEY (site_ref, year)
+);
 CREATE TABLE IF NOT EXISTS weather_sites (
     site_uri TEXT PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL, units TEXT NOT NULL,
     managed INTEGER NOT NULL DEFAULT 1, last_sync REAL, last_ok INTEGER, last_error TEXT, last_samples INTEGER

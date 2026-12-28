@@ -1317,18 +1317,23 @@ def finish(out: dict, claims: dict) -> None:
     out["report"]["occupancy_says"] = [occupancy.says(o) for o in out["report"]["occupancy"]]
 
 
-def baseline(app, site: str, base_start: float, base_end: float, start: float, end: float, detail: bool = False) -> dict:
+def baseline(app, site: str, base_start: float, base_end: float, start: float, end: float, detail: bool = False,
+             rows: list | None = None) -> dict:
     """Daily kWh on the baseline period against day type and weather, the best
     of the candidate models (baler.single.mv), its checks, and the report
     period's expected use, saving and uncertainty; a finding's worth at the site's tariff (savings.money). `detail`:
-    every day's inputs too, for a report the figure can be worked out from."""
+    every day's inputs too, for a report the figure can be worked out from. `rows`: the site's summary rows for the
+    baseline, the report period and the days around it, when many sites were read together (compare.compare)."""
     from baler.single import mv, occupancy, savings, site_calendar
 
-    b = summary(app, sites=[site], start=base_start, end=base_end)["sites"]
-    r = summary(app, sites=[site], start=start, end=end)["sites"]
+    b, r, ctx = rows or (None, None, None)
+    if rows is None:
+        b = summary(app, sites=[site], start=base_start, end=base_end)["sites"]
+        r = summary(app, sites=[site], start=start, end=end)["sites"]
     # the days around the report period, for two load levels (QA portfolio audit 2): a closure comes back
     pad = mv.RUN_CONTEXT * 86400
-    ctx = summary(app, sites=[site], start=start - pad, end=min(end + pad, time.time()))["sites"]
+    if rows is None:
+        ctx = summary(app, sites=[site], start=start - pad, end=min(end + pad, time.time()))["sites"]
     cal = site_calendar.days(app, site)
     if not b or not r or not b[0]["daily"]:
         raise ValueError("no meter data for that site in the baseline period")
@@ -1393,7 +1398,7 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
            "cautions": [f"The meter readings of the {w} are doubtful: {x['doubtful_reason']}." for w, x in
                         (("baseline", b), ("report period", r)) if x.get("doubtful")]}
     if detail:
-        def rows(x, keep, *cols):  # each compared day: its type, the model's terms for it, and `cols`
+        def inputs_of(x, keep, *cols):  # each compared day: its type, the model's terms for it, and `cols`
             days, _y, hdd, cdd = series(x)
             days, hdd, cdd = zip(*(z for z in zip(days, hdd or [0.0] * len(days), cdd or [0.0] * len(days)) if z[0] in keep))
             w = mv._weekend(days, cal)
@@ -1401,8 +1406,8 @@ def baseline(app, site: str, base_start: float, base_end: float, start: float, e
             kind = lambda d, i: (cal.get(d) or {}).get("kind") or ("weekend" if w[i][0] else "weekday")
             return [[d, kind(d, i), *(round(float(c[i]), 4) for c in terms), *(c[d] for c in cols)] for i, d in enumerate(days)]
         out["inputs"] = {"coefficients": best["coefficients"],
-                         "baseline": rows(b, set(series(b)[0]) - set(f["closed_days_left_out"]), b["daily"]),
-                         "report": rows(r, {d["day"] for d in rep["daily"]}, {d["day"]: d["expected"] for d in rep["daily"]}, r["daily"])
+                         "baseline": inputs_of(b, set(series(b)[0]) - set(f["closed_days_left_out"]), b["daily"]),
+                         "report": inputs_of(r, {d["day"] for d in rep["daily"]}, {d["day"]: d["expected"] for d in rep["daily"]}, r["daily"])
                          if rep["daily"] else []}
     return out
 

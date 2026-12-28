@@ -16,6 +16,7 @@ AREAS = {
     "energy": "Energy use, tariffs, cost and weather-adjusted baselines, for one site or all of them.",
     "occupancy": "Records that a building was open on days its meter alone can't tell from a closure.",
     "savings": "A baseline comparison as a report to file, in energy and money.",
+    "compare": "Every site against its own baseline at once, and yearly energy budgets.",
     "committee": "One printed page about the buildings for people who don't run them.",
     "evidence": "A point's record against its limits: each time it went outside them, the notes on it, and a page to print.",
     "exports": "Downloads in open formats: readings as CSV, and one site or everything as a zip file.",
@@ -177,6 +178,11 @@ ROUTES = {
     "DELETE /energy/open/*": "Delete a record that a building was open. Admins only.",
     "GET /reports/savings": "One site's baseline comparison (?site=, ?baseline=, ?range=) as a page to print, with its money, method, "
                             "adjustments and every day's inputs; ?format=csv for the same as a file.",
+    "GET /energy/compare": "Every chosen site (?sites=) over a period (?range=) against its own baseline (?baseline=), the most over it first; "
+                           "a result that isn't reliable is listed with why, not ranked.",
+    "GET /energy/budget": "Each chosen site's energy budget for a calendar year (?year=), and its use so far in it.",
+    "POST /energy/budget": "{site, year, kwh, cost}: a site's energy budget for a calendar year, in kWh, money or both; both null removes "
+                           "it. Admins only.",
     "GET /calendar": "The calendar entries, for one site (?site=) or all you reach.",
     "POST /calendar": "{site, from, to?, kind: closed or holiday, label?}, or a list of them: add entries. Dates are "
                       "YYYY-MM-DD, both included. Operators and admins, for the sites they reach.",

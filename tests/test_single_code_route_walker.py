@@ -133,6 +133,9 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('GET', '/jobs'): (),
     ('GET', '/jobs/{id}/runs'): (),
     ('GET', '/reports/committee'): BOTH,
+    ('GET', '/energy/compare'): BOTH,  # as /energy/baseline, for many sites
+    ('GET', '/energy/budget'): BOTH,
+    ('POST', '/energy/budget'): (),
     ('GET', '/reports/savings'): BOTH,  # as /energy/baseline, once its parameters are good
     ('GET', '/energy/open'): (),
     ('POST', '/energy/open'): (),
@@ -323,7 +326,7 @@ def _route_keys(app) -> set[tuple[str, str]]:
 def walk(tmp_path_factory):
     from baler import mailer
     from baler.haystack_import import import_records
-    from baler.single import calcs, dashboards, energy
+    from baler.single import calcs, compare, dashboards, energy
     from baler.single.app import App, make_server
 
     mp = pytest.MonkeyPatch()
@@ -342,6 +345,7 @@ def walk(tmp_path_factory):
         alarm = conn.execute("SELECT id FROM alarms").fetchone()[0]
     t = energy.save_tariff(app, {"name": "Flat"})
     energy.assign(app, site, t["id"])
+    compare.set_budget(app, {"site": site, "year": int(time.strftime("%Y")), "kwh": 1}, None)
     for email, role in (("admin@example.com", "admin"), ("viewer@example.com", "viewer"),
                         ("operator@example.com", "operator")):
         app.accounts.create_user(email, PW, role)  # the first admin has the code grant
@@ -436,7 +440,7 @@ def _walk_one(env, tokens, m, t) -> tuple[set, set]:
     for role in ROLES:
         for path in _paths(env, t):
             queries = ("", "?range=pastWeek", _query(env)) if m == "GET" else ("",)  # routes refuse unknown params
-            if m == "GET" and path in ("/energy/baseline", "/reports/savings"):  # runs code only once its parameters are good
+            if m == "GET" and path in ("/energy/baseline", "/energy/compare", "/reports/savings"):  # runs code only once its parameters are good
                 queries += (f"?site={quote(env['site'])}&baseline=pastWeek",)
             for q, body in ((q, b) for q in queries for b in _bodies(env, m, t)):
                 env["seen"].clear()

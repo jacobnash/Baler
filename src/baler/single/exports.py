@@ -160,7 +160,7 @@ def write_all(app, out, site: str | None, who: str) -> None:
             "readings name the zone. The files are written one after another, so one made while Baler runs is not a single instant.", "",
             "model/model.json      every site, equipment and point with all tags (a Haystack grid in Hayson)",
             "model/*.csv           the same as tables: sites, equipment, meters, points", "readings/<site>.csv   every stored reading of each point, with its unit",
-            "calendar.csv          closed days and holidays", "occupancy.csv         days a building was confirmed open", "findings.csv, finding_history.csv, shift_notes.csv, excursion_notes.csv", "tariffs.json",
+            "calendar.csv          closed days and holidays", "occupancy.csv         days a building was confirmed open", "budgets.csv           yearly energy budgets", "findings.csv, finding_history.csv, shift_notes.csv, excursion_notes.csv", "tariffs.json",
             *(() if site else ("rules.json, calculations.json, dashboards.json, settings.json",)),
             "", "Not included:", *(f"- {x}" for x in skipped), ""]))
         with z.open("model/model.json", "w") as f:
@@ -178,6 +178,9 @@ def write_all(app, out, site: str | None, who: str) -> None:
                 [text(dis.get(r[0], r[0])), r[1], r[2], r[3], text(r[4])] for r in cal if site in (None, r[0]))]))
             made["occupancy.csv"] = lines([("Site", "From", "To", "Note", "By", "Recorded"), *(
                 [text(dis.get(r["site"], r["site"])), r["from"], r["to"], text(r["note"]), text(r["by"]), r["at"]] for r in opened)])
+            made["budgets.csv"] = lines([("Site", "Year", "kWh", "Cost", "Currency"), *(
+                [text(dis.get(s, s)), y, k, c, cur] for s, y, k, c, cur in conn.execute(
+                    "SELECT site_ref, year, kwh, cost, currency FROM site_budgets ORDER BY 1, 2") if site in (None, s))])
             made["findings.csv"] = (_table(conn, "SELECT " + ", ".join(fx.COLS) + " FROM findings WHERE (? IS NULL OR site = ?) ORDER BY site, number",
                                               args, tz, ("snooze_until", "due_at", "first_seen", "last_seen", "fixed_at",
                                                          "verified_at", "created_at", "updated_at")))

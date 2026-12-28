@@ -26,6 +26,13 @@ BREAK = (date(2026, 3, 16), date(2026, 3, 22))  # a week at weekend use in both 
 BASE, WEEK = "2026-01-05..2026-03-08", "2026-03-16..2026-03-22"
 
 
+SHIFT = date(2026, 3, 30)  # from here the hospital uses a tenth less and the clinic a fifth more
+
+
+def share(site: str, d: date) -> float:
+    return {"s1": 0.9 if d >= SHIFT else 1.0, "s2": 0.6 if d >= SHIFT else 0.5}[site]
+
+
 def kwh(d: date) -> float:
     """A day's use: 2,400 kWh on a working day, 960 at a weekend and in the break, with a small wobble."""
     low = d.weekday() >= 5 or BREAK[0] <= d <= BREAK[1]
@@ -45,9 +52,11 @@ def live(tmp_path_factory):
     rows, d = [], FIRST
     while d <= LAST:
         t0 = datetime(d.year, d.month, d.day, tzinfo=NY)
-        for i in range(24):  # a reading ends its hour
+        nxt = d + timedelta(days=1)
+        hours = round((datetime(nxt.year, nxt.month, nxt.day, tzinfo=NY).timestamp() - t0.timestamp()) / 3600)
+        for i in range(hours):  # a reading ends its hour; the day the clocks go forward has 23
             t = datetime.fromtimestamp(t0.timestamp() + 3600 * (i + 1), NY)
-            rows += [(f"urn:point:haystack/site/{s}.mtr1.kw", kwh(d) / 24 * f, t, "kW") for s, f in (("s1", 1.0), ("s2", 0.5))]
+            rows += [(f"urn:point:haystack/site/{s}.mtr1.kw", kwh(d) / hours * share(s, d), t, "kW") for s in ("s1", "s2")]
         d += timedelta(days=1)
     with app.pool.connection() as conn:
         history.write_point_values(conn, rows)
@@ -150,3 +159,61 @@ def test_a_savings_report_is_the_callers_sites_only(two):  # noqa: F811
     q = f"&baseline={BASE}&range={WEEK}"
     r = call(two, "viewer", "GET", f"/reports/savings?site={ha.uri_to_ref(SITE['zulu'])}{q}")
     assert r.status_code == 404 and REF["zulu"] not in r.text
+
+
+LATER = "2026-03-30..2026-04-12"
+
+
+def test_every_site_is_compared_in_one_step_and_an_unreliable_one_is_not_ranked(live):
+    _app, ask, s1, s2 = live
+    q = {"baseline": BASE, "range": LATER}
+    rows = ask("viewer", "GET", "/energy/compare", **q).json()["sites"]
+    assert [(r["dis"], r["rank"], r["ranked"]) for r in rows] == [("Northgate Clinic", 1, True), ("Riverside Hospital", 2, True)]
+    assert [r["difference_pct"] for r in rows] == pytest.approx([20, -10], abs=1)
+    for r in rows:  # the figure of the site's own comparison, the other way up
+        one = ask("viewer", "GET", "/energy/baseline", site=r["site"], **q).json()["report"]
+        assert (-r["difference_kwh"], r["uncertainty_kwh"], r["why"]) == (one["savings_kwh"], one["uncertainty_kwh"], one["verdict"])
+    assert [r["site"] for r in ask("viewer", "GET", "/energy/compare", sites=s1, **q).json()["sites"]] == [s1]
+    assert ask("viewer", "GET", "/energy/compare").status_code == 400
+    ask("admin", "POST", "/energy/limits", {"site": s2, "cv_rmse_pct": 0.01, "nmbe_pct": 0.5, "source": "test", "reason": "test"})
+    try:
+        rows = ask("viewer", "GET", "/energy/compare", **q).json()["sites"]
+    finally:
+        ask("admin", "POST", "/energy/limits", {"site": s2, "cv_rmse_pct": None, "nmbe_pct": None, "reason": "test over"})
+    assert [(r["site"], r["ranked"]) for r in rows] == [(s1, True), (s2, False)]
+    assert rows[1]["why"].startswith("Not reliable enough") and "difference_kwh" not in rows[1] and "money" not in rows[1]
+
+
+def test_a_yearly_budget_is_shown_against_use_and_on_the_committee_page(live):
+    from baler.single import committee
+
+    app, ask, s1, _s2 = live
+    b = {"site": s1, "year": 2026, "kwh": 365000, "cost": None}
+    assert ask("operator", "POST", "/energy/budget", b).status_code == 403
+    for bad in ({"kwh": 0}, {"kwh": True}, {"year": "2026"}, {"site": "nope"}, {"cost": 100}):  # no tariff: no currency
+        assert ask("admin", "POST", "/energy/budget", {**b, **bad}).status_code == 400, bad
+    assert "No budget is recorded in Baler that covers these dates" in ask("viewer", "GET", "/reports/committee", range="2026-02").text
+    assert ask("admin", "POST", "/energy/budget", b).status_code == 200
+    (r,) = ask("viewer", "GET", "/energy/budget", year=2026).json()["sites"]
+    used = sum(kwh(d) * share("s1", d) for d in (FIRST + timedelta(days=i) for i in range((LAST - FIRST).days + 1)))
+    assert r["used_kwh"] == pytest.approx(used, abs=1) and r["kwh_pct"] == pytest.approx(100 * used / 365000, abs=0.1)
+    assert r["cost_pct"] is None and any("readings for 98 whole days" in n for n in r["notes"])
+    # February: 28 of the year's 365 days, so 28,000 kWh of the budget
+    feb = sum(kwh(date(2026, 2, i)) for i in range(1, 29))
+    assert committee.data(app, "2026-02", None)["budget"]["kwh"] == (1, pytest.approx(feb, abs=1), pytest.approx(28000))
+    assert f"1 building used {feb:,.0f} of 28,000 kWh ({feb / 280:.0f} %)" in ask("viewer", "GET", "/reports/committee", range="2026-02").text
+    assert ask("admin", "POST", "/energy/budget", {**b, "kwh": None}).json() == {"removed": True}
+    assert ask("viewer", "GET", "/energy/budget", year=2026).json()["sites"] == []
+    assert [c["event"] for c in app.accounts.changes(2)] == ["yearly energy budget set"] * 2
+
+
+def test_comparisons_and_budgets_are_the_callers_sites_only(two):  # noqa: F811
+    from baler import haystack_api as ha
+
+    zulu = ha.uri_to_ref(SITE["zulu"])
+    assert call(two, "admin", "POST", "/energy/budget", {"site": zulu, "year": 2026, "kwh": 5}).status_code == 200
+    for path in (f"/energy/compare?baseline={BASE}&range={LATER}", "/energy/budget?year=2026"):
+        r = call(two, "viewer", "GET", path)
+        assert r.status_code == 200 and zulu not in r.text and "zulu" not in r.text.lower(), r.text
+        assert call(two, "viewer", "GET", f"{path}&sites={zulu}").status_code == 404
+    call(two, "admin", "POST", "/energy/budget", {"site": zulu, "year": 2026})

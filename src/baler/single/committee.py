@@ -38,7 +38,7 @@ def _add(by: dict, cur: str | None, v) -> None:
 
 
 def data(app, rng: str, sites: list | None) -> dict:
-    from baler.single import energy, units
+    from baler.single import compare, energy, units
     from baler.single import findings as fx
 
     span = ranges.resolve_sites(app, rng, sites)
@@ -94,7 +94,16 @@ def data(app, rng: str, sites: list | None) -> dict:
             _add(could, cur.get(site), annual)
     for r in rows:
         r["fixed"], r["open"] = by_site.get(access.to_uri(r["site"]), (0, 0))
-    return {"first": a.isoformat(), "last": b.isoformat(), "days": days, "rows": rows, "area_unit": unit, "cost": cost,
+    # the buildings with a budget for these dates, and readings for them (#549)
+    spread, budget = compare.share(app, [r["site"] for r in rows], a, b), {"kwh": None, "cost": {}}
+    fit = [(r, spread[r["site"]]) for r in rows if r["whole_days"] >= ENOUGH * days and not r["doubtful"]]
+    kwh = [(r["kwh"], s["kwh"]) for r, s in fit if s["kwh"]]
+    budget["kwh"] = (len(kwh), sum(x for x, _s in kwh), sum(s for _x, s in kwh)) if kwh else None
+    for r, s in fit:
+        if s["cost"] and r["cost"] is not None and r["currency"] == s["currency"] and not part:
+            n, x, y = budget["cost"].get(s["currency"], (0, 0, 0))
+            budget["cost"][s["currency"]] = (n + 1, x + r["cost"], y + s["cost"])
+    return {"budget": budget, "first": a.isoformat(), "last": b.isoformat(), "days": days, "rows": rows, "area_unit": unit, "cost": cost,
             "kwh": sum(r["kwh"] or 0 for r in rows), "compared": len(both),
             "change_pct": 100 * (sum(r["day"] for r in both) / sum(r["day_before"] for r in both) - 1) if both else None,
             "fixed": fixed, "open": still, "part_cost": part, "saved": saved, "could": could, "zones": sorted({p["tz"] for p in per.values()})}
@@ -105,6 +114,15 @@ def _change(day, before) -> str:
         return "not comparable"
     pct = 100 * (day / before - 1)
     return "about the same" if abs(pct) < 0.5 else f"{abs(pct):.0f} % {'more' if pct > 0 else 'less'}"
+
+
+def _budget(b: dict, e) -> str:
+    said = [(n, f"{x:,.0f} of {y:,.0f} {unit} ({100 * x / y:.0f} %)") for unit, (n, x, y) in
+            [*([("kWh", b["kwh"])] if b["kwh"] else []), *sorted(b["cost"].items())]]
+    if not said:
+        return "No budget is recorded in Baler that covers these dates, so none is compared."
+    return ("Against budget: " + "; ".join(f"{n} building{'s' if n != 1 else ''} used {e(t)}" for n, t in said) +
+            ". A budget for these dates is the yearly one spread evenly over its days, so a season can read over or under it.")
 
 
 def _count(by: dict) -> str:
@@ -140,7 +158,7 @@ def render(d: dict) -> str:
             f"<p><b>Estimated</b>, not measured: {yearly(d['saved'])} from what was fixed; {yearly(d['could'])} still to be had from what is open. "
             "These are the yearly figures people entered on each problem. <b>Measured</b>: none on this page. <a href=\"/ui/#energy\">Compare a building with its own baseline</a> to measure one.</p>"
             f"<p class=note>The change is of the average whole day, given only where both years have readings for at least {ENOUGH:.0%} of days; it isn't adjusted for weather. "
-            f"Costs use the tariffs entered in Baler{', and leave out demand and fixed charges where the period is not whole calendar months' if d['part_cost'] else ''}. No budget is recorded in Baler, so none is compared.</p></body></html>")
+            f"Costs use the tariffs entered in Baler{', and leave out demand and fixed charges where the period is not whole calendar months' if d['part_cost'] else ''}. {_budget(d['budget'], e)}</p></body></html>")
 
 
 def register(app) -> None:

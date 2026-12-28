@@ -116,6 +116,7 @@ class App:
             calc_library,
             calcs,
             committee,
+            compare,
             connectors,
             dashboards,
             edit,
@@ -152,7 +153,7 @@ class App:
         )
 
         for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, jobs, notify, weather, sources, site_calendar,
-                    energy, occupancy, savings, committee, evidence, exports, kpis, mutes, dashboards,
+                    energy, occupancy, savings, compare, committee, evidence, exports, kpis, mutes, dashboards,
                     writes, connectors, fieldconn, audit_log, person_access, system_page, security_page, tagwork, tagsuggest, ui, api_docs):
             mod.register(self)
         from baler.single import write_guard

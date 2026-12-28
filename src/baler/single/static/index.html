@@ -357,6 +357,22 @@
     </div>
     <div id="bl-out"></div>
     <div class="chart" id="bl-chart" hidden></div>
+    <h3>Every site against its baseline</h3>
+    <p class="muted small">The same comparison for every site chosen at the top (all when none is), over the period and baseline above. The site furthest over
+      its baseline, as a percentage, comes first. A result that isn't reliable is listed with why, not ranked. Click a site for its inputs and checks.</p>
+    <div class="row wrap"><button type="button" id="ba-run">Compare every chosen site</button> <span id="ba-msg" class="small muted" role="status"></span></div>
+    <div id="ba-out"></div>
+    <form id="bu-form" class="card" hidden>
+      <p class="small"><b>Yearly budget</b>: kWh, money (in the currency of the site's tariff) or both. Leave both empty to remove it.</p>
+      <div class="row wrap">
+        <label>Site <select id="bu-site"></select></label>
+        <label>Year <input type="number" name="year" min="2000" max="2100" step="1" required></label>
+        <label>kWh <input type="number" name="kwh" min="0" step="any"></label>
+        <label>Cost <input type="number" name="cost" min="0" step="any"></label>
+        <button type="submit">Save budget</button>
+      </div>
+      <p id="bu-msg" class="small muted" role="status"></p>
+    </form>
     <form id="lim-form" class="card" hidden>
       <p class="small"><b>Limits for <span id="lim-site"></span></b>: when this site's programme requires others. Say where they are from; don't paste the document's text.</p>
       <div class="row wrap">
