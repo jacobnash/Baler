@@ -200,6 +200,25 @@
     };
   }
 
+  // the text everyone sees before signing in (#552)
+  async function loadBanner() {
+    const ok = latest("banner"), f = $("#banner-form"), msg = $("#banner-msg");
+    const draw = () => { $("#banner-preview").textContent = f.text.value.trim() || "(no message)"; };
+    let row;
+    msg.textContent = "";
+    try { row = (await api("GET", "/settings")).data.find((s) => s.key === "login_banner"); } catch (e) { if (ok()) msg.textContent = e.message; return; }
+    if (!ok()) return;
+    f.text.value = row.value;
+    draw();
+    f.oninput = draw;
+    const save = async (login_banner, said) => {
+      try { await api("PATCH", "/settings", { login_banner }); notify(said, "done"); } catch (e) { msg.textContent = e.message; return; }
+      loadBanner();
+    };
+    f.onsubmit = (ev) => { ev.preventDefault(); save(f.text.value, f.text.value.trim() ? "Message saved." : "Message cleared."); };
+    $("#banner-clear").onclick = () => save("", "Message cleared.");
+  }
+
   async function loadSessions() {
     const ok = latest("sessions"), list = $("#session-list");
     let got;
@@ -278,6 +297,7 @@
     if (!box.dataset.wired) { box.dataset.wired = "1"; box.addEventListener("toggle", () => { if (box.open) loadAudit(); }); $("#user-signins-event").addEventListener("change", loadAudit); }
     load();
     loadRules();
+    loadBanner();
     loadSessions();
   }
 

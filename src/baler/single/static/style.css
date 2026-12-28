@@ -78,6 +78,7 @@ label.small, .row label { display: inline-flex; align-items: center; gap: .25rem
 .row > input { flex: 1; min-width: 0; }
 .card { border: 1px solid var(--border-subtle); border-radius: 8px; padding: .75rem; background: var(--panel); margin: .5rem 0; }
 .narrow { max-width: 360px; margin: 2rem auto; }
+.login-banner { max-width: 640px; margin: 1rem auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 textarea.code { width: 100%; tab-size: 4; resize: vertical; }
 
 .split { display: flex; gap: .75rem; align-items: flex-start; }

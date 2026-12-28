@@ -605,7 +605,10 @@ def _core_routes(app: App) -> None:
 
     @app.route("GET", "/auth/setup")
     def setup_state(h, app, path, query, body):
-        send_json(h, 200, {"needsSetup": app.accounts.user_count() == 0})
+        from baler.single import site_settings
+
+        banner = site_settings.get(app, "login_banner")  # an admin's words, for anyone who opens the sign-in form (#552)
+        send_json(h, 200, {"needsSetup": app.accounts.user_count() == 0, **({"banner": banner} if banner else {})})
 
     @app.route("POST", "/auth/setup")
     def setup(h, app, path, query, body):

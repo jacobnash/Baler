@@ -44,7 +44,8 @@ ROUTES = {
     "GET /docs/api": "This page: every route the server answers, by area. No sign-in needed.",
     # signing in, users and keys
     "GET /health": "Whether the server is running, its version, and counts of users, points and readings. No sign-in needed.",
-    "GET /auth/setup": "{needsSetup}: true until the first admin is created. No sign-in needed.",
+    "GET /auth/setup": "{needsSetup, banner?}: needsSetup is true until the first admin is created; banner is the text an "
+                       "admin set to show before sign-in (the setting login_banner). No sign-in needed.",
     "POST /auth/login": "{email, password}: sign in. The answer carries the token to send with every other request. After "
                         "several wrong passwords the next try has to wait.",
     "POST /auth/logout": "End this session. An API key is revoked by an admin instead.",

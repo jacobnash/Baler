@@ -176,6 +176,7 @@
     try {
       const { data } = await api("GET", "/auth/setup");
       setupMode = !!data.needsSetup;
+      $("#login-banner").textContent = data.banner || ""; $("#login-banner").hidden = !data.banner;
     } catch { setupMode = false; }
     $("#login-title").textContent = setupMode ? "Create the admin account" : "Log in";
     $("#login-hint").textContent = setupMode ? "First run: this account can add other users, rules and scripts." : "";

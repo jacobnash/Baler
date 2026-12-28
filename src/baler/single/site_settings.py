@@ -26,7 +26,9 @@ DEFAULTS = {"reason_required": {"accept": True, "rollback": True, "delete": True
                          "comfort_off_by_f": 2.0, "comfort_minutes": 30, "not_reporting_minutes": 120,
                          "link_days": 14, "new_since_days": 30},
             "finding_rules": {},
-            "sign_in": {"password_kinds": 1, "password_days": 0, "idle_minutes": 30, "idle_minutes_viewer": 0}}
+            "sign_in": {"password_kinds": 1, "password_days": 0, "idle_minutes": 30, "idle_minutes_viewer": 0},
+            "login_banner": ""}
+BANNER_MAX = 2000  # characters
 IDLE_MIN = 5  # a session's last use is kept to the minute (accounts.TOUCH_S): a shorter limit would not be one
 SIGN_IN_LIMITS = {"password_kinds": (1, 4), "password_days": (0, 3650), "idle_minutes": (0, 720),
                   "idle_minutes_viewer": (0, 720)}  # 720: a sign-in lasts 12 hours at most (auth.SESSION_TTL_SECONDS)
@@ -58,7 +60,8 @@ DOCS = {"reason_required": "for which calc actions a reason must be given: " + "
                    "password_days, how old a password may be before its owner must choose another at sign-in (0: any "
                    "age); idle_minutes, how long an admin's or operator's session lasts without use, and "
                    "idle_minutes_viewer, a viewer's (0: never ended for that, e.g. a wall display's own viewer account; "
-                   f"else {IDLE_MIN} to 720). `rules` says what always applies"}
+                   f"else {IDLE_MIN} to 720). `rules` says what always applies",
+        "login_banner": f"text shown above the sign-in form to anyone who opens it, up to {BANNER_MAX} characters; empty: none"}
 
 
 def _sign_in_rules() -> list[str]:
@@ -168,6 +171,10 @@ def _check(key: str, value):
                 raise SettingError(f"sign_in.{k} is a whole number from {lo} to {hi}")
             if k.startswith("idle_") and 0 < v < IDLE_MIN:
                 raise SettingError(f"sign_in.{k} is 0 (never) or at least {IDLE_MIN} minutes")
+    if key == "login_banner":
+        if not isinstance(value, str) or len(value) > BANNER_MAX:
+            raise SettingError(f"login_banner is text, up to {BANNER_MAX} characters")
+        value = value.strip()
     if key == "display_units" and value not in ("SI", "IP"):
         raise SettingError("display_units is SI or IP")
     return value

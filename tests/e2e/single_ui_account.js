@@ -1,5 +1,5 @@
 // The account page, for every role (tests/test_single_ui_account.py): the name in the header opens it, and a
-// password is changed there (#577).
+// password is changed there (#577). The message before sign-in (#552).
 const { chromium } = require("playwright");
 const { BASE, PASS } = process.env, SHOTS = process.env.SHOTS || "";
 const T = 60000;
@@ -20,6 +20,31 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.waitForSelector("#view-today:not([hidden])", { timeout: T });
   }
   await p.goto(BASE + "/ui/", { timeout: T });
+
+  // the message before sign-in (#552): previewed as typed, shown to someone not signed in, and cleared
+  const stranger = async () => {
+    const q = await (await b.newContext({ viewport: { width: 390, height: 800 } })).newPage();
+    await q.goto(BASE + "/ui/", { timeout: T, waitUntil: "networkidle" });
+    const seen = await q.isVisible("#login-banner") ? await q.textContent("#login-banner") : "";
+    if (SHOTS && seen) await q.screenshot({ path: `${SHOTS}/account-banner.png` });
+    await q.close();
+    return seen;
+  };
+  const words = "Authorized use only.\n<b>Activity is recorded.</b>";
+  check(await stranger() === "", "no message before sign-in until an admin sets one");
+  await signIn("admin", PASS);
+  await p.click("a[data-tab=users]");
+  await p.waitForSelector("#banner-preview:has-text('(no message)')", { timeout: T });
+  await p.fill("#banner-form [name=text]", words);
+  check(await p.textContent("#banner-preview") === words, "the message is previewed as it is typed");
+  if (SHOTS) await p.locator("#banner-form").screenshot({ path: `${SHOTS}/account-banner-form.png` });
+  await p.click("#banner-form button[type=submit]");
+  await p.waitForSelector("#toast .toast:has-text('Message saved')", { timeout: T });
+  check(await stranger() === words, "someone not signed in sees it, as plain text");
+  await p.click("#banner-clear");
+  await p.waitForSelector("#toast .toast:has-text('Message cleared')", { timeout: T });
+  check(await stranger() === "", "and not once it is cleared");
+
   for (const role of ["admin", "operator", "viewer"]) {
     await signIn(role, PASS);
     await p.click("#who");

@@ -35,6 +35,7 @@
 <main tabindex="-1">
   <!-- 1. first run / login -->
   <section id="view-login" class="view" hidden>
+    <p id="login-banner" class="card login-banner" hidden></p>
     <form id="login-form" class="card narrow" autocomplete="on">
       <h1 id="login-title">Log in</h1>
       <p id="login-hint" class="muted"></p>
@@ -655,6 +656,16 @@
       <p><label>Sign out viewers after <input name="idle_minutes_viewer" type="number" min="0" max="720" step="1" required> minutes without use (0: never, so that a wall display with a viewer account of its own stays on)</label></p>
       <button type="submit" id="sign-in-save">Save rules</button>
       <span id="sign-in-msg" class="small error"></span>
+    </form>
+    <form id="banner-form" class="card">
+      <h2 class="sub">Message before sign-in</h2>
+      <p class="muted small">Anyone who opens this server sees it above the sign-in form, so put nothing private in it. Empty: no message.</p>
+      <textarea name="text" rows="4" maxlength="2000" aria-label="Message before sign-in" style="width:100%"></textarea>
+      <p class="muted small">Preview</p>
+      <p id="banner-preview" class="card login-banner"></p>
+      <button type="submit">Save message</button>
+      <button type="button" id="banner-clear">Clear message</button>
+      <span id="banner-msg" class="small error"></span>
     </form>
     <div class="card">
       <h2 class="sub">Open sessions</h2>
