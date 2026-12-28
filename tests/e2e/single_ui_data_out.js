@@ -53,7 +53,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     check(out.length === 2 && /Riverside Hospital/.test(out[1]) && /valve stuck,freed it,55,75,design/.test(out[1]), "the excursions as a file, the site on the row: " + out[1]);
     const [pack] = await Promise.all([ctx.waitForEvent("page"), p.click("#chart-limits .limits-print")]);
     await pack.waitForFunction(() => /Reviewed by/.test(document.body.textContent), null, { timeout: T });
-    check(/valve stuck/.test(await pack.textContent("body")) && (await pack.locator("svg line").count()) === 2, "the page to print has the note and both limit lines");
+    check(/valve stuck/.test(await pack.textContent("body")) && (await pack.locator('svg line[stroke="#b00"]').count()) === 2, "the page to print has the note and both limit lines");
     if (SHOTS) await pack.screenshot({ path: SHOTS + "evidence-report.png", fullPage: true });
     await pack.close();
     await shot("limits");
@@ -117,7 +117,12 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     check(/heating and cooling degree days/.test(await p.textContent("#wx-loses")) && await p.inputValue("#wx-lat") === "42.36", "the site's page says what it goes without until its weather is read");
     check(!/HTTPConnection|127\.0\.0\.1/.test(await p.textContent("#view-points")), "a failed read is said in plain words");
     await shot("site-weather");
-    // STEP last
+    // signed out: none of it is left for whoever signs in next in this tab
+    await p.click("#logout");
+    await p.waitForSelector("#login-form:not([hidden])", { timeout: T });
+    const left = await p.evaluate(() => [document.querySelector("#export-form").site.options.length, document.querySelector("#chart-limits").textContent,
+      document.querySelector("#point-calc").textContent, document.querySelector("#en-files").hidden]);
+    check(JSON.stringify(left) === '[0,"","",true]', "nothing of it stays after signing out: " + JSON.stringify(left));
 
     check(!errs.length, "no page errors: " + errs.join("; "));
     check(!external.length, "no request left the server: " + external.join());

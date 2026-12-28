@@ -292,7 +292,8 @@
     $("#key-new").hidden = true;
     $("#rule-form").reset(); $("#rule-form").id.value = ""; $("#rule-form-msg").textContent = "";
     $("#calc-editor").replaceChildren(); $("#calc-editor").hidden = true;
-    $("#user-form").site.replaceChildren();
+    $("#user-form").site.replaceChildren(); $("#export-form").site.replaceChildren(); $("#export-msg").textContent = "";
+    EN.shown = null; $("#en-files").hidden = true;  // the figures its buttons would save were the last user's
     $("#password-form").reset();
     resetPoints();  // the tree and chart were the last user's: their sites (item 8)
     showLogin();
@@ -1752,9 +1753,9 @@
   // signing out: the next user loads their own tree (another user may be limited to other sites)
   function resetPoints() {
     P.seq++;
-    Object.assign(P, { loaded: false, current: null });
+    Object.assign(P, { loaded: false, current: null, shown: null });
     for (const m of [P.checked, P.his, P.recs]) m.clear();
-    for (const id of ["tree", "chart", "chart-legend", "chart-msg", "point-title", "point-calc", "ctl-panel", "tags", "overrides-list"]) $(`#${id}`).replaceChildren();
+    for (const id of ["tree", "chart", "chart-legend", "chart-msg", "chart-limits", "point-title", "point-calc", "ctl-panel", "tags", "overrides-list"]) $(`#${id}`).replaceChildren();
     $("#chart")._chart = null;  // its canvases went: the chart's resize observer draws nothing until the next draw
     $("#overrides").hidden = true;
   }

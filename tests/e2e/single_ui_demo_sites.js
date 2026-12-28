@@ -35,8 +35,8 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   check(school[4].endsWith(" CAD") && school[8].endsWith("kWh/m²"), `the school's cost in CAD and its kWh per m²: ${school[4]}, ${school[8]}`);
   // round-3 review: each degree-day figure carries its unit (°F·day, °C·day); an unknown base says not judged
   const dd = await p.$$eval("#en-table tbody tr[data-site]", (l) => l.map((tr) => [tr.dataset.site, tr.cells[9].textContent, tr.cells[10].textContent]));
-  check(dd.length >= 2 && dd.every(([, h, c]) => [h, c].every((x) => /·day$/.test(x) || /^not judged/.test(x) || x === "–"))
-    && dd.some(([, h]) => /°F·day$/.test(h)) && dd.find(([s]) => s === "Demo School")[1].startsWith("not judged"),
+  check(dd.length >= 2 && dd.every(([, h, c]) => [h, c].every((x) => /·day( \((simulated|estimated)\))?$/.test(x) || /^not judged/.test(x) || x === "–"))
+    && dd.some(([, h]) => /°F·day \(simulated\)$/.test(h)) && dd.find(([s]) => s === "Demo School")[1].startsWith("not judged"),
     `each HDD and CDD with its unit, or not judged: ${JSON.stringify(dd)}`);
   // #558: any column ranks the sites, in one unit of area; costs in two currencies each within its own
   const order = () => p.$$eval("#en-table tbody tr[data-site]", (l) => l.map((tr) => tr.dataset.site));
