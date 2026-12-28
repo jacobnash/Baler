@@ -403,6 +403,13 @@
       </div>
     </form>
 
+    <h3>Did the buildings shut down?</h3>
+    <p class="muted small">For a closure in the calendar: whether each building chosen at the top went down as it did in its earlier closures, what it cost if it didn't,
+      and what kept running.</p>
+    <div class="row wrap"><label>Closure <select id="sd-pick"></select></label> <button type="button" id="sd-run">Check</button>
+      <span id="sd-msg" class="small muted" role="status"></span></div>
+    <div id="sd-out"></div>
+
     <h3>Days the building was open</h3>
     <p class="muted small">A deep saving can look like a closure to a meter. When an admin records that the building was open and occupied,
       its baseline stops asking and shows the result, with who confirmed it. For the site chosen above.</p>

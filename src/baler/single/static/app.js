@@ -864,6 +864,7 @@
     $("#cal-form").hidden = !canCal();
     $("#open-form").hidden = $("#bu-form").hidden = user.role !== "admin";
     loadCalendar();
+    loadClosures();
     loadTariffs();  // every role sees the tariffs, read-only; admins change them (acceptance run 3)
     showEnergy();
   }
@@ -1136,25 +1137,58 @@
       { name: "expected, low", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.low), color: "#999", faint: true },
       { name: "expected, high", unit: "kWh/day", t, v: Float64Array.from(r.daily, (d) => d.high), color: "#999", faint: true }], { ...closed, zone: r.tz });
   });
+  // the sites chosen at the top (every one when none is), ten at a time: a year's readings of 300 sites are no one request
+  async function inTens(msg, ok, one) {
+    const picked = selected($("#en-sites")), ids = picked.length ? picked : EN.choices.sites.map((s) => s.id);
+    try {
+      for (let i = 0; i < ids.length; i += 10) {
+        msg.textContent = `${i} of ${plural(ids.length, "site")} done…`;
+        await one(ids.slice(i, i + 10).join(","));
+        if (!ok()) return false;
+      }
+      return true;
+    } catch (e) { if (ok()) msg.textContent = e.message; return false; }
+  }
+  // #561: a closure in the calendar, and whether each building shut down over it
+  async function loadClosures() {
+    const ok = latest("closures"), today = BalerChart.wall(Date.now(), "UTC").slice(0, 10), rows = (await calendarOf()).filter((e) => e.from <= today);
+    if (!ok()) return;
+    const by = new Map(rows.sort((a, b) => b.from.localeCompare(a.from)).map((e) => [`${e.from}..${e.to}`, `${e.from}${e.to === e.from ? "" : ` to ${e.to}`}${e.label ? ` (${e.label})` : ""}`]));
+    $("#sd-pick").replaceChildren(...[...by].map(([value, label]) => h("option", { value }, label)));
+    $("#sd-run").disabled = !by.size;
+    if (!by.size) $("#sd-msg").textContent = "No closed days are in the calendar yet.";
+  }
+  $("#sd-run").addEventListener("click", async () => {
+    const msg = $("#sd-msg"), ok = latest("shutdown"), [from, to] = $("#sd-pick").value.split(".."), rows = [];
+    let says = "";
+    $("#sd-out").replaceChildren();
+    if (!await inTens(msg, ok, async (sites) => { const { data } = await api("GET", `/energy/shutdown?${new URLSearchParams({ from, to, sites })}`); says = data.says; rows.push(...data.sites); })) return;
+    const order = ["did not", "partly", "can't tell", "shut down", "not closed then", "no calendar"];
+    rows.sort((a, b) => order.indexOf(a.result) - order.indexOf(b.result) || (b.extra_kwh || 0) - (a.extra_kwh || 0));
+    msg.textContent = order.map((o) => [o, rows.filter((r) => r.result === o).length]).filter(([, n]) => n).map(([o, n]) => `${n} ${o}`).join(", ");
+    $("#sd-out").replaceChildren(h("div", { class: "scroll" }, h("table", { class: "grid small", id: "sd-table" },
+      h("thead", {}, h("tr", {}, ["Building", "Shut down?", "Extra energy", "Extra cost", "Kept running", "Why"].map((c) => h("th", {}, c)))),
+      h("tbody", {}, rows.map((r) => h("tr", { "data-site": r.dis }, h("td", {}, r.dis), h("td", {}, h("b", { class: r.result === "did not" || r.result === "partly" ? "warn" : "" }, r.result)),
+        h("td", { class: "num" }, r.extra_kwh == null ? "" : `about ${fmt1(r.extra_kwh)} kWh`),
+        h("td", { class: "num" }, !r.money ? "" : r.money.value == null ? "no tariff" : `about ${fmt2(r.money.value)} ${r.money.currency}`),
+        h("td", {}, (r.running || []).map((u) => h("div", {}, `${u.dis}: on ${fmt1(u.hours_on)} of ${fmt1(u.hours)} h`)),
+          (r.findings || []).map((f) => h("div", {}, h("a", { href: `#findings/${f.id}` }, `F-${f.number}`), ` ${f.title}: happening through the closure`)),
+          r.running && !r.running.length && !r.findings.length ? "no unit's run status or finding shows it" : ""),
+        h("td", { class: "small" }, r.why || `On ${plural(r.days, "closed weekday")} it used ${fmt1(r.actual_day_kwh)} kWh a day, against ${fmt1(r.working_day_kwh)} on a working day and ${fmt1(r.shut_day_kwh)} on ${r.compared_with} (${plural(r.compared_days, "day")}).`,
+          r.caution ? h("div", { class: "warn" }, `${r.caution}.`) : "")))))), h("p", { class: "small muted" }, says, " Extra cost is at the energy rate, without demand or fixed charges."));
+  });
   // #549: every chosen site against its own baseline, ten at a time, with each one's budget for the year beside it
   $("#ba-run").addEventListener("click", async () => {
     const from = $("#bl-from").value, to = $("#bl-to").value, msg = $("#ba-msg"), ok = latest("compare-all");
     if (!from || !to || from > to) { msg.textContent = "Choose the baseline's first and last day above."; return; }
-    const picked = selected($("#en-sites")), ids = picked.length ? picked : EN.choices.sites.map((s) => s.id);
     const rows = [], budget = {}, range = $("#en-range").value;
     $("#ba-out").replaceChildren();
-    try {
-      for (let i = 0; i < ids.length; i += 10) {
-        msg.textContent = `comparing: ${i} of ${plural(ids.length, "site")} done…`;
-        const sites = ids.slice(i, i + 10).join(",");
-        const { data } = await api("GET", `/energy/compare?${new URLSearchParams({ baseline: `${from}..${to}`, range, sites })}`);
-        if (!ok()) return;
-        rows.push(...data.sites);
-        const { data: b } = await api("GET", `/energy/budget?${new URLSearchParams({ year: data.sites[0].last.slice(0, 4), sites })}`);
-        if (!ok()) return;
-        b.sites.forEach((x) => { budget[x.site] = x; });
-      }
-    } catch (e) { if (ok()) msg.textContent = e.message; return; }
+    if (!await inTens(msg, ok, async (sites) => {
+      const { data } = await api("GET", `/energy/compare?${new URLSearchParams({ baseline: `${from}..${to}`, range, sites })}`);
+      const { data: b } = await api("GET", `/energy/budget?${new URLSearchParams({ year: data.sites[0].last.slice(0, 4), sites })}`);
+      rows.push(...data.sites);
+      b.sites.forEach((x) => { budget[x.site] = x; });
+    })) return;
     rows.sort((a, b) => b.ranked - a.ranked || (a.ranked ? b.difference_pct - a.difference_pct : a.dis.localeCompare(b.dis)));
     const sign = (v, f) => `${v > 0 ? "+" : ""}${f(v)}`, n = rows.filter((r) => r.ranked).length;
     msg.textContent = `${n} ranked, ${rows.length - n} not ranked`;
@@ -1252,6 +1286,7 @@
     $("#cal-msg").textContent = "Added. Press Show or Compare again to see the charts with it.";
     f.reset();
     loadCalendar();
+    loadClosures();
   });
   async function loadTariffs() {
     const ok = latest("tariffs");

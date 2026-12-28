@@ -217,3 +217,71 @@ def test_comparisons_and_budgets_are_the_callers_sites_only(two):  # noqa: F811
         assert r.status_code == 200 and zulu not in r.text and "zulu" not in r.text.lower(), r.text
         assert call(two, "viewer", "GET", f"{path}&sites={zulu}").status_code == 404
     call(two, "admin", "POST", "/energy/budget", {"site": zulu, "year": 2026})
+
+
+def test_each_building_is_said_to_have_shut_down_partly_or_not_with_the_extra_energy(live):
+    """In the break the hospital's weekdays go from 2,400 to 960, its weekend level: shut down. A closure entered on five
+    ordinary working days did not go down at all."""
+    from baler.single import history
+
+    app, ask, s1, s2 = live
+    get = lambda who="viewer", a="2026-03-16", b="2026-03-22", **k: ask(who, "GET", "/energy/shutdown", **{"from": a, "to": b}, **k).json()["sites"]
+    assert [r["result"] for r in get()] == ["no calendar"] * 2
+    t = ask("admin", "POST", "/energy/tariffs", {"name": "Flat", "energy_rate": 0.2}).json()
+    ask("admin", "POST", "/energy/sites", {"site": s1, "tariff_id": t["id"]})
+    fan = "urn:point:haystack/site/s1.ahu1.sfs"
+    with app.pool.connection() as conn:  # the fan on for the first four days of the five
+        t0 = datetime(2026, 2, 2, tzinfo=NY)
+        history.write_point_values(conn, [(fan, i < 4 * 96, t0 + timedelta(minutes=15 * i), None) for i in range(5 * 96)])
+        now = t0.timestamp()
+        fid = conn.execute("INSERT INTO findings (site, number, kind, subject, title, class, state, first_seen, last_seen, created_at, updated_at) "
+                           "VALUES (?, 7, 'manual', 'x', 'Fan on at night', 'energy', 'new', ?, ?, ?, ?)", (s1, now, now, now, now)).lastrowid
+        aid = conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, cleared_at) VALUES ('r', ?, 'on', 'high', ?, ?)",
+                           (fan, now, now + 4 * 86400)).lastrowid
+        conn.execute("INSERT INTO finding_occurrences (finding_id, alarm_id, point_uri, opened_at, seen_at) VALUES (?, ?, ?, ?, ?)", (fid, aid, fan, now, now))
+    try:
+        ask("admin", "POST", "/calendar", [{"site": s1, "from": "2026-02-02", "to": "2026-02-06", "kind": "closed"},
+                                           {"site": s1, "from": "2026-03-16", "to": "2026-03-22", "kind": "closed"}])
+        by = {r["site"]: r for r in get()}
+        assert by[s2]["result"] == "no calendar"
+        # its earlier closure was no shut-down (2,400), so its weekends are the measure
+        r = by[s1]
+        assert r["result"] == "shut down" and "weekend days" in r["compared_with"] and r["extra_kwh"] < 120, r  # the wobble
+        by = {r["site"]: r for r in get(a="2026-02-02", b="2026-02-06")}
+        r = by[s1]
+        week = [kwh(date(2026, 2, 2) + timedelta(days=i)) for i in range(5)]
+        assert r["result"] == "did not" and r["days"] == 5 and r["actual_day_kwh"] == pytest.approx(sum(week) / 5, abs=0.1)
+        assert r["extra_kwh"] == pytest.approx(sum(week) - 5 * r["shut_day_kwh"], abs=1) == pytest.approx(5 * 1440, abs=150)
+        assert r["money"]["value"] == pytest.approx(r["extra_kwh"] * 0.2, abs=0.01)
+        assert [(u["hours_on"], u["hours"]) for u in r["running"]] == [(96.0, 120.0)] and "AHU" in r["running"][0]["dis"]
+        assert [(f["number"], f["title"]) for f in r["findings"]] == [(7, "Fan on at night")]
+        assert {x["result"] for x in get(a="2026-01-12", b="2026-01-16")} == {"not closed then", "no calendar"}
+        assert ask("viewer", "GET", "/energy/shutdown", **{"from": "2026-02-06", "to": "2026-02-02"}).status_code == 400
+    finally:
+        for e in ask("admin", "GET", "/calendar").json():
+            ask("admin", "DELETE", f"/calendar/{e['id']}")
+        ask("admin", "DELETE", f"/energy/tariffs/{t['id']}")
+
+
+def test_a_building_part_way_down_is_partly_and_is_judged_by_its_own_earlier_closure():
+    from baler.single import shutdown
+
+    days = [(date(2026, 1, 5) + timedelta(days=i)).isoformat() for i in range(84)]
+    level = lambda d: 400.0 if date.fromisoformat(d).weekday() >= 5 else 1000.0
+    cal = {d: {"kind": "closed"} for d in days if "2026-01-19" <= d <= "2026-01-23" or "2026-02-16" <= d <= "2026-02-20"}
+    def at(now, before=200.0):
+        return shutdown.judge({d: (before if d < "2026-02" else now) if d in cal else level(d) for d in days}, cal, "2026-02-16", "2026-02-20")
+    # working 1,000, shut 200: 600 is half way down, and 400 a day over five days is 2,000 extra
+    r = at(600.0)
+    assert (r["result"], r["down_pct"], r["extra_kwh"], r["compared_with"]) == ("partly", 50, 2000.0, "its earlier closures")
+    assert [at(x)["result"] for x in (400.0, 401.0, 800.0, 801.0, 150.0)] == ["shut down", "partly", "partly", "did not", "shut down"]
+    assert at(150.0)["extra_kwh"] == 0
+
+
+def test_the_shutdown_check_is_the_callers_sites_only(two):  # noqa: F811
+    from baler import haystack_api as ha
+
+    zulu = ha.uri_to_ref(SITE["zulu"])
+    r = call(two, "viewer", "GET", "/energy/shutdown?from=2026-02-02&to=2026-02-06")
+    assert r.status_code == 200 and len(r.json()["sites"]) == 1 and zulu not in r.text
+    assert call(two, "viewer", "GET", f"/energy/shutdown?from=2026-02-02&to=2026-02-06&sites={zulu}").status_code == 404
