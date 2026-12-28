@@ -230,6 +230,7 @@ SLOW_FILES = {
     "tests/test_single_kpi_rollup_walk.py": 49.0,
     "tests/test_single_calcs_each.py": 45.0,
     "tests/test_single_field_connectors.py": 45.0,
+    "tests/test_single_bacnet_proof.py": 85.0,  # a real driver and a simulated device: waits out polls and alarms
     "tests/test_single_findings_pack_history.py": 76.0,  # measured locally: rule packs replayed over a site's history
     "tests/test_single_users.py": 35.0,
     "tests/test_single_mqtt.py": 33.0,

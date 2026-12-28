@@ -64,6 +64,15 @@ def test_the_standard_image_includes_the_bacnet_driver_at_a_fixed_version():
                      (root / "pyproject.toml").read_text(), re.MULTILINE)
 
 
+def test_ci_installs_the_driver_the_live_tests_need():
+    """#617: they skip where it is missing, so CI passed without running them."""
+    ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+    unit = ci.split("  unit-shard:\n", 1)[1].split("\n  unit:\n", 1)[0]
+    before = unit.split('- run: pytest -m "not integration"', 1)[0]
+    assert "^bacnet = " in before and "import windrow.api, windrow.mock_device, bacpypes3" in before
+    assert '"BALER_WINDROW_PYTHON=' in before and '"WINDROW_PYTHON=' in before  # both names the tests read
+
+
 def test_only_reads_and_connection_changes_go_through_baler():
     assert connectors.allowed("GET", "connections") == "operator"
     assert connectors.allowed("GET", "connections/abc/alarms") == "operator"
