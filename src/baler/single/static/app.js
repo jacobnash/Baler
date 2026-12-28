@@ -219,6 +219,8 @@
     location.hash = "";
   });
   window.addEventListener("storage", (ev) => {  // logged out in another tab: here too, but the token is not this tab's to
+    // a new sign-in in another tab (a session that ended by itself, then someone else): this tab starts again as them
+    if (ev.key === TOKEN && ev.newValue && user) { leave(); start(); return; }
     if (ev.key !== "baler.forget") return;     // remove: someone else may be signed in with it by now
     forgetDrafts();
     $("#code").value = "";
