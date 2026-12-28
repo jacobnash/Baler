@@ -652,11 +652,11 @@ class SingleAccounts:
 
     def person_of(self, claims: dict) -> str | None:
         """The id of the user a caller is: their own, or the one an API key was made for (None: made for nobody)."""
+        uid = claims.get("sub")
         if claims.get("kind") != "api_key":
-            return claims.get("sub")
+            return uid
         with self.pool.connection() as conn:
-            got = conn.execute("SELECT user_id FROM api_keys WHERE id = ? AND revoked_at IS NULL",
-                               (claims.get("sub"),)).fetchone()
+            got = conn.execute("SELECT user_id FROM api_keys WHERE id = ? AND revoked_at IS NULL", (uid,)).fetchone()
         return got[0] if got else None
 
     def may_save_code(self, claims: dict | None) -> bool:

@@ -57,7 +57,9 @@ def _snapshot(a) -> str:
     with a.pool.connection() as conn:
         names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
         for n in names:
-            for row in conn.execute(f'SELECT * FROM "{n}"').fetchall():
+            # but the record of the refusal itself: a connector path Baler doesn't pass on is audited
+            but = " WHERE event != 'change refused'" if n == "auth_audit" else ""
+            for row in conn.execute(f'SELECT * FROM "{n}"{but}').fetchall():
                 h.update(repr((n, tuple(row))).encode())
     return h.hexdigest()
 
