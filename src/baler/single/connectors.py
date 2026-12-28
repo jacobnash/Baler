@@ -75,7 +75,10 @@ STOPPED_SCHEMA = """CREATE TABLE IF NOT EXISTS connector_stopped (
 # Who-Is goes to every device on the network, and a router forwards it onto slow MS/TP trunks: one
 # discovery at most every this many seconds, however often someone clicks.
 WHOIS_GAP = float(os.environ.get("BALER_WHOIS_GAP", "30"))
-ALARMS_S = 5.0  # the longest that turning alarm receiving off may hold up its caller: a sweep also ends overrides
+# the longest that turning alarm receiving off may hold up its caller (a sweep also ends overrides), and that a change
+# to a connection waits for another
+ALARMS_S = 5.0
+BUSY = "another change to a connection is under way: try again in a moment"
 DEFAULTS = {"enabled": False, "address": "", "site": "local", "foreign": "", "ttl": 300, "network": None}
 INSTANCE = "baler"  # the instance id of the Windrow Baler runs itself (cmd/<site>/baler/...)
 
@@ -202,6 +205,16 @@ class Windrow:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+
+    @contextlib.contextmanager
+    def changing(self):
+        """Hold alarm_lock. Yields False if it isn't free within ALARMS_S (the driver may be hanging)."""
+        got = self.alarm_lock.acquire(timeout=ALARMS_S)
+        try:
+            yield got
+        finally:
+            if got:
+                self.alarm_lock.release()
 
     # --- settings
     def settings(self) -> dict:
@@ -441,13 +454,15 @@ def commands_switched(app, site: str, on: bool, who: str, reason: str, by: dict 
         return {"alarms_pending": None, "alarms": "This server doesn't run that connector. Receiving controllers' alarms "
                 "is turned on and off where it runs: this switch didn't change it."}
     with app.pool.connection() as conn:
-        conn.execute("DELETE FROM connector_settings WHERE name = 'alarms_off'")
-        if not on:
-            conn.execute("INSERT INTO connector_settings (name, value, by, ts) VALUES ('alarms_off', ?, ?, ?)",
+        if on:  # unless another admin has turned commands off since: what that asked for stays
+            conn.execute("DELETE FROM connector_settings WHERE name = 'alarms_off' AND EXISTS "
+                         "(SELECT 1 FROM write_sites WHERE site = ? AND enabled = 1)", (site,))
+        else:
+            conn.execute("INSERT OR REPLACE INTO connector_settings (name, value, by, ts) VALUES ('alarms_off', ?, ?, ?)",
                          (json.dumps({"reason": reason, "said": []}), who, time.time()))
-    if on:  # a sweep under way stops at its next step: wait for it, so nothing is turned off after this answers
-        if app.windrow.alarm_lock.acquire(timeout=ALARMS_S):
-            app.windrow.alarm_lock.release()
+    if on:
+        with app.windrow.changing():  # a sweep under way stops at its next step: nothing is turned off after this answers
+            pass
         return {"alarms_pending": False, "alarms": "Turning commands on doesn't start receiving controllers' alarms again."}
     left = _alarms_off(app, by, wait=ALARMS_S)
     return {"alarms_pending": left, "alarms": "The connector didn't confirm that it stopped receiving controllers' alarms: "
@@ -476,8 +491,10 @@ def _alarms_off(app, by: dict | None = None, wait: float = 0.0) -> bool:
         return True
     try:
         conns = connections(app, timeout=max(0.2, end - time.monotonic()))
-        left = conns is None
-        for c in conns or []:
+        left, row = conns is None, pending()
+        # those that failed go last, the latest at the very end: one that never answers doesn't keep the others waiting
+        said = json.loads(row[0])["said"] if row else []
+        for c in sorted(conns or [], key=lambda c: said.index(c["id"]) if c["id"] in said else -1):
             if not c.get("forward_alarms"):
                 continue
             row, rest = pending(), end - time.monotonic()
@@ -495,7 +512,7 @@ def _alarms_off(app, by: dict | None = None, wait: float = 0.0) -> bool:
                 left = True
                 with app.pool.connection() as conn:
                     conn.execute("UPDATE connector_settings SET value = ? WHERE name = 'alarms_off' AND ts = ?",
-                                 (json.dumps({**asked, "said": sorted({*asked["said"], c["id"]})}), row[2]))
+                                 (json.dumps({**asked, "said": [i for i in asked["said"] if i != c["id"]] + [c["id"]]}), row[2]))
                 if status in (502, 503):
                     return True  # not answering: the others would only wait as long
         if not left:
@@ -723,7 +740,11 @@ def register(app) -> None:
         # Any other edit renews what is there. Turning it off again is never refused.
         parts, body = sub.strip("/").split("/"), detail if isinstance(detail, dict) else {}
         # one at a time with turning alarms off (_alarms_off): what the gate saw still holds when the driver is told
-        with app.windrow.alarm_lock if change and parts[0] == "connections" else contextlib.nullcontext():
+        with app.windrow.changing() if change and parts[0] == "connections" else contextlib.nullcontext(True) as ours:
+            if not ours:
+                audit(who, action, sub, detail, ok=False, error=BUSY)
+                send_json(h, 503, {"error": BUSY})
+                return
             want = body.get("forward_alarms")
             moves = method == "PATCH" and want is not False and bool({"device_address", "device_name"} & set(body))
             kind = "/".join(parts[:-1])
@@ -800,8 +821,12 @@ def register(app) -> None:
         claims = guard(h, "operator", "retry", cid)
         if not claims:
             return
-        with app.windrow.alarm_lock:
-            conns, answer = _retry(app, cid)
+        with app.windrow.changing() as ours:
+            conns, answer = _retry(app, cid) if ours else (None, None)
+        if not ours:
+            audit(_who(app, claims), "retry", cid, None, ok=False, error=BUSY)
+            send_json(h, 503, {"error": BUSY})
+            return
         conn = next((c for c in conns or [] if c.get("id") == cid), None)
         if conn is None:
             send_json(h, 503 if conns is None else 404,

@@ -314,6 +314,58 @@ def test_alarms_being_turned_on_while_commands_go_off_do_not_stay_on(receiving):
     assert rows() == [("admin@example.com", "off", True, "leak"), ("admin@example.com", "on", True, "wanted")]
 
 
+def test_turning_commands_on_leaves_what_a_later_turning_off_asked_for(receiving, monkeypatch):
+    app, held, switch, _rows, _call = receiving
+    real, order = connectors.commands_switched, []
+
+    def overtaken(app_, site, on, *a):
+        """Between "on" saving its switch and its last step, another admin turns commands off."""
+        if on and not order:
+            order.append("off")
+            held["silent"] = True
+            assert switch(False, "leak")["alarms_pending"] is True
+            del held["silent"]
+        return real(app_, site, on, *a)
+    monkeypatch.setattr(connectors, "commands_switched", overtaken)
+    assert switch(True, "leak fixed")["enabled"] is False and order == ["off"]
+    app.writes.sweep()
+    assert held["c1"]["forward_alarms"] is False, "left on with commands off and nothing pending"
+
+
+def test_a_change_does_not_wait_on_a_driver_that_hangs_on_another(receiving):
+    _app, held, _switch, _rows, call = receiving
+    has, go = _blocks(held, lambda m, p: m == "PATCH")
+    t = threading.Thread(target=call, args=("PATCH", "/api/connections/c1", {"poll_interval": 30}))
+    t.start()
+    assert has.wait(10)
+    began = time.time()
+    got = [call("PATCH", "/api/connections/c1", {"poll_interval": 40}), call("POST", "/retry/c1")]
+    took = time.time() - began
+    go.set()
+    t.join(10)
+    assert [r.status_code for r in got] == [503, 503] and took < 10, (got, took)
+    assert all("another change to a connection is under way" in r.json()["error"] for r in got)
+    assert held["c1"]["poll_interval"] == 30 and call("PATCH", "/api/connections/c1", {"poll_interval": 40}).ok
+
+
+def test_a_connection_that_never_answers_does_not_keep_the_others_receiving(receiving, monkeypatch):
+    app, held, switch, _rows, _call = receiving
+    for n in ("2", "3"):
+        held["c" + n] = {**held["c1"], "id": "c" + n, "topic_prefix": "fbf/local/ahu-" + n}
+    dead, real = {"connections/c1", "connections/c2"}, app.windrow.call
+    monkeypatch.setattr(app.windrow, "call", lambda m, p, body=None, timeout=30.0:
+                        (502, b"{}", "application/json") if m == "PATCH" and p in dead else real(m, p, body, timeout))
+    on = lambda: [c for c in ("c1", "c2", "c3") if held[c]["forward_alarms"]]
+    assert switch(False, "leak")["alarms_pending"] is True
+    app.writes.sweep()
+    app.writes.sweep()
+    assert on() == ["c1", "c2"]
+    dead.remove("connections/c2")  # it answers again; c1 still doesn't
+    app.writes.sweep()
+    app.writes.sweep()
+    assert on() == ["c1"]
+
+
 def test_moving_the_connector_to_a_site_with_commands_off_ends_receiving_alarms(receiving):
     _app, held, switch, rows, call = receiving
     other = switch(False, "over", "north")  # not the connector's site
