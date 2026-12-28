@@ -130,6 +130,13 @@ def test_a_saved_template_tags_every_equip_of_its_type_and_is_there_for_the_next
     assert [x["name"] for x in tagops.templates(app)] == ["vav std"]
     ops, info = tagops.apply_template(app, site, t)
     assert info["equips"] == 2 and info["points_matched"] == 4 and info["points_unmatched"] == 2
+    # all of the name or all of the code: a part of either matches nothing, and the names compared are given (#505)
+    def matched(pattern):
+        return tagops.apply_template(app, site, {**t, "rows": [{"match": pattern, "markers": ["zone"]}]})[1]
+
+    none = matched("ZN")
+    assert none["points_matched"] == 0 and {"name": "VAV-1 ZNT", "code": "znt"} in none["compared"]
+    assert matched("vav-1 znt")["points_matched"] == 1 and matched("*zn?")["points_matched"] == 2
     res = tagchanges.apply(app, ops, WHO, "template")
     pts = {p["name"]: p["markers"] for e in tagops.site_equips(app, site)["equips"] for p in e["points"]}
     assert set(pts["VAV-1 ZNT"]) >= {"zone", "air", "temp", "sensor"}
@@ -238,7 +245,7 @@ def test_one_small_site_is_tagged_end_to_end_from_the_page(tmp_path):
                "SHOTS": os.environ.get("BALER_UI_SHOTS", "")}
         r = subprocess.run(["node", str(script)], env=env, capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(x.startswith("ok ") for x in r.stdout.splitlines()) == 23, r.stdout
+        assert sum(x.startswith("ok ") for x in r.stdout.splitlines()) == 24, r.stdout
         snap = tagbase.snapshot(app, with_stats=False)
         eqs = {e["dis"]: e for e in snap["equips"].values()}
         pts = {p["name"]: p for p in snap["points"].values()}

@@ -77,6 +77,16 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("#tag-tpl-save");
   await p.waitForSelector('#tag-tpl-pick option[value="VAV standard"]', { state: "attached", timeout: T });
   check(true, "the template is saved on the node");
+  // a part of the name matches nothing, and the page shows what it compared (#505)
+  const rows = await p.inputValue("#tag-tpl-rows");
+  await p.fill("#tag-tpl-rows", "zn: zone air temp sensor");
+  await p.click("#tag-tpl-go");
+  await p.waitForSelector("#ui-dialog .op-summary", { timeout: T });
+  const none = await summary();
+  check(/must match all of the name or the code/.test(none) && /"VAV-\d[^"]*" \(code [a-z0-9]+\)/.test(none), `nothing matched, and why: ${none.trim().slice(0, 240)}`);
+  if (SHOTS) await p.screenshot({ path: `${SHOTS}/tagging-no-match.png` });
+  await ok();
+  await p.fill("#tag-tpl-rows", rows);
   await p.click("#tag-tpl-go");
   await p.waitForSelector("#ui-dialog .op-summary", { timeout: T });
   const ts = await summary();
