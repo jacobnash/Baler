@@ -27,7 +27,7 @@ import jwt as pyjwt
 
 from baler import auth
 from baler.scope import _BEARER, EVERYTHING, claims_from_header
-from baler.single.throttle import KEEP, Throttle
+from baler.single.throttle import KEEP, WHO, Throttle
 
 ORG_ID = "single"
 ROLES = ("admin", "operator", "viewer", "device")
@@ -226,7 +226,7 @@ class SingleAccounts:
         after (dicts, without password hashes). Bounded like auth_audit (trim_audit), but for reading changes."""
         with self.pool.connection() as conn:
             conn.execute("INSERT INTO access_audit (ts, actor, ip, event, target, before, after) VALUES (?,?,?,?,?,?,?)",
-                         (time.time(), actor, ip, event, target, _audit_json(before), _audit_json(after)))
+                         (time.time(), actor and actor[:WHO], ip, event, target, _audit_json(before), _audit_json(after)))
             trim_audit(conn)
 
     def changes(self, limit: int = 200) -> list[dict]:
@@ -365,7 +365,7 @@ class SingleAccounts:
         wait, why = self.throttle.wait_why(keys)
         handler.held_because = why  # the 429 says which count held it (set each time: a kept connection reuses the handler)
         if wait > 0:
-            self.throttle.refused(email, ip, wait, why)
+            self.throttle.refused(email, ip, why)
             return wait
         time.sleep(self.throttle.slow(email))  # the backstop: an account guessed at from many addresses
         return 0.0
@@ -382,7 +382,7 @@ class SingleAccounts:
         jti = _own_key(header).get("jti")  # one of ours that no longer works: who still uses it, and why it is refused
         state = self.api_key_state(jti) if jti else ACTIVE
         if state != ACTIVE:
-            self.throttle.audit_repeats("API key refused", self.api_key_label(jti=jti), client_ip(handler), state)
+            self.throttle.audit_repeats("API key refused", self.api_key_label(jti=jti), client_ip(handler), state, quick=True)
 
     def login_failed(self, email: str, ip: str | None, how: str = "UI sign-in") -> None:
         # the account tried, as typed; a blank one says so (QA regression 6: those rows had no who at all). A disabled

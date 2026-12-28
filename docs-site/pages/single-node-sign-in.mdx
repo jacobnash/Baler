@@ -32,7 +32,10 @@ An expired or revoked token isn't a failure. A browser left open after signing o
 gets a plain 401, and shows the sign-in form.
 
 Every failure, every refusal and every sign-in is recorded, with the account, the client's address
-and how (UI or Haystack). Admins can read the newest entries at `GET /auth/audit`. The newest 10,000 are kept.
+and how (UI or Haystack). The same refusal again within 10 minutes counts up in the entry it already has; a
+restart can lose part of that count. Admins read the newest entries on the Users tab or at `GET /auth/audit`,
+where `?event=signed%20in` gives one kind only and `?before=<epoch seconds>` gives older ones. The newest 10,000
+of each kind are kept, and every Console run.
 
 ## Behind a reverse proxy: `BALER_TRUSTED_PROXIES`
 

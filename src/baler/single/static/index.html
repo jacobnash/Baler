@@ -626,6 +626,10 @@
       <p class="muted small">From is the address that connected. Behind a proxy that is the proxy's, and the person's own is
         not known, unless the server is told which proxies to trust (<code>BALER_TRUSTED_PROXIES</code>). A Console run is
         shown by its length and a fingerprint (SHA-256), never its text, which can hold a password.</p>
+      <label class="small">Show <select id="user-signins-event"><option value="">everything</option><option>signed in</option><option>signed out</option>
+        <option>wrong password</option><option>account disabled</option><option>throttled</option><option>bad token or API key</option>
+        <option>API key refused</option><option>change refused</option><option>view refused</option><option>Console run</option>
+        <option>password changed</option><option>sign-in refused</option></select></label>
       <div id="user-signins"></div>
     </details>
   </section>

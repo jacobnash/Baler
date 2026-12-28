@@ -522,7 +522,7 @@ def _note_refusal(handler, app: App) -> None:
             said = "/".join(k if k in ("{n}", "{id}") else p for p, k in zip(parts, kinds))
     try:
         app.accounts.throttle.audit_repeats("view refused" if read else "change refused", _actor(app, claims),
-                                            client_ip(handler), f"{handler.command} {said}, as {claims.get('role')}")
+                                            client_ip(handler), f"{handler.command} {said}, as {claims.get('role')}", quick=True)
     except Exception as exc:  # noqa: BLE001 - the refusal stands, and is answered, without its row
         print(f"audit of a refusal: {exc}", file=sys.stderr, flush=True)
 
@@ -633,9 +633,12 @@ def _core_routes(app: App) -> None:
     @app.route("GET", "/auth/audit")
     def auth_audit(h, app, path, query, body):
         """Sign-ins, sign-outs, failures, throttled attempts, refused requests, refused API keys and Console runs,
-        newest first (admins)."""
+        newest first (admins). ?limit= up to 1000, default 200; ?event= only those of that name; ?before= only those
+        earlier than that time (epoch seconds)."""
         if require(h, app, "admin"):
-            send_json(h, 200, app.accounts.throttle.recent(_limit(query)))
+            before = (query.get("before") or [None])[0]
+            send_json(h, 200, app.accounts.throttle.recent(_limit(query), (query.get("event") or [None])[0],
+                                                           None if before is None else float(before)))
 
     @app.route("GET", "/auth/changes")
     def auth_changes(h, app, path, query, body):

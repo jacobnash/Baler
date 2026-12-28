@@ -162,6 +162,11 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     check(/account disabled\s*leaver@example.com/.test(audit), "a disabled person's sign-in is labelled so");
     check(/Behind a proxy/.test(await p.textContent("#user-audit-box")), "it says what From is behind a proxy");
     if (SHOTS) await p.locator("#user-audit-box").screenshot({ path: SHOTS + "audit-1-runs-and-disabled.png" });
+    await p.selectOption("#user-signins-event", "Console run");
+    await p.waitForFunction(() => !/account disabled/.test(document.querySelector("#user-signin-rows").textContent), null, { timeout: T });
+    const kinds = await p.$$eval("#user-signin-rows tbody td:nth-child(2)", (l) => [...new Set(l.map((x) => x.textContent))].join());
+    check(kinds === "Console run", `one kind of entry can be shown alone (${kinds})`);
+    if (SHOTS) await p.locator("#user-audit-box").screenshot({ path: SHOTS + "audit-2-one-kind.png" });
 
     // 7. a scheduled job: saved from the Jobs tab, run now, computes a derived point
     await p.click("a[data-tab=jobs]");

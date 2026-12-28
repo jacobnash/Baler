@@ -589,7 +589,79 @@ def test_a_loop_of_refusals_is_one_row_and_pushes_nothing_else_out(make, monkeyp
     clock.t += th.REPEAT_S + 1
     assert _req(base, tok, "DELETE", "/auth/users/u1").status_code == 403  # later: a row of its own
     assert len([e for e in app.accounts.throttle.recent(100) if e["event"] == "change refused"]) == 2
-    for i in range(20):  # runs that differ each time are kept to the newest KEEP of their own kind
+    for i in range(20):  # what differs each time is kept to the newest KEEP of its own kind; Console runs all stay
+        app.accounts.throttle.audit_repeats("change refused", "x", None, str(i))
         app.accounts.throttle.audit_repeats("Console run", "x", None, str(i))
     events = [e["event"] for e in app.accounts.throttle.recent(100)]
-    assert events.count("Console run") == 5 and events.count("signed in") == 1
+    assert events.count("change refused") == 5 and events.count("signed in") == 1 and events.count("Console run") == 20
+
+
+def test_a_burst_of_held_sign_ins_is_one_row_for_the_address_and_hides_nothing(make):
+    """Anyone can send these. Bound: one row in 10 minutes for a held address, and one for each account held there,
+    whatever names and waits differ; what else was recorded is still answered."""
+    base, app, clock = make()
+    admin = _login(base, "admin@example.com", PW).json()["token"]
+    for i in range(th.ADDRESS_FREE):
+        assert _login(base, f"u{i}@example.com", "nope").status_code == 401
+    for i in range(300):
+        clock.t += 0.001
+        r = _login(base, f"name{i}@example.com" + "x" * 5000, "nope")
+        assert r.status_code == 429, r.text
+    rows = [e for e in app.accounts.throttle.recent(1000) if e["event"] == "throttled"]
+    assert [(e["who"], e["detail"]) for e in rows] == [
+        (None, "told to wait: too many wrong passwords from this address (300 times within 10 minutes)")]
+    got = _req(base, admin, "GET", "/auth/audit?limit=5&event=signed%20in").json()
+    assert [(e["event"], e["who"]) for e in got] == [("signed in", "admin@example.com")]
+    assert _req(base, admin, "GET", f"/auth/audit?event=signed%20in&before={got[0]['ts']}").json() == []
+    assert _req(base, admin, "GET", "/auth/audit?before=soon").status_code == 400
+
+
+def test_a_held_accounts_spellings_are_one_row(make):
+    base, app, _clock = make()
+    for _ in range(th.FREE):
+        _login(base, "viewer@example.com", "nope")
+    for name in ("viewer@example.com", "VIEWER@example.com", " Viewer@Example.com "):
+        assert _login(base, name, PW).status_code == 429
+    rows = [(e["who"], e["detail"][-28:]) for e in app.accounts.throttle.recent(100) if e["event"] == "throttled"]
+    assert rows == [("viewer@example.com", " (3 times within 10 minutes)")]
+
+
+def test_a_name_in_the_audit_is_cut(make):
+    base, app, _clock = make()
+    assert _login(base, "a" * 9000 + "@example.com", "nope").status_code == 401
+    app.accounts.record("b" * 9000, None, "x", None)
+    assert len(app.accounts.throttle.recent(1)[0]["who"]) == 254 and len(app.accounts.changes(1)[0]["actor"]) == 254
+
+
+def test_a_refusal_is_not_held_up_by_another_writer_and_a_loop_writes_little(make):
+    import sqlite3
+
+    base, app, _clock = make()
+    tok = _login(base, "viewer@example.com", PW).json()["token"]
+    ask = lambda: _req(base, tok, "GET", "/auth/api-keys")
+    other = sqlite3.connect(app.pool.path, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    try:
+        t0 = time.monotonic()
+        assert ask().status_code == 403
+        assert time.monotonic() - t0 < 2
+        for _ in range(9):
+            assert ask().status_code == 403
+        assert time.monotonic() - t0 < 5
+    finally:
+        other.execute("ROLLBACK")
+
+    def rows():
+        return [e["detail"] for e in app.accounts.throttle.recent(100, "view refused")]
+
+    end = time.monotonic() + 20
+    while not rows() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert rows() == ["GET /auth/api-keys, as viewer (10 times within 10 minutes)"]  # written once it could be
+    writes = lambda: other.execute("PRAGMA data_version").fetchone()[0]  # moves when another commits
+    seen = {writes()}
+    for _ in range(90):
+        assert ask().status_code == 403
+        seen.add(writes())
+    assert len(seen) <= 5 and rows() == ["GET /auth/api-keys, as viewer (100 times within 10 minutes)"]  # at 16, 32, 64
+    other.close()

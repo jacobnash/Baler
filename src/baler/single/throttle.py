@@ -25,6 +25,8 @@ a table, and an attacker gains one restart's worth of tries."""
 
 from __future__ import annotations
 
+import contextlib
+import sqlite3
 import threading
 import time
 
@@ -36,8 +38,13 @@ MAX_DELAY = 300.0
 FORGET = 900.0
 KEEP = 10_000  # audit rows kept of each event: a flood of bad keys can't fill the disk, nor push the sign-ins out
 # ponytail: a refusal, a dead key's use or a Console run repeated by the same caller from the same address is one row
-# for REPEAT_S from its first, with a count. Counted in memory, so a restart starts a new row; a table if it must not
+# for REPEAT_S from its first, with a count. The count is kept in memory and stored at each power of two (a loop would
+# otherwise be a write a time): a restart loses what came after the last one stored, up to half, and starts a new row
 REPEAT_S = 600.0
+# an admin's own runs could otherwise push out the ones before them: kept without limit, as reading changes are
+KEPT = ("Console run",)
+WHO = 254  # characters of a name kept in a row: what a sign-in calls itself is whatever was sent
+QUICK_MS = 100  # how long an answer waits for its audit row when another writer holds the database
 
 _FREE = {"pair": FREE, "ip": ADDRESS_FREE, "token": FREE}
 # what a 429 says held it (QA R4: a hold on the address's wrong passwords was taken for the token hold)
@@ -48,6 +55,10 @@ WHY = {"pair": "too many wrong passwords for this account from this address",
 SCHEMA = """CREATE TABLE IF NOT EXISTS auth_audit (
     id INTEGER PRIMARY KEY, ts REAL NOT NULL, event TEXT NOT NULL, who TEXT, ip TEXT, detail TEXT)"""
 EVENT_INDEX = "CREATE INDEX IF NOT EXISTS auth_audit_event ON auth_audit (event, id)"  # what the trim reads
+
+
+def _times(detail: str, n: int) -> str:
+    return f"{detail[:440]} ({n} times within {REPEAT_S / 60:.0f} minutes)"
 
 
 def _norm(email: str) -> str:
@@ -121,39 +132,79 @@ class Throttle:
         with self._lock:
             self._fails.pop(("pair", _norm(email), ip or "?"), None)
 
-    def refused(self, who: str | None, ip: str | None, wait: float, why: str = "") -> None:
-        self.audit("throttled", who, ip, f"told to wait {wait:.0f} s" + (f": {why}" if why else ""))
+    def refused(self, who: str | None, ip: str | None, why: str = "") -> None:
+        """A sign-in or token told to wait. Anyone can send these in a loop, so one row for what is held (REPEAT_S):
+        the account from that address, or the address alone, whatever accounts it names."""
+        who = _norm(who or "") if why == WHY["pair"] else None
+        self.audit_repeats("throttled", who, ip, f"told to wait: {why}", quick=True)
 
-    def audit(self, event: str, who: str | None, ip: str | None, detail: str = "") -> int:
-        """One row; its id."""
-        with self.pool.connection() as conn:
+    def audit(self, event: str, who: str | None, ip: str | None, detail: str = "", wait_ms: int | None = None) -> int:
+        """One row; its id. `wait_ms`: how long to wait for another writer (sqlite3.OperationalError after it)."""
+        with self._writing(wait_ms) as conn, conn.transaction():
             rid = conn.execute("INSERT INTO auth_audit (ts, event, who, ip, detail) VALUES (?,?,?,?,?) RETURNING id",
-                               (self._wall(), event, who, ip, detail[:500])).fetchone()[0]
-            conn.execute("DELETE FROM auth_audit WHERE event = ? AND id <= (SELECT id FROM auth_audit WHERE event = ? "
-                         "ORDER BY id DESC LIMIT 1 OFFSET ?)", (event, event, KEEP))
+                               (self._wall(), event, who and who[:WHO], ip, detail[:500])).fetchone()[0]
+            if event not in KEPT:
+                conn.execute("DELETE FROM auth_audit WHERE event = ? AND id <= (SELECT id FROM auth_audit WHERE event = ? "
+                             "ORDER BY id DESC LIMIT 1 OFFSET ?)", (event, event, KEEP))
         return rid
 
-    def audit_repeats(self, event: str, who: str | None, ip: str | None, detail: str = "") -> None:
-        """audit() for what a client can do in a loop: the same again within REPEAT_S counts up in the row it has."""
-        what, now = (event, who, ip, detail), self._now()
-        with self._lock:
-            rid, n, began = self._rows.get(what, (0, 0, 0.0))
-            again = n > 0 and now - began < REPEAT_S
-            if again:
-                self._rows[what] = (rid, n + 1, began)
-        if again:
-            with self.pool.connection() as conn:
-                conn.execute("UPDATE auth_audit SET detail = ? WHERE id = ?",
-                             (f"{detail[:440]} ({n + 1} times within {REPEAT_S / 60:.0f} minutes)", rid))
-            return
-        rid = self.audit(event, who, ip, detail)
-        with self._lock:
-            if len(self._rows) >= 1000:  # bounded: only what may still repeat
-                self._rows = {k: v for k, v in self._rows.items() if now - v[2] < REPEAT_S}
-            self._rows[what] = (rid, 1, now)
-
-    def recent(self, limit: int = 100) -> list[dict]:
+    @contextlib.contextmanager
+    def _writing(self, wait_ms: int | None):
         with self.pool.connection() as conn:
-            rows = conn.execute("SELECT ts, event, who, ip, detail FROM auth_audit ORDER BY id DESC LIMIT ?",
-                                (limit,)).fetchall()
-        return [dict(zip(("ts", "event", "who", "ip", "detail"), r)) for r in rows]
+            was = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+            if wait_ms is not None:
+                conn.execute(f"PRAGMA busy_timeout={int(wait_ms)}")
+            try:
+                yield conn
+            finally:
+                if wait_ms is not None:
+                    conn.execute(f"PRAGMA busy_timeout={was}")
+
+    def audit_repeats(self, event: str, who: str | None, ip: str | None, detail: str = "", quick: bool = False) -> None:
+        """audit() for what a client can do in a loop: the same again within REPEAT_S counts up in the row it has.
+        `quick`: an answer is waiting on it. When another writer holds the database it is written from a thread."""
+        what, now = (event, who and who[:WHO], ip, detail), self._now()
+        with self._lock:
+            row = self._rows.get(what)
+            if row and now - row[2] < REPEAT_S:
+                row[1] += 1
+                if row[0] is None or row[1] & (row[1] - 1):  # its row is being written, or this count is kept here only
+                    return
+            else:
+                if len(self._rows) >= 1000:  # bounded, oldest first
+                    for k in list(self._rows)[:500]:
+                        del self._rows[k]
+                self._rows.pop(what, None)
+                row = self._rows[what] = [None, 1, now]
+
+        def write(wait_ms=None):
+            try:
+                if row[0] is None:
+                    row[0] = self.audit(event, who, ip, detail, wait_ms)
+                else:
+                    with self._writing(wait_ms) as conn:
+                        conn.execute("UPDATE auth_audit SET detail = ? WHERE id = ?", (_times(detail, row[1]), row[0]))
+            except Exception:
+                if wait_ms is None and row[0] is None:
+                    with self._lock:
+                        self._rows.pop(what, None)  # not written: the next one tries again
+                raise
+
+        try:
+            write(QUICK_MS if quick else None)
+        except sqlite3.OperationalError:
+            if not quick:
+                raise
+            threading.Thread(target=write, name="audit", daemon=True).start()
+
+    def recent(self, limit: int = 100, event: str | None = None, before: float | None = None) -> list[dict]:
+        """The newest rows, each count as it stands now. `event`: only those of that name, so that no other kind can
+        crowd them out; `before`: only those earlier than that time (epoch seconds), for the ones beyond `limit`."""
+        with self._lock:
+            counts = {r[0]: _times(what[3], r[1]) for what, r in self._rows.items() if r[0] is not None and r[1] > 1}
+        where = [w for w, v in (("event = ?", event), ("ts < ?", before)) if v is not None]
+        with self.pool.connection() as conn:
+            rows = conn.execute("SELECT id, ts, event, who, ip, detail FROM auth_audit"
+                                + (f" WHERE {' AND '.join(where)}" if where else "") + " ORDER BY id DESC LIMIT ?",
+                                (*(v for v in (event, before) if v is not None), limit)).fetchall()
+        return [dict(zip(("ts", "event", "who", "ip", "detail"), (*r[1:5], counts.get(r[0], r[5])))) for r in rows]
