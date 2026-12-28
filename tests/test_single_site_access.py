@@ -553,6 +553,27 @@ def test_an_account_stored_with_every_site_keeps_it(two):
     assert "alpha" in got and "zulu" in got
 
 
+def test_the_key_list_says_what_a_request_with_the_key_meets(two):
+    """#591: a disabled, demoted or removed person's key reads as not usable, exactly while it is refused."""
+    env, app = two, two["app"]
+    uid = app.accounts.create_user("leaver@example.com", PW, "operator", sites=[SITE["alpha"]])["id"]
+    env["tok"]["leaver key"] = call(env, "admin", "POST", "/auth/api-keys",
+                                    {"name": "leaver key", "role": "operator", "user": uid}).json()["key"]
+
+    def state():
+        got = next(k for k in call(env, "admin", "GET", "/auth/api-keys").json() if k["name"] == "leaver key")["state"]
+        assert call(env, "leaver key", "GET", "/auth/me").status_code == (200 if got == "active" else 401), got
+        return got
+
+    assert state() == "active"
+    for change, says in (({"disabled": True}, "not usable: owner disabled"), ({"disabled": False}, "active"),
+                         ({"role": "viewer"}, "not usable: owner's role is below the key's"), ({"role": "operator"}, "active")):
+        assert call(env, "admin", "PATCH", f"/auth/users/{uid}", change).status_code == 200
+        assert state() == says, change
+    assert call(env, "admin", "DELETE", f"/auth/users/{uid}").status_code == 200
+    assert state() == "not usable: owner removed"
+
+
 def test_a_key_whose_user_was_demoted_below_it_stops(two):
     env, app = two, two["app"]
     app.accounts.create_user("demoted@example.com", PW, "operator", sites=[SITE["alpha"]])

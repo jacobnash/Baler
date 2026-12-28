@@ -113,12 +113,28 @@ def expired_key(header: str | None) -> bool:
                            options={"verify_exp": False}) if m else {}
     except pyjwt.PyJWTError:
         return False
-    return got.get("kind") == "api_key" and key_state(got.get("exp"), None) == "expired"
+    return got.get("kind") == "api_key" and bool(got.get("exp")) and got["exp"] <= time.time()
 
 
-def key_state(expires_at: float | None, revoked_at: float | None) -> str:
-    """What an API key's row says of it: active, expired or revoked."""
-    return "revoked" if revoked_at else "expired" if expires_at and expires_at <= time.time() else "active"
+ACTIVE = "active"
+
+
+def key_state(role: str, expires_at: float | None, revoked_at: float | None, user_id: str | None,
+              user_role: str | None, user_disabled: int | None) -> str:
+    """ACTIVE, or why an API key doesn't work, from its row and its user's. The one rule: a request is refused by it
+    (SingleAccounts.revoked) and the key list says it (#591). A key made for a user stands only while that user could
+    make the same calls themself."""
+    if user_id is not None and user_role is None:
+        return "not usable: owner removed"
+    if revoked_at:
+        return "revoked"
+    if expires_at and expires_at <= time.time():
+        return "expired"
+    if user_id is not None and user_disabled:
+        return "not usable: owner disabled"
+    if user_id is not None and (user_role not in RANK or RANK[user_role] < RANK[role]):
+        return "not usable: owner's role is below the key's"
+    return ACTIVE
 
 
 @functools.lru_cache(maxsize=4)
@@ -377,13 +393,9 @@ class SingleAccounts:
         jti = claims.get("jti")
         with self.pool.connection() as conn:
             if claims.get("kind") == "api_key":  # good only while its row says so: revoking is immediate
-                key = conn.execute("SELECT k.role, k.user_id, u.role, u.disabled FROM api_keys k"
-                                   " LEFT JOIN users u ON u.id = k.user_id WHERE k.jti = ? AND k.revoked_at IS NULL",
-                                   (jti,)).fetchone()
-                if key is None:
-                    return True
-                # a key made for a user stands only while that user could make the same calls themself
-                return key[1] is not None and (key[2] not in RANK or key[3] or RANK[key[2]] < RANK[key[0]])
+                key = conn.execute("SELECT k.role, k.expires_at, k.revoked_at, k.user_id, u.role, u.disabled FROM api_keys k"
+                                   " LEFT JOIN users u ON u.id = k.user_id WHERE k.jti = ?", (jti,)).fetchone()
+                return key is None or key_state(*key) != ACTIVE
             # a session stands only while its user does as it said: same role, not disabled, and issued
             # after the last password, role or disabled change. Checked per request (one indexed row),
             # so a demotion or a new password ends every earlier session at once, not at its expiry.
@@ -602,11 +614,11 @@ class SingleAccounts:
 
         with self.pool.connection() as conn:
             rows = conn.execute("SELECT k.id, k.name, k.role, k.created_at, k.created_by, k.expires_at, k.revoked_at,"
-                                " k.user_id, u.email, k.sites, u.role, u.sites FROM api_keys k LEFT JOIN users u ON u.id = k.user_id"
+                                " k.user_id, u.email, k.sites, u.role, u.sites, u.disabled FROM api_keys k LEFT JOIN users u ON u.id = k.user_id"
                                 " ORDER BY k.created_at DESC").fetchall()
         return [{"id": r[0], "name": r[1], "role": r[2], "created_at": r[3], "created_by": r[4],
                  "expires_at": r[5], "revoked_at": r[6], "user_id": r[7], "user": r[8],
-                 "sites": reach(r), "state": key_state(r[5], r[6])} for r in rows]
+                 "sites": reach(r), "state": key_state(r[2], r[5], r[6], r[7], r[10], r[12])} for r in rows]
 
     def revoke_api_key(self, key_id: str) -> bool:
         with self.pool.connection() as conn:

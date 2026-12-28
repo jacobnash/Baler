@@ -134,6 +134,23 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.waitForFunction(() => /revoked/.test(document.querySelector("#key-list").textContent), null, { timeout: T });
     check(await status(key) === 401, "the revoked key is refused at once");
     if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-keys.png" });
+    // a disabled person's key is refused, and the page says so (#591)
+    await p.evaluate(async () => {
+      const call = (m, path, body) => fetch(path, { method: m, body: JSON.stringify(body), headers: { "Content-Type": "application/json",
+        Authorization: "Bearer " + localStorage.getItem("baler.token") } }).then((r) => r.json());
+      const u = await call("POST", "/auth/users", { email: "leaver@example.com", role: "viewer" });
+      await call("POST", "/auth/api-keys", { name: "leaver key", user: u.id });
+      await call("PATCH", "/auth/users/" + u.id, { disabled: true });
+    });
+    await p.click("a[data-tab=jobs]");
+    await p.click("#tab-keys");
+    const leaver = p.locator('#key-list tr[data-key="leaver key"]');
+    await leaver.waitFor({ timeout: T });
+    const said = await leaver.textContent();
+    check(await leaver.locator("[data-revoke]").evaluate((b) => b.getBoundingClientRect().right <= innerWidth), "its Revoke button is still in view");
+    check(/not usable: owner disabled/.test(said) && /works again if they are enabled/.test(said) && !/active/.test(said),
+      "a disabled person's key reads as not usable, and what enabling them does");
+    if (SHOTS) await p.screenshot({ path: SHOTS + "keys-4-owner-disabled.png" });
 
     // 7. a scheduled job: saved from the Jobs tab, run now, computes a derived point
     await p.click("a[data-tab=jobs]");
