@@ -43,6 +43,7 @@ header { display: flex; align-items: center; gap: .75rem; padding: .5rem .75rem;
 .brand { font-weight: 600; font-size: 17px; letter-spacing: -.01em; display: inline-flex; align-items: center; gap: 8px; }
 .brand::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: var(--accent); }
 header nav { display: flex; gap: .25rem; }
+#menu { display: none; }
 header nav a { padding: .3rem .6rem; border-radius: 6px; color: var(--muted); font-weight: 500; font-size: 13px; text-decoration: none; }
 header nav a:hover { color: var(--fg); background: var(--bg-hover); }
 header nav a.active { background: var(--accent); color: var(--accent-fg); }
@@ -328,4 +329,23 @@ ol.mv-list { counter-reset: mv; }
 @media (max-width: 760px) {
   .mv-note-form { flex-direction: column; align-items: stretch; }
   #findings-table td:nth-child(3), #findings-table th:nth-child(3), #findings-table td:nth-child(5), #findings-table th:nth-child(5) { display: none; }
+}
+
+/* a phone (#500): nothing makes the page itself slide sideways. The pages are behind a Menu button; a table too wide
+   for the screen scrolls in its own frame; a field is never wider than the screen */
+@media (max-width: 760px) {
+  #menu { display: block; order: 1; }
+  #logout { order: 2; }
+  header nav { display: none; order: 3; flex-basis: 100%; flex-wrap: wrap; }
+  .menu-open nav { display: flex; }
+  header nav a { padding: .6rem .8rem; font-size: 14px; }
+  #who { display: none; order: 4; } /* one line of header: who is signed in is under the menu */
+  .menu-open #who { display: block; }
+  #range-bar { scroll-margin-top: 4rem; } /* a point picked in the list: its chart, clear of the header */
+  table.grid:not(.tags) { display: block; overflow-x: auto; }
+  .pack table.grid { display: table; }
+  input, select, textarea { max-width: 100%; min-width: 0; }
+  .grow { min-width: 0; }
+  main { overflow-wrap: break-word; } /* a checksum, a long id: it made the page wide, and a dialog centre off the screen */
+  #ui-dialog { box-sizing: border-box; width: auto; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); overflow: auto; }
 }

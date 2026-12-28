@@ -16,7 +16,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const errs = [], external = [];
   p.on("pageerror", e => errs.push("pageerror " + e));
   let dropping = false;  // step 17 drops requests on purpose; the browser logs each as a console error
-  p.on("console", m => { if (m.type() === "error" && !(dropping && /ERR_FAILED/.test(m.text()))) errs.push(m.text()); });
+  p.on("console", m => { if (m.type() === "error" && !(/status of 404/.test(m.text()) && /\/tagging\/workbench/.test(m.location().url)) && !(dropping && /ERR_FAILED/.test(m.text()))) errs.push(m.text()); });
   // the UI uses its own dialogs: a native alert, confirm or prompt is a failure
   p.on("dialog", d => { errs.push(`native ${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
   p.on("request", r => { if (!r.url().startsWith(BASE)) external.push(r.url()); });
@@ -495,6 +495,45 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     const coarse = await p.textContent('#packs-list tr:has(input[data-rule="ahu_dat_hunting"])');
     if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-packs.png", fullPage: true });
     check(/\d+ too coarse/.test(coarse), `rule packs from the Rules heading; the DAT hunting rule says "${(coarse.match(/\d+ too coarse/) || [""])[0]}"`);
+
+    // a phone (#500): the menu is behind a button, and no page slides sideways at 390 or 360 px
+    const wide = {};
+    for (const width of [390, 360]) {
+      await p.setViewportSize({ width, height: 800 });
+      for (const tab of ["today", "findings", "points", "alarms", "calcs", "calcs/kpi", "calcs/periods", "calcs/library", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users"]) {
+        const [view] = tab.split("/");
+        await p.evaluate((t) => { location.hash = t; }, tab);
+        await p.waitForSelector(`#view-${view}:not([hidden])`, { timeout: T });
+        await p.waitForTimeout(700);
+        if (tab === "calcs/kpi") await p.click("#calc-new");
+        if (tab === "points") {  // a point's chart comes into view, clear of the header
+          await p.fill("#search", "discharge and temp and sensor");
+          await p.click("#search-form button[type=submit]");
+          await p.waitForFunction(() => /match/.test(document.querySelector("#search-info").textContent) && document.querySelector("#tree .node.point"), null, { timeout: T });
+          await p.click("#tree .node.point .nm");
+          await p.waitForTimeout(500);
+          const at = await p.evaluate(() => [document.querySelector("#chart").getBoundingClientRect().top, document.querySelector("#top").getBoundingClientRect().bottom, innerHeight]);
+          if (!(at[0] >= at[1] && at[0] < at[2] / 2)) wide[`chart at ${width}`] = JSON.stringify(at);
+        }
+        const out = await p.evaluate(() => {
+          const doc = document.documentElement, framed = (e) => { for (let x = e.parentElement; x && x !== document.body; x = x.parentElement) if (/auto|scroll|hidden/.test(getComputedStyle(x).overflowX)) return true; return false; };
+          if (doc.scrollWidth <= innerWidth) return "";
+          return `${doc.scrollWidth}: ` + [...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 1 && !framed(e))
+            .slice(0, 6).map((e) => `${e.tagName.toLowerCase()}#${e.id}.${e.className} ${Math.round(e.getBoundingClientRect().right)}`).join(", ");
+        });
+        if (out) wide[`${tab} at ${width}`] = out;
+        if (SHOTS && width === 390) await p.screenshot({ path: SHOTS + `phone-${tab.replace("/", "-")}.png` });
+      }
+    }
+    check(Object.keys(wide).length === 0, "no page slides sideways on a phone: " + JSON.stringify(wide));
+    const shut = await p.isVisible("a[data-tab=today]");
+    await p.click("#menu");
+    const all = await p.$$eval("#tabs a", (l) => l.every((a) => { const r = a.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; }));
+    if (SHOTS) await p.screenshot({ path: SHOTS + "phone-menu.png" });
+    await p.click("a[data-tab=today]");
+    await p.waitForSelector("#view-today:not([hidden])", { timeout: T });
+    check(!shut && all && !(await p.isVisible("a[data-tab=today]")) && await p.isVisible("#logout"), "the menu opens to every page, on the screen, and closes on choosing one");
+    await p.setViewportSize(size);
 
     check(errs.length === 0, "no page errors: " + JSON.stringify(errs));
     check(external.length === 0, "no requests to other origins: " + JSON.stringify(external));

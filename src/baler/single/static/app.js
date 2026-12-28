@@ -161,7 +161,7 @@
   let setupMode = false;
   async function showLogin() {
     $("#login-lapsed").textContent = lapsed; $("#login-lapsed").hidden = !lapsed;
-    $("#tabs").hidden = true; $("#logout").hidden = true; $("#who").textContent = "";
+    $("#tabs").hidden = $("#menu").hidden = true; $("#logout").hidden = true; $("#who").textContent = "";
     showView("login");
     try {
       const { data } = await api("GET", "/auth/setup");
@@ -234,12 +234,12 @@
         ? "read-only: acknowledging, muting and changing things need an operator or admin account" : "";
     }
     if (user.must_change) {  // a one-time password: nothing else until it is replaced
-      $("#tabs").hidden = true; $("#logout").hidden = false;
+      $("#tabs").hidden = $("#menu").hidden = true; $("#logout").hidden = false;
       showView("password");
       window.BalerUsers.mustChange((data) => { localStorage.setItem(TOKEN, data.token); start(); });
       return;
     }
-    $("#tabs").hidden = false; $("#logout").hidden = false;
+    $("#tabs").hidden = $("#menu").hidden = false; $("#logout").hidden = false;
     document.body.classList.toggle("is-admin", user.role === "admin");
     document.body.classList.toggle("is-editor", user.role === "admin" || user.role === "operator");
     document.body.classList.toggle("is-limited", Array.isArray(user.sites));  // limited to some sites (item 8)
@@ -268,7 +268,15 @@
     for (const v of views) $(`#view-${v}`).hidden = v !== name;
     $$("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === name));
     if (name !== "alarms") stopAlarmTimer();
+    menu(false);
   }
+  // on a phone the pages are behind a Menu button (style.css); choosing one closes it
+  function menu(open) {
+    $("#top").classList.toggle("menu-open", open);
+    $("#menu").setAttribute("aria-expanded", String(open));
+  }
+  $("#menu").addEventListener("click", () => menu(!$("#top").classList.contains("menu-open")));
+  $("#tabs").addEventListener("click", () => menu(false));  // the page it is on already, too
   function route() {
     if (!user) { showLogin(); return; }
     const [hashName, ...rest] = location.hash.replace("#", "").split("/");

@@ -151,6 +151,37 @@ const W = 15000;  // waits for what may not be there
     check(posts.length === 1, "confirm raises it and opens it");
   });
 
+  // #500: on a phone (its own page: touch, 390 px) a tap on a row opens that row's finding, and a dialog fits the screen
+  await part("a phone", async () => {
+    const c = await b.newContext({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true });
+    const m = await c.newPage();
+    await m.goto(BASE + "/ui/#findings");
+    await m.fill("[name=email]", "admin@example.com");
+    await m.fill("[name=password]", PASS);
+    await m.tap("#login-submit");
+    await m.waitForSelector("#findings-table tbody tr", { timeout: W });
+    const fits = () => m.evaluate(() => document.documentElement.scrollWidth <= 390 && visualViewport.width === 390 && visualViewport.scale === 1);
+    check(await fits(), "the findings list doesn't slide sideways");
+    if (SHOTS) await m.screenshot({ path: `${SHOTS}/phone-findings-list.png` });
+    const ids = await m.$$eval("#findings-table tbody tr", (l) => l.map((x) => x.dataset.finding)), opened = [];
+    for (const id of ids.slice(0, 4)) {
+      await m.locator(`#findings-table tr[data-finding="${id}"]`).scrollIntoViewIfNeeded();
+      const at = await m.locator(`#findings-table tr[data-finding="${id}"]`).evaluate((r) => { const x = r.getBoundingClientRect(); return [150, x.top + x.height / 2]; });
+      await m.touchscreen.tap(...at);  // where a finger lands, whatever is there
+      await m.waitForFunction(() => /^#findings\/./.test(location.hash), null, { timeout: W });
+      opened.push(await m.evaluate(() => location.hash.split("/")[1]));
+      await m.waitForSelector("#findings-table", { state: "detached", timeout: W });  // the finding is drawn
+      if (opened.length < Math.min(4, ids.length)) { await m.evaluate(() => { location.hash = "findings"; }); await m.waitForSelector("#findings-table tbody tr", { timeout: W }); }
+    }
+    check(JSON.stringify(opened) === JSON.stringify(ids.slice(0, 4)), `a tap on each row opened that row: ${opened.join(", ")}`);
+    await m.locator('button[data-act="Won\'t fix"]').tap();
+    await m.waitForSelector("#ui-dialog[open]", { timeout: W });
+    const box = await m.evaluate(() => { const r = document.querySelector("#ui-dialog").getBoundingClientRect(); return [r.left, r.right, r.top, r.bottom]; });
+    if (SHOTS) await m.screenshot({ path: `${SHOTS}/phone-wont-fix.png` });
+    check(box[0] >= 0 && box[1] <= 390 && box[2] >= 0 && box[3] <= 800 && await fits(), `the won't-fix box is on the screen: ${box.map(Math.round)}`);
+    await c.close();
+  });
+
   // the review, round 10: after Acknowledge and Won't fix, the list's State column says the stored state at once
   await part("the State column after an action", async () => {
     await p.goto(BASE + "/ui/#findings");
