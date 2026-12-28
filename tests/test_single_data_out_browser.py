@@ -19,6 +19,7 @@ from test_single_ui_browser import SCRIPT, _playwright
 
 @pytest.mark.skipif(not _playwright(), reason="needs node with the playwright package")
 def test_data_out_weather_and_evidence_in_a_browser(tmp_path, monkeypatch):
+    from baler import record_edit
     from baler.haystack_import import import_records
     from baler.single import history
     from baler.single.app import App, make_server
@@ -30,6 +31,7 @@ def test_data_out_weather_and_evidence_in_a_browser(tmp_path, monkeypatch):
     app.accounts.create_user("admin@example.com", pw, "admin")
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     ts = [now - timedelta(days=10) + timedelta(hours=i) for i in range(240)]
+    record_edit.apply_edit(app.store, "urn:point:haystack/site/s1.ahu1.dat", {"set": {"limitLow": 55, "limitHigh": 75, "limitSource": "design"}})
     with app.pool.connection() as conn:
         history.write_point_values(conn, [("urn:point:haystack/site/s1.ahu1.dat", 80.0 if 200 <= i < 206 else 60.0, t, "°F")
                                           for i, t in enumerate(ts)])

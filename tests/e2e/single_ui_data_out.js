@@ -39,6 +39,21 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     const rows = csv(await file(() => p.click("#points-csv")));
     check(rows.length === n + 1 && /Time zone/.test(rows[0]) && /°F/.test(rows[1]), `the readings file holds the chart's ${n} readings, with unit and zone`);
     await shot("points");
+    // the same point against its limits: the excursion, a note on it, the file and the page to print (#411)
+    await p.waitForSelector("#chart-limits table tbody tr", { timeout: T });
+    check((await p.locator("#chart-limits tbody tr").count()) === 1 && /55 to 75 °F \(design\)/.test(await p.textContent("#chart-limits")), "one time outside the limits, and where the limits come from");
+    await p.click('#chart-limits tbody button:has-text("Add note")');
+    await p.fill('#ui-dialog [data-field="cause"]', "valve stuck"); await p.fill('#ui-dialog [data-field="action"]', "freed it");
+    await p.click("#ui-dialog-ok");
+    await p.waitForFunction(() => /valve stuck/.test(document.querySelector("#chart-limits").textContent), null, { timeout: T });
+    const out = csv(await file(() => p.click("#chart-limits .limits-csv")));
+    check(out.length === 2 && /Riverside Hospital/.test(out[1]) && /valve stuck,freed it,55,75,design/.test(out[1]), "the excursions as a file, the site on the row: " + out[1]);
+    const [pack] = await Promise.all([ctx.waitForEvent("page"), p.click("#chart-limits .limits-print")]);
+    await pack.waitForFunction(() => /Reviewed by/.test(document.body.textContent), null, { timeout: T });
+    check(/valve stuck/.test(await pack.textContent("body")) && (await pack.locator("svg line").count()) === 2, "the page to print has the note and both limit lines");
+    if (SHOTS) await pack.screenshot({ path: SHOTS + "evidence-report.png", fullPage: true });
+    await pack.close();
+    await shot("limits");
     // STEP points
 
     // energy: each site, each day
@@ -49,6 +64,16 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     const days = csv(await file(() => p.click("#en-csv-days")));
     check(days.length > 8 && /partial day/.test(days.join()), `the daily file has ${days.length - 1} days, the partial ones marked`);
     await shot("energy");
+    // any two dates (#411)
+    await p.selectOption("#en-range", "dates");
+    const ago = (n) => p.evaluate((k) => BalerChart.wall(Date.now() - k * 86400e3, "UTC").slice(0, 10), n);
+    const [from, to] = [await ago(6), await ago(4)];
+    await p.fill('#ui-dialog [data-field="a"]', from); await p.fill('#ui-dialog [data-field="b"]', to);
+    await p.click("#ui-dialog-ok");
+    await p.waitForFunction((v) => document.querySelector("#en-range").value === v, `${from}..${to}`, { timeout: T });
+    await p.click("#en-show");
+    await p.waitForFunction((v) => document.querySelector("#en-msg").textContent.includes(v), `${from} to ${to}`, { timeout: T });
+    check(csv(await file(() => p.click("#en-csv-days"))).length === 4, "energy over any dates: the three days chosen");
     // STEP energy
 
     // the console's result

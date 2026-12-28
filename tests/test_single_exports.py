@@ -60,7 +60,7 @@ def test_an_admin_takes_one_site_or_everything_and_nobody_else_does(two):  # noq
     z = zipfile.ZipFile(io.BytesIO(r.content))
     assert z.testzip() is None
     names = z.namelist()
-    assert {"README.txt", "model/model.json", "model/points.csv", "calendar.csv", "findings.csv", "finding_history.csv", "shift_notes.csv",
+    assert {"README.txt", "model/model.json", "model/points.csv", "calendar.csv", "findings.csv", "finding_history.csv", "shift_notes.csv", "excursion_notes.csv",
             "tariffs.json", "rules.json", "calculations.json", "dashboards.json", "settings.json"} <= set(names)
     readings = [n for n in names if n.startswith("readings/")]
     assert sum(len(_rows(z.read(n).decode())) for n in readings) >= 60

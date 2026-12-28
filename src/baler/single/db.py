@@ -363,6 +363,16 @@ CREATE TABLE IF NOT EXISTS shift_notes (
     id INTEGER PRIMARY KEY, site TEXT NOT NULL, text TEXT NOT NULL, who TEXT NOT NULL, at REAL NOT NULL,
     done TEXT, dismissed_at REAL, dismissed_by TEXT
 );
+-- why a point went outside its limits and what was done (evidence.py): evidence, so only ever added to
+CREATE TABLE IF NOT EXISTS excursion_notes (
+    id INTEGER PRIMARY KEY, point_uri TEXT NOT NULL, at_ms INTEGER NOT NULL, cause TEXT NOT NULL, action TEXT,
+    who TEXT NOT NULL, noted_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS excursion_notes_p ON excursion_notes (point_uri, at_ms);
+CREATE TRIGGER IF NOT EXISTS excursion_notes_kept BEFORE DELETE ON excursion_notes
+    BEGIN SELECT RAISE(ABORT, 'excursion notes are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS excursion_notes_fixed BEFORE UPDATE ON excursion_notes
+    BEGIN SELECT RAISE(ABORT, 'excursion notes are append-only'); END;
 -- the firm's logo printed on the findings-log PDF (findings_pdf): one, set by an admin
 CREATE TABLE IF NOT EXISTS report_logo (
     id INTEGER PRIMARY KEY CHECK (id = 1), png BLOB NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,

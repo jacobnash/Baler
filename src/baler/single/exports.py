@@ -158,7 +158,7 @@ def write_all(app, out, site: str | None, who: str) -> None:
             "readings name the zone. The files are written one after another, so one made while Baler runs is not a single instant.", "",
             "model/model.json      every site, equipment and point with all tags (a Haystack grid in Hayson)",
             "model/*.csv           the same as tables: sites, equipment, meters, points", "readings/<site>.csv   every stored reading of each point, with its unit",
-            "calendar.csv          closed days and holidays", "findings.csv, finding_history.csv, shift_notes.csv", "tariffs.json",
+            "calendar.csv          closed days and holidays", "findings.csv, finding_history.csv, shift_notes.csv, excursion_notes.csv", "tariffs.json",
             *(() if site else ("rules.json, calculations.json, dashboards.json, settings.json",)),
             "", "Not included:", *(f"- {x}" for x in skipped), ""]))
         with z.open("model/model.json", "w") as f:
@@ -180,6 +180,12 @@ def write_all(app, out, site: str | None, who: str) -> None:
                 "ON f.id = e.finding_id WHERE (? IS NULL OR f.site = ?) ORDER BY f.site, f.number, e.at, e.id", args, tz, ("at",)))
             z.writestr("shift_notes.csv", _table(conn, "SELECT site, at, who, text, dismissed_at, dismissed_by FROM shift_notes "
                                                  "WHERE (? IS NULL OR site = ?) ORDER BY site, at", args, tz, ("at", "dismissed_at")))
+            named = {access.to_uri(_ref(r["id"])): r for r in recs if "point" in r}
+            z.writestr("excursion_notes.csv", lines([("Site", "Point", "Excursion began", "Cause", "Action taken", "Who", "Noted"), *(
+                [text(dis.get(_ref(named[p].get("siteRef")), "")), text(named[p].get("dis")), *(ranges.iso(t, ranges.record_zone(app, named[p])) for t in (at / 1000,)),
+                 text(c), text(a), text(w), ranges.iso(n, ranges.record_zone(app, named[p]))]
+                for p, at, c, a, w, n in conn.execute("SELECT point_uri, at_ms, cause, action, who, noted_at FROM excursion_notes ORDER BY id")
+                if p in named)]))
             ids = {_ref(r["id"]) for r in sites}
             on = [r for r in conn.execute("SELECT site_ref, tariff_id FROM site_tariffs") if site is None or r[0] in ids]
             used = {t for _s, t in on}

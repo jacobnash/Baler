@@ -96,6 +96,32 @@
     saveFile((/filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "") || [])[1] || "baler-export", await res.blob());
   }
 
+  // a page to print, from the server: it needs the sign-in, which a plain link can't carry, so it is read and opened
+  async function openReport(path) {
+    const w = window.open("", "_blank");
+    try {
+      const res = await fetch(path, { headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN)}` } });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+      w.location = URL.createObjectURL(new Blob([await res.text()], { type: "text/html" }));
+    } catch (e) { w.close(); throw e; }
+  }
+  // a period box whose last choice is any two dates (#411)
+  function pickPeriod(sel, value) {
+    if (![...sel.options].some((o) => o.value === value)) sel.lastElementChild.before(h("option", { value }, value.replace("..", " to ")));
+    sel.value = value;
+  }
+  for (const id of ["dash-range", "en-range"]) {
+    const sel = document.getElementById(id);
+    let was = sel.value;
+    sel.addEventListener("focus", () => { if (sel.value !== "dates") was = sel.value; });
+    sel.addEventListener("change", async () => {
+      if (sel.value !== "dates") { was = sel.value; return; }
+      const got = await uiDialog({ title: "Choose dates", fields: [{ name: "a", label: "From", type: "date", required: true }, { name: "b", label: "Through", type: "date", required: true }] });
+      pickPeriod(sel, got && got.a && got.b ? [got.a, got.b].sort().join("..") : was);
+      was = sel.value;
+    });
+  }
+
   // ------------------------------------------------------------ API
   class ApiError extends Error {
     constructor(status, msg) { super(msg); this.status = status; }
@@ -526,7 +552,7 @@
     const chosen = sites && sites.length ? sites : v.scope.sites;
     fillSelect($("#dash-sites"), v.choices.sites, chosen);
     fillSelect($("#dash-equips"), v.choices.equips.filter((e) => !chosen.length || chosen.includes(e.siteRef)), v.scope.equips);
-    $("#dash-range").value = range || "";
+    pickPeriod($("#dash-range"), range || "");
     msg.textContent = `${chosen.length ? `${chosen.length} site${chosen.length > 1 ? "s" : ""}` : "all sites"} · ${rangeWords(v.range)}${period(v.resolved)} · ${Math.round(performance.now() - t0)} ms`;
     // the report's PROVISIONAL stamp, on screen too (export = screen, both ways)
     const prov = $("#dash-provisional");
@@ -534,6 +560,13 @@
     prov.replaceChildren(...(prov.hidden ? [] : [h("b", {}, "PROVISIONAL"), `: ${v.provisional.join("; ")}`]));
     $("#dash-tiles").replaceChildren(...v.tiles.map(renderTile), routineNote(v.tiles.filter((t) => t.data.rollup_routine).map(tileTitle), v.tiles.filter((t) => t.type === "kpi").length));
     v.tiles.forEach((t, i) => { if (t.data.kind === "chart") drawTileChart(t.data, i, t.data.tz || (v.resolved || {}).tz); });
+    v.tiles.forEach((t, i) => {  // a chart's or a table's figures as a file (#411)
+      const c = t.data, zone = c.tz || (v.resolved || {}).tz || "UTC";
+      if (!["chart", "table"].includes(c.kind) || !(c.kind === "chart" ? c.ts : c.rows).length) return;
+      const rows = c.kind === "table" ? [c.columns, ...c.rows]
+        : [[`Time (${zone})`, ...c.series.map((s) => s.name)], ...c.ts.map((x, k) => [BalerChart.wall(BalerChart.parse(x), zone), ...c.series.map((s) => s.values[k])])];
+      $(`#dash-tiles [data-tile="${i}"]`).append(h("button", { type: "button", class: "small tile-csv", onclick: () => saveCsv(`${tileTitle(t).replace(/[^A-Za-z0-9]+/g, "-")}.csv`, rows) }, "Download (CSV)"));
+    });
   }
   // a KPI's goal mark (baler.single.kpis): within, near or outside the goal and its band, said in words
   function goalMark(status, goal) {
@@ -654,7 +687,7 @@
       const n = d.open != null ? d.open : d.rows.length;
       if (n) body.push(h("div", { class: "muted small" }, `${n} open in scope${n > d.rows.length ? ` (the first ${d.rows.length} listed)` : ""}`));
       body.push(d.rows.length ? h("table", { class: "grid small" }, h("tbody", {}, d.rows.map((a) =>
-      h("tr", {}, h("td", {}, a.severity), h("td", {}, a.point), h("td", {}, a.message), h("td", {}, a.acked ? "acked" : "")))))
+      h("tr", {}, h("td", {}, a.severity), h("td", {}, a.site || ""), h("td", {}, a.point), h("td", {}, a.message), h("td", {}, a.acked ? "acked" : "")))))
       : h("p", { class: "muted small" }, "No open alarms."));
     }
     // a table's figures of a KPI the bound refuses are blank, and why is said (a chart and a KPI tile say it above) (#412)
@@ -698,14 +731,8 @@
     catch { uiDialog({ title: "Link to this view", fields: [{ name: "url", label: "Copy this link", value: url, readonly: true, mono: true }], ok: "Done", cancel: null }); }
   });
   $("#dash-print").addEventListener("click", async () => {
-    // the report needs the login, which a plain link can't carry: fetch it, open it as a page
-    const w = window.open("", "_blank");
-    try {
-      const res = await fetch(`/dashboards/${encodeURIComponent(D.current.id)}/report?${dashQuery()}`,
-        { headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN)}` } });
-      const blob = new Blob([await res.text()], { type: "text/html" });
-      w.location = URL.createObjectURL(blob);
-    } catch (e) { w.close(); $("#dash-msg").textContent = e.message; }
+    try { await openReport(`/dashboards/${encodeURIComponent(D.current.id)}/report?${dashQuery()}`); }
+    catch (e) { $("#dash-msg").textContent = e.message; }
   });
 
   // the builder: no code, a form per tile
@@ -1896,7 +1923,8 @@
   const TAG_WORDS = { airRef: "the equipment its air comes from", brickClass: "what kind of thing it is", curVal: "latest value",
     curStatus: "whether the latest value can be trusted", curErr: "why not", navId: "its place in the tree", navName: "its name in the tree",
     equipRef: "the equipment it belongs to", siteRef: "the site it is at", his: "has a history", hisStart: "first reading", hisEnd: "last reading",
-    tz: "time zone", mod: "last changed", dis: "name", kind: "type of value" };
+    tz: "time zone", mod: "last changed", dis: "name", kind: "type of value",
+    limitLow: "the lowest it should read", limitHigh: "the highest it should read", limitSource: "where its limits come from" };
   function showTags(r) {
     changing("record");  // a read for the record shown before this one is no longer drawn (latest("record") below)
     P.shown = r;
@@ -2723,11 +2751,44 @@
       $("#chart-legend").replaceChildren(...series.map((s, i) => h("span", {},
         h("span", { class: "sw", style: `background:${s.color}` }), `${s.name}${s.unit ? ` (${s.unit})` : ""} · ${data[i].t.length}`,
         P.checked.has(refVal(list[i].id)) ? h("button", { type: "button", title: "remove", onclick: () => toggleCheck(list[i], false) }, "×") : null)));
+      showLimits(list, spec, seq);
     } catch (e) {
       if (seq === P.seq && e.status !== 401) msg.replaceChildren(h("span", { class: "error" }, e.message));
     }
   }
 
+  // the charted points that have limits: each time one went outside them, why, and the record to print (#411)
+  const hasLimits = (r) => r.limitLow != null || r.limitHigh != null;
+  async function showLimits(list, spec, seq) {
+    const box = $("#chart-limits"), some = list.filter(hasLimits);
+    box.replaceChildren();
+    if (!some.length && isEditor() && list.some((r) => r.kind === "Number")) box.append(h("p", { class: "muted" }, "No limits set here. To list each time a point goes outside its limits, edit its tags: limitLow, limitHigh, and limitSource for where they come from."));
+    for (const r of some) {
+      const q = new URLSearchParams({ point: refVal(r.id), range: spec.param });
+      let e;
+      try { ({ data: e } = await api("GET", `/evidence?${q}`)); } catch (x) { if (seq === P.seq) box.append(h("p", { class: "error" }, `${dis(r)}: ${x.message}`)); continue; }
+      if (seq !== P.seq) return;
+      const noted = (x, k) => x.notes.map((n) => n[k]).filter(Boolean).join("; ");
+      const note = async (x) => {
+        const got = await uiDialog({ title: `Note on ${fmtIso(x.start, e.tz)}`, text: "Kept with your name and the time. A note can't be changed later, only added to.",
+          fields: [{ name: "cause", label: "Cause", required: true }, { name: "action", label: "Action taken" }], ok: "Add note" });
+        if (!got) return;
+        try { await api("POST", "/evidence/notes", { point: refVal(r.id), at: x.at_ms, ...got }); if (seq === P.seq) showLimits(list, spec, seq); } catch (err) { notify(err.message); }
+      };
+      const cols = ["Began", "Ended", "Hours", "Worst", "How it ended", "Cause", "Action taken"];
+      box.append(h("section", { class: "card limits", "data-point": refVal(r.id) }, h("h3", {}, `${e.dis}: outside its limits`),
+        h("p", {}, `Limits ${e.limits_words}. Outside them ${plural(e.excursions_total, "time")}, ${fmt1(e.hours_out)} hours; readings cover ${fmt1(e.covered_pct)} % of the period.`),
+        e.excursions.length ? h("div", { class: "scroll" }, h("table", { class: "grid small" }, h("thead", {}, h("tr", {}, [...cols, ""].map((c) => h("th", {}, c)))),
+          h("tbody", {}, e.excursions.map((x) => h("tr", {}, h("td", {}, fmtIso(x.start, e.tz)), h("td", {}, fmtIso(x.end, e.tz)), h("td", { class: "num" }, fmt1(x.hours)),
+            h("td", { class: "num" }, `${num(x.worst)} ${e.unit}`), h("td", {}, x.ended), h("td", {}, noted(x, "cause")), h("td", {}, noted(x, "action")),
+            h("td", {}, isEditor() ? h("button", { type: "button", class: "small", onclick: () => note(x) }, "Add note") : "")))))) : "",
+        h("div", { class: "row wrap" }, h("button", { type: "button", class: "limits-print", onclick: () => openReport(`/evidence/report?${q}`).catch((x) => notify(x.message)) }, "Printable record"),
+          h("button", { type: "button", class: "limits-csv", onclick: () => saveCsv(`outside-limits-${e.resolved.first}-to-${e.resolved.last}.csv`, [
+            ["Site", "Equipment", "Point", "Time zone", ...cols.slice(0, 3), `Worst (${e.unit})`, ...cols.slice(4), "Low limit", "High limit", "Limits from"],
+            ...e.excursions.map((x) => [e.site_dis, e.equip_dis, e.dis, e.tz, x.start, x.end, x.hours, x.worst, x.ended, noted(x, "cause"), noted(x, "action"), e.limits.low, e.limits.high, e.limits.source])]) },
+          "Download these (CSV)"))));
+    }
+  }
   $("#points-csv").addEventListener("click", async () => {
     const recs = new Map(P.checked);
     if (P.current) recs.set(refVal(P.current.id), P.current);

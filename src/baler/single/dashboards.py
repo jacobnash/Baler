@@ -552,7 +552,8 @@ def _alarms_tile(app, sites: list | None, equips: list | None, rng: str | None =
     from baler.single import alarms
 
     rows = [a for a in alarms.list_alarms(app, "open") if a.get("cleared_at") is None]
-    if sites is not None or equips is not None:
+    dis = {}
+    if rows:
         import openhay as oh
 
         refs = list(dict.fromkeys(a["point_ref"] for a in rows))
@@ -562,10 +563,11 @@ def _alarms_tile(app, sites: list | None, equips: list | None, rng: str | None =
             if rec:
                 s, e = rec.get("siteRef"), rec.get("equipRef")
                 owner[rec["id"].id] = (getattr(s, "id", None), getattr(e, "id", None))
+        dis = {r["id"].id: str(r.get("dis") or r["id"].id) for r in app.backend.read_filter("site", None)}
         rows = [a for a in rows if (sites is None or owner.get(a["point_ref"], (None, None))[0] in sites)
                 and (equips is None or owner.get(a["point_ref"], (None, None))[1] in equips)]
     return {"kind": "alarms", "open": len(rows),
-            "rows": [{"point": a["point_dis"], "rule": a["rule_name"], "message": a["message"],
+            "rows": [{"site": dis.get((owner.get(a["point_ref"]) or (None,))[0]), "point": a["point_dis"], "rule": a["rule_name"], "message": a["message"],
                       "severity": a["severity"], "opened_at": a["opened_at"],
                       "acked": a["acked_at"] is not None} for a in rows[:200]]}
 
@@ -1021,7 +1023,8 @@ def _svg(data: dict, tz: str, w: int = 640, h: int = 200) -> str:
     n = len(data.get("ts", []))
     if not vals or n < 2:
         return "<p class=empty>No data in this period.</p>"
-    lo, hi = min(vals), max(vals)
+    limits = data.get("limits") or []  # [(value, label)]: a dashed line each, always in view (evidence.py)
+    lo, hi = min([*vals, *(v for v, _l in limits)]), max([*vals, *(v for v, _l in limits)])
     span = (hi - lo) or 1.0
     pad = 36
     parts = [f'<svg viewBox="0 0 {w} {h + 20}" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">',
@@ -1044,6 +1047,10 @@ def _svg(data: dict, tz: str, w: int = 640, h: int = 200) -> str:
         for seg in path:
             parts.append(f'<polyline fill="none" stroke="{_PALETTE[i % 8]}" stroke-width="1.5"{dash} '
                          f'points="{" ".join(seg)}"/>')
+    for v, label in limits:
+        y = 4 + (h - 8) * (1 - (v - lo) / span)
+        parts.append(f'<line x1="{pad}" x2="{w}" y1="{y:.1f}" y2="{y:.1f}" stroke="#b00" stroke-dasharray="6 4"/>'
+                     f'<text x="{w}" y="{y + 11 if y < 20 else y - 3:.1f}" font-size="10" fill="#b00" text-anchor="end">{html.escape(label)}</text>')
     first, last = _at(data["ts"][0], tz), _at(data["ts"][-1], tz)
     parts.append(f'<text x="{pad}" y="{h + 16}" font-size="10" fill="#555">{html.escape(first)}</text>')
     parts.append(f'<text x="{w}" y="{h + 16}" font-size="10" fill="#555" text-anchor="end">{html.escape(last)}</text>')
@@ -1186,6 +1193,27 @@ def _scope_words(v: dict) -> str:
     return ", ".join(x for x in (some("sites", "site", "sites") or "all sites", some("equips", "unit", "units")) if x)
 
 
+REPORT_CSS = (
+    "body{font:14px system-ui,sans-serif;color:#222;max-width:900px;margin:24px auto;padding:0 16px}"
+    "h1{font-size:22px;margin:0}.meta{color:#666;margin:4px 0 20px}"
+    ".tile{break-inside:avoid;border:1px solid #ddd;border-radius:6px;padding:12px 16px;margin:0 0 16px}"
+    "h2{font-size:15px;margin:0 0 8px}.big{font-size:28px;margin:4px 0}.big small{font-size:14px;color:#666}"
+    "table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:3px 8px;"
+    "border-bottom:1px solid #eee}th{color:#555}.note,.legend,.empty{color:#666;font-size:12px}"
+    ".error{color:#b00}.warn{color:#9a5b00;font-size:13px}@media print{body{margin:0}}")
+
+
+def send_page(h, text: str) -> None:
+    """A page to print: nothing in it can load or run anything."""
+    page = text.encode()
+    h.send_response(200)
+    h.send_header("Content-Type", "text/html; charset=utf-8")
+    h.send_header("Content-Length", str(len(page)))
+    h.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+    h.end_headers()
+    h.wfile.write(page)
+
+
 def render_html(v: dict) -> str:
     out, tz = [], _report_tz(v)
     why = provisional(v)
@@ -1239,8 +1267,8 @@ def render_html(v: dict) -> str:
             out.append(_html_table(d["columns"], d["rows"]))
         elif kind == "alarms":
             out.append(f'<p class=note>{_alarm_count(d)}</p>')
-            out.append(_html_table(["Point", "Rule", "Severity", "Opened", "Acked"],
-                                   [[a["point"], a["rule"], a["severity"],
+            out.append(_html_table(["Site", "Point", "Rule", "Severity", "Opened", "Acked"],
+                                   [[a.get("site"), a["point"], a["rule"], a["severity"],
                                      _at(a["opened_at"], tz),
                                      "yes" if a["acked"] else "no"] for a in d["rows"]]) if d["rows"]
                        else "<p class=empty>No open alarms.</p>")
@@ -1282,15 +1310,7 @@ def render_html(v: dict) -> str:
     if _routine(v):
         out.append(f"<p class=note>{html.escape(_routine(v))}</p>")
     return ("<!DOCTYPE html><html><head><meta charset=utf-8>"
-            f"<title>{html.escape(v['name'])}</title><style>"
-            "body{font:14px system-ui,sans-serif;color:#222;max-width:900px;margin:24px auto;padding:0 16px}"
-            "h1{font-size:22px;margin:0}.meta{color:#666;margin:4px 0 20px}"
-            ".tile{break-inside:avoid;border:1px solid #ddd;border-radius:6px;padding:12px 16px;margin:0 0 16px}"
-            "h2{font-size:15px;margin:0 0 8px}.big{font-size:28px;margin:4px 0}.big small{font-size:14px;color:#666}"
-            "table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:3px 8px;"
-            "border-bottom:1px solid #eee}th{color:#555}.note,.legend,.empty{color:#666;font-size:12px}"
-            ".error{color:#b00}.warn{color:#9a5b00;font-size:13px}@media print{body{margin:0}}"
-            f"</style></head><body><h1>{html.escape(v['name'])}</h1>"
+            f"<title>{html.escape(v['name'])}</title><style>{REPORT_CSS}</style></head><body><h1>{html.escape(v['name'])}</h1>"
             f"<p class=meta>{html.escape(_scope_words(v))} · {html.escape(_period(v))} · generated "
             f"{html.escape(_at(v['generated_at'], tz))}</p>"
             + "".join(out) + "</body></html>")
@@ -1340,7 +1360,7 @@ def render_text(v: dict) -> str:
             lines += [f"  NOT TRUSTED: {w}" for w in _not_trusted(d)]
         elif kind == "alarms":
             lines.append(f"  {_alarm_count(d)}")
-            lines += [f"  {a['severity']}: {a['point']} - {a['message']}" for a in d["rows"]]
+            lines += [f"  {a['severity']}: {a['site'] + ': ' if a.get('site') else ''}{a['point']} - {a['message']}" for a in d["rows"]]
         elif kind == "energy":
             lines.append(f"  {_fmt(d['totals']['kwh'])} kWh, cost {_money(d['totals'])}"
                          + (f" {_energy_only(d)}" if _energy_only(d) else ""))
@@ -1494,13 +1514,7 @@ def register(app) -> None:
         if parts[2] == "data":
             send_json(h, 200, v)
         elif parts[2] == "report":
-            page = render_html(v).encode()
-            h.send_response(200)
-            h.send_header("Content-Type", "text/html; charset=utf-8")
-            h.send_header("Content-Length", str(len(page)))
-            h.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:")
-            h.end_headers()
-            h.wfile.write(page)
+            send_page(h, render_html(v))
         else:
             send_json(h, 404, {"error": "not found"})
 

@@ -92,6 +92,7 @@
         <div id="chart" class="chart"></div>
         <div id="chart-msg" class="muted small"></div>
         <div class="row wrap"><button type="button" id="points-csv" title="every reading of the points on the chart, over the same days, with units and time zone">Download readings (CSV)</button></div>
+        <div id="chart-limits" class="small"></div>
         <details id="overrides" class="card" hidden><summary id="overrides-sum"></summary><table id="overrides-list" class="grid"></table></details>
         <h2 id="point-title" class="sub"></h2>
       <p id="point-status" class="small" hidden></p>
@@ -261,7 +262,7 @@
       <label>Equipment <select id="dash-equips" multiple size="3"></select></label>
       <label>Period <select id="dash-range">
         <option value="">(saved)</option><option>today</option><option>yesterday</option>
-        <option value="pastWeek">past 7 days</option><option value="pastMonth">past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option></select></label>
+        <option value="pastWeek">past 7 days</option><option value="pastMonth">past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option><option value="thisYear">this year so far</option><option value="lastYear">last calendar year</option><option value="pastYear">past 12 months</option><option value="dates">choose dates…</option></select></label>
       <button type="button" id="dash-apply" class="primary">Show</button>
       <button type="button" id="dash-print">Report (print / PDF)</button>
       <button type="button" id="dash-copy" title="a link to this view, with these sites and period">Copy link</button>
@@ -327,7 +328,7 @@
       <h1 class="grow">Energy</h1>
       <label>Sites <select id="en-sites" multiple size="3" title="none selected = every site"></select></label>
       <label>Period <select id="en-range"><option>yesterday</option><option value="pastWeek">past 7 days</option>
-        <option value="pastMonth" selected>past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option><option value="thisYear">this year so far</option></select></label>
+        <option value="pastMonth" selected>past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option><option value="thisYear">this year so far</option><option value="lastYear">last calendar year</option><option value="pastYear">past 12 months</option><option value="dates">choose dates…</option></select></label>
       <button type="button" id="en-show" class="primary">Show</button>
       <span id="en-msg" class="small muted"></span>
     </div>
