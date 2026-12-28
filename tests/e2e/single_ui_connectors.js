@@ -71,16 +71,17 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   }
   await p.selectOption(`#learn-form [name=how${zat}]`, "cov");
   await p.fill("#learn-form [name=equip]", "AHU 9");
-  await p.fill("#learn-form [name=poll]", "2");
+  await p.fill("#learn-form [name=poll]", "10");
   await p.click("#learn-form button[type=submit]");
   await p.waitForSelector("#connections tr.conn", { timeout: T });
-  let row = "", cells = [];
-  for (const more = until(120000); more();) {
-    row = await p.textContent("#connections tr.conn");
-    cells = await p.$$eval("#connections tr.conn td", (tds) => tds.map((td) => td.textContent));
-    if (cells[3] === "ok" && /s ago/.test(cells[4])) break;
-    await p.waitForTimeout(1000); await connectors(); await p.waitForSelector("#connections tr.conn", { timeout: T });
-  }
+  // #488: the row says when the first reading is due, and changes by itself when it arrives (the page is not reopened)
+  let cells = await p.$$eval("#connections tr.conn td", (tds) => tds.map((td) => td.textContent));
+  check(cells[3] === "waiting: first reading due within 10 s", `a new connection says when its first reading is due [${cells[3]}]`);
+  await shot("waiting");
+  await p.waitForFunction(() => { const c = document.querySelectorAll("#connections tr.conn td"); return c[3].textContent === "ok" && /s ago/.test(c[4].textContent); },
+    null, { timeout: 120000 });
+  cells = await p.$$eval("#connections tr.conn td", (tds) => tds.map((td) => td.textContent));
+  const row = await p.textContent("#connections tr.conn");
   check(cells[3] === "ok" && /s ago/.test(cells[4]) && cells[2] === "2",
     `the connection shows its 2 points, health and when it last had a value [${cells.join(" | ")}]`);
   check(row.includes("not on a site"), "until it's mapped, the equipment is on no site");

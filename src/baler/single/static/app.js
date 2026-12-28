@@ -1274,6 +1274,30 @@
     card.replaceChildren(h("h2", { class: "sub" }, `Device ${d.device_instance} at ${d.address}: ${pts.length} objects`),
       h("p", { class: "small muted" }, "Choose what to trend. COV: the device sends changes (polled slowly as a check); poll: read every so often."), f);
   }
+  // a connection with no reading yet: when the first is due (each device is first read within its shortest interval)
+  const firstDue = {};  // connection id -> when this page first saw it waiting
+  function healthText(c) {
+    const ps = c.poll_status || {};
+    if (ps.state && ps.state !== "waiting") { delete firstDue[c.id]; return ps.state + (ps.failing_count ? ` (${ps.failing_count} failing)` : ""); }
+    const every = Math.ceil(Math.min(...c.points.map((x) => x.poll_interval || c.poll_interval), c.poll_interval));
+    const waited = Math.round((Date.now() - (firstDue[c.id] = firstDue[c.id] || Date.now())) / 1000);
+    return waited <= every + 5 ? `waiting: first reading due within ${every} s` : `waiting: no reading after ${waited} s (due within ${every} s)`;
+  }
+  // while one waits, ask again every 3 s and draw the card again once it has a reading or an error; a form open in the
+  // card (Site…) is left alone until it is closed
+  function watchWaiting(conns, ok) {
+    if (!conns.some((c) => ((c.poll_status || {}).state || "waiting") === "waiting")) return;
+    setTimeout(async () => {
+      if (!ok() || $("#view-connectors").hidden) return;
+      let now = conns;
+      try { ({ data: now } = await wr("GET", "connections")); } catch { /* asked again below */ }
+      if (!ok()) return;
+      const state = (c) => (c.poll_status || {}).state;
+      if (!$("#conn-card .map-row") && (now.length !== conns.length || now.some((c, i) => state(c) !== state(conns[i])))) { connectionsCard(true); return; }
+      for (const c of conns) { const el = $(`#conn-card [data-conn="${CSS.escape(c.id)}"] .health`); if (el) el.textContent = healthText(c); }
+      watchWaiting(conns, ok);
+    }, 3000);
+  }
   async function connectionsCard(running) {
     const card = $("#conn-card");
     const ok = latest("connections");
@@ -1291,11 +1315,11 @@
       const rec = recs[eqId];
       const site = rec && rec.siteRef ? sites.find((x) => refVal(x.id) === refVal(rec.siteRef)) : null;
       const where = rec && rec.siteRef ? "on " + ((site && site.dis) || rec.siteRef.dis || refVal(rec.siteRef)) : "not on a site";
-      const tr = h("tr", { class: "conn state-" + (ps.state || "waiting") },
+      const tr = h("tr", { class: "conn state-" + (ps.state || "waiting"), "data-conn": c.id },
         h("td", {}, h("span", { class: "eq-name" }, (rec && rec.dis) || c.topic_prefix),
           h("div", { class: "small muted" }, where)),
         h("td", { class: "mono small" }, `${c.device_instance} @ ${c.device_address}`), h("td", {}, String(c.points.length)),
-        h("td", { class: "health" }, ps.state || "waiting", ps.failing_count ? ` (${ps.failing_count} failing)` : ""),
+        h("td", { class: "health" }, healthText(c)),
         h("td", {}, agoS(ps.last_value_at)), h("td", { class: "small error" }, ps.last_error ? `${ps.last_error} (${agoS(ps.last_error_at)})` : ""),
         h("td", {}, ["error", "partial"].includes(ps.state) ? h("button", { type: "button", class: "retry", title: "read this device again now", onclick: async (e) => {
             e.target.disabled = true;
@@ -1315,6 +1339,7 @@
       conns.length ? h("table", { class: "grid", id: "connections" },
         h("tr", {}, ...["equipment", "device", "points", "health", "last value", "last error", ""].map((x) => h("th", {}, x))), ...body)
         : h("p", { class: "muted small" }, "None yet: find a device and choose its points."));
+    watchWaiting(conns, ok);
     let mb = [];
     try { ({ data: mb } = await wr("GET", "modbus/connections")); } catch { mb = []; }
     if (!ok()) return;
