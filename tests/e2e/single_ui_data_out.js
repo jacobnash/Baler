@@ -77,6 +77,12 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.click("#en-show");
     await p.waitForFunction((v) => document.querySelector("#en-msg").textContent.includes(v), `${from} to ${to}`, { timeout: T });
     check(csv(await file(() => p.click("#en-csv-days"))).length === 4, "energy over any dates: the three days chosen");
+    // the page for people who don't run the building (#562)
+    const [sum] = await Promise.all([ctx.waitForEvent("page"), p.click("#en-committee")]);
+    await sum.waitForFunction(() => /Buildings summary/.test(document.body.textContent), null, { timeout: T });
+    check((await sum.locator("tbody tr").count()) === 2 && (await sum.locator(`a[href="${BASE}/ui/#findings"]`).count()) === 1, "one page for both buildings, its links to this server");
+    if (SHOTS) await sum.screenshot({ path: SHOTS + "committee.png", fullPage: true });
+    await sum.close();
     // STEP energy
 
     // the console's result

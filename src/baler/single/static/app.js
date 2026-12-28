@@ -102,7 +102,7 @@
     try {
       const res = await fetch(path, { headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN)}` } });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
-      w.location = URL.createObjectURL(new Blob([await res.text()], { type: "text/html" }));
+      w.location = URL.createObjectURL(new Blob([(await res.text()).replaceAll('href="/ui/', `href="${location.origin}/ui/`)], { type: "text/html" }));
     } catch (e) { w.close(); throw e; }
   }
   // a period box whose last choice is any two dates (#411)
@@ -988,6 +988,11 @@
     ...e.sites.map((r) => { const d = (e.resolved.sites || {})[r.site] || e.resolved; return [r.dis, d.first, d.last, siteTz(r), r.kwh, r.peak_kw, r.peak_at, r.cost,
       r.cost_energy, r.cost_demand, r.cost_fixed, r.currency, r.kwh_per_area, r.kwh_per_area_unit, r.hdd, r.cdd, r.degree_day_unit, r.weather_kind, r.tariff, Object.keys(r.partial_days || {}).length,
       [r.doubtful ? `doubtful: ${r.doubtful_reason}` : "", r.cost_note, r.dd_not_judged ? `degree days not judged: ${r.dd_not_judged}` : ""].filter(Boolean).join("; ")]; })]);
+  });
+  $("#en-committee").addEventListener("click", () => {
+    const q = new URLSearchParams({ range: $("#en-range").value }), s = selected($("#en-sites"));
+    if (s.length) q.set("sites", s.join(","));
+    openReport(`/reports/committee?${q}`).catch((e) => { $("#en-msg").textContent = e.message; });
   });
   $("#en-csv-days").addEventListener("click", () => {
     const { e, siteTz } = EN.shown;

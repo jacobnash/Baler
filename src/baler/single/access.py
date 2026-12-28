@@ -322,6 +322,7 @@ ROUTES = {
     ("GET", "/calendar"): SCOPED,
     ("GET", "/energy"): SCOPED,
     ("GET", "/energy/(tariffs|baseline)"): SCOPED,
+    ("GET", "/reports/committee"): SCOPED,
     ("GET", "/evidence"): SCOPED,
     ("GET", "/evidence/report"): SCOPED,
     ("POST", "/evidence/notes"): SCOPED,

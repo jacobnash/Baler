@@ -13,6 +13,7 @@ AREAS = {
     "dashboards": "Dashboards, and the reports made from them.",
     "edit": "Creating, changing and deleting sites, equipment and points, by hand or from a template.",
     "energy": "Energy use, tariffs, cost and weather-adjusted baselines, for one site or all of them.",
+    "committee": "One printed page about the buildings for people who don't run them.",
     "evidence": "A point's record against its limits: each time it went outside them, the notes on it, and a page to print.",
     "exports": "Downloads in open formats: readings as CSV, and one site or everything as a zip file.",
     "faults": "Fault history: when each rule found a fault, on which equipment.",
