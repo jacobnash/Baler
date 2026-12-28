@@ -183,19 +183,36 @@ email set up on the server, the sender passes the text and the link on themselve
 
 The **link** opens one finding:
 
-- It works only from the building network: 10/8, 172.16/12, 192.168/16, loopback, link-local and IPv6
-  unique-local addresses. There is no off-network option. Behind a proxy, set `BALER_TRUSTED_PROXIES`
-  so the client's own address is used; a forwarded request with no trusted proxy set is refused.
+- On the building network (10/8, 172.16/12, 192.168/16, loopback, link-local and IPv6 unique-local
+  addresses) it opens the page. **Repair links** on the Users page (an admin's setting, `repair_links` in
+  `PATCH /settings`) says what happens anywhere else:
+
+  | Choice | `repair_links` | Away from the building network |
+  | --- | --- | --- |
+  | on the building's network only (the default) | `network` | refused |
+  | outside it too, after signing in | `sign_in` | leads to signing in to Baler, then to that finding, if it is on one of the person's sites |
+  | outside it too, for anyone who has the link | `link` | the same page |
+
+  The choice applies to links already sent, and each change is recorded (`GET /settings/audit`). The last
+  choice is the one for a contractor with no account: anyone the email is forwarded to can open the link too.
+- Its address is the server's public one: set `BALER_PUBLIC_URL` to the `https://` address people open
+  Baler at, with nothing after the host and port. Without it the email has no link: the sender is told, and
+  gets the link to pass on. The last two choices can't be saved until it is set.
+- Behind a proxy, set `BALER_TRUSTED_PROXIES` so the client's own address is used. A request forwarded by a
+  proxy that isn't trusted, or by a trusted one that sends no `X-Forwarded-For`, counts as outside the
+  building network.
 - It is a random 256-bit token. Baler keeps only its SHA-256, and never writes the token to its logs.
 - It runs out after `findings.link_days` (14 days by default). An operator can withdraw it at any time
   under *Links sent*. Sending the finding to someone else withdraws the earlier link, and so does
-  closing the finding (verified or won't fix). A withdrawn or expired link shows "This link doesn't
-  work".
-- The page shows the unit, the problem, since when, what to check first and the frozen chart. It shows
-  no cost, no rule, no other equipment and no controls.
-- Its one form is **Fixed** (what was found, what was done). It moves the finding to *Fixed, awaiting
+  closing the finding (verified or won't fix). A withdrawn, expired or unknown link and
+  one refused for where it was opened all get the same answer: "This link doesn't work here". An address
+  that keeps trying links that don't work must wait, and so must anyone asking for one link over and over.
+- The page shows the unit, its floor and room, the problem, since when, what to check first and the frozen
+  chart. It shows no site name, no person, no cost, no rule, no other equipment and no controls.
+- Its form is **Fixed** (what was found, what was done). It moves the finding to *Fixed, awaiting
   verification* under the link holder's name. Nothing else of the record can be changed from it.
-- Opening the link marks a new finding as seen (*Acknowledged*), by the link holder.
+- Opening the link changes nothing: mail scanners open links too. The button **I've seen this** says so
+  under *Links sent*, and marks a new finding *Acknowledged*, by the link holder.
 
 When a sent finding is confirmed verified or comes back, the person who sent it gets one email.
 
@@ -267,6 +284,7 @@ GET   /findings/export.pdf?site=&state=               any role: the findings log
 GET   /findings/logo                                  any role: the logo printed on the PDF
 POST  /findings/logo {png}  ·  DELETE /findings/logo  admin
 GET   /f/<token>                                      no sign-in: the link holder's page
+POST  /f/<token>/ack                                  no sign-in: the link holder has seen it
 POST  /f/<token>/fixed  (a form: found, done)         no sign-in: the link holder reports it fixed
 GET   /morning?site=                                  any role: the morning view
 GET   /morning/notes?site=                            any role: the site's notes, dismissed ones too

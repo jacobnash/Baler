@@ -8,6 +8,8 @@ the last failure, at most MAX_DELAY):
 - an address, after ADDRESS_FREE wrong passwords across any accounts (a
   spray from one machine).
 - an address, after FREE tokens or API keys that were never ours.
+- a repair link's page (findings_handoff): an address, after LINK_FREE links that don't work; and the links that
+  begin alike, after LINK_USES requests for them, working or not.
 Across all addresses, an account that has seen ACCOUNT_SLOW failures is
 slowed, never refused: each sign-in attempt for it waits SLOW_DELAY first.
 That is the backstop against a guess spread over many addresses.
@@ -33,6 +35,8 @@ from baler.single import db
 
 FREE = 5
 ADDRESS_FREE = 20
+LINK_FREE = 20
+LINK_USES = 60
 ACCOUNT_SLOW = 30
 SLOW_DELAY = 1.0
 MAX_DELAY = 300.0
@@ -48,11 +52,12 @@ KEPT = ("Console run",)
 WHO = 254  # characters of a name kept in a row: what a sign-in calls itself is whatever was sent
 QUICK_MS = 100  # how long an answer waits for its audit row when another writer holds the database
 
-_FREE = {"pair": FREE, "ip": ADDRESS_FREE, "token": FREE}
+_FREE = {"pair": FREE, "ip": ADDRESS_FREE, "token": FREE, "link_ip": LINK_FREE, "link": LINK_USES}
 # what a 429 says held it (QA R4: a hold on the address's wrong passwords was taken for the token hold)
 WHY = {"pair": "too many wrong passwords for this account from this address",
        "ip": "too many wrong passwords from this address",
-       "token": "too many tokens or API keys that aren't ours from this address"}
+       "token": "too many tokens or API keys that aren't ours from this address",
+       "link_ip": "too many links that don't work from this address", "link": "too many requests for one link"}
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS auth_audit (
     id INTEGER PRIMARY KEY, ts REAL NOT NULL, event TEXT NOT NULL, who TEXT, ip TEXT, detail TEXT)"""
@@ -124,15 +129,18 @@ class Throttle:
         return SLOW_DELAY if n >= ACCOUNT_SLOW else 0.0
 
     def failed(self, keys: list[tuple], event: str, who: str | None, ip: str | None, detail: str = "") -> None:
+        self.count(keys + ([("account", _norm(who))] if who else []))
+        self.audit(event, who, ip, detail)
+
+    def count(self, keys: list[tuple]) -> None:
         now = self._now()
         with self._lock:
-            for k in keys + ([("account", _norm(who))] if who else []):
+            for k in keys:
                 n, _ = self._count(k, now)
                 self._fails[k] = (n + 1, now)
             if len(self._fails) > self._sweep_at:
                 self._fails = {k: v for k, v in self._fails.items() if now - v[1] <= FORGET}
                 self._sweep_at = max(FAILS, 2 * len(self._fails))  # not a pass over all of them at every failure
-        self.audit(event, who, ip, detail)
 
     def succeeded(self, email: str, ip: str | None) -> None:
         with self._lock:

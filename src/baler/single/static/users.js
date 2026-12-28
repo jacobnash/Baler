@@ -191,8 +191,8 @@
   // what a password must be and how sign-ins are held: what always applies, in the server's words, and what an admin sets
   async function loadRules() {
     const ok = latest("rules"), f = $("#sign-in-rules");
-    let row;
-    try { row = (await api("GET", "/settings")).data.find((s) => s.key === "sign_in"); } catch (e) { if (ok()) $("#sign-in-msg").textContent = e.message; return; }
+    let row, links;
+    try { const { data } = await api("GET", "/settings"); [row, links] = ["sign_in", "repair_links"].map((k) => data.find((s) => s.key === k)); } catch (e) { if (ok()) $("#sign-in-msg").textContent = e.message; return; }
     if (!ok()) return;
     $("#sign-in-always").replaceChildren(...row.rules.map((t) => h("p", {}, t)));
     for (const [k, v] of Object.entries(row.value)) f[k].value = v;
@@ -202,6 +202,14 @@
       const sign_in = Object.fromEntries(Object.keys(row.value).map((k) => [k, Number(f[k].value)]));
       try { await api("PATCH", "/settings", { sign_in }); notify("Sign-in rules saved.", "done"); } catch (e) { $("#sign-in-msg").textContent = e.message; return; }
       loadRules();
+    };
+    const g = $("#repair-links");
+    g.reach.value = links.value;
+    $("#repair-links-note").textContent = links.note;
+    g.onsubmit = async (ev) => {
+      ev.preventDefault();
+      $("#repair-links-msg").textContent = "";
+      try { await api("PATCH", "/settings", { repair_links: g.reach.value }); notify("Repair links saved.", "done"); } catch (e) { $("#repair-links-msg").textContent = e.message; }
     };
   }
 

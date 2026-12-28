@@ -330,7 +330,7 @@
     el.replaceChildren(h("ul", { class: "small" }, ls.map((l) => h("li", {},
       `${l.name}${l.email ? ` <${l.email}>` : ""}, sent by ${l.issued_by} ${l.created_at_local} · `,
       l.revoked_at ? `withdrawn by ${l.revoked_by} ${l.revoked_at_local}` : l.expires_at * 1000 < Date.now() ? `expired ${l.expires_at_local}` :
-        [`works until ${l.expires_at_local}`, l.last_used_at ? `, opened ${l.last_used_at_local}` : ", not opened yet", " ",
+        [`works until ${l.expires_at_local}`, l.last_used_at ? `, last answered ${l.last_used_at_local}` : ", not answered yet", " ",
           h("button", { type: "button", class: "link", onclick: async () => {
             try { await api("POST", `/findings/${f.id}/links/${l.id}/revoke`, {}); notify("Link withdrawn", "done"); one(f.id); } catch (e) { notify(e.message); }
           } }, "Withdraw")]))));
@@ -390,8 +390,15 @@
     if (v) step(f, "wontfix", { reason: sel.value, note: note.value || undefined });
   }
 
+  // where the link opens is an admin's setting (Users page)
+  const LINK_OPENS = { network: "on the building network only", sign_in: "anywhere; away from the building network it asks them to sign in to Baler", link: "anywhere, without signing in" };
   async function sendDialog(f) {
-    const v = await uiDialog({ title: `Send ${f.ref} to someone`, text: "They get an email with everything needed, and a link to this one finding (building network only).",
+    let opens = "";
+    try {
+      const s = Object.fromEntries((await api("GET", "/settings")).data.map((x) => [x.key, x.value]));
+      opens = ` The link works for ${s.findings.link_days} days and opens ${LINK_OPENS[s.repair_links]}.`;
+    } catch (e) { notify(e.message); return; }
+    const v = await uiDialog({ title: `Send ${f.ref} to someone`, text: `They get an email with everything needed, and a link to this one finding.${opens}`,
       fields: [{ name: "name", label: "Name" }, { name: "email", label: "Email" }, { name: "due", label: "Due (YYYY-MM-DD, optional)" },
         { name: "note", label: "Note (optional)" }], ok: "Send" });
     if (!v) return;
@@ -401,6 +408,7 @@
     const text = h("textarea", { rows: 10, readonly: true, class: "mono small", id: "send-text" }, out.text);
     await uiDialog({ title: out.emailed ? `Sent to ${v.name}` : "Not emailed: pass it on yourself", ok: "Done", cancel: null,
       body: h("div", {}, out.email_error ? h("p", { class: "warn small" }, out.email_error) : null,
+        out.link_error ? h("p", { class: "warn small", id: "send-link" }, `${out.link_error} Until then, pass this link on yourself: ${location.origin}${out.path}`) : null,
         h("p", { class: "small" }, "The same text, to paste into a work-order system:"), text,
         h("p", { class: "small" }, h("button", { type: "button", onclick: () => { text.select(); navigator.clipboard && navigator.clipboard.writeText(out.text); } }, "Copy text")))});
     one(f.id);
