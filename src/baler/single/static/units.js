@@ -1,4 +1,5 @@
-// What a unit's or a site's own page leads with (baler.single.unit_page): a unit's readings beside their setpoints,what feeds it. Built with h() only: nothing typed or stored goes into
+// What a unit's or a site's own page leads with (baler.single.unit_page): a unit's readings beside their setpoints, what
+// feeds it, where and what it is. Built with h() only: nothing typed or stored goes into
 // innerHTML.
 (function () {
   "use strict";
@@ -24,6 +25,29 @@
         h("td", { class: "muted" }, UI.fmtEpoch(r.at, tz)))))));
   }
 
+  const PLACE = { floor: "Floor", room: "Room", make: "Make", model: "Model", serialNumber: "Serial number" };
+  const SITE_FACTS = { primaryFunction: "Building type", buildingNumber: "Building number", geoAddr: "Address", geoCity: "City" };
+  // each one, or that it is not recorded; an operator or admin changes them, through the record editor
+  function facts(r, names, have, note) {
+    const change = async () => {
+      const fields = Object.entries(names).map(([name, label]) => ({ name, label, value: have[name] || "" }));
+      const got = await UI.uiDialog({ title: `About ${r.dis || "this"}`, text: note, fields, ok: "Save" });
+      if (!got) return;
+      const set = {}, remove = [];
+      for (const k of Object.keys(names)) {
+        const v = got[k].trim();
+        if (v === (have[k] || "")) continue;
+        if (v) set[k] = v; else remove.push(k);
+      }
+      if (!Object.keys(set).length && !remove.length) return;
+      try {
+        await api("PATCH", "/records", { id: "@" + idOf(r), ...(Object.keys(set).length ? { set } : {}), ...(remove.length ? { remove } : {}) });
+        UI.openRecord(idOf(r));
+      } catch (e) { notify(e.message); }
+    };
+    return h("p", { class: "small", id: "unit-facts" }, Object.entries(names).map(([k, label]) => `${label}: ${have[k] || "not recorded"}`).join(" · "), " ",
+      UI.isEditor() ? h("button", { type: "button", class: "small", id: "unit-facts-edit", onclick: change }, "Change") : "");
+  }
 
 
   function drawUnit(r, s) {
@@ -36,6 +60,7 @@
       h("h3", {}, "Fed by"), s.upstream.length ? h("ul", { id: "unit-upstream" }, s.upstream.map((u) => h("li", {}, unitLink(u), runs(u.running) ? `: ${runs(u.running)}` : "",
         u.readings.map((x) => h("div", { class: "small" }, `${x.dis} `, h("b", {}, value(x)), ` (setpoint ${against(x)})`, doubt(x))))))
         : h("p", { class: "muted small", id: "unit-upstream" }, "Nothing is recorded as feeding this unit."),
+      facts(r, PLACE, s.place, "Where it is and what it is. Clear a box when it is not known. Floor and room show on findings raised from now on."),
       h("button", { type: "button", class: "small", onclick: () => show(r) }, "Refresh"));
   }
 
@@ -44,7 +69,7 @@
     return h("section", { class: "card", id: "site-card" }, h("h2", { class: "sub" }, s.dis),
       s.points && wait ? h("p", { class: "warn small", id: "site-waiting" }, s.with_readings ? `Waiting for data: ${wait} of ${plural(s.points, "point")} have no reading yet.`
         : `Waiting for data: none of its ${plural(s.points, "point")} has a reading yet.`) : "",
-      s.facts.geoAddr ? h("p", { class: "small" }, s.facts.geoAddr) : "");
+      facts(r, SITE_FACTS, s.facts, "The building type is what it is compared by, and a hospital's or a laboratory's airflow is treated as set by code. Words such as Office, K-12 School, Hospital, Laboratory, Retail Store."));
   }
 
   async function show(r) {

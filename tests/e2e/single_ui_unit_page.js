@@ -25,9 +25,18 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   try {
     const p = await signIn("operator@example.com");
     await p.click("a[data-tab=points]");
-    // "room 203 is hot"
+    // where it is, recorded through the page (#532)
     await p.fill("#search", "vav-1"); await p.press("#search", "Enter");
-    await p.waitForFunction(() => /match(es)? by name/.test(document.querySelector("#search-info").textContent), null, { timeout: T });
+    await p.click('#tree .node:has-text("VAV-1"):not(.point)');
+    await p.waitForSelector("#unit-facts", { timeout: T });
+    check(/Serial number: not recorded/.test(await p.textContent("#unit-facts")), "what is not known is said");
+    await p.click("#unit-facts-edit");
+    for (const [k, v] of [["floor", "2"], ["room", "203"], ["make", "Acme"], ["serialNumber", "SN-9"]]) await p.fill(`#ui-dialog [data-field="${k}"]`, v);
+    await p.click("#ui-dialog-ok");
+    await p.waitForFunction(() => /Room: 203/.test((document.querySelector("#unit-facts") || {}).textContent), null, { timeout: T });
+    // "room 203 is hot"
+    await p.fill("#search", "room 203"); await p.press("#search", "Enter");
+    await p.waitForFunction(() => /1 match by name/.test(document.querySelector("#search-info").textContent), null, { timeout: T });
     await p.click('#tree .node:has-text("VAV-1")');
     await p.waitForSelector('#unit-card [data-reading="VAV-1 Zone Temp"]', { timeout: T });
     const zone = await p.textContent('[data-reading="VAV-1 Zone Temp"]');

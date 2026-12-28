@@ -1,4 +1,4 @@
-"""A unit's own page: readings beside their setpoints and what feeds it (#400). Each for a person limited to one site: the other site's units read as missing."""
+"""A unit's own page: readings beside their setpoints and what feeds it (#400), where and what it is (#532). Each for a person limited to one site: the other site's units read as missing."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ requests = pytest.importorskip("requests")
 from test_single_site_access import PW, _point, _rec, call
 
 from baler import haystack_api as ha
+from baler.single import unit_page
 
 RECS = [_rec("alpha", site=True, tz="New_York", dis="Alpha Campus", geoAddr="1 Main St"), _rec("zulu", site=True, tz="New_York", dis="Zulu Campus"),
         _rec("alpha.ahu1", equip=True, ahu=True, siteRef="@alpha", dis="Alpha AHU-1"),
@@ -80,3 +81,23 @@ def test_a_unit_elsewhere_reads_as_missing(env):
         assert call(env, "admin", "GET", path + ref("zulu.ahu1")).status_code == 200
         elsewhere, nowhere = (call(env, "viewer", "GET", path + ref(n)) for n in ("zulu.ahu1", "alpha.none"))
         assert elsewhere.status_code == nowhere.status_code == 404 and elsewhere.text == nowhere.text
+
+
+def test_where_and_what_a_unit_is_through_the_editor_and_the_file(env):
+    from baler.single import edit, tagtable
+
+    app, vav = env["app"], ref("alpha.vav1")
+    body = {"id": vav, "set": {"floor": "2", "room": "203", "make": "Acme", "model": "V8", "serialNumber": "SN-9"}}
+    assert call(env, "viewer", "PATCH", "/records", body).status_code == 403
+    assert call(env, "operator", "PATCH", "/records", {**body, "id": ref("zulu.ahu1")}).status_code == 404
+    assert call(env, "operator", "PATCH", "/records", body).status_code == 200
+    got = call(env, "viewer", "GET", "/records/summary?id=" + vav).json()
+    assert got["place"] == body["set"] and got["site"]["geoAddr"] == "1 Main St"
+    assert call(env, "operator", "GET", "/records/edits?id=" + vav).json()[0]["detail"]["set"]["serialNumber"] == "SN-9"
+    # the room finds it, though no name says it
+    assert [r["dis"] for r in call(env, "viewer", "GET", "/records/search?q=room 203").json()["rows"]] == ["VAV-1"]
+    # a template made from it is not that one unit
+    tpl = edit.template_from_equip(app, uri("alpha.vav1", "equip"), "t")
+    assert not set(tpl["equip"]) & set(body["set"])
+    # a file may set them on a unit that never had them
+    assert all(tagtable.value_tag_ok(t, set()) is None for t in unit_page.PLACE)
