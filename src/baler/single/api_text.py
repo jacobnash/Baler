@@ -38,6 +38,9 @@ AREAS = {
 }
 
 ROUTES = {
+    "GET /docs/api.json": "This reference as JSON: [{area, summary, routes: [{method, path, text, described}]}]. No sign-in needed.",
+    "GET /auth/changes": "Who changed which user, API key, site limit or permission to save code, from where, before and after; "
+                         "newest first. ?limit= up to 1000, 200 unless given. Admins only.",
     "GET /docs/api": "This page: every route the server answers, by area. No sign-in needed.",
     # signing in, users and keys
     "GET /health": "Whether the server is running, its version, and counts of users, points and readings. No sign-in needed.",
@@ -75,6 +78,13 @@ ROUTES = {
     "GET /analysis/cycling": "Whether equipment starts and stops too often over a period. min_on and min_off are the shortest "
                              "acceptable runs and stops, in seconds; per_hour is the most starts in an hour.",
     "GET /faults": "The faults found over a period, by rule and equipment, for the sites or equipment named.",
+    "POST /calcs": "Create a calculation, or a new version of one ({id, ...}). Admins who may save code.",
+    "POST /calcs/deleted/*/restore": "Bring back a deleted calculation. Admins who may save code.",
+    "POST /calcs/*/versions/*/accept": "Make a waiting version the current one. One with steps not judged needs override and a "
+                                       "reason. Admins who may save code.",
+    "POST /calcs/*/versions/*/reject": "Drop a waiting version. Admins who may save code.",
+    "POST /calcs/*/versions/*/rollback": "Bring back an old version: it is worked out again and waits to be accepted. Admins who may "
+                                         "save code.",
     "POST /calcs/*/check": "{target}: work out one target in full, to see how far back the calculation reaches. Admins only.",
     "POST /calcs/*/switch": "{on: true or false, reason}: turn a calculation on or off. Admins only.",
     "GET /kpis/peak": "The highest demand of all the sites together: their demand added up at each moment.",
@@ -102,8 +112,9 @@ ROUTES = {
     "GET /findings/logo": "The logo printed on the PDF.",
     "POST /findings/logo": "{png: base64}: set the logo printed on the PDF. A PNG of at most 300 KB and 600 pixels. Admins only.",
     "DELETE /findings/logo": "Remove the logo printed on the PDF. Admins only.",
-    "GET /f/*": "The page a finding's link opens, for someone with no account.",
-    "POST /f/*/fixed": "The repair, reported from that page.",
+    "GET /f/*": "The page a finding's link opens, for someone with no account. It works on the building's network only. Opening it "
+                "acknowledges a new finding.",
+    "POST /f/*/fixed": "{done, found?}: the repair, reported from that page, as a form or JSON. The building's network only.",
     "GET /findings/*/links": "The links made for a finding: to whom and when, never the links themselves. Operators and admins.",
     "POST /findings/*/links/*/revoke": "Stop a link working. Operators and admins.",
     "POST /findings/*/send": "{name, email, due?, note?}: assign the finding and email its link to that person. Operators and admins.",
@@ -139,7 +150,8 @@ ROUTES = {
     "POST /jobs/*/run": "Run a job now. Admins only.",
     "GET /jobs/*/runs": "A job's last runs: when, how long and the result.",
     "POST /script/run": "{code, format: full or summary}: run Python against the live data and answer with the result. Admins only.",
-    "POST /script/axon": "{axon}: the same expression in Python, with whatever could not be converted. Admins only.",
+    "POST /script/axon": "{axon} -> {python, status: converted, partial or failed, unmapped, error}: the same expression in Python; "
+                         "unmapped names the functions left to convert by hand. Nothing is run. Admins only.",
     "GET /script/confinement": "Which limits on what saved code can do are active here, and why any is not. Admins only.",
     "GET /script/functions": "The saved functions.",
     "POST /script/functions": "{name, code, doc}: save a function for the console, jobs and rules. Admins who may save code.",
@@ -162,26 +174,26 @@ ROUTES = {
     "POST /connectors/sources": "{id?, kind, name, settings, secrets?, schedule?, enabled?}: add a connection, or change the one with "
                                 "that id. Admins only.",
     "DELETE /connectors/sources/*": "Remove a connection. Admins only.",
-    "GET /connectors/bacnet/api/status": "Windrow's state: its connections, devices and last error.",
-    "GET /connectors/bacnet/api/bacnet/network": "The BACnet network Windrow is on.",
-    "GET /connectors/bacnet/api/announced": "The devices that announced themselves.",
-    "GET /connectors/bacnet/api/devices": "The known devices, with the status of each.",
+    "GET /connectors/bacnet/api/status": "Windrow's state: its connections, devices and last error. Operators and admins.",
+    "GET /connectors/bacnet/api/bacnet/network": "The BACnet network Windrow is on. Operators and admins.",
+    "GET /connectors/bacnet/api/announced": "The devices that announced themselves. Operators and admins.",
+    "GET /connectors/bacnet/api/devices": "The known devices, with the status of each. Operators and admins.",
     "PATCH /connectors/bacnet/api/devices/*": "Change a device's status. Admins only.",
     "POST /connectors/bacnet/api/discover": "Look for BACnet devices. Admins only.",
     "POST /connectors/bacnet/api/discover/routers": "Look for BACnet routers and the networks behind them. Admins only.",
     "POST /connectors/bacnet/api/learn": "Read which points a BACnet device has. Admins only.",
     "POST /connectors/bacnet/api/schedules": "Read a BACnet device's schedules. Admins only.",
-    "GET /connectors/bacnet/api/jobs": "The searches and reads running in the background.",
+    "GET /connectors/bacnet/api/jobs": "The searches and reads running in the background. Operators and admins.",
     "POST /connectors/bacnet/api/jobs": "Start a search or read in the background. Admins only.",
-    "GET /connectors/bacnet/api/jobs/*": "One background search or read, and its result.",
-    "GET /connectors/bacnet/api/connections": "The BACnet connections.",
+    "GET /connectors/bacnet/api/jobs/*": "One background search or read, and its result. Operators and admins.",
+    "GET /connectors/bacnet/api/connections": "The BACnet connections. Operators and admins.",
     "POST /connectors/bacnet/api/connections": "Add a BACnet connection. Admins only.",
     "PATCH /connectors/bacnet/api/connections/*": "Change a BACnet connection. Admins only.",
     "DELETE /connectors/bacnet/api/connections/*": "Remove a BACnet connection. Admins only.",
     "PATCH /connectors/bacnet/api/connections/*/credential": "Change the credential a BACnet connection uses. Admins only.",
-    "GET /connectors/bacnet/api/connections/*/alarms": "The alarms the device itself holds.",
-    "GET /connectors/bacnet/api/connections/*/schedules": "The device's own schedules.",
-    "GET /connectors/bacnet/api/modbus/connections": "The Modbus connections.",
+    "GET /connectors/bacnet/api/connections/*/alarms": "The alarms the device itself holds. Operators and admins.",
+    "GET /connectors/bacnet/api/connections/*/schedules": "The device's own schedules. Operators and admins.",
+    "GET /connectors/bacnet/api/modbus/connections": "The Modbus connections. Operators and admins.",
     "POST /connectors/bacnet/api/modbus/connections": "Add a Modbus connection. Admins only.",
     "PATCH /connectors/bacnet/api/modbus/connections/*": "Change a Modbus connection. Admins only.",
     "DELETE /connectors/bacnet/api/modbus/connections/*": "Remove a Modbus connection. Admins only.",
@@ -195,8 +207,9 @@ ROUTES = {
     "GET /tagging/saved-templates": "The saved tagging templates: for a type of equipment, which point names get which tags.",
     "POST /tagging/saved-templates": "{name, type, rows: [{match, markers}]}: save one; {name, delete: true}: delete it. Operators "
                                      "and admins.",
-    "POST /tagging/move": "{site, match, equip, dry_run}: put the points whose names match on a piece of equipment, or on none "
-                          "(equip: \"none\"). Operators and admins.",
+    "POST /tagging/move": "{site, match, equip, dry_run}: put the points whose names match on a piece of equipment. equip "
+                          "is its id, or \"none\" to take them off theirs; or leave it out and have the pattern name it: in "
+                          "\"<equip> Zone Temp\", <equip> captures the equipment's name. Operators and admins.",
     "GET /tagging/workbench": "What Baler proposes for a site: equipment, links, point tags and corrections, each with its "
                               "reasons, and questions where it isn't sure.",
     "GET /tagging/csv": "The site's equipment and points as a CSV table to edit.",

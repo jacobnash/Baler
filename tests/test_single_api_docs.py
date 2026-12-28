@@ -44,7 +44,8 @@ def test_the_api_reference_lists_every_route_the_server_answers(server):
 
 # what a customer can't read (#509): a commit, an issue or a review, our own files, modules and design notes
 INTERNAL = re.compile(r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b|#\d|§|\bQA\b|\breview\b|\bresearch\b|\btodo\b|\baudit [A-Z]"
-                      r"|\bstep \d|\bacceptance\b|\.py\b|\b[a-z_]{3,}\.[a-z_]{4,}\b|\b[A-Z]+_[A-Z]+\b|no /write")
+                      r"|\bstep \d|\bacceptance\b|\.py\b|\b[a-z_]{3,}\.[a-z_]{4,}\b|\b[A-Z]+_[A-Z]+\b|no /write"
+                      r"|\b[Cc]ode grant|^[Tt]he same as JSON")
 
 
 def test_every_route_says_what_it_does_in_words_a_customer_can_read(server):
