@@ -2229,7 +2229,11 @@
     if (!shown()) return;
     const msg = panel(`New equipment ${parent.site ? "on site" : "under"} ${dis(parent)}${on}`, h("label", {}, "Template ", tpl), h("label", {}, "Name ", name),
       h("label", {}, "Tags ", tags), h("div", { class: "row" }, go, " "));
-    willSave(msg, () => (tpl.value ? "" : tagWords(parseTags(tags.value))));
+    willSave(msg, () => {
+      const t = templateCache.find((x) => x.id === tpl.value);
+      if (!t) return tagWords(parseTags(tags.value));
+      return `${tagWords(t.equip) || "no tags"}; time zone ${parent.tz || "UTC"}, from ${dis(parent)}; ${plural(t.points.length, "point")}: ${t.points.map((x) => x.dis).join(", ")}`;
+    });
     go.addEventListener("click", async () => {
       if (!name.value.trim()) { msg.textContent = "name it first"; return; }
       const ok = latest("record");
@@ -2266,7 +2270,7 @@
   async function saveTemplate(equip) {
     const name = h("input", { id: "rec-tpl-name", value: `${dis(equip)} template`, size: 30 });
     const go = h("button", { type: "button", class: "primary", id: "rec-tpl-save" }, "Save template");
-    const msg = panel("Save as template", h("p", { class: "muted small" }, "Copies this equip's tags and its points' names and tags, to stamp more like it."),
+    const msg = panel("Save as template", h("p", { class: "muted small" }, "Copies this equip's tags and its points' names and tags, to stamp more like it. Its site, time zone, controller address and device identity stay with it."),
       h("label", {}, "Name ", name), h("div", { class: "row" }, go, " "));
     go.addEventListener("click", async () => {
       try {

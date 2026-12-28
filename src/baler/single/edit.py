@@ -239,12 +239,26 @@ def _builtin_templates() -> list[dict]:
 def templates(app) -> list[dict]:
     with app.pool.connection() as conn:
         rows = conn.execute("SELECT id, name, body FROM record_templates ORDER BY name").fetchall()
-    saved = [{**json.loads(b), "id": i, "name": n, "builtin": False} for i, n, b in rows]
+    # cleaned here as well as when saved: one saved before its own unit's values were left out is as safe to use
+    saved = [{**_general(json.loads(b)), "id": i, "name": n, "builtin": False} for i, n, b in rows]
     return _builtin_templates() + saved
 
 
 _KEEP = {"dis", "id", "equipRef", "siteRef", "navId", "curVal", "curStatus", "hisStart", "hisEnd", "mod",
-         "writeVal", "brickClass", "brickHasPart", "brickFeeds", "airRef", "bid"}
+         "writeVal", "brickClass", "brickHasPart", "brickFeeds", "airRef", "bid", "tz", "curErr"}
+# what belongs to the one unit a template was saved from: where it is, and which controller it is on
+_ONE_UNIT = re.compile(r"(?:geo|bacnet|modbus|windrow|obix|opcua|snmp|sql|haystack|knx|sedona|niagara|mqtt)[A-Z]\w*"
+                       r"|(?i:serial(?:num(?:ber)?)?|(?:ip|mac)(?:addr(?:ess)?)?|slotpath"
+                       r"|(?:device|controller)(?:id|name|instance|addr(?:ess)?|uri))")
+
+
+def _general(tpl: dict) -> dict:
+    """A template without the values that belong to one unit: its site, time zone, controller address or identity."""
+    def keep(tags):
+        return {k: v for k, v in (tags or {}).items() if k not in _KEEP and not _ONE_UNIT.fullmatch(k)}
+
+    return {**tpl, "equip": keep(tpl.get("equip")),
+            "points": [{**p, "tags": keep(p.get("tags"))} for p in tpl.get("points") or []]}
 
 
 def _plain(v):
@@ -281,7 +295,7 @@ def template_from_equip(app, equip_uri: str, name: str) -> dict:
         points.append({"key": _slug(ha.ref_to_uri(p["id"].id).rsplit("/", 1)[-1].rsplit(".", 1)[-1]),
                        "dis": str(p.get("dis", "")).removeprefix(str(rec.get("dis", ""))).strip() or str(p.get("dis", "")),
                        "kind": p.get("kind") or "Number", "unit": p.get("unit"), "his": "his" in p, "tags": ptags})
-    return {"name": name, "equip": tags, "points": points}
+    return _general({"name": name, "equip": tags, "points": points})
 
 
 def stamp(app, tpl: dict, site_uri: str | None, key: str, dis: str, claims: dict) -> dict:

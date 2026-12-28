@@ -370,6 +370,9 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.waitForSelector("#rec-tpl", { timeout: T });
     check((await p.textContent("#rec-panel h3")) === "New equipment on site Smoke Annex", "the add form names the site it adds to");
     await p.selectOption("#rec-tpl", { label: "Air handler (15 points)" });
+    const sets = await p.textContent("#rec-will-save");  // #486: what the template sets, and where the time zone is from
+    check(/^Will save: .*ahu.*; time zone New_York, from Smoke Annex; 15 points: .*Discharge Air Temp/.test(sets), `the create form lists what the template will set [${sets.slice(0, 120)}]`);
+    if (SHOTS) await p.screenshot({ path: SHOTS + "smoke-template-sets.png", fullPage: true });
     await p.fill("#rec-equip-name", "AHU-X");
     await p.click("#rec-equip-create");
     await p.waitForFunction(() => /with 15 points/.test((document.querySelector("#rec-msg") || {}).textContent || ""), null, { timeout: T });

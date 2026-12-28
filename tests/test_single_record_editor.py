@@ -118,6 +118,29 @@ def test_a_template_saved_from_an_equip_stamps_the_same_points(srv):
     assert requests.delete(base + "/records/templates/builtin:air-handler", headers=h).status_code == 404
 
 
+def test_a_template_leaves_the_units_own_site_time_zone_and_controller_behind(srv):
+    """#486: a template made from a Boston unit gave a Portland one New York time; another copied a controller's identity."""
+    app, base, h, _ = srv
+    vav = _read(base, h, 'bid=="s1.ahu1.vav02"')[0]
+    own = {"tz": "New_York", "geoCity": "Boston", "bacnetDeviceName": "RTU-2", "modbusAddress": 7, "serialNumber": "X1",
+           "ipAddress": "192.0.2.7"}
+    assert requests.patch(base + "/records", headers=h, json={"id": "@" + vav["id"]["val"], "set": {**own, "stage": 2}}).ok
+    tpl = requests.post(base + "/records/templates", headers=h, json={"from": "@" + vav["id"]["val"], "name": "Clean"}).json()
+    assert not set(own) & set(tpl["equip"]) and tpl["equip"]["stage"] == 2 and tpl["equip"]["vav"] is True
+    assert not {"tz", "curErr"} & {k for p in tpl["points"] for k in p["tags"]}
+    # one saved before this, with all of it in the file, is cleaned when it is read
+    with app.pool.connection() as conn:
+        body = {**tpl, "equip": {**tpl["equip"], **own}, "points": [{**p, "tags": {**p["tags"], **own}} for p in tpl["points"]]}
+        conn.execute("UPDATE record_templates SET body = ? WHERE id = ?", (json.dumps(body), tpl["id"]))
+    site = requests.post(base + "/records", headers=h, json={"kind": "site", "dis": "Portland", "tags": {"tz": "Los_Angeles"}}).json()
+    r = requests.post(base + "/records/from-template", headers=h, json={"template": tpl["id"], "site": "@" + site["id"], "dis": "VAV-P"})
+    assert r.status_code == 201, r.text
+    eq = _read(base, h, 'equip and dis=="VAV-P"')[0]
+    pts = _read(base, h, f'point and equipRef==@{eq["id"]["val"]}')
+    assert {x["tz"] for x in [eq, *pts]} == {"Los_Angeles"} and len(pts) == 7
+    assert not (set(own) - {"tz"}) & {k for x in [eq, *pts] for k in x}
+
+
 def test_edit_history_and_roles(srv):
     _, base, h, viewer = srv
     p = _read(base, h, 'bid=="s1.ahu1.dat"')[0]
