@@ -71,7 +71,7 @@ def add(app, req: dict, who: str | None, sc=None) -> dict:
 def register(app) -> None:
     from baler.single import access
     from baler.single.app import client_ip, json_body, require, send_json
-    from baler.single.edit import _who
+    from baler.single.edit import _who as who_is
 
     @app.route("GET", "/energy/open")
     def get_open(h, app, path, query, body):
@@ -93,7 +93,7 @@ def register(app) -> None:
         if not claims:
             return
         try:
-            who = _who(app, claims) or claims.get("sub")
+            who = who_is(app, claims) or claims.get("sub")
             r = add(app, json_body(h), who, access.scope(app, claims))
         except (ValueError, TypeError) as exc:
             send_json(h, 400, {"error": str(exc)})
@@ -113,5 +113,5 @@ def register(app) -> None:
             return
         with app.pool.connection() as conn, conn.transaction():
             conn.execute("DELETE FROM occupancy_records WHERE id = ?", (rid,))
-        app.accounts.record(_who(app, claims) or claims.get("sub"), client_ip(h), "building open record deleted", was["site"], was, None)
+        app.accounts.record(who_is(app, claims) or claims.get("sub"), client_ip(h), "building open record deleted", was["site"], was, None)
         send_json(h, 200, {"deleted": True})

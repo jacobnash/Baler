@@ -156,7 +156,7 @@ def chosen(app, claims, query):
 
 def register(app) -> None:
     from baler.single.app import client_ip, json_body, require, send_json
-    from baler.single.edit import _who
+    from baler.single.edit import _who as who_is
 
     @app.route("GET", "/energy/compare")
     def get_compare(h, app, path, query, body):
@@ -193,7 +193,7 @@ def register(app) -> None:
         claims = require(h, app, "admin")
         if not claims:
             return
-        req, who = json_body(h), _who(app, claims) or claims.get("sub")
+        req, who = json_body(h), who_is(app, claims) or claims.get("sub")
         was, now = set_budget(app, req, who, access.scope(app, claims))
         app.accounts.record(who, client_ip(h), "yearly energy budget set", f"{req['site']} {req['year']}", was, now)
         send_json(h, 200, now or {"removed": was is not None})

@@ -381,6 +381,8 @@ def walk(tmp_path_factory):
                           "admin")["id"]
     assert calcs.get(app, cid)
 
+    today = time.strftime("%Y-%m-%d")  # a closure, for the shutdown check to read
+    assert requests.post(base + "/calendar", headers=admin, timeout=30, json=[{"site": site, "from": today, "to": today, "kind": "closed"}]).ok
     seen: list = []
     real = script.Console._call
 
@@ -438,12 +440,17 @@ def _call(env, h, m: str, path: str, body):
 
 def _walk_one(env, tokens, m, t) -> tuple[set, set]:
     """Who ran code through (m, t): the roles, and whether the engine ran inline."""
+    from baler.single import energy
+
+    energy._MEMO.clear()  # figures another route has just worked out would be reused, and this one look as if it ran nothing
     roles, engine = set(), False
     for role in ROLES:
         for path in _paths(env, t):
             queries = ("", "?range=pastWeek", _query(env)) if m == "GET" else ("",)  # routes refuse unknown params
             if m == "GET" and path in ("/energy/baseline", "/energy/compare", "/reports/savings"):  # runs code only once its parameters are good
                 queries += (f"?site={quote(env['site'])}&baseline=pastWeek",)
+            if path == "/energy/shutdown":
+                queries += (time.strftime("?from=%Y-%m-%d&to=%Y-%m-%d"),)
             for q, body in ((q, b) for q in queries for b in _bodies(env, m, t)):
                 env["seen"].clear()
                 _call(env, tokens[role], m, path + q, body)
