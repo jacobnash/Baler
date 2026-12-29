@@ -220,6 +220,7 @@ def text(app, f: dict, link_url: str | None, sender: str, expires: float | None,
     tz = fx.site_tz(app, f["site"] or None)
     now_word = _now_words(f)  # a fault still on since the fix: its one PERSISTS sentence
     lines = [f"{f['equip_dis']} - {f['location'] or 'location not recorded'}",
+             f"At fault: {f['at_fault']}",  # #481
              _problem(app, f),
              (f"{f['start_words'][0].upper()}{f['start_words'][1:]}; {now_word}"
              f" ({f['timeline']['count']} time{'s' if f['timeline']['count'] != 1 else ''})."),
@@ -457,7 +458,9 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
     now_word = "" if j.get("persists") else escape(w[0].upper() + w[1:] + ".")  # PERSISTS: the fixed card says it
     where = fx.location_of(app, fx._records(app, [f["subject"]]).get(f["subject"]), "")  # floor and room, not the site
     parts = [f"<h1>{escape(f['equip_dis'] or '')}</h1>",
-             f"<p class=\"muted\">{escape(where)}</p>", f"<p>{escape(_problem(app, f))}</p>",
+             f"<p class=\"muted\">{escape(where)}</p>",
+             f"<p id=\"at-fault\"><b>At fault:</b> {escape(f['at_fault'])}</p>",  # #481: the chart's flagged line
+             f"<p>{escape(_problem(app, f))}</p>",
              f"<p>{escape(f['start_words'][0].upper() + f['start_words'][1:])}. <span class=\"now\">{now_word}</span></p>"]
     if f.get("judged") and f["judged"] != "judged":
         parts.append(f"<p class=\"muted\">Data: {escape(f['judged'])} (the evidence this finding was raised on)</p>")
@@ -489,11 +492,42 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
                          "Baler is watching the data to confirm it stays fixed." if j["ok"] else
                          escape(_not_judged(j).capitalize() + ": " + j["clock"]) + (
                              "" if j["restarts"] else " until its data comes back, then it restarts") + ".") + "</div>")
+        parts.append(_after_repair(app, f, j))
     else:
         parts.append(f"<div class=\"card\">{escape(fx.WORDS[f['state']])}.</div>")
     parts.append(f"<p class=\"muted\" style=\"font-size:12px\">This page shows one finding and works until "
                  f"{escape(fx.local(link['expires_at'], tz) or '')}. Finding F-{f['number']}.</p>")
     return _page(f"{f['equip_dis']} - finding F-{f['number']}", "".join(parts))
+
+
+def _after_repair(app, f: dict, j: dict) -> str:
+    """#530: on a fixed finding's link page, how long the unit must run before the check can answer; then what the
+    check says so far ("clear so far" or "still showing") with the time it last checked; then, apart, the long
+    confirmation with its length and where that length comes from. Times and minutes only: nothing more of the
+    site."""
+    a = fx.after_repair(app, f, time.time())
+    if a is None:
+        return ""
+    if a["removed"]:  # its rule was deleted: nothing will check it again, said plainly
+        held = (f" It needed the unit to run {a['minutes']} minutes after the repair ({a['minutes_are']}, as it was "
+                "when this finding was raised)." if a["minutes"] else "")
+        return (f"<div class=\"card\" id=\"after-repair\"><p><b>The rule that raised this finding has been removed: no "
+                f"further check will answer.</b>{escape(held)}</p></div>")
+    at = f" (last checked {a['last_check_local']})" if a["last_check_local"] else " (not checked since the repair yet)"
+    wait = (f"The unit must run {a['minutes']} minutes after the repair before the check can answer "
+            f"({a['minutes_are']})." if a["minutes"] else "This rule records no delay: the check answers at its next run.")
+    if j.get("persists"):
+        now = f"Still showing{at}."
+    elif not j["ok"]:
+        now = ""  # not judged: said above, with since when
+    elif not a["answered"]:
+        now = f"Too early to say: the check can answer from {a['answer_from_local']}{at}."
+    else:
+        now = f"Clear so far: the fault has not shown since the repair{at}."
+    return (f"<div class=\"card\" id=\"after-repair\"><p>{escape(wait)}</p>"
+            + (f"<p><b>{escape(now)}</b></p>" if now else "")
+            + f"<p class=\"muted\">Confirmed fixed only after {escape(a['confirm_words'])}; {a['days_clear']} of "
+              f"{a['clear_days']} days clear so far.</p></div>")
 
 
 # the one refusal, whatever the reason: an unknown, expired or withdrawn link, or links not open from outside

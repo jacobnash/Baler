@@ -180,6 +180,7 @@ ACCESS = {
     ("GET", "/findings/{n}/links"): "operator",
     ("GET", "/findings/{n}/links/{n}/message"): "operator",
     ("POST", "/findings/{n}/links/{n}/revoke"): "operator",
+    ("GET", "/findings/by-rule"): "viewer",
     ("GET", "/findings/export.xlsx"): "viewer",
     ("GET", "/findings/export.pdf"): "viewer",
     ("GET", "/findings/logo"): "viewer",

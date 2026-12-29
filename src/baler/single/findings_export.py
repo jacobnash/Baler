@@ -160,7 +160,8 @@ def workbook(sheets: list[Sheet]) -> bytes:
 
 COLUMNS = [
     ("Number", 9), ("Date raised", 18), ("Name", 36), ("Description (observation)", 48), ("Equipment (as in the BAS)", 18),
-    ("Location", 24), ("Severity class", 12), ("Evidence window", 34), ("Points used", 36), ("Chart", 16),
+    ("Point at fault", 30), ("Location", 24), ("Severity class", 12), ("Evidence window", 34), ("Points used", 36),
+    ("Chart", 16),
     ("Rule and version", 30), ("Thresholds and delays", 40), ("Assumptions, each with its source", 50),
     ("Data sufficiency", 36), ("Recommended correction", 48), ("Benefits", 30), ("Annual energy savings", 16),
     ("Annual cost savings", 16), ("Tariff used", 24), ("Implementation cost", 16), ("Simple payback (years)", 12),
@@ -174,17 +175,34 @@ _COL = {n: i for i, (n, _w) in enumerate(COLUMNS)}
 
 
 def _thresholds(rule: dict) -> str:
+    """#507: the limits and delays the rule held when it raised the finding, as its page says them (the rule frozen
+    with its evidence: its description, "more than 3°F from its setpoint for an hour"), a calc's parameters and
+    overrides, and their source where the rule records one. A pack rule edited since it shipped also gives its
+    code as run, where the reader may see code: its description may no longer be its limits."""
+    from baler.single import rule_packs
+
+    if rule.get("thresholds") and not rule.get("code") and not rule.get("definition"):
+        return rule["thresholds"]  # built in: Not reporting's limit, with its setting
+    pack = rule.get("pack") or {}
+    shipped = rule_packs.RULES.get(pack.get("key") or rule.get("pack_rule") or "")
+    desc = rule.get("description") or (shipped or {}).get("description") if pack.get("as_shipped", True) else \
+        rule.get("description")
+    parts = [desc.rstrip(".")] if desc else []
     if rule.get("definition"):
         d = rule["definition"]
         params = d.get("params") or {}
         ps = "; ".join(f"{k} = {v.get('default')} {v.get('unit') or ''}".strip() for k, v in params.items()
                        if isinstance(v, dict))
         ovs = "; ".join(f"{o.get('param')} = {o.get('value')} on {o.get('scope')}" for o in rule.get("overrides") or [])
-        return " | ".join(x for x in (f"expression: {d.get('expr')}", f"look-back {d.get('lookback_min')} min",
-                                      f"parameters: {ps}" if ps else "", f"overrides: {ovs}" if ovs else "") if x)
-    if rule.get("code"):
-        return f"code: {rule['code']}"
-    return NONE
+        parts += [x for x in (f"look-back {d.get('lookback_min')} min" if d.get("lookback_min") else "",
+                              f"parameters: {ps}" if ps else "", f"overrides: {ovs}" if ovs else "") if x]
+        if not desc and d.get("expr"):
+            parts.append(f"expression: {d['expr']}")
+    elif rule.get("code") and (not shipped or not pack.get("as_shipped", False) or not desc):
+        parts.append(f"code as run: {rule['code']}")  # a rule a person wrote or edited: its limits are its code
+    if shipped and pack.get("as_shipped"):
+        parts.append(f"source: {shipped['thresholds']}")
+    return "; ".join(parts) or NONE
 
 
 def _num(v):
@@ -350,7 +368,7 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
         cells = [
             full["ref"], fx.local(full["created_at"], ftz), full["title"],
             f"{full['sentence']} {rule.get('description') or ''}".strip(), full["equip_dis"],
-            full["location"] or NONE, full["class"],
+            full["at_fault"], full["location"] or NONE, full["class"],  # #481: at fault, as its page and link say it
             f"{w.get('start_local')} to {w.get('end_local')}" if w else NONE,
             "; ".join(f"{s.get('dis')} ({s.get('unit') or 'no unit'}, {s.get('role')})"
                       for s in first.get("series") or []) or NONE,

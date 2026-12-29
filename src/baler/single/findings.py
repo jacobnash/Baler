@@ -55,6 +55,13 @@ WORDS = {"new": "New", "acknowledged": "Acknowledged", "assigned": "Assigned",
 CLASSES = ("safety", "comfort", "energy", "equipment", "data")
 WONTFIX_REASONS = ("required operation or by design", "accepted by owner", "false finding (sensor or data)",
                    "duplicate", "needs vendor", "controller offline")
+FALSE_FINDING = "false finding (sensor or data)"  # #534: the won't-fix reason that says the rule was wrong
+# #534: how a finding raised by a rule ended, as a rule's counts and the list they open say it: confirmed (verified),
+# false (won't fix: a false finding), by design or accepted (won't fix for any other reason), open (the rest: a fix
+# awaiting confirmation too). One SQL expression for both (_outcome).
+OUTCOMES = {"confirmed": "confirmed fixed", "false": "false finding", "other": "by design or accepted", "open": "open"}
+_OUTCOME = ("CASE WHEN state = 'verified' THEN 'confirmed' WHEN state = 'wontfix' AND wontfix_reason = ? THEN 'false' "
+            "WHEN state = 'wontfix' THEN 'other' ELSE 'open' END")
 DUPLICATE = "duplicate"  # #406: closed for this reason, a finding names the one it duplicates (duplicate_of)
 # #484: what Assign needs besides a name, said on its form and in its refusal, in the form's own labels
 REACH = "Email or Phone is required: one of the two, to reach them"
@@ -67,6 +74,8 @@ EDITABLE = ("class", "owner_name", "owner_email", "owner_phone", "due", "action"
 MEASURE_KEYS = ("description", "benefits", "annual_energy", "energy_unit", "annual_cost", "implementation_cost")
 
 # what to check first, by pack rule: specific and checkable (F16). A rule a person wrote has none until one is typed.
+# #480: where it differs by the kind of unit the rule judged, {kind: text} with "" for every other kind (a zone's
+# rules match a zone sensor on any unit: a rooftop unit has no box airflow or reheat); action_for() picks.
 ACTIONS = {
     "ahu_dat_sp": "Compare discharge air temperature with its setpoint at the unit; check the heating and cooling valve "
                   "commands reach the actuators and the valves move.",
@@ -89,16 +98,27 @@ ACTIONS = {
     "ahu_static_hunting": "Check the static pressure loop tuning and the sensor tubing for pulsation.",
     "ahu_fan_hunting": "Check the fan speed loop tuning and the static pressure signal it follows.",
     "ahu_dat_hunting": "Check the discharge air loop tuning and the valve or damper it drives for stiction.",
-    "ahu_humidity": "Check the cooling coil leaves air cold enough to dehumidify, and the humidifier is off.",
-    "vav_zone_sp": "Check the zone sensor location and reading, the box airflow against its setpoint, and the reheat.",
-    "vav_zone_cold": "Check the reheat valve opens on demand and the box minimum airflow is not too high.",
-    "vav_zone_hot": "Check the box delivers its maximum airflow and the supply air from the air handler is cool enough.",
+    "ahu_humidity": {"ahu": "Check the cooling coil leaves air cold enough to dehumidify, and the humidifier is off.",
+                     "": "Check the cooling coil leaves air cold enough to dehumidify."},
+    "vav_zone_sp": {"vav": "Check the zone sensor location and reading, the box airflow against its setpoint, and the "
+                           "reheat.",
+                    "": "Check the zone sensor location and reading, and that the unit heats and cools when called: "
+                        "its stages or valves, and its discharge air temperature."},
+    "vav_zone_cold": {"vav": "Check the reheat valve opens on demand and the box minimum airflow is not too high.",
+                      "": "Check the unit's heating runs when called, and the zone sensor's location and reading."},
+    "vav_zone_hot": {"vav": "Check the box delivers its maximum airflow and the supply air from the air handler is cool "
+                            "enough.",
+                     "": "Check the unit's cooling runs when called and its discharge air is cool enough, and the zone "
+                         "sensor's location and reading."},
     "vav_flow_sp": "Check the box damper actuator moves, the flow sensor tubing, and the airflow calibration factor.",
     "vav_damper_pinned": "Check whether the box is undersized for the zone, or its damper is stuck open.",
     "vav_reheat_cooling": "Check the reheat valve closes fully (leak-by) and the heating and cooling setpoints don't overlap.",
     "vav_occupied_no_flow": "Check the box damper actuator and the occupancy schedule the box follows.",
     "vav_damper_hunting": "Check the box airflow loop tuning and the actuator for stiction.",
-    "vav_zone_oscillation": "Check the zone loop tuning and whether the reheat valve cycles fully open and shut.",
+    "vav_zone_oscillation": {"vav": "Check the zone loop tuning and whether the reheat valve cycles fully open and "
+                                    "shut.",
+                             "": "Check the zone loop tuning and whether the unit's heating or cooling cycles on and "
+                                 "off."},
     "chw_supply_sp": "Check the chillers are running and loaded, and the chilled water setpoint and reset.",
     "chw_low_dt": "Check coil valves for ones stuck open or with bypasses open, and three-way valves bypassing.",
     "chw_cond_warm": "Check cooling tower fans and spray, the condenser water setpoint and the tower bypass.",
@@ -124,6 +144,23 @@ ACTIONS = {
     "sensor_temp_range": "Check the sensor's wiring and its type set in the controller.",
     "sensor_humidity_range": "Check the humidity sensor's wiring and scaling.",
 }
+# a unit's kind for its advice, the most specific first (a rooftop unit may carry ahu too)
+UNIT_KINDS = ("vav", "heatPump", "rtu", "fcu", "ahu", "chiller", "boiler", "pump", "meter")
+
+
+def unit_kind(rec: dict | None) -> str | None:
+    return next((k for k in UNIT_KINDS if (rec or {}).get(k) is not None), None)
+
+
+def action_for(key: str | None, rec: dict | None) -> str | None:
+    """#480: a pack rule's "Check first" for the unit it judged (`rec`, its equipment record): its kind's own
+    words where they differ (ACTIONS), else the rule's one text."""
+    a = ACTIONS.get(key or "")
+    if isinstance(a, dict):
+        return a.get(unit_kind(rec) or "") or a[""]
+    return a
+
+
 _SAFETY_WORDS = ("freeze", "smoke", "fire", "life safety", "pressuriz", "carbon monoxide", "refrigerant leak",
                  "gas leak", "legionella")
 _COMFORT_RULES = ("vav_zone_sp", "vav_zone_cold", "vav_zone_hot", "vav_occupied_no_flow", "vav_zone_oscillation")
@@ -1375,7 +1412,7 @@ def sync(app, now: float | None = None) -> dict:
                     location=location_of(app, equip_rec, g.get("site_dis") or ""), cls=cls,
                     first_seen=min(o[2] for o in occ), last_seen=ended,
                     occurring=any(m[3] is None for m in members), actor=SYSTEM, now=now,
-                    action=ACTIONS.get(rule.get("pack_rule") or ""), flagged=sorted({m[1] for m in members}), occ=occ,
+                    action=action_for(rule.get("pack_rule"), equip_rec), flagged=sorted({m[1] for m in members}), occ=occ,
                     from_history=said)
             out["created"] += 1
         except sqlite3.IntegrityError:
@@ -1879,6 +1916,60 @@ def clear_check(app, f: dict, rep: dict, now: float, known: list[tuple] = (), se
     return {**base, "status": "waiting"}
 
 
+def rule_delay(rule: dict | None) -> tuple[int | None, str]:
+    """#530: (minutes, what they are) a rule needs after a repair before it can answer: its own delay, the longest
+    held(cond, minutes) in its code, read from its syntax tree as alarms.holds_past reads it (a held() in a comment
+    or a string is not one; held(x, 30.0) and held(x, minutes=30) are), else its look-back (the readings it reads at
+    once). (None, "") when it records neither."""
+    import ast
+
+    mins = []
+    try:
+        tree = ast.parse((rule or {}).get("code") or "")
+    except SyntaxError:
+        tree = None
+    for n in ast.walk(tree) if tree else ():
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "held":
+            m = n.args[1] if len(n.args) >= 2 else next((k.value for k in n.keywords if k.arg == "minutes"), None)
+            if isinstance(m, ast.Constant) and isinstance(m.value, (int, float)) and not isinstance(m.value, bool) \
+                    and math.isfinite(m.value) and m.value > 0:
+                mins.append(math.ceil(m.value))
+    if mins:
+        return max(mins), "this rule's own delay"
+    lb = (rule or {}).get("lookback_min") or ((rule or {}).get("definition") or {}).get("lookback_min")
+    return (int(lb), "this rule's look-back: the readings it judges at once") if lb else (None, "")
+
+
+def after_repair(app, f: dict, now: float) -> dict | None:
+    """#530: what a fixed finding's repair link says of the check after the repair was reported: how long the unit
+    must run before its rule can answer (rule_delay), when its rule last checked (its run history, unit_health)
+    and whether that answer is in yet, and the long confirmation's length and where that comes from (the
+    clear period, rule_settings). None for one no rule checks (raised by hand) and for Not reporting (its data
+    coming back is its answer)."""
+    if f.get("kind") == "manual" or not f.get("rule_id") or f["rule_id"] == NOT_REPORTING:
+        return None
+    from baler.single import unit_health
+
+    live = all_rules(app).get(f["rule_id"])
+    frozen_rule = None
+    if live is None:  # its rule was removed since: the delay as frozen with its evidence, and no check will answer
+        snaps = snapshots(app, f["id"], with_series=False) if f.get("id") else []
+        frozen_rule = (snaps[0].get("rule") if snaps else None) or {}
+    mins, what = rule_delay(live if live is not None else frozen_rule)
+    span = unit_health._span_now(app, [f["rule_id"]], now).get(f["rule_id"])  # its latest span of runs
+    last = min(span[1], now) if span and span[1] else None
+    tz = site_tz(app, f["site"] or None)
+    fixed = f.get("fixed_at") or now
+    cfg = rule_settings(app, f["rule_id"])
+    cs = f.get("check_state") or {}
+    start = fixed + (mins or 0) * 60
+    return {"removed": live is None, "minutes": mins, "minutes_are": what, "answer_from": start, "answer_from_local": local(start, tz),
+            "last_check": last, "last_check_local": local(last, tz), "answered": bool(last and last >= start),
+            "clear_days": cfg["clear_days"], "days_clear": cs.get("days_clear", 0),
+            "confirm_words": f"{cfg['clear_days']} days clear with {cfg['clear_coverage']:.0%} coverage, on the day "
+                             f"types the fault happened on: {cfg['source']} (Baler's own, not from a standard)"}
+
+
 def _check_fixed(app, rep: dict, now: float) -> int:
     """The clear-period clock, once an hour per fixed finding. It consults judgeable() (through clear_check): while
     the finding can't be judged the stored clock is stopped at 0 (a "ready" already proposed is withdrawn), and
@@ -2347,7 +2438,7 @@ def raise_finding(app, req: dict, actor: dict, sc, now: float | None = None) -> 
                           title=f"{_dis(rec)}: {rule.get('name') or rule_id}", equip_dis=_dis(rec),
                           location=location_of(app, rec, site_dis), cls=cls, first_seen=min(r[2] for r in rows),
                           last_seen=max((r[3] or now) for r in rows), occurring=any(r[3] is None for r in rows),
-                          actor=actor, now=now, action=ACTIONS.get(rule.get("pack_rule") or ""),
+                          actor=actor, now=now, action=action_for(rule.get("pack_rule"), rec),
                           flagged=sorted({r[1] for r in rows}), occ=[(r[5], r[1], r[2]) for r in rows])
         except sqlite3.IntegrityError:  # the minute's sync raised it a moment ago: that one
             with app.pool.connection() as conn:
@@ -2757,6 +2848,27 @@ def _point_names(app, f: dict, uris: list[str]) -> dict[str, str]:
     return {u: out.get(u) or u.rsplit("/", 1)[-1] for u in uris}
 
 
+NO_NAME = "a point with no name"
+
+
+def at_fault(app, f: dict) -> str:
+    """#481: what is at fault, in plain words: the finding's flagged points by name (_snap_points, the points the
+    repair link's chart marks "flagged", named as its lines are), never an id. A finding with no point of its own
+    names the unit, never a point: one raised by hand charts the unit's points but flags none of them."""
+    pts = [u for u in (_snap_points(app, f["id"]) if f.get("id") and f.get("kind") != "manual" else [])
+           if u != f.get("subject")]
+    if not pts:
+        return f"{f.get('equip_dis') or 'the unit'} as a whole (no single point)"
+    pre = _PRE.get()
+    known = pre.get("names", {}) if pre is not None else {}
+    names = {u: known[u] for u in pts if known.get(u)}
+    left = [u for u in pts if u not in names]
+    if left:
+        names.update({u: n if n != u.rsplit("/", 1)[-1] else NO_NAME for u, n in _point_names(app, f, left).items()})
+    said = list(dict.fromkeys(names[u] for u in pts))
+    return ", ".join(said[:3]) + (f" and {len(said) - 3} more" if len(said) > 3 else "")
+
+
 def _partial(app, f: dict, gap: dict) -> str:
     """"1 of 2 points; AHU-1 DAT no longer in the model": which points a "fault now" was judged without."""
     tz = site_tz(app, f["site"] or None)
@@ -3097,10 +3209,11 @@ def _prefetch(app, fs: list[dict], now: float) -> dict:
             for uri, ms in conn.execute(f"SELECT uri, last_ts FROM points WHERE uri IN ({','.join('?' * len(part))})",
                                         part):
                 last[uri] = ms / 1000 if ms is not None else None
+    names = {u: _dis(r) for u, r in _records(app, uris).items() if _dis(r)}  # #481: their names, in one read
     by_key: dict = {}
     for r in unit_health.rules(app, now):
         by_key.setdefault(r.key, []).append(r)
-    return {"now": now, "snap": snap, "on": on, "last": last, "rules": by_key, "tz": {},
+    return {"now": now, "snap": snap, "on": on, "last": last, "names": names, "rules": by_key, "tz": {},
             "eq": {e: set(ps) for e, ps in fault_dates._by_equip(app).items()}}
 
 
@@ -3183,6 +3296,7 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
            "due_local": local(f["due_at"], tz), "snooze_local": local(f["snooze_until"], tz),
            "can_verify": f["state"] == "fixed" and j.ok and (f.get("check_state") or {}).get("status") in
            ("ready", "manual"),
+           "at_fault": at_fault(app, f),  # #481: the point at fault by name
            "wontfix_words": wontfix_words(f),  # #482: why it was closed as won't fix
            "duplicate_of": _ref_of(app, f["duplicate_of"], claims) if f.get("duplicate_of") else None,  # #406
            # #483: the last repair reported, both its texts labelled
@@ -3416,12 +3530,25 @@ def duration(app, f: dict, now: float) -> dict:
 
 def listing(app, sc, site: str | None = None, state: str = "open", now: float | None = None, limit: int | None = None,
             offset: int = 0, closed_since: float | None = None, kind: str | None = None,
-            costed: bool = True) -> list[dict]:
+            costed: bool = True, rule_id: str | None = None, outcome: str | None = None,
+            raised: tuple | None = None) -> list[dict]:
     """The findings a caller may see. closed_since: the open ones, and only the closed ones changed since then.
     kind: "data" (the System line's data and connection items) or "building" (every other). costed False: a
-    reader that never shows a cost (a unit's state) is not given one (#478: "cost" is then the frozen one)."""
+    reader that never shows a cost (a unit's state) is not given one (#478: "cost" is then the frozen one).
+    rule_id, outcome (OUTCOMES) and raised (from, to: when it was raised): the ones a rule's count is of (#534)."""
     now = now or time.time()
     where, args = [], []
+    if rule_id:
+        where.append("rule_id = ?")
+        args.append(rule_id)
+    if outcome:
+        if outcome not in OUTCOMES:
+            raise FindingError("outcome is one of " + ", ".join(OUTCOMES))
+        where.append(f"{_OUTCOME} = ?")
+        args += [FALSE_FINDING, outcome]
+    if raised:
+        where.append("created_at >= ? AND created_at < ?")
+        args += [float(raised[0]), float(raised[1])]
     if kind == "data":
         where.append("kind = 'data'")
     elif kind == "building":
@@ -3461,6 +3588,31 @@ def listing(app, sc, site: str | None = None, state: str = "open", now: float | 
         return with_costs(app, outs, now) if costed else outs
 
 
+def by_rule(app, sc, since: float, until: float) -> dict:
+    """#534: per rule and site, the findings it raised from `since` to `until` and how they ended (OUTCOMES), of the
+    findings the caller may see (visible): {rule_id: [{site, site_dis, raised, confirmed, false, other, open}]}.
+    One read for every rule."""
+    from baler.single import access
+
+    where, args = ["rule_id IS NOT NULL", "created_at >= ?", "created_at < ?"], [FALSE_FINDING, since, until]
+    if access.limited(sc):
+        where.append(f"site IN ({','.join('?' * len(sc.sites))})" if sc.sites else "0")
+        args += list(sc.sites)
+    with app.pool.connection() as conn:
+        rows = conn.execute(f"SELECT rule_id, site, subject, {_OUTCOME} FROM findings WHERE {' AND '.join(where)}",
+                            args).fetchall()
+    names = {x["uri"]: x["dis"] for x in access.all_sites(app)}
+    out: dict = {}
+    for rid, site, subject, end in rows:
+        if not visible(sc, {"site": site, "subject": subject}):
+            continue
+        n = out.setdefault(rid, {}).setdefault(site, {"site": site, "site_dis": names.get(site) or site or "no site",
+                                                      "raised": 0, **dict.fromkeys(OUTCOMES, 0)})
+        n["raised"] += 1
+        n[end] += 1
+    return {rid: sorted(by.values(), key=lambda x: x["site_dis"]) for rid, by in out.items()}
+
+
 # ------------------------------------------------------------------ routes
 
 _LAST_TICK: dict = {}
@@ -3497,11 +3649,38 @@ def register(app) -> None:
                 offset = max(int((query.get("offset") or ["0"])[0]), 0)
             except ValueError:
                 raise FindingError("limit and offset are whole numbers") from None
+            one = {k: (query.get(k) or [None])[0] for k in ("rule", "outcome", "from", "to")}
+            try:  # #534: the findings a rule's count is of
+                raised = (float(one["from"]), float(one["to"])) if one["from"] and one["to"] else None
+                if raised and not all(math.isfinite(x) for x in raised):
+                    raise ValueError
+            except ValueError:
+                raise FindingError("from and to are times in seconds") from None
             send_json(h, 200, listing(app, access.scope(app, claims), (query.get("site") or [None])[0],
                                       (query.get("state") or ["open"])[0], limit=limit, offset=offset,
-                                      kind=(query.get("kind") or [None])[0]))
+                                      kind=(query.get("kind") or [None])[0], rule_id=one["rule"],
+                                      outcome=one["outcome"], raised=raised))
         except FindingError as exc:
             send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
+
+    @app.route("GET", "/findings/by-rule")
+    def get_by_rule(h, app, path, query, body):
+        """#534: per rule and site, the findings raised over the past `days` (default 90) and how they ended."""
+        claims = require(h, app)
+        if not claims:
+            return
+        try:
+            days = float((query.get("days") or ["90"])[0])
+            if not math.isfinite(days):
+                raise ValueError
+            days = min(max(days, 1), 3660)
+        except ValueError:
+            send_json(h, 400, {"error": "days is a number"})
+            return
+        until = time.time()
+        since = until - days * 86400
+        send_json(h, 200, {"from": since, "to": until, "days": days, "outcomes": OUTCOMES,
+                           "rules": by_rule(app, access.scope(app, claims), since, until)})
 
     @app.route("POST", "/findings")
     def post_new(h, app, path, query, body):

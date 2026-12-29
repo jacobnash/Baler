@@ -266,6 +266,7 @@ ROUTES = {
     ("GET", "/faults"): SCOPED,
     # findings: each belongs to its site; another site's reads as missing
     ("GET", "/findings"): SCOPED,
+    ("GET", "/findings/by-rule"): SCOPED,  # #534: counts of the caller's sites' findings only
     ("POST", "/findings"): SCOPED,
     ("GET", "/findings/{n}"): SCOPED,
     ("PATCH", "/findings/{n}"): SCOPED,

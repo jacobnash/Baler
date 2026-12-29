@@ -128,7 +128,8 @@ ROUTES = {
     "POST /findings": "{rule_id, equip} to raise a finding from a fault, or {equip, title, ...} to raise one by hand. "
                       "Operators and admins.",
     "GET /findings/*": "One finding, with its evidence and history.",
-    "GET /findings": "The findings at the sites you reach.",
+    "GET /findings": "?state, site, kind; rule, outcome, from, to (the ones a rule's count on Alarms is of): the findings at "
+                     "the sites you reach.",
     "PATCH /findings/*": "Change any of class, owner_name, owner_email, owner_phone, due, action, measure and work_order. "
                          "Operators and admins.",
     "POST /findings/*/ack": "Acknowledge a new finding. Operators and admins.",
@@ -143,6 +144,8 @@ ROUTES = {
     "POST /findings/*/unsnooze": "End a snooze early. Operators and admins.",
     "POST /findings/*/recompute": "Add a new dated copy of the evidence beside the first one, once an hour at most. Operators "
                                   "and admins.",
+    "GET /findings/by-rule": "?days=90: per rule and site, the findings it raised over the past days and how they ended "
+                             "(confirmed fixed, false finding, by design or accepted, open), for the sites you reach.",
     "GET /findings/export.xlsx": "The findings log as a spreadsheet, for the sites you reach.",
     "GET /findings/export.pdf": "The findings log as a PDF, for the sites you reach.",
     "GET /findings/logo": "The logo printed on the PDF.",

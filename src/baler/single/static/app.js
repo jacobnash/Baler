@@ -3234,11 +3234,15 @@
 
   // rules
   let rules = [];
+  let ruleCounts = null;  // #534: GET /findings/by-rule, one read for every rule
   async function loadRules() {
     const msg = $("#rules-msg");
     const ok = latest("rules");
+    const days = $("#rule-counts-days");
+    if (days) days.onchange = loadRules;
     try {
       const { data } = await api("GET", "/rules");
+      ruleCounts = await api("GET", `/findings/by-rule?days=${days ? days.value : 90}`).then((r) => r.data, () => null);
       if (!ok()) return;
       rules = Array.isArray(data) ? data : data.rules || [];
       msg.textContent = rules.length ? "" : "No rules yet.";
@@ -3257,7 +3261,7 @@
           ` · not judged: ${r.not_judged.spans} span${r.not_judged.spans === 1 ? "" : "s"}`) : null,
         // its health and safety check couldn't decide: not judged on clinical, lab and collection equipment
         r.health_safety && r.health_safety.says ? h("div", { class: "warn small hs-undecided" }, r.health_safety.says) : null,
-        r.description ? h("div", { class: "small rule-desc" }, r.description) : null,
+        r.description ? h("div", { class: "small rule-desc" }, r.description) : null, ruleCountsOf(r),
         // the Haystack filter is for whoever maintains the rule: there, not in the way
         r.filter ? h("details", { class: "small muted rule-filter" }, h("summary", {}, "which points"),
           h("span", { class: "mono" }, r.filter)) : null, runOut),
@@ -3281,6 +3285,23 @@
         changing("rules");
         try { await api("DELETE", `/rules/${encodeURIComponent(r.id)}`); loadRules(); } catch (e) { notify(e.message); }
       } }, "Delete") : null);
+  }
+  // #534: per site, the findings a rule raised over the chosen period and how they ended; each count opens the
+  // findings list of just those findings
+  function ruleCountsOf(r) {
+    if (!ruleCounts) return null;
+    const by = ruleCounts.rules[r.id] || [];
+    const days = $("#rule-counts-days");
+    const period = days ? days.selectedOptions[0].textContent : `${ruleCounts.days} days`;
+    if (!by.length) return h("div", { class: "small muted rule-counts" }, `No findings in the past ${period}.`);
+    const link = (n, site, outcome, words) => {
+      const q = new URLSearchParams({ rule: r.id, name: r.name || r.id, site, from: ruleCounts.from, to: ruleCounts.to, period });
+      if (outcome) q.set("outcome", outcome);
+      return n ? h("a", { href: `#findings/?${q}`, "data-outcome": outcome || "raised" }, `${n} ${words}`) : `0 ${words}`;
+    };
+    return h("div", { class: "small rule-counts" }, by.map((c) => h("div", { "data-site": c.site },
+      `${c.site_dis}, past ${period}: `, link(c.raised, c.site, "", "raised"),
+      ...Object.entries(ruleCounts.outcomes).flatMap(([o, words]) => [" · ", link(c[o], c.site, o, words)]))));
   }
   // rule packs and the first run (baler.single.rule_packs)
   let packsData = [];

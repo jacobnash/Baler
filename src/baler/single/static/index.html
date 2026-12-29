@@ -164,6 +164,9 @@
       <a href="#calcs/periods">Calculations, Rules and faults</a>. An admin changes them, and the site's validity setting
       (how long a reading stands).</p>
     <div id="rules-msg" class="muted small"></div>
+    <p class="small" id="rule-counts-bar">Under each rule: the findings it raised in the past
+      <select id="rule-counts-days"><option value="30">30 days</option><option value="90" selected>90 days</option>
+        <option value="365">year</option></select>, per site, and how they ended.</p>
     <div id="rule-list" class="rule-list"></div>
     <div id="rule-lib" class="row wrap admin-only" hidden>
       <label class="grow">Starter rules

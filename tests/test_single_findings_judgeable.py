@@ -412,6 +412,8 @@ NAMES_FINDINGS = {
     ("findings", "load"): "reads", ("findings", "raise_finding"): "reads; creates through _create",
     ("findings", "settings"): "settings", ("findings", "sync"): "occurring and last_seen only",
     ("findings", "register.get_list"): "a route", ("findings", "register.get_one"): "a route",
+    ("findings", "by_rule"): "reads: how each rule's findings ended, counted (#534)",
+    ("findings", "register.get_by_rule"): "a route: by_rule()",
     ("findings", "register.patch_one"): "a route: edit()", ("findings", "register.post_act"): "a route: act()",
     ("findings", "register.post_new"): "a route: raise_finding()",
     ("committee", "data"): "reads: counts of what was fixed and is open", ("committee", "render"): "a link (/ui/#findings)",

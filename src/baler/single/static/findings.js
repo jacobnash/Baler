@@ -200,7 +200,11 @@
     // the System line's link names its site: the same items it counts (that site's, not reporting now)
     const sysSite = system ? new URLSearchParams(qs || "").get("site") : null;
     const q = system ? `&kind=data${sysSite ? `&site=${encodeURIComponent(sysSite)}` : ""}` : "";
-    try { ({ data: rows } = await api("GET", `/findings?state=${STATE}${q}`)); }
+    // #534: from a rule's counts on Alarms: that rule's findings at one site, raised in its period, ended one way
+    const only = !system && qs ? new URLSearchParams(qs) : null;
+    const of = only && only.get("rule") ? ["rule", "site", "outcome", "from", "to"].filter((k) => only.get(k))
+      .map((k) => `&${k}=${encodeURIComponent(only.get(k))}`).join("") : "";
+    try { ({ data: rows } = await api("GET", of ? `/findings?state=all${of}` : `/findings?state=${STATE}${q}`)); }
     catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error" }, e.message)); return; }
     if (!ok()) return;
     if (system && STATE === "open") rows = rows.filter((f) => f.occurring);
@@ -216,7 +220,7 @@
     // #398: an operator's list is the building; the data and connection items are one System line that opens in
     // place, counted as Today counts them (the ones on now, of the open). An admin, who keeps the system running,
     // sees them in the list as before; the export has them all
-    const split = !system && UI.role() !== "admin";
+    const split = !system && !of && UI.role() !== "admin";
     const sysRows = split ? rows.filter((f) => f.kind === "data" && (STATE !== "open" || f.occurring)) : [];
     if (split) rows = rows.filter((f) => f.kind !== "data");
     const pick = h("select", { id: "findings-state", onchange: (ev) => { STATE = ev.target.value; findings(arg); } },
@@ -230,7 +234,8 @@
     const tableOf = (rs, tid) => h("table", { class: "grid small", id: tid },
       h("thead", {}, h("tr", {}, ["", "Finding", "Class", "State", "When", "Owner", "Due"].map((x) => h("th", {}, x)))),
       h("tbody", {}, rs.map((f) => h("tr", { "data-finding": f.id, class: "clickable", onclick: () => go(f.id) },
-        h("td", {}, sites ? f.site_ref : f.ref), h("td", {}, h("a", { href: `#findings/${f.id}` }, f.title), h("div", { class: "muted" }, f.location || "")),
+        h("td", {}, sites ? f.site_ref : f.ref), h("td", {}, h("a", { href: `#findings/${f.id}` }, f.title),
+          h("div", { class: "small finding-at-fault" }, `At fault: ${f.at_fault}`), h("div", { class: "muted" }, f.location || "")),
         h("td", {}, f.class), h("td", { class: "finding-state", "data-state": f.state }, f.state_name,  // the stored state, then what the data says
           f.state_word !== f.state_name ? h("div", { class: "muted" }, f.state_word) : null,
           f.wontfix_words ? h("div", { class: "finding-reason" }, `Reason: ${f.wontfix_words}`,
@@ -248,7 +253,11 @@
     const pastNote = past.length ? h("p", { class: "muted small", id: "findings-from-history" },
       `${past.length} of these ${rows.length} ${past.length === 1 ? "was" : "were"} found in past readings: readings Baler already held, going back at most ${past[0].history_days} days (findings.new_since_days). Whether each is happening now is its state.`) : null;
     box.replaceChildren(h("div", { class: "row wrap" }, h("h1", {}, system ? "System: data and connections" : "Findings"), pick, byReason, hide, exp, pdf, logo),
-      ...[system ? h("p", { class: "muted small" }, "Data and connection items; not counted as building faults. ", h("a", { href: "#findings" }, "All findings")) : null, sysLine, pastNote, table]
+      ...[system ? h("p", { class: "muted small" }, "Data and connection items; not counted as building faults. ", h("a", { href: "#findings" }, "All findings")) : null,
+        of ? h("p", { class: "small", id: "findings-of-rule" }, `Only the findings “${only.get("name") || only.get("rule")}” raised in the past ${only.get("period") || "period"}`,
+          `, ${{ confirmed: "confirmed fixed", false: "closed as false findings", other: "closed as by design or accepted",
+            open: "still open" }[only.get("outcome")] || "open or closed"} (${rows.length}). `, h("a", { href: "#findings" }, "All findings")) : null,
+        sysLine, pastNote, table]
         .filter(Boolean));  // replaceChildren writes a null as the text "null"
   }
 
@@ -277,11 +286,17 @@
     const series = (snap.series || []).filter((s) => s.kind !== "text" && s.t && s.t.length).map((s) => ({
       name: `${s.dis} (${s.role})`, unit: s.unit || "", t: Float64Array.from(s.t), bool: s.kind === "bool", step: s.kind === "bool",
       v: Float64Array.from(s.v, (x) => (x == null ? NaN : x)) }));
+    const was = el.nextElementSibling;  // the legend of the snapshot shown before
+    if (was && was.classList.contains("chart-legend")) was.remove();
     // #470: no readings left for the period is said, never drawn as an empty chart
     if (snap.no_readings) { el.replaceChildren(h("p", { class: "muted small no-readings" }, `${snap.no_readings[0].toUpperCase()}${snap.no_readings.slice(1)}.`)); return; }
     if (!series.length) { el.replaceChildren(h("p", { class: "muted small" }, "No samples were recorded with this finding.")); return; }
     BalerChart.draw(el, series, { start: snap.window.start * 1000, end: snap.window.end * 1000, zone: snap.tz,
       bands: (snap.faults || []).map(([a, b]) => ({ start: a * 1000, end: b * 1000, strong: true })) });
+    // #481: each line by name under the chart (the flagged point's as the finding names it), not only on hover
+    const key = h("p", { class: "small chart-legend" }, series.map((s, i) => h("span", { class: "chart-key" },
+      i ? " · " : "", h("span", { style: `color:${s.color}` }, "■ "), s.name)));
+    el.after(key);
   }
 
   async function one(id) {
@@ -351,6 +366,8 @@
     box.replaceChildren(...[
       h("p", { class: "small" }, h("a", { href: "#findings" }, "← Findings"), " · ", h("a", { href: "#today" }, "Today")),
       h("h1", {}, `${f.ref} ${f.title}`),
+      // #481: the point at fault by name, as the chart's flagged line and the repair link name it
+      h("p", { id: "finding-at-fault" }, h("b", {}, "At fault: "), f.at_fault),
       h("p", { class: "muted" }, f.location || ""),
       h("p", {}, h("b", {}, f.state_word), " · ", f.sentence, f.snoozed ? ` · snoozed until ${f.snooze_local}` : ""),
       // #469: a mute on its alarms (Alarms page): not notified until then; a mute is not the finding's snooze

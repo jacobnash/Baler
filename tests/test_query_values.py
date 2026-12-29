@@ -151,6 +151,7 @@ REVIEWED = {
         ("single/fault_dates.py", "where"),
         # findings.list: fixed clauses with `?` (state, site, rule, class, the caller's sites)
         ("single/findings.py", "'WHERE ' + ' AND '.join(where) if where else ''"),
+        ("single/findings.py", "' AND '.join(where)"),  # by_rule: fixed clauses, values as parameters (#534)
         # throttle.recent: "event = ?" and "ts < ?", whichever were asked for
         ("single/throttle.py", "' WHERE ' + ' AND '.join(where) if where else ''"),
     ],
