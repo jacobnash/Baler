@@ -341,6 +341,8 @@
     // testing code not saved needs the grant too (#611): its button is off, saying why
     $("#rule-history").disabled = !!codeNote();
     $("#rule-history").title = codeNote() || "run this rule, as written, over the stored history; saves nothing";
+    $("#rule-compare-run").disabled = !!codeNote();
+    $("#rule-compare-run").title = codeNote() || "test both over the period; saves nothing";
     route();
   }
 
@@ -3239,6 +3241,7 @@
 
   // rules
   let rules = [];
+  let storedTz = null, storedAsk = 0;  // the rule form's stored history: its zone, and the latest ask (#570)
   let ruleCounts = null;  // #534: GET /findings/by-rule, one read for every rule
   async function loadRules() {
     const msg = $("#rules-msg");
@@ -3674,6 +3677,8 @@
       ruleBase = was.base;
     }
     $("#rule-test-out").replaceChildren();
+    $("#rule-compare-code").value = r ? r.code || "" : "";  // the saved version, ready to compare with an edit (#570)
+    loadStored();
     if (scroll) f.scrollIntoView({ block: "nearest" });
   }
   $("#rule-new").addEventListener("click", () => { if (!$("#rule-form").id.value) draft("rule.new", null); editRule(null); });
@@ -3758,19 +3763,138 @@
     const head = `${what}: ${Number.isFinite(res.points) ? res.points : 0} points` + (Number.isFinite(steps) ? `, ${steps.toLocaleString()} steps` : "") +
       (Number.isFinite(res.seconds) ? ` in ${res.seconds}s` : "") +
       (Number(res.errors) > 0 ? `, ${shown(res.errors)} steps failed${res.first_error ? ` (${shown(res.first_error)})` : ""}` : "");
-    out.replaceChildren(h("p", { class: "small", id: "rule-history-msg" }, head), ...ruleVerdict(res.verdict, res.faults));
+    const p = res.period && typeof res.period === "object" ? res.period : null;
+    const charts = [];
+    out.replaceChildren(...[h("p", { class: "small", id: "rule-history-msg" }, head),
+      res.stopped ? h("p", { class: "warn small", id: "rule-history-stopped" }, shown(res.stopped)) : null,
+      p && p.start_local && p.end_local ? h("p", { class: "small", id: "rule-history-period" }, `Judged ${shown(p.start_local)} to ${shown(p.end_local)}`) : null,
+      ...ruleVerdict(res.verdict, res.faults), ...byUnit(res.by_unit, charts)].filter(Boolean));
+    // #570: drawn once on the page (a chart takes its width from where it is)
+    for (const [el, u] of charts) {
+      const series = u.series.filter((s) => s && Array.isArray(s.t) && s.t.length && Array.isArray(s.v)).map((s) => ({
+        name: shown(s.name, "point"), unit: shown(s.unit), bool: !!s.bool, step: !!s.bool, t: Float64Array.from(s.t, Number),
+        v: Float64Array.from(s.v, (x) => (x == null ? NaN : Number(x))) }));
+      const ts = series.flatMap((s) => [s.t[0], s.t[s.t.length - 1]]);
+      BalerChart.draw(el, series, { start: p && Number.isFinite(p.start) ? p.start * 1000 : Math.min(...ts),
+        end: p && Number.isFinite(p.end) ? p.end * 1000 : Math.max(...ts), zone: u.tz || undefined,
+        bands: (Array.isArray(u.periods) ? u.periods : []).filter((x) => x && Number.isFinite(x.start) && Number.isFinite(x.end))
+          .map((x) => ({ start: x.start * 1000, end: x.end * 1000, strong: true })) });
+    }
   }
-  // how the rule runs: sent the same way by Save and by Test over last 30 days
+  // #570: each judged unit's fault periods in its site's clock (zone named) and its hours; a chart of what the rule
+  // judged and read there, its fault periods shaded, for the first units (the server says how many)
+  function byUnit(b, charts) {
+    const units = b && typeof b === "object" && Array.isArray(b.units) ? b.units.filter((u) => u && typeof u === "object") : [];
+    if (!units.length) return [];
+    return [h("div", { id: "rule-units" }, h("h3", { class: "sub" }, "By unit"),
+      b.says ? h("p", { class: "small muted", id: "rule-units-says" }, shown(b.says)) : null,
+      ...units.map((u) => {
+        const periods = Array.isArray(u.periods) ? u.periods.filter((x) => x && typeof x === "object") : [];
+        const n = Number.isFinite(u.count) ? u.count : periods.length;
+        const drawn = Array.isArray(u.series) && u.series.some((s) => s && Array.isArray(s.t) && s.t.length);
+        const el = drawn ? h("div", { class: "chart rule-unit-chart" }) : null;
+        if (el) charts.push([el, u]);
+        return h("section", { class: "rule-unit" },
+          h("p", { class: "small" }, h("b", {}, shown(u.dis, "unit")), u.site_dis ? `, ${shown(u.site_dis)}` : "",
+            `: ${Number.isFinite(u.hours) ? money(u.hours) : "0"} h in fault, ${n} period${n === 1 ? "" : "s"}`,
+            u.tz ? ` (times in ${shown(u.tz)})` : "", el ? "; the chart below shades them" : ""),
+          periods.length ? h("table", { class: "grid small rule-periods" }, h("tbody", {},
+            h("tr", {}, h("th", {}, "fault began"), h("th", {}, "ended"), h("th", { class: "num" }, "hours")),
+            periods.map((x) => h("tr", {}, h("td", {}, shown(x.start_local)), h("td", {}, shown(x.end_local)),
+              h("td", { class: "num" }, Number.isFinite(x.hours) ? money(x.hours) : ""))))) : null,
+          n > periods.length ? h("p", { class: "small muted" }, `and ${n - periods.length} more not listed`) : null,
+          el);
+      }))];
+  }
+  // how the rule runs: sent the same way by Save and by the test over a period
   const ruleShape = (f) => ({ form: f.form.value, lookback_min: Math.max(1, Math.round(Number(f.lookback_min.value) || 60)) });
-  $("#rule-history").addEventListener("click", async () => {
-    const f = $("#rule-form");
-    $("#rule-test-out").replaceChildren(h("p", { class: "muted small" }, "running over the last 30 days…"));
+  const ruleTried = (f) => ({ name: f.name.value, filter: f.filter.value.trim(), code: f.code.value, severity: f.severity.value,
+    ...ruleShape(f), cost_per_hour: f.cost_per_hour.value === "" ? null : Number(f.cost_per_hour.value) });
+  // #570: the test's period: last 7, 30 or 90 days, all stored history, or from and to dates in the points' sites' zone
+  function rulePeriod() {
+    const v = $("#rule-period").value;
+    if (v === "all") return { body: { all: true }, words: "All stored history" };
+    if (v !== "dates") return { body: { days: Number(v) }, words: `Last ${v} days` };
+    const from = $("#rule-from").value, to = $("#rule-to").value;
+    if (!from || !to || to < from) return { error: "choose a from date and a to date on or after it" };
+    const z = storedTz || undefined;  // the "to" day to its last second on that clock, plus one: right across a clock change
+    return { body: { start: BalerChart.unwall(`${from}T00:00`, z) / 1000, end: BalerChart.unwall(`${to}T23:59:59`, z) / 1000 + 1 },
+      words: `From ${from} to ${to}${z ? ` (${z})` : ""}` };
+  }
+  async function loadStored() {
+    const f = $("#rule-form"), out = $("#rule-stored"), ask = ++storedAsk;
+    $("#rule-dates").hidden = $("#rule-period").value !== "dates";
+    if (codeNote() || !f.filter.value.trim()) { out.textContent = ""; return; }
     try {
-      const { data } = await api("POST", "/rules/history-test", { name: f.name.value, filter: f.filter.value.trim(),
-        code: f.code.value, severity: f.severity.value, ...ruleShape(f), days: 30, cost_per_hour: f.cost_per_hour.value === "" ? null : Number(f.cost_per_hour.value) });
-      historyResult(data, "Last 30 days");
+      const { data } = await api("POST", "/rules/history-test", { filter: f.filter.value.trim(), extent: true });
+      if (ask !== storedAsk) return;
+      const s = data && data.stored && typeof data.stored === "object" ? data.stored : {};
+      storedTz = s.tz || null;
+      const n = Number.isFinite(s.points) ? s.points : 0;
+      out.textContent = !n ? "No point matches this filter." : s.from_local
+        ? `Stored history of the ${n} point${n === 1 ? "" : "s"} this rule matches goes back to ${s.from_local}.`
+        : `Nothing is stored for the ${n} point${n === 1 ? "" : "s"} this rule matches.`;
+      if (s.from_local) $("#rule-from").min = String(s.from_local).slice(0, 10);
+    } catch (e) { if (ask === storedAsk) out.textContent = ""; }
+  }
+  $("#rule-period").addEventListener("change", loadStored);
+  $("#rule-form").filter.addEventListener("change", loadStored);
+  $("#rule-history").addEventListener("click", async () => {
+    const f = $("#rule-form"), per = rulePeriod();
+    if (per.error) { $("#rule-test-out").replaceChildren(h("p", { class: "error small" }, per.error)); return; }
+    $("#rule-test-out").replaceChildren(h("p", { class: "muted small" }, `running over ${per.words.toLowerCase()}…`));
+    try {
+      const { data } = await api("POST", "/rules/history-test", { ...ruleTried(f), ...per.body });
+      historyResult(data, per.words);
     } catch (e) { $("#rule-test-out").replaceChildren(h("p", { class: "error small" }, e.message)); }
   });
+  // #570: the same period with another version (a second limit, or the saved version): two tests, then by unit the
+  // hours in fault under each and the difference
+  $("#rule-compare-saved").addEventListener("click", () => {
+    const id = $("#rule-form").id.value, r = rules.find((x) => String(x.id) === String(id));
+    if (!r) { $("#rule-form-msg").textContent = "a new rule has no saved version: save it first, or type the other version"; return; }
+    $("#rule-compare-code").value = r.code || "";
+  });
+  $("#rule-compare-run").addEventListener("click", async () => {
+    const f = $("#rule-form"), out = $("#rule-test-out"), other = $("#rule-compare-code").value, per = rulePeriod();
+    if (!other.trim()) { out.replaceChildren(h("p", { class: "error small" }, "put the other version's code in the box first (a second limit, or the saved version)")); return; }
+    if (per.error) { out.replaceChildren(h("p", { class: "error small" }, per.error)); return; }
+    out.replaceChildren(h("p", { class: "muted small" }, `comparing the two versions over ${per.words.toLowerCase()}…`));
+    try {
+      const { data: a } = await api("POST", "/rules/history-test", { ...ruleTried(f), code: other, ...per.body });
+      if (!a || typeof a !== "object" || !a.ok) { historyResult(a, "Other version"); return; }
+      const p = a.period && Number.isFinite(a.period.start) && Number.isFinite(a.period.end) ? { start: a.period.start, end: a.period.end } : per.body;
+      const { data: b } = await api("POST", "/rules/history-test", { ...ruleTried(f), ...p });
+      if (!b || typeof b !== "object" || !b.ok) { historyResult(b, "This version"); return; }
+      out.replaceChildren(...compared(a, b));
+    } catch (e) { out.replaceChildren(h("p", { class: "error small" }, e.message)); }
+  });
+  function compared(a, b) {
+    const hoursOf = (r) => {
+      const m = new Map();
+      for (const x of (r.verdict && Array.isArray(r.verdict.not_judged) ? r.verdict.not_judged : [])) if (x && x.equip) m.set(x.equip, { dis: x.dis, site: x.site_dis, hours: null });
+      for (const u of (r.by_unit && Array.isArray(r.by_unit.units) ? r.by_unit.units : [])) if (u && u.equip) m.set(u.equip, { dis: u.dis, site: u.site_dis, hours: Number.isFinite(u.hours) ? u.hours : 0 });
+      return m;
+    };
+    const A = hoursOf(a), B = hoursOf(b), keys = [...new Set([...A.keys(), ...B.keys()])];
+    const cell = (x) => (x && x.hours != null ? money(x.hours) : "not judged");
+    const sum = (m) => [...m.values()].reduce((s, x) => s + (x.hours || 0), 0);
+    const p = a.period || {};
+    return [
+      h("p", { class: "small", id: "rule-compare-msg" }, `Compared over ${shown(p.start_local, "the period")} to ${shown(p.end_local, "now")}: `,
+        `the other version ${money(sum(A))} h in fault, this version ${money(sum(B))} h, a difference of ${money(sum(B) - sum(A))} h`),
+      ...[a, b].filter((r) => r.stopped).map((r) => h("p", { class: "warn small" }, `${r === a ? "Other" : "This"} version: ${shown(r.stopped)}`)),
+      keys.length ? h("table", { class: "grid small", id: "rule-compare-table" }, h("tbody", {},
+        h("tr", {}, h("th", {}, "unit"), h("th", {}, "site"), h("th", { class: "num" }, "hours, other version"),
+          h("th", { class: "num" }, "hours, this version"), h("th", { class: "num" }, "difference")),
+        keys.map((k) => {
+          const x = A.get(k), y = B.get(k), z = x || y;
+          const diff = x && y && x.hours != null && y.hours != null ? money(y.hours - x.hours) : "";
+          return h("tr", {}, h("td", {}, shown(z.dis, k)), h("td", {}, shown(z.site)), h("td", { class: "num" }, cell(x)),
+            h("td", { class: "num" }, cell(y)), h("td", { class: "num" }, diff));
+        }))) : h("p", { class: "small muted" }, "Neither version judged any unit."),
+    ];
+  }
   $("#rule-backfill").addEventListener("click", async () => {
     const id = $("#rule-form").id.value;
     if (!id) { $("#rule-form-msg").textContent = "save the rule first, then backfill it"; return; }

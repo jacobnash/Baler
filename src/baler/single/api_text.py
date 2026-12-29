@@ -107,7 +107,7 @@ ROUTES = {
     "POST /rules/*/test": "Judge the points now and answer with the result; no alarm changes. Admins only.",
     "POST /rules/*/run": "Judge the points now, opening and clearing alarms. Admins only.",
     "POST /rules/*/backfill": "{days} or {start, end}: run the rule over past history and keep the faults it finds. Admins only.",
-    "POST /rules/history-test": "{filter, code, days}: try an unsaved rule over past history; nothing is kept. Admins who may save code.",
+    "POST /rules/history-test": "{filter, code, days | start, end | all}: try an unsaved rule over past history, by unit with each fault period and a chart; {filter, extent: true}: how far back its points' history goes. Nothing is kept. Admins who may save code.",
     "POST /rules/to-calcs": "Turn rules into calculations that keep their fault periods. Admins who may save code.",
     "GET /analysis/oscillation": "Whether a point hunts (swings steadily) over a period, with each episode in words, the trend "
                                  "and its spectrum.",

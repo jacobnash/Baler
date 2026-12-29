@@ -1,4 +1,5 @@
-// #471 (and #502 below): the Alarms rule form tells the truth. Its test over the last 30 days and its test now list the
+// #471 (and #502 below): the Alarms rule form tells the truth. Its test over a period (#570: by unit with each fault and a
+// chart, and compared with a second limit) and its test now list the
 // units judged and the units not judged with why; and whatever the server leaves out or sends empty, nothing prints
 // null, undefined, None or NaN (tests/test_single_rule_authoring.py builds the estate: S2's AHUs have no mixed air).
 const { chromium } = require("playwright");
@@ -42,6 +43,29 @@ const EMPTY = [null, {}, { ok: true }, { ok: false }, { ok: false, error: null }
   check(t.includes("Judged 2 of 4 units") && t.includes("of 2 judged") && /S2 AHU-1[\s\S]*insufficient points \(mixed air temp sensor\)/.test(t),
     `the 30-day test lists judged and not judged units with why: "${t.slice(0, 300)}"`);
   check(!BAD.test(t), "and prints no null, undefined, None or NaN");
+  // #570: by unit, each fault's start and end in the site's clock with the zone named, and a chart of each unit
+  const units = await p.$$eval("#rule-units .rule-unit", (xs) => xs.map((x) => [x.querySelector("p").textContent,
+    x.querySelectorAll(".rule-periods tr").length - 1, !!x.querySelector(".rule-unit-chart canvas.base"),
+    (x.querySelector(".rule-periods td") || {}).textContent || ""]));
+  check(units.length === 2 && units.every(([s, n, c, d]) => /^S1 AHU-\d, .*h in fault, 3 periods \(times in .+\); the chart below shades them$/.test(s) && n === 3 && c &&
+    /^\d{4}-\d\d-\d\d \d\d:\d\d \S+$/.test(d)), `each judged unit lists its fault periods and has a chart: ${JSON.stringify(units)}`);
+  await p.waitForFunction(() => /goes back to \d{4}-/.test(document.querySelector("#rule-stored").textContent), null, { timeout: T });
+  check(/^Stored history of the 4 points this rule matches goes back to \d{4}-\d\d-\d\d \d\d:\d\d \S+\.$/.test(await p.textContent("#rule-stored")),
+    `the form says how far back stored history goes: "${await p.textContent("#rule-stored")}"`);
+  await p.selectOption("#rule-period", "all");
+  await p.click("#rule-history");
+  await p.waitForFunction(() => /^All stored history/.test((document.querySelector("#rule-history-msg") || {}).textContent || ""), null, { timeout: T });
+  const all = await out();
+  check(all.includes("Judged 2 of 4 units") && /Judged \d{4}-.* to \d{4}-/.test(all) && !BAD.test(all), `a test over all stored history: "${all.slice(0, 200)}"`);
+  // #570: the same period with a second limit: by unit, the hours under each and the difference
+  await p.click("#rule-compare summary");
+  await p.fill("#rule-compare-code", "sib('mixed and air and temp and sensor') > 90");
+  await p.click("#rule-compare-run");
+  await p.waitForSelector("#rule-compare-table", { timeout: T });
+  const cmp = await p.$$eval("#rule-compare-table tr", (rs) => rs.slice(1).map((r) => [...r.cells].map((c) => c.textContent)));
+  check(cmp.length === 4 && cmp.filter((r) => r[2] === "0" && Number(r[3]) > 20 && Number(r[4]) === Number(r[3])).length === 2 &&
+    cmp.filter((r) => r[2] === "not judged" && r[3] === "not judged" && r[4] === "").length === 2 && !BAD.test(await out()),
+    `the comparison gives each unit's hours under both limits and the difference: ${JSON.stringify(cmp)}`);
 
   // 2: whatever the server leaves out of a test, a run, a backfill: never null, undefined, None or NaN
   const bad = [];
@@ -58,7 +82,8 @@ const EMPTY = [null, {}, { ok: true }, { ok: false }, { ok: false, error: null }
   }
   const settled = () => { const t = document.querySelector("#rule-test-out").textContent; return t && !/…$/.test(t.trim()); };
   await stub("**/rules/history-test", () => p.click("#rule-history"), settled);
-  check(!bad.length, `the 30-day test with empty answers prints none of them: ${bad.join(" | ")}`);
+  await stub("**/rules/history-test", () => p.click("#rule-compare-run"), settled);
+  check(!bad.length, `the test over a period and the comparison with empty answers print none of them: ${bad.join(" | ")}`);
 
   // 3: saved, its test now and its backfill answer by unit too
   await p.click(`${f} button[type=submit]`);

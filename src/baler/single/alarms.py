@@ -17,7 +17,7 @@ An alarm stays in the list once cleared, until acknowledged.
 
     GET  /rules            POST /rules {name, filter, code, severity, enabled, cost_per_hour[, id]}
     DELETE /rules/<id>     POST /rules/<id>/test     POST /rules/<id>/run
-    POST /rules/history-test {filter, code, days}     an unsaved rule over past history
+    POST /rules/history-test {filter, code, days}     an unsaved rule over past history (or start/end, all; extent)
     POST /rules/<id>/backfill {days | start, end}     its past faults stored (backfilled)
     GET  /alarms?state=open|all       POST /alarms/<id>/ack
 
@@ -35,6 +35,8 @@ the same list with `source: "controller"` (controller_alarm).
 from __future__ import annotations
 
 import contextlib
+import itertools
+import math
 import os
 import time
 import uuid
@@ -1416,6 +1418,27 @@ def parse_rule(app, req: dict) -> dict:
             "lookback_min": look, "pack_rule": old.get("pack_rule")}
 
 
+LAST_INSTANT = 253402300799.0  # 9999-12-31 23:59:59 UTC: the last moment a datetime holds
+
+
+def _number(x, what: str) -> float:
+    """A finite number (not true or false); TypeError or ValueError says which field is wrong."""
+    if isinstance(x, bool) or not isinstance(x, (int, float, str)):
+        raise TypeError(f"{what} is a number")
+    v = float(x)
+    if not math.isfinite(v):
+        raise ValueError(f"{what} is a finite number")
+    return v
+
+
+def _at(x, what: str = "start") -> float:
+    """A period's start or end as sent: epoch seconds, or _when's date or ISO datetime; from 1970 to year 9999."""
+    v = _when(x) if isinstance(x, str) else _number(x, what)
+    if not 0 <= v <= LAST_INSTANT:
+        raise ValueError(f"{what} is between 1970 and the year 9999")
+    return v
+
+
 def _when(text) -> float:
     """A date (UTC midnight) or an ISO datetime, as epoch seconds."""
     d = datetime.fromisoformat(str(text))
@@ -1730,6 +1753,221 @@ def history_verdict(app, rule: dict, intervals: list, v: dict, start: float, end
                                              for p, a, b, _ in intervals])
     got = faults.summarize(app, rows, start, end, {str(rule.get("id")): rule})
     return got, rule_verdict.with_hours(v, got)
+
+
+# A rule's test over a chosen period (#570): judged newest first, a part at a time, so a test that runs out of time
+# keeps what it judged and says so (calc_engine.rule_test's words for the limit)
+RULE_TEST_S = float(os.environ.get("BALER_RULE_TEST_S", "3600"))  # a rule's test over history, at most (replay's own)
+RULE_TEST_PART_S = 90 * 86400  # the longest part judged in one worker call; 7, 30 and 90 days are one part
+CHART_UNITS = 20  # units a test draws a chart for; the rest are listed
+CHART_POINTS = 3  # of each unit's points the rule judges, the ones drawn
+CHART_SAMPLES = 600  # a drawn point's samples; more are averaged into equal time buckets (findings._bucket)
+UNIT_PERIODS = 200  # fault periods listed per unit; the rest are counted
+UNITS_LISTED = 200  # units a test lists (in fault first); the rest are counted, so a large estate's answer stays small
+
+
+def limit_says() -> str:
+    return f"stopped: it went over the test's time limit of {RULE_TEST_S:g} s"
+
+
+def _out_of_time(res: dict) -> bool:
+    err = str(res.get("error") or "")
+    return not res.get("ok") and (err.startswith("TimeoutError") or "CPU time limit" in err)
+
+
+def _join(intervals: list, cuts: list) -> list:
+    """Each point's intervals [[point id, a, b, msg]] with one that ends at a part's edge (a cut) and the next that
+    begins at that same edge (on at the newer part's first step) joined into one: as one run over both parts would
+    find it. A fault off for a step at the edge begins a step later, and stays two."""
+    out: list = []
+    last: dict = {}
+    for p, a, b, msg in sorted(intervals, key=lambda x: (str(x[0]), x[1])):
+        prev = last.get(p)
+        if prev is not None and any(abs(prev[2] - c) < 0.5 and abs(a - c) < 0.5 for c in cuts):
+            prev[2] = max(prev[2], b)
+            continue
+        last[p] = [p, a, b, msg]
+        out.append(last[p])
+    return out
+
+
+def _merge_parts(parts: list) -> dict:
+    """One replay's answer from replays of consecutive parts [(a, b, res)], newest first: its intervals joined where
+    they meet, counts added, and each point's not-judged share over the whole span (a part without it: none of it).
+    What a point says now (share None: a window rule's last step) is the newest part's."""
+    if len(parts) == 1:
+        return parts[0][2]
+    newest = parts[0][2]
+    total = sum(b - a for a, b, _r in parts) or 1
+    cuts = [a for a, _b, _r in parts[:-1]]  # the edges between parts
+    out = {**newest, "intervals": _join([x for _a, _b, r in parts for x in r.get("intervals") or []], cuts)}
+    for k in ("steps", "errors"):
+        out[k] = sum(int(r.get(k) or 0) for _a, _b, r in parts)
+    out["seconds"] = round(sum(float(r.get("seconds") or 0) for _a, _b, r in parts), 2)
+    out["points"] = max(int(r.get("points") or 0) for _a, _b, r in parts)
+    out["first_error"] = next((r["first_error"] for _a, _b, r in reversed(parts) if r.get("first_error")), None)
+    for k in ("ids", "reads"):
+        out[k] = list(dict.fromkeys(str(i) for _a, _b, r in parts for i in r.get(k) or []))
+    out["failed"] = [x for _a, _b, r in parts for x in (r.get("failed") or []) if isinstance(r.get("failed"), list)]
+    nj: dict = {}
+    for i, (a, b, r) in enumerate(parts):
+        for p, x in (r.get("not_judged_points") or {}).items():
+            if not isinstance(x, dict) or (x.get("share") is None and i):
+                continue
+            y = nj.setdefault(p, {**x, "share": 0.0 if x.get("share") is not None else None, "now": bool(i == 0 and x.get("now"))})
+            if x.get("share") is not None and y["share"] is not None:
+                y["share"] += float(x["share"]) * (b - a) / total
+    out["not_judged_points"] = {p: {**y, "share": None if y["share"] is None else round(y["share"], 4)}
+                                for p, y in nj.items()}
+    return out
+
+
+def replay_for_test(app, rule: dict, start: float, end: float, step_s: int) -> dict:
+    """replay() over [start, end) within RULE_TEST_S, newest part first. Out of time: what it judged, from
+    "judged_from" up to `end`, with "stopped" saying so; nothing judged in time is a failure in the same words."""
+    t0 = time.time()
+    # each edge on a step of the run over the whole period, so each part's first step is one that run takes: a
+    # window rule's steps go from `start`, a frame rule's are on the clock's grid of its step (_frame_run)
+    size = max(1, RULE_TEST_PART_S // step_s) * step_s
+    grid = min(step_s, 900) if rule.get("form") == "frame" else None
+    cuts = [start]
+    for k in range(1, int((end - start) // size) + 1):
+        c = start + k * size
+        c = math.ceil(c / grid) * grid if grid else c
+        if cuts[-1] < c < end:
+            cuts.append(c)
+    cuts.append(end)
+    parts, stopped = [], False
+    for a, b in reversed(list(itertools.pairwise(cuts))):
+        left = RULE_TEST_S - (time.time() - t0)
+        res = replay(app, rule, a, b, step_s=step_s, wall_s=left) if left >= 1 else {"ok": False,
+                                                                                     "error": "TimeoutError"}
+        if _out_of_time(res):
+            stopped = True
+            break
+        if not res.get("ok"):
+            return res
+        parts.append((a, b, res))
+    if not parts:
+        return {"ok": False, "error": limit_says()}
+    out = _merge_parts(parts)
+    out["judged_from"] = parts[-1][0]
+    if stopped:
+        out["stopped"] = limit_says()
+    return out
+
+
+def stored_extent(app, flt: str) -> dict:
+    """How far back stored history goes for the points the filter `flt` matches (#570): {points, from (epoch s, or
+    None: nothing stored), from_local, tz}, said in their sites' zone (calc_engine._zone_of_points)."""
+    from baler import haystack_api as ha
+    from baler.single import calc_engine
+    from baler.single import findings as fx
+
+    try:
+        uris = [ha.ref_to_uri(r["id"].id) for r in app.backend.read_filter(flt, None)] if flt.strip() else []
+    except Exception:  # noqa: BLE001 - a filter that can't be read matches nothing here; the test says why
+        uris = []
+    first = None
+    with app.pool.connection() as conn:
+        for i in range(0, len(uris), 500):
+            part = uris[i:i + 500]
+            (got,) = conn.execute(f"SELECT min(first_ts) FROM points WHERE uri IN ({','.join('?' * len(part))}) AND "
+                                  "last_ts IS NOT NULL", part).fetchone()
+            if got is not None:
+                first = got if first is None else min(first, got)
+    tz = calc_engine._zone_of_points(app, uris) if uris else fx.site_tz(app, None)
+    at = first / 1000 if first is not None else None
+    return {"points": len(uris), "from": at, "from_local": fx.local(at, tz), "tz": tz}
+
+
+def period_of(app, res: dict, asked: float, start: float, end: float) -> dict:
+    """The period a test judged, in its points' sites' zone, named (calc_engine._zone_of_points)."""
+    from baler import haystack_api as ha
+    from baler.single import calc_engine
+    from baler.single import findings as fx
+
+    uris = [ha.ref_to_uri(str(p).lstrip("@")) for p in res.get("ids") or []]
+    tz = calc_engine._zone_of_points(app, uris) if uris else fx.site_tz(app, None)
+    return {"start": start, "end": end, "asked_start": asked, "tz": tz, "start_local": fx.local(start, tz),
+            "end_local": fx.local(end, tz), "asked_start_local": fx.local(asked, tz)}
+
+
+def _drawn(conn, uri: str, a: float, b: float) -> dict:
+    """A point's stored readings in [a, b) to draw: ms times and values (None: no value), at most CHART_SAMPLES."""
+    import numpy as np
+
+    from baler.single import findings as fx
+    from baler.single import history
+
+    ts, vals = history.read_arrays(conn, uri, int(a * 1000), int(b * 1000))
+    if not isinstance(vals, np.ndarray) or not len(ts):  # text values are not drawn
+        return {"t": [], "v": [], "bool": False}
+    v = vals.astype(np.float64)
+    if len(ts) > CHART_SAMPLES:
+        t, v2, _step = fx._bucket(np.asarray(ts), v, CHART_SAMPLES)
+        return {"t": t, "v": v2, "bool": vals.dtype == bool}
+    return {"t": [int(x) for x in ts], "v": [None if math.isnan(x) else float(x) for x in v.tolist()],
+            "bool": vals.dtype == bool}
+
+
+def by_unit(app, res: dict, v: dict, intervals: list, start: float, end: float) -> dict:
+    """Each judged unit's fault periods over [start, end) in its site's clock with its zone named, and its hours;
+    units in fault first; the first CHART_UNITS with a chart of the points the rule judges there and the others it
+    read (CHART_POINTS at most), its fault periods to be shaded (#570)."""
+    import openhay as oh
+
+    from baler import haystack_api as ha
+    from baler.single import findings as fx
+
+    pm = fx._point_map(app)
+
+    def unit_of(p) -> str:  # as rule_verdict.verdict finds a point's unit: its equipment, or itself
+        uri = ha.ref_to_uri(str(p).lstrip("@"))
+        return (pm.get(uri) or (None, None))[0] or uri
+    pts: dict = {}  # each unit's points the rule judges, then the others its code read there (sib(), say)
+    for p in dict.fromkeys(str(p).lstrip("@") for p in [*(res.get("ids") or []), *(res.get("reads") or [])]):
+        pts.setdefault(unit_of(p), []).append(p)
+    spans: dict = {}
+    for p, a, b, _m in intervals:
+        a, b = max(a, start), min(b, end)
+        if b > a:
+            spans.setdefault(unit_of(p), []).append((a, b))
+    every = sorted(v.get("judged") or [], key=lambda x: not spans.get(x["equip"]))
+    units = every[:UNITS_LISTED]
+    recs = {}
+    drawn = [str(p) for x in units[:CHART_UNITS] for p in pts.get(x["equip"], [])[:CHART_POINTS]]
+    for r in app.backend.read_ids([oh.Ref(p) for p in drawn]) if drawn else []:
+        if r:
+            recs[str(r["id"].id)] = r
+    out = []
+    with app.pool.connection() as conn:
+        for i, x in enumerate(units):
+            site = (pm.get(next((ha.ref_to_uri(p) for p in pts.get(x["equip"], [])), "")) or (None, None))[1]
+            tz = fx.site_tz(app, site)
+            joined: list = []
+            for a, b in sorted(spans.get(x["equip"], [])):
+                if joined and a <= joined[-1][1]:
+                    joined[-1][1] = max(joined[-1][1], b)
+                else:
+                    joined.append([a, b])
+            u = {"equip": x["equip"], "dis": x["dis"], "site_dis": x.get("site_dis"), "tz": tz,
+                 "hours": round(sum(b - a for a, b in joined) / 3600, 2), "count": len(joined),
+                 "periods": [{"start": a, "end": b, "start_local": fx.local(a, tz), "end_local": fx.local(b, tz),
+                              "hours": round((b - a) / 3600, 2)} for a, b in joined[:UNIT_PERIODS]]}
+            if i < CHART_UNITS:
+                u["series"] = [{"id": p, "name": str((recs.get(p) or {}).get("dis") or p),
+                                "unit": str((recs.get(p) or {}).get("unit") or ""),
+                                **_drawn(conn, ha.ref_to_uri(p), start, end)}
+                               for p in pts.get(x["equip"], [])[:CHART_POINTS]]
+            out.append(u)
+    n, total = len(out), len(every)
+    says = [f"Listed: the first {n} of {total} units judged (in fault first); the totals above count every one"
+            if total > n else None,
+            f"Charts for the first {CHART_UNITS} of {total} units judged (in fault first); the rest are listed"
+            if n > CHART_UNITS else None]
+    return {"units": out, "charts": min(n, CHART_UNITS), "units_judged": total, "not_listed": total - n,
+            "says": ". ".join(s for s in says if s) or None}
 
 
 def worded(rule: dict, res: dict) -> dict:
@@ -2241,18 +2479,35 @@ def register(app) -> None:
         send_json(h, 200, res)
 
     def _over_history(h, app, parts):
-        """POST /rules/history-test {filter, code, name?, cost_per_hour?, days=30, step_min=60}:
-        an unsaved rule over the past `days`, as fault history; stores nothing.
+        """POST /rules/history-test {filter, code, name?, cost_per_hour?, days=30 | start, end | all, step_min=60}:
+        an unsaved rule over the past `days`, a period, or all stored history of its points, as fault history, by
+        unit with charts (#570; within RULE_TEST_S, else its newest part, said so); stores nothing.
+        {filter, extent: true}: how far back stored history goes for its points; nothing is run.
         POST /rules/<id>/backfill {days | start, end, step_min}: a saved rule's
         past faults stored as backfilled alarms. Each answers what it judged, by unit ("verdict": rule_verdict)."""
         req = json_body(h) if h.headers.get("Content-Length") not in (None, "0") else {}
+        test = parts[1] == "history-test"
+        if not isinstance(req, dict) or (test and not isinstance(req.get("filter") or "", str)):
+            send_json(h, 400, {"error": "send the rule as {filter, code, ...}"})
+            return
+        if test and req.get("extent"):  # how far back stored history goes for its points; nothing is run (#570)
+            send_json(h, 200, {"ok": True, "stored": stored_extent(app, req.get("filter") or "")})
+            return
         try:
-            step_s = int(float(req.get("step_min", 60)) * 60)
+            step_min = _number(req.get("step_min", 60), "step_min")
+            if not 5 <= step_min <= 1e6:
+                raise ValueError("step_min is from 5 to 1,000,000")
+            step_s = int(step_min * 60)
             now = time.time()
-            if req.get("start"):
-                start, end = _when(req["start"]), (_when(req["end"]) if req.get("end") else now)
+            if test and req.get("all"):  # all stored history of the points the rule matches (#570)
+                start, end = stored_extent(app, req.get("filter") or "")["from"], now
+                if start is None:
+                    raise ValueError("nothing is stored for the points the rule's filter matches")
+                start = min(start, now - step_s)
+            elif req.get("start") is not None:  # 0 is an instant, not one left out
+                start, end = _at(req["start"]), (_at(req["end"], "end") if req.get("end") is not None else now)
             else:
-                days = float(req.get("days", 30))
+                days = _number(req.get("days", 30), "days")
                 if not 0 < days <= 800:
                     raise ValueError("days is between 0 and 800")
                 start, end = now - days * 86400, now
@@ -2272,10 +2527,18 @@ def register(app) -> None:
             from baler.single import script
 
             with script.testing():  # a test writes nothing, whatever its code asks (#611)
-                res = replay(app, rule, start, end, step_s=step_s)
-            if res["ok"]:
-                v = rule_verdict.verdict(app, rule, res, start, end)
-                res["faults"], res["verdict"] = history_verdict(app, rule, res.pop("intervals"), v, start, end)
+                res = replay_for_test(app, rule, start, end, step_s)
+            if res["ok"]:  # over what it judged: the whole period, or (out of time) its newest part (#570)
+                a, intervals = res.pop("judged_from", start), res.pop("intervals")
+                v = rule_verdict.verdict(app, rule, res, a, end)
+                res["faults"], res["verdict"] = history_verdict(app, rule, intervals, v, a, end)
+                res["by_unit"] = by_unit(app, res, res["verdict"], intervals, a, end)
+                res["period"] = period_of(app, res, start, a, end)
+                res["stored"] = stored_extent(app, rule["filter"])
+                if res.get("stopped"):
+                    res["stopped"] = (f"{res['stopped']}: it judged {res['period']['start_local']} to "
+                                      f"{res['period']['end_local']} only, of the period from "
+                                      f"{res['period']['asked_start_local']}; what it found there is below")
             send_json(h, 200, worded(rule, res))
             return
         found = [r for r in rules(app) if r["id"] == parts[1]]

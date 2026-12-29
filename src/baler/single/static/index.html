@@ -200,11 +200,28 @@
       <div class="row wrap">
         <button type="submit" class="primary">Save rule</button>
         <button type="button" id="rule-test">Test</button>
-        <button type="button" id="rule-history" title="run this rule, as written, over the stored history; saves nothing">Test over last 30 days</button>
+        <button type="button" id="rule-history" title="run this rule, as written, over the stored history; saves nothing">Test over the period</button>
         <button type="button" id="rule-backfill" title="store this saved rule's past faults in fault history (not notified)">Backfill 30 days</button>
         <button type="button" id="rule-new">New</button>
         <span id="rule-form-msg" class="small"></span>
       </div>
+      <div class="row wrap" id="rule-period-row">
+        <label>Period of the test
+          <select id="rule-period"><option value="7">last 7 days</option><option value="30" selected>last 30 days</option>
+            <option value="90">last 90 days</option><option value="all">all stored history</option><option value="dates">from and to dates</option></select>
+        </label>
+        <span id="rule-dates" hidden><label>from <input type="date" id="rule-from"></label> <label>to <input type="date" id="rule-to"></label></span>
+        <span id="rule-stored" class="small muted"></span>
+      </div>
+      <details id="rule-compare">
+        <summary>Compare with another version</summary>
+        <label>Other version's code (a second limit, say, or the saved version)
+          <textarea id="rule-compare-code" rows="4" class="mono code" spellcheck="false"></textarea></label>
+        <div class="row wrap">
+          <button type="button" id="rule-compare-saved">Use the saved version</button>
+          <button type="button" id="rule-compare-run" title="test both over the period; saves nothing">Compare over the period</button>
+        </div>
+      </details>
       <div id="rule-test-out"></div>
     </form>
 

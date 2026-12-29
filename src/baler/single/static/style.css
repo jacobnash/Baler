@@ -178,6 +178,7 @@ table.grid.tags td:first-child { white-space: nowrap; overflow-wrap: normal; }
 .tile::-webkit-scrollbar-thumb, .tile .scroll::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 5px; }
 .tiles .tile-chart, .tiles .tile-table, .tiles .tile-faults, .tiles .tile-alarms { grid-column: span 2; }
 .tile .chart { height: 220px; }
+.chart.rule-unit-chart { height: 180px; margin-bottom: .5rem; }
 .kpi-big { font-size: 30px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .tile .scroll { max-height: 280px; overflow: auto; }
 td.num { text-align: right; font-variant-numeric: tabular-nums; }

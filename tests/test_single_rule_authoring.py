@@ -131,6 +131,154 @@ def test_the_calculations_rule_test_gives_the_same_answer(live):
     assert v["in_fault"] == a["in_fault"] and v["hours"] == pytest.approx(a["hours"], abs=1)
 
 
+# ------------------------------------------------------------------------------------------------ #570
+
+LOCAL = r"^\d{4}-\d\d-\d\d \d\d:\d\d \S+$"  # the site's clock, its zone named (findings.local)
+
+
+def test_a_test_over_a_period_lists_each_fault_by_unit_with_a_chart(live):
+    """Before: the test covered the last 30 days and gave totals only. Now: any period up to all stored history,
+    each unit's fault periods in its site's clock with the zone named and their hours, and a chart of what it judged
+    and read there, its faults to be shaded; the form is told how far back its points' history goes."""
+    import re
+
+    _app, base, h = live
+    res = requests.post(base + "/rules/history-test", headers=h, json={**MAT_RULE, "days": 3}).json()
+    assert res["ok"], res
+    units = {u["dis"]: u for u in res["by_unit"]["units"]}
+    assert sorted(units) == ["S1 AHU-1", "S1 AHU-2"] and res["by_unit"]["says"] is None
+    hours = {x["dis"]: x["hours"] for x in res["verdict"]["judged"]}
+    for name, u in units.items():
+        assert u["count"] == len(u["periods"]) == 3, u["periods"]  # 10 h of each of the three days
+        assert all(re.match(LOCAL, p["start_local"]) and re.match(LOCAL, p["end_local"]) for p in u["periods"])
+        assert all(0 < p["hours"] <= 10.25 for p in u["periods"]) and u["tz"]
+        assert u["hours"] == pytest.approx(sum(p["hours"] for p in u["periods"]), abs=0.05)
+        assert u["hours"] == pytest.approx(hours[name], abs=0.1)  # the same hours as its verdict
+        drawn = {s["id"].split(".")[-1]: s for s in u["series"]}
+        assert list(drawn)[:2] == ["dat", "mat"], drawn.keys()  # the point it judges, then the one sib() read
+        assert drawn["mat"]["name"].endswith("Mixed Air Temp") and max(drawn["mat"]["v"]) == 80.0
+        assert all(len(s["t"]) == len(s["v"]) > 0 for s in u["series"])
+    p = res["period"]
+    assert re.match(LOCAL, p["start_local"]) and p["start"] == p["asked_start"] and p["tz"]
+    # how far back stored history goes for the points the rule matches, without running it
+    ext = requests.post(base + "/rules/history-test", headers=h, json={**MAT_RULE, "extent": True}).json()["stored"]
+    t0 = (datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(days=3)).timestamp()
+    assert ext["points"] == 4 and abs(ext["from"] - t0) <= 3600 and re.match(LOCAL, ext["from_local"]), ext
+    assert res["stored"] == ext
+    # all of it, and from/to as sent: the same faults
+    every = requests.post(base + "/rules/history-test", headers=h, json={**MAT_RULE, "all": True}).json()
+    assert every["period"]["start"] == pytest.approx(ext["from"], abs=1), every["period"]
+    one = requests.post(base + "/rules/history-test", headers=h, json={
+        **MAT_RULE, "start": res["period"]["start"], "end": res["period"]["end"]}).json()
+    assert {u["dis"]: [(x["start"], x["end"]) for x in u["periods"]] for u in one["by_unit"]["units"]} == {
+        n: [(x["start"], x["end"]) for x in u["periods"]] for n, u in units.items()}
+    bad = requests.post(base + "/rules/history-test", headers=h, json={**MAT_RULE, "filter": "nothingMatches",
+                                                                       "all": True})
+    assert bad.status_code == 400 and "nothing is stored" in bad.json()["error"]
+
+
+def test_a_test_judged_in_parts_answers_the_same_and_out_of_time_keeps_what_it_judged(live, monkeypatch):
+    """A long period is judged newest first a part at a time: the same faults as in one go, and a test that runs
+    out of time says so in the calculations test's words and gives what it judged (before: an hour's wait for an
+    error, and nothing)."""
+    from baler.single import alarms
+
+    _app, base, h = live
+    whole = requests.post(base + "/rules/history-test", headers=h, json={**MAT_RULE, "days": 3}).json()
+    span = (whole["period"]["start"], whole["period"]["end"])
+    monkeypatch.setattr(alarms, "RULE_TEST_PART_S", 86400)
+    parts = requests.post(base + "/rules/history-test", headers=h, json={
+        **MAT_RULE, "start": span[0], "end": span[1]}).json()
+    assert parts["ok"] and not parts.get("stopped"), parts
+    periods = lambda r: {u["dis"]: [(x["start"], x["end"]) for x in u["periods"]] for u in r["by_unit"]["units"]}
+    assert periods(parts) == periods(whole)
+    assert parts["verdict"]["says"] == whole["verdict"]["says"]
+    real = alarms.replay
+    cut = span[1] - 86400 - 1
+
+    def slow(app, rule, a, b, **kw):  # the older parts run out of time
+        return real(app, rule, a, b, **kw) if a > cut else {"ok": False, "error": "TimeoutError: stopped after 1s"}
+    monkeypatch.setattr(alarms, "replay", slow)
+    got = requests.post(base + "/rules/history-test", headers=h, json={
+        **MAT_RULE, "start": span[0], "end": span[1]}).json()
+    assert got["ok"] and got["stopped"].startswith(f"stopped: it went over the test's time limit of "
+                                                   f"{alarms.RULE_TEST_S:g} s: it judged "), got.get("stopped")
+    assert got["period"]["start"] == pytest.approx(span[1] - 86400, abs=3600) and got["period"]["asked_start"] == span[0]
+    assert all(u["count"] == 1 for u in got["by_unit"]["units"]), periods(got)  # the newest day's fault only
+    monkeypatch.setattr(alarms, "replay", lambda *a, **k: {"ok": False, "error": "TimeoutError: stopped after 1s"})
+    none = requests.post(base + "/rules/history-test", headers=h, json={**MAT_RULE, "days": 3}).json()
+    assert not none["ok"] and none["error"] == f"stopped: it went over the test's time limit of {alarms.RULE_TEST_S:g} s"
+
+
+RAT_RULE = {**MAT_RULE, "name": "Return air hot", "code": "his > 70",
+            "filter": "return and air and temp and sensor and equipRef->ahu"}
+
+
+@pytest.mark.parametrize("form,code,cut_min", [("frame", "his > 70", 0), ("frame", "held(his > 70, 60)", 0),
+                                               ("window", "latest > 70", 15)])
+def test_a_fault_off_for_one_step_at_a_part_edge_stays_two_faults(live, monkeypatch, form, code, cut_min):
+    """S1 AHU-1's return air is hot for 3 h, off for the one 15-minute reading at Tc, hot for 3 h more; S1 AHU-2's is
+    hot across Tc. Judged in two parts that meet where the gap is judged (a frame rule at Tc, a window rule a step
+    later, when its window holds the reading at Tc), the answer is one run's: two faults on AHU-1, one on AHU-2.
+    Before: any two faults within a step of a part's edge were joined, the gap with them."""
+    from baler.single import alarms
+    from baler.single import history as hist
+
+    _app, base, h = live
+    tc = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=36)
+    rows = []
+    for i in range(-24, 24):
+        t, m = tc + timedelta(minutes=15 * i), 15 * i
+        rows.append((U + "s1.ahu1.rat", 80.0 if -180 <= m < 0 or 15 <= m < 180 else 55.0, t))
+        rows.append((U + "s1.ahu2.rat", 80.0 if -180 <= m < 180 else 55.0, t))
+    with _app.pool.connection() as conn:
+        hist.write_point_values(conn, rows)
+    try:
+        cut = tc.timestamp() + cut_min * 60
+        body = {**RAT_RULE, "form": form, "code": code, "step_min": 15, "start": cut - 6 * 3600, "end": cut + 6 * 3600}
+        one = requests.post(base + "/rules/history-test", headers=h, json=body).json()
+        monkeypatch.setattr(alarms, "RULE_TEST_PART_S", 6 * 3600)
+        two = requests.post(base + "/rules/history-test", headers=h, json=body).json()
+
+        def periods(r):
+            assert r["ok"], r
+            return {u["dis"]: [(x["start"], x["end"]) for x in u["periods"]] for u in r["by_unit"]["units"]}
+        assert {k: len(v) for k, v in periods(one).items()} == {"S1 AHU-1": 2, "S1 AHU-2": 1, "S2 AHU-1": 0,
+                                                                "S2 AHU-2": 0}, periods(one)
+        assert periods(two) == periods(one)
+        assert two["verdict"]["says"] == one["verdict"]["says"]
+        assert [x["hours"] for x in two["verdict"]["judged"]] == [x["hours"] for x in one["verdict"]["judged"]]
+    finally:
+        with _app.pool.connection() as conn:
+            hist.write_point_values(conn, [(u, 55.0, t) for u, _v, t in rows])
+
+
+def test_a_period_sent_wrong_is_refused_in_words_and_0_is_an_instant(live, monkeypatch):
+    """Before: an instant outside a datetime's range (-1e18), or step_min Infinity, broke the test and the backfill
+    (500), and start 0 was taken for no start (the last 30 days)."""
+    from baler.single import alarms
+
+    _app, base, h = live
+    rid = requests.post(base + "/rules", headers=h, json={**MAT_RULE, "name": "bad periods"}).json()["id"]
+    try:
+        for bad in ({"start": -1e18, "end": -1e18 + 86400}, {"start": 1e15, "end": 1e15 + 86400},
+                    {"start": "Infinity"}, {"start": True}, {"start": [1]}, {"days": True}, {"step_min": "Infinity"},
+                    {"start": 253402300800, "end": 253402300800 + 86400}, {"all": True, "step_min": "Infinity"}):
+            for path in ("/rules/history-test", f"/rules/{rid}/backfill"):
+                r = requests.post(base + path, headers={**h, "Content-Type": "application/json"},
+                                  data=json.dumps({**MAT_RULE, **bad}).replace('"Infinity"', "Infinity"))
+                assert r.status_code == 400 and r.json()["error"], (path, bad, r.status_code, r.text[:200])
+        r = requests.post(base + "/rules/history-test", headers=h, json={**MAT_RULE, "start": 0, "end": 3 * 86400})
+        assert r.status_code == 200 and r.json()["period"]["start"] == 0, r.text[:300]
+    finally:
+        requests.delete(base + f"/rules/{rid}", headers=h)
+    # a large estate's answer lists a stated number of units, in fault first, and says how many it left out
+    monkeypatch.setattr(alarms, "UNITS_LISTED", 1)
+    b = requests.post(base + "/rules/history-test", headers=h, json={**MAT_RULE, "days": 3}).json()["by_unit"]
+    assert len(b["units"]) == 1 and b["units"][0]["count"] and b["units_judged"] == 2 and b["not_listed"] == 1
+    assert b["says"].startswith("Listed: the first 1 of 2 units judged (in fault first)"), b["says"]
+
+
 def _ui(script: str, base: str, expect: int):
     """Run a browser check (tests/e2e/<script>); skipped only where node has no Playwright."""
     if subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False).returncode:
@@ -146,7 +294,7 @@ def _ui(script: str, base: str, expect: int):
 def test_the_alarms_rule_form_in_a_browser(live):
     """tests/e2e/single_ui_rule_authoring.js: the rule form's test over 30 days and its test now list units judged
     and not judged with why, and no answer (whatever the server leaves out) prints null, undefined, None or NaN."""
-    _ui("single_ui_rule_authoring.js", live[1], 10)
+    _ui("single_ui_rule_authoring.js", live[1], 14)
 
 
 # ------------------------------------------------------------------------------------------------ #503
