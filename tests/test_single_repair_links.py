@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import email
 import email.policy
+import html
 import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -20,6 +22,7 @@ from test_single_findings import (  # noqa: F401 - fixtures
     PW,
     app,
     served,
+    write,
 )
 from test_single_findings_reading import (  # noqa: F401 - fixtures
     _no_mail_server,
@@ -366,3 +369,182 @@ def test_the_setting_the_send_box_and_the_sign_in_in_a_browser(app, served):  # 
                             "SHOTS": os.environ.get("BALER_UI_SHOTS", "")})
     assert r.returncode == 0, r.stdout + r.stderr
     assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 7, r.stdout
+
+
+# ------------------------------------------------------------------ #531: answers other than "fixed"
+
+def _claims(base, h, fid):
+    r = requests.get(f"{base}/findings/{fid}", headers=h["operator"], timeout=60)
+    assert r.status_code == 200, r.text
+    return r.json()["link_claims"]
+
+
+def test_the_link_answers_by_design_and_someone_at_the_site_confirms_it(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    link = base + _send(base, h, alpha["id"])["path"]
+    page = _get(link, INSIDE).text
+    assert f'action="/f/{link.rsplit("/", 1)[1]}/claim"' in page
+    for words in ("Not a fault", "By design / required operation", "Bad sensor or data"):
+        assert words in page, words
+    # a note is needed, and an answer that is one of the three
+    assert _post(link + "/claim", INSIDE, data={"answer": "by_design"}).status_code == 400
+    r = _post(link + "/claim", INSIDE, data={"answer": "gone home", "note": "x"})
+    assert r.status_code == 400 and "Choose one answer" in r.text
+    assert [e["action"] for e in fx.history(app, alpha["id"])].count("proposed") == 0
+    r = _post(link + "/claim", INSIDE, data={"answer": "by_design", "note": "Freeze protection runs it on purpose"})
+    said = html.unescape(r.text)
+    assert r.status_code == 200 and "awaits the site's confirmation" in said
+    assert "You answered: by design / required operation." in said and "/claim\"" not in said
+    assert "Report it fixed" in said  # a fixed report can still replace it
+    assert fx.load(app, alpha["id"])["state"] == "assigned"  # never closed by the answer alone
+    ev = fx.history(app, alpha["id"])[-1]
+    assert (ev["action"], ev["who"], ev["who_kind"], ev["note"]) == ("proposed", "Tom Tech", "link",
+                                                                     "Freeze protection runs it on purpose")
+    assert ev["says"] == [["Answer", "by design / required operation"]]
+    # one at a time
+    assert _post(link + "/claim", INSIDE, data={"answer": "not_fault", "note": "x"}).status_code == 409
+    assert "Awaiting the site's confirmation" in _get(link, INSIDE).text
+    got = _claims(base, h, alpha["id"])
+    assert [(c["by"], c["words"], c["reason"], c["note"]) for c in got] == [
+        ("Tom Tech", "by design / required operation", "required operation or by design",
+         "Freeze protection runs it on purpose")]
+    url = f"{base}/findings/{alpha['id']}/claims/{got[0]['link']}/confirm"
+    assert requests.post(url, headers=h["viewer"], json={}, timeout=30).status_code == 403
+    r = requests.post(url, headers=h["operator"], json={}, timeout=60)
+    assert r.status_code == 200, r.text
+    f = fx.load(app, alpha["id"])
+    assert (f["state"], f["wontfix_reason"]) == ("wontfix", "required operation or by design")
+    ev = [e for e in fx.history(app, alpha["id"]) if e["action"] == "won't fix"][-1]
+    assert ev["who"] == "operator@example.com" and "Tom Tech" in ev["note"] and "Freeze protection" in ev["note"]
+    assert _claims(base, h, alpha["id"]) == []
+    assert _get(link, INSIDE).status_code == 410  # closed: its links stop with it
+    assert requests.post(url, headers=h["operator"], json={}, timeout=30).status_code == 409
+
+
+def test_a_rejected_answer_goes_back_to_the_link_with_its_note_and_a_fixed_report_replaces_one(app, served):  # noqa: F811
+    base, h = served
+    alpha, zulu = _two_sites(app)
+    link = base + _send(base, h, alpha["id"])["path"]
+    assert _post(link + "/claim", INSIDE, data={"answer": "bad_data", "note": "The <b>sensor</b> reads 0"}).status_code == 200
+    lid = _claims(base, h, alpha["id"])[0]["link"]
+    url = f"{base}/findings/{alpha['id']}/claims/{lid}/reject"
+    r = requests.post(url, headers=h["operator"], json={}, timeout=30)
+    assert r.status_code == 400 and "Why (a note for them) is required" in r.text
+    r = requests.post(url, headers=h["operator"], json={"note": "Checked it last week: it reads right"}, timeout=60)
+    assert r.status_code == 200 and r.json()["state"] == "assigned" and _claims(base, h, alpha["id"]) == []
+    ev = fx.history(app, alpha["id"])[-1]
+    assert (ev["action"], ev["who"], ev["note"]) == ("proposal rejected", "operator@example.com",
+                                                     "Checked it last week: it reads right")
+    page = _get(link, INSIDE).text
+    assert "The site did not agree that it is bad sensor or data:</b> Checked it last week: it reads right" in page
+    assert "operator@example.com" not in page and "/claim\"" in page  # who rejected it isn't said; asked again
+    assert "<b>sensor</b>" not in page
+    # answered again, then reported fixed: the fix replaces the answer
+    assert _post(link + "/claim", INSIDE, data={"answer": "not_fault", "note": "Again"}).status_code == 200
+    assert _post(link + "/fixed", INSIDE, data={"done": "Re-clamped it"}).status_code == 200
+    assert fx.load(app, alpha["id"])["state"] == "fixed"
+    with app.pool.connection() as conn:
+        assert conn.execute("SELECT claim FROM finding_links WHERE id = ?", (lid,)).fetchone()[0] is None
+    assert requests.post(f"{base}/findings/{alpha['id']}/claims/{lid}/confirm", headers=h["operator"], json={},
+                         timeout=30).status_code == 409
+    # another site's answer: the operator limited to alpha never reaches it
+    ztoken, zl = fh.issue(app, zulu["id"], "Ann", None, "admin@example.com")
+    assert _post(f"{base}/f/{ztoken}/claim", INSIDE, data={"answer": "not_fault", "note": "x"}).status_code == 200
+    r = requests.post(f"{base}/findings/{zulu['id']}/claims/{zl['id']}/confirm", headers=h["operator"], json={}, timeout=30)
+    assert r.status_code == 404 and fx.load(app, zulu["id"])["state"] == "new"
+
+
+def test_what_a_link_sends_is_capped_in_length_and_count(app, served, monkeypatch):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    link = base + _send(base, h, alpha["id"])["path"]
+    r = _post(link + "/claim", INSIDE, data={"answer": "not_fault", "note": "x" * (fh.SAID_MAX + 1)})
+    assert r.status_code == 400 and f"at most {fh.SAID_MAX} characters" in r.text
+    for answer in (["by_design"], {"a": 1}, 7, None):  # an answer that is no text is refused in words, never an error
+        r = _post(link + "/claim", INSIDE, json={"answer": answer, "note": "x"})
+        assert r.status_code == 400 and "Choose one answer" in r.text, (answer, r.status_code)
+    monkeypatch.setattr(fh, "CLAIMS_PER_LINK", 1)
+    assert _post(link + "/claim", INSIDE, data={"answer": "not_fault", "note": "x"}).status_code == 200
+    lid = _claims(base, h, alpha["id"])[0]["link"]
+    assert requests.post(f"{base}/findings/{alpha['id']}/claims/{lid}/reject", headers=h["operator"],
+                         json={"note": "no"}, timeout=30).status_code == 200
+    r = _post(link + "/claim", INSIDE, data={"answer": "not_fault", "note": "x"})
+    assert r.status_code == 409 and "ask whoever sent it" in r.text
+
+
+def test_an_answer_from_the_link_rejected_then_confirmed_in_a_browser(app, served):  # noqa: F811 - fixtures
+    """tests/e2e/single_ui_repair_answers.js"""
+    if subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False).returncode:
+        pytest.skip("Playwright isn't available to node")
+    base, _h = served
+    alpha, _z = _two_sites(app)
+    token, _l = fh.issue(app, alpha["id"], "Tom Tech", None, "admin@example.com")
+    script = Path(__file__).resolve().parent / "e2e" / "single_ui_repair_answers.js"
+    r = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=240, check=False,
+                       env={**os.environ, "BASE": base, "PASS": PW, "FID": str(alpha["id"]), "TOKEN": token,
+                            "SHOTS": os.environ.get("BALER_UI_SHOTS", "")})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 4, r.stdout
+    assert (fx.load(app, alpha["id"])["state"], fx.load(app, alpha["id"])["wontfix_reason"]) == (
+        "wontfix", "required operation or by design")
+
+
+# ------------------------------------------------------------------ #566: readings, later notes, what to bring
+
+def test_the_link_shows_the_charted_points_readings_now_and_no_other_point(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    now = time.time()  # the readings' age is the server's clock against this
+    write(app, "alpha.ahu1.dat", now - 240, now - 239, value=lambda t: 61.456)
+    write(app, "alpha.ahu1.datsp", now - 2 * 3600, now - 2 * 3600 + 1)  # stale
+    for p in ("alpha.ahu2.dat", "zulu.ahu1.dat"):  # fresh, but not this finding's
+        write(app, p, now - 60, now - 59, value=lambda t: 77.0)
+    link = base + _send(base, h, alpha["id"])["path"]
+    page = html.unescape(_get(link, INSIDE).text)
+    said = re.search(r'<div class="card" id="readings"><b>Readings now</b><ul>(.*?)</ul></div>', page)
+    assert said, page[-3000:]
+    rows = re.findall(r"<li>(.*?)</li>", said.group(1))
+    names = sorted(r.split(": ", 1)[0] for r in rows)
+    assert names == ["AHU-1 DAT", "AHU-1 DAT SP", "AHU-1 cooling valve", "AHU-1 heating valve"], rows
+    assert any(re.fullmatch(r"AHU-1 DAT: 61\.46 °F, \d+ min ago \(\d{4}-\d\d-\d\d \d\d:\d\d E[SD]T\)", r) for r in rows), rows
+    assert "AHU-1 DAT SP: no reading in the last hour" in rows
+    assert "77" not in said.group(1) and "AHU-2" not in page and "Zulu" not in page
+
+
+def test_a_note_is_added_after_reporting_until_it_closes_capped_and_text_only(app, served, monkeypatch):  # noqa: F811
+    base, h = served
+    alpha, zulu = _two_sites(app)
+    link = base + _send(base, h, alpha["id"])["path"]
+    assert 'id="notes"' not in _get(link, INSIDE).text  # nothing reported yet
+    r = _post(link + "/note", INSIDE, data={"note": "early"})
+    assert r.status_code == 409 and "once you have reported it" in html.unescape(r.text)
+    assert _post(link + "/fixed", INSIDE, data={"done": "Re-clamped the actuator"}).status_code == 200
+    assert _post(link + "/note", INSIDE, data={"note": "x" * (fh.SAID_MAX + 1)}).status_code == 400
+    assert _post(link + "/note", INSIDE, data={"note": "  "}).status_code == 400
+    r = _post(link + "/note", INSIDE, data={"note": "Also tightened the <b>linkage</b>"})
+    assert r.status_code == 200 and "Also tightened the &lt;b&gt;linkage&lt;/b&gt;" in r.text and "<b>linkage" not in r.text
+    ev = fx.history(app, alpha["id"])[-1]
+    assert (ev["action"], ev["who"], ev["who_kind"], ev["note"]) == ("note added", "Tom Tech", "link",
+                                                                     "Also tightened the <b>linkage</b>")
+    assert fx.load(app, alpha["id"])["state"] == "fixed"  # a note changes nothing else
+    monkeypatch.setattr(fh, "NOTES_PER_LINK", 2)
+    assert _post(link + "/note", INSIDE, data={"note": "second"}).status_code == 200
+    r = _post(link + "/note", INSIDE, data={"note": "third"})
+    assert r.status_code == 409 and "has added 2 notes" in r.text and 'action="/f/' + link.rsplit("/", 1)[1] + '/note"' not in r.text
+    assert [e["action"] for e in fx.history(app, alpha["id"])].count("note added") == 2
+    # after an answer other than "fixed" too
+    t2, _l = fh.issue(app, zulu["id"], "Ann", None, "admin@example.com")
+    assert _post(f"{base}/f/{t2}/claim", INSIDE, data={"answer": "bad_data", "note": "reads 0"}).status_code == 200
+    assert _post(f"{base}/f/{t2}/note", INSIDE, data={"note": "swapped it"}).status_code == 200
+
+
+def test_what_to_bring_shows_only_where_the_rule_records_it(app, served, monkeypatch):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    link = base + _send(base, h, alpha["id"])["path"]
+    assert "What to bring" not in _get(link, INSIDE).text  # the fixture's rule records nothing
+    key = fx.snapshots(app, alpha["id"], with_series=False)[0]["rule"]["pack_rule"]
+    monkeypatch.setitem(fx.BRING, key, "A 10 mm spanner & <a torque driver>")
+    page = _get(link, INSIDE).text
+    assert '<div class="card" id="bring"><b>What to bring:</b> A 10 mm spanner &amp; &lt;a torque driver&gt;</div>' in page

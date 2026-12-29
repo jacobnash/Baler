@@ -275,6 +275,7 @@ ROUTES = {
     ("GET", "/findings/{n}/links"): SCOPED,
     ("GET", "/findings/{n}/links/{n}/message"): SCOPED,  # #479: a working link shown again
     ("POST", "/findings/{n}/links/{n}/revoke"): SCOPED,
+    ("POST", "/findings/{n}/claims/{n}/(confirm|reject)"): SCOPED,  # #531: a link holder's answer decided
     ("GET", "/findings/export.xlsx"): SCOPED,
     ("GET", "/findings/export.pdf"): SCOPED,
     ("GET", "/findings/logo"): GLOBAL,  # the firm's logo: no site's data
@@ -285,6 +286,8 @@ ROUTES = {
     ("GET", "/f/{id}"): GLOBAL,
     ("POST", "/f/{id}/ack"): GLOBAL,
     ("POST", "/f/{id}/fixed"): GLOBAL,
+    ("POST", "/f/{id}/claim"): GLOBAL,
+    ("POST", "/f/{id}/note"): GLOBAL,
     # the morning view and the shift notes: one site's, a limited user's own sites only
     ("GET", "/morning"): SCOPED,
     ("GET", "/morning/notes"): SCOPED,

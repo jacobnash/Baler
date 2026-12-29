@@ -435,6 +435,19 @@
     // #483: both texts of the repair reported, labelled
     const repair = f.repair ? h("section", { class: "card", id: "finding-repair" },
       h("h2", { class: "sub" }, `Repair reported by ${f.repair.by || "someone"}${f.repair.at_local ? `, ${f.repair.at_local}` : ""}`), says(f.repair.says)) : null;
+    // #531: what a link holder answered besides "fixed", awaiting someone here: Confirm closes it as won't fix with
+    // the matching reason (by whoever confirms); Reject keeps it open, with a note the link's page shows them
+    const claimsBox = (f.link_claims || []).length ? h("section", { class: "card", id: "finding-claims" }, f.link_claims.map((c) =>
+      h("div", { class: "finding-claim", "data-claim": c.link },
+        h("p", {}, h("b", {}, `Reported by ${c.by} as ${c.words}, awaiting confirmation`), ` · ${c.at_local}`),
+        c.note ? h("p", { class: "claim-note" }, c.note) : null,
+        canAct() ? h("div", { class: "row wrap" },
+          h("button", { type: "button", class: "primary", "data-claim-confirm": c.link, onclick: () => uiDialog({ title: "Confirm their answer",
+            text: `${f.ref} closes as won't fix, reason: ${c.reason}, by you.`, ok: "Confirm", danger: true,
+            submit: async () => { await api("POST", `/findings/${f.id}/claims/${c.link}/confirm`, {}); one(f.id); return true; } }) }, "Confirm"),
+          h("button", { type: "button", "data-claim-reject": c.link, onclick: () => uiDialog({ title: "Reject their answer",
+            text: "The finding stays open. Their link's page shows your note.", fields: [{ name: "note", label: "Why (needed)", required: true }], ok: "Reject",
+            submit: async (v) => { await api("POST", `/findings/${f.id}/claims/${c.link}/reject`, v); one(f.id); return true; } }) }, "Reject")) : null))) : null;
     const links = canAct() ? h("div", { id: "finding-links" }) : null;
     box.replaceChildren(...[
       h("p", { class: "small" }, h("a", { href: "#findings" }, "← Findings"), " · ", h("a", { href: "#today" }, "Today")),
@@ -462,7 +475,7 @@
       // #396: stored history found later shows the fault went on after it was marked fixed (never reopens it)
       f.history_after_fix ? h("p", { class: "warn", id: "finding-after-fix" },
         `${f.history_after_fix[0].toUpperCase()}${f.history_after_fix.slice(1)}: the clear-period clock counts only from where that period ended.`) : null,
-      check, repair,
+      check, repair, claimsBox,
       costLine(f.cost),
       f.action ? h("p", { class: "card" }, h("b", {}, "Check first: "), f.action) : null,
       f.owner_name ? h("p", { class: "small" }, `With ${f.owner_name}${f.owner_email ? ` <${f.owner_email}>` : ""}${f.due_local ? `, due ${f.due_local}` : ""}${f.overdue ? " (overdue)" : ""}`) : null,

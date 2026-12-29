@@ -142,6 +142,10 @@ ROUTES = {
     "POST /findings/*/snooze": "{until}: set the finding aside until a date, a year away at most. Never a health and safety "
                                "finding. Operators and admins.",
     "POST /findings/*/unsnooze": "End a snooze early. Operators and admins.",
+    "POST /findings/*/claims/*/confirm": "Accept the answer the person with the finding's link gave: the finding closes "
+                                         "as won't fix with that reason. Operators and admins.",
+    "POST /findings/*/claims/*/reject": "{note}: turn the answer down, with a note the link's page shows them. The "
+                                        "finding stays open. Operators and admins.",
     "POST /findings/*/recompute": "Add a new dated copy of the evidence beside the first one, once an hour at most. Operators "
                                   "and admins.",
     "GET /findings/by-rule": "?days=90: per rule and site, the findings it raised over the past days and how they ended "
@@ -156,6 +160,10 @@ ROUTES = {
                 "or it opens there too.",
     "POST /f/*/ack": "The person with the link has seen the finding: a new one is acknowledged. Open where the page is.",
     "POST /f/*/fixed": "{done, found?}: the repair, reported from that page, as a form or JSON. Open where the page is.",
+    "POST /f/*/claim": "{answer, note}: the person with the link says it is not a fault, by design, or a bad sensor. The "
+                       "finding stays as it is until someone at the site confirms. Open where the page is.",
+    "POST /f/*/note": "{note}: a later note from the person with the link, once a repair is reported and until the finding "
+                      "closes, kept on its history. Open where the page is.",
     "GET /findings/*/links": "The links made for a finding: to whom, when and what each one's email did, never the links "
                              "themselves. Operators and admins.",
     "GET /findings/*/links/*/message": "One working link's address and the text sent with it, to copy again. Operators and "

@@ -34,6 +34,10 @@ none configured, the link and text come back to the sender to pass on. The findi
     GET  /f/<token>                                           the link holder's page
     POST /f/<token>/ack                                       the link holder has seen it
     POST /f/<token>/fixed  (a form: found, done)              the link holder reports it fixed
+    POST /f/<token>/claim  (a form: answer, note)             #531: not a fault, by design or bad sensor or data,
+                                                              awaiting the site's confirmation
+    POST /findings/<id>/claims/<n>/(confirm|reject) {note?}   operator: that answer confirmed (won't fix) or rejected
+    POST /f/<token>/note   (a form: note)                     #566: a later note, once it is reported, until it closes
 """
 
 from __future__ import annotations
@@ -163,20 +167,183 @@ def by_token(app, token: str, now: float | None = None) -> tuple[dict, dict]:
     now = now or time.time()
     want = _hash(token)
     with app.pool.connection() as conn:
-        row = conn.execute("SELECT id, finding_id, name, email, expires_at, revoked_at, last_used_at, token_hash "
-                           "FROM finding_links WHERE token_hash = ?", (want,)).fetchone()
-    row = row or (None, None, None, None, 0.0, None, None, "0" * 64)
+        row = conn.execute("SELECT id, finding_id, name, email, expires_at, revoked_at, last_used_at, token_hash, "
+                           "claim FROM finding_links WHERE token_hash = ?", (want,)).fetchone()
+    row = row or (None, None, None, None, 0.0, None, None, "0" * 64, None)
     works = hmac.compare_digest(row[7], want) and row[5] is None and row[4] > now
     f = fx.load(app, row[1]) if works else None
     if f is None:
         raise LinkGone("no such link")
     return {"id": row[0], "finding_id": row[1], "name": row[2], "email": row[3], "expires_at": row[4],
-            "last_used_at": row[6]}, f
+            "last_used_at": row[6], "claim": json.loads(row[8]) if row[8] else None}, f
 
 
 def holder(link: dict) -> dict:
     return {"who": link["name"], "email": link["email"], "kind": "link", "role": None, "sub": None,
             "link": link["id"]}
+
+
+# ------------------------------------------------------------------ what a link holder may send besides "fixed"
+# Each is text only (escaped wherever it is shown), capped in length and in count per link, and goes through
+# holder_ok as the fixed report does: the same refusal and the same rate limits.
+SAID_MAX = 2000      # characters in an answer's note or a later note
+CLAIMS_PER_LINK = 5  # #531: answers one link may give (one awaiting confirmation at a time)
+NOTES_PER_LINK = 10  # #566: later notes one link may add
+STALE_S = 3600       # #566: a point with no reading for this long is said to have none in the last hour
+
+
+def _said(req: dict, key: str, label: str) -> str:
+    v = req.get(key)
+    if not isinstance(v, str) or not v.strip():
+        raise fx.FindingError(f"{label} is required")
+    v = v.strip()
+    if len(v) > SAID_MAX:
+        raise fx.FindingError(f"{label} is at most {SAID_MAX} characters")
+    return v
+
+
+def _sent(app, fid: int, lid: int, action: str) -> int:
+    """How many history lines of `action` this link's holder wrote."""
+    return sum(1 for e in fx.history(app, fid)
+               if e["action"] == action and e["who_kind"] == "link" and (e["detail"] or {}).get("link") == lid)
+
+
+def claim(app, link: dict, req: dict, now: float | None = None) -> None:
+    """#531: the link holder answers "not a fault", "by design / required operation" or "bad sensor or data", with a
+    note. Recorded on the finding's history and held on the link, awaiting someone at the site (decide): the finding
+    stays as it is. One awaiting at a time per link; a "fixed" report replaces it (findings.act)."""
+    now = now or time.time()
+    kind = req.get("answer")
+    if not isinstance(kind, str) or kind not in fx.CLAIMS:  # a list or an object sent as the answer is no answer
+        raise fx.FindingError("Choose one answer: " + "; ".join(w for w, _r in fx.CLAIMS.values()))
+    note = _said(req, "note", "A note saying why")
+    fid = link["finding_id"]
+    if _sent(app, fid, link["id"], "proposed") >= CLAIMS_PER_LINK:
+        raise fx.FindingError(f"this link has given {CLAIMS_PER_LINK} answers: ask whoever sent it", 409)
+    words, reason = fx.CLAIMS[kind]
+    with app.pool.connection() as conn, conn.transaction():
+        st = conn.execute("SELECT state FROM findings WHERE id = ?", (fid,)).fetchone()[0]
+        if st not in fx.OPEN:
+            raise fx.FindingError(f"a {fx.WORDS[st].lower()} finding takes no other answer", 409)
+        held = conn.execute("SELECT claim FROM finding_links WHERE id = ?", (link["id"],)).fetchone()[0]
+        if held and json.loads(held).get("status") == "pending":
+            raise fx.FindingError("your answer is already awaiting the site's confirmation", 409)
+        conn.execute("UPDATE finding_links SET claim = ?, last_used_at = ? WHERE id = ?",
+                     (json.dumps({"kind": kind, "note": note, "at": now, "status": "pending"}), now, link["id"]))
+        fx.event(conn, fid, holder(link), "proposed", st, st, note,
+                 {"link": link["id"], "answer": kind, "words": words, "reason": reason}, now)
+
+
+def _reported(state: str, claim_: str | dict | None) -> bool:
+    """#566: a later note is taken once the finding is reported fixed or this link gave another answer, until it
+    closes (its links then stop working anyway)."""
+    return state not in fx.CLOSED and (state == "fixed" or bool(claim_))
+
+
+def add_note(app, link: dict, req: dict, now: float | None = None) -> None:
+    """#566: the link holder adds a note after reporting: appended to the finding's history under the link's name;
+    NOTES_PER_LINK of them at most."""
+    now = now or time.time()
+    note = _said(req, "note", "Note")
+    fid = link["finding_id"]
+    if _sent(app, fid, link["id"], "note added") >= NOTES_PER_LINK:
+        raise fx.FindingError(f"this link has added {NOTES_PER_LINK} notes: ask whoever sent it", 409)
+    with app.pool.connection() as conn, conn.transaction():
+        st = conn.execute("SELECT state FROM findings WHERE id = ?", (fid,)).fetchone()[0]
+        held = conn.execute("SELECT claim FROM finding_links WHERE id = ?", (link["id"],)).fetchone()[0]
+        if not _reported(st, held):
+            raise fx.FindingError("a note is added once you have reported it fixed or given another answer", 409)
+        conn.execute("UPDATE finding_links SET last_used_at = ? WHERE id = ?", (now, link["id"]))
+        fx.event(conn, fid, holder(link), "note added", st, st, note, {"link": link["id"]}, now)
+
+
+def _value_words(v, unit: str | None) -> str:
+    if v is None or (isinstance(v, float) and not math.isfinite(v)):
+        return "no value"
+    if isinstance(v, bool):
+        return "on" if v else "off"
+    if isinstance(v, (int, float)):
+        return (f"{v:.2f}".rstrip("0").rstrip(".") or "0") + (f" {unit}" if unit else "")
+    return str(v)[:80]
+
+
+def _readings(app, f: dict, snap: dict | None, tz: str, now: float) -> list[tuple[str, str]]:
+    """#566: (name, words) for the newest reading of each point the page's chart shows, the finding's own (with no
+    chart, its flagged points): its value and unit and how old it is, or that none came in the last hour. Never
+    another point."""
+    from baler.single import history
+
+    pts = [(s["point"], s.get("dis") or "", s.get("unit")) for s in (snap or {}).get("series") or [] if s.get("point")]
+    if not pts:
+        recs = fx._records(app, fx._snap_points(app, f["id"]))
+        pts = [(u, fx._dis(r, u.rsplit("/", 1)[-1]), str(r["unit"]) if r.get("unit") else None)
+               for u, r in recs.items()][:fx.MAX_POINTS]
+    if not pts:
+        return []
+    with app.pool.connection() as conn:
+        last = history.read_latest_many(conn, [u for u, _d, _u in pts])
+    out = []
+    for uri, dis, unit in pts:
+        at, v = last.get(uri) or (None, None)
+        at = at.timestamp() if at else None
+        if at is None or now - at > STALE_S:
+            out.append((dis, "no reading in the last hour"))
+            continue
+        mins = int(max(0.0, now - at) // 60)
+        ago = "just now" if mins < 1 else f"{mins} min ago"
+        out.append((dis, f"{_value_words(v, unit)}, {ago} ({fx.local(at, tz)})"))
+    return out
+
+
+def _bring(app, f: dict) -> str | None:
+    """#566: what to bring, where the finding's rule records it (findings.BRING, by the pack rule it was raised
+    from, as frozen with its first evidence). Nothing recorded, nothing said."""
+    snaps = fx.snapshots(app, f["id"], with_series=False)
+    key = (snaps[0].get("rule") or {}).get("pack_rule") if snaps else None
+    return fx.BRING.get(key or "")
+
+
+def _notes_part(app, link: dict, f: dict, token: str, tz: str) -> str:
+    """#566: once reported, the holder's own later notes and a box for another, until the finding closes."""
+    if not _reported(f["state"], link.get("claim")):
+        return ""
+    mine = [e for e in fx.history(app, f["id"]) if e["action"] == "note added" and e["who_kind"] == "link"
+            and (e["detail"] or {}).get("link") == link["id"]]
+    listed = "".join(f"<li>{escape(fx.local(e['at'], tz) or '')}: {escape(e['note'] or '')}</li>" for e in mine)
+    box = (f"<form method=\"post\" action=\"/f/{escape(token)}/note\"><label>Add a note (what you found later, a "
+           f"correction)<textarea name=\"note\" rows=\"3\" maxlength=\"{SAID_MAX}\" required></textarea></label>"
+           "<button type=\"submit\">Add the note</button></form>" if len(mine) < NOTES_PER_LINK else
+           f"<p class=\"muted\">This link has added its {NOTES_PER_LINK} notes.</p>")
+    return ("<div class=\"card\" id=\"notes\"><b>Later notes</b>" + (f"<ul>{listed}</ul>" if listed else "") + box
+            + "</div>")
+
+
+def decide(app, fid: int, lid: int, verdict: str, req: dict, actor: dict, sc=None, now: float | None = None) -> dict:
+    """#531: someone at the site confirms a link holder's answer (the finding closes as won't fix with its reason,
+    by them, as findings.act allows them) or rejects it with a note the link's page then shows (it stays open)."""
+    now = now or time.time()
+    with app.pool.connection() as conn:
+        row = conn.execute("SELECT name, claim FROM finding_links WHERE id = ? AND finding_id = ?", (lid, fid)).fetchone()
+    if row is None:
+        raise fx.FindingError("no such link", 404)
+    c = json.loads(row[1]) if row[1] else {}
+    f = fx.load(app, fid)
+    if c.get("status") != "pending" or c.get("kind") not in fx.CLAIMS or f["state"] not in fx.OPEN:
+        raise fx.FindingError("no answer from this link awaits confirmation", 409)
+    words, reason = fx.CLAIMS[c["kind"]]
+    if verdict == "confirm":  # act() clears the answer as the finding closes
+        return fx.act(app, fid, "wontfix", {"reason": reason, "note": f"confirmed {row[0]}'s answer from the link: "
+                                                                     f"{words}. {c.get('note') or ''}".strip()},
+                      actor, now=now, sc=sc)
+    why = _said(req, "note", "Why (a note for them)")
+    done = {**c, "status": "rejected", "rejected_note": why, "rejected_by": actor["who"], "rejected_at": now}
+    with app.pool.connection() as conn, conn.transaction():
+        if not conn.execute("UPDATE finding_links SET claim = ? WHERE id = ? AND claim = ?",
+                            (json.dumps(done), lid, row[1])).rowcount:
+            raise fx.FindingError("the answer changed meanwhile: load it again", 409)
+        fx.event(conn, fid, actor, "proposal rejected", f["state"], f["state"], why,
+                 {"link": lid, "answer": c["kind"], "words": words}, now)
+    return fx.load(app, fid)
 
 
 def _problem(app, f: dict) -> str:
@@ -466,6 +633,9 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
         parts.append(f"<p class=\"muted\">Data: {escape(f['judged'])} (the evidence this finding was raised on)</p>")
     if f["action"]:
         parts.append(f"<div class=\"card\"><b>Check first:</b> {escape(f['action'])}</div>")
+    bring = _bring(app, f)
+    if bring:  # #566: only where its rule records it
+        parts.append(f"<div class=\"card\" id=\"bring\"><b>What to bring:</b> {escape(bring)}</div>")
     if snap and snap.get("no_readings"):  # nothing stored left for the period: said, never an empty chart
         parts.append(f"<div class=\"card\"><p class=\"muted\">{escape(snap['no_readings'][0].upper() + snap['no_readings'][1:])}"
                      ".</p></div>")
@@ -473,6 +643,10 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
         said = [] if frozen_ else [live_label(snap)]  # #470: drawn now from the stored readings, never frozen
         parts.append("<div class=\"card\">" + findings_chart.svg(snap, 640, 220) + "<p class=\"muted\" style=\"font-size:"
                      "12px\">" + "<br>".join(escape(x) for x in said + findings_chart.legend(snap)) + "</p></div>")
+    now_read = _readings(app, f, snap, tz, time.time())
+    if now_read:  # #566: the newest reading of each charted point, never another
+        parts.append("<div class=\"card\" id=\"readings\"><b>Readings now</b><ul>" + "".join(
+            f"<li>{escape(n)}: {escape(w)}</li>" for n, w in now_read) + "</ul></div>")
     if done:
         parts.append(f"<div class=\"card\"><b>{escape(done)}</b></div>")
     if f["state"] in fx.OPEN and (f["state"] == "new" or not link.get("last_used_at")):
@@ -483,6 +657,7 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
                      "<label>What did you find?<textarea name=\"found\" rows=\"3\" maxlength=\"2000\"></textarea></label>"
                      "<label>What did you do? (needed)<textarea name=\"done\" rows=\"3\" maxlength=\"2000\" required>"
                      "</textarea></label><button type=\"submit\">Report it fixed</button></form>")
+        parts.append(_answer_part(link, token))
     elif f["state"] == "fixed":
         c = f["correction"] or {}
         said = "".join(f"<br><b>{escape(label)}:</b> {escape(str(text))}" for label, text in fx.repair_says(c))  # #483
@@ -495,9 +670,29 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
         parts.append(_after_repair(app, f, j))
     else:
         parts.append(f"<div class=\"card\">{escape(fx.WORDS[f['state']])}.</div>")
+    parts.append(_notes_part(app, link, f, token, tz))
     parts.append(f"<p class=\"muted\" style=\"font-size:12px\">This page shows one finding and works until "
                  f"{escape(fx.local(link['expires_at'], tz) or '')}. Finding F-{f['number']}.</p>")
     return _page(f"{f['equip_dis']} - finding F-{f['number']}", "".join(parts))
+
+
+def _answer_part(link: dict, token: str) -> str:
+    """#531: on an open finding, the link holder's other answers (not a fault, by design, bad sensor or data) with a
+    note; or, once given, that it awaits the site's confirmation; a rejection is said with the site's note, and the
+    answers are offered again. Who at the site rejected it is never said."""
+    c = link.get("claim") or {}
+    words = fx.CLAIMS[c["kind"]][0] if c.get("kind") in fx.CLAIMS else ""
+    if c.get("status") == "pending" and words:
+        return (f"<div class=\"card\" id=\"answer\"><b>You answered: {escape(words)}.</b><br>{escape(c.get('note') or '')}"
+                "<p class=\"now\">Awaiting the site's confirmation. A report that it is fixed replaces this answer.</p></div>")
+    said = (f"<p><b>The site did not agree that it is {escape(words)}:</b> {escape(c.get('rejected_note') or '')}</p>"
+            if c.get("status") == "rejected" and words else "")
+    choices = "".join(f"<label><input type=\"radio\" name=\"answer\" value=\"{k}\" required> {escape(w[0].upper() + w[1:])}"
+                      "</label>" for k, (w, _r) in fx.CLAIMS.items())
+    return (f"<form method=\"post\" action=\"/f/{escape(token)}/claim\" class=\"card\" id=\"answer\"><b>Not fixed: another "
+            f"answer</b>{said}{choices}<label>Why? (needed)<textarea name=\"note\" rows=\"3\" maxlength=\"{SAID_MAX}\" "
+            "required></textarea></label><button type=\"submit\">Send this answer</button><p class=\"muted\">The finding "
+            "stays open until the site confirms it.</p></form>")
 
 
 def _after_repair(app, f: dict, j: dict) -> str:
@@ -549,7 +744,8 @@ def register(app) -> None:
             return None
         return f
 
-    @app.route("POST", "/findings/", "/findings/{n}/send", "/findings/{n}/links/{n}/revoke")
+    @app.route("POST", "/findings/", "/findings/{n}/send", "/findings/{n}/links/{n}/revoke",
+               "/findings/{n}/claims/{n}/(confirm|reject)")
     def post_send(h, app, path, query, body):
         claims = require(h, app, "operator")
         if not claims:
@@ -564,6 +760,9 @@ def register(app) -> None:
                 out = send(app, f["id"], json_body(h), actor, public_address())
                 out["finding"] = fx.public(app, out["finding"], claims)
                 send_json(h, 200, out)
+            elif parts[2] == "claims":  # #531: a link holder's answer confirmed (closed as won't fix) or rejected
+                got = decide(app, f["id"], int(parts[3]), parts[4], json_body(h), actor, sc=access.scope(app, claims))
+                send_json(h, 200, fx.public(app, got, claims))
             else:
                 send_json(h, 200, revoke(app, f["id"], int(parts[3]), actor))
         except fx.FindingError as exc:
@@ -643,12 +842,8 @@ def register(app) -> None:
         _send_html(h, 200, page(app, {**link, "last_used_at": now}, fx.load(app, f["id"]), token,
                                 "Thank you: recorded as seen."))
 
-    @app.route("POST", "/f/", "/f/{id}/fixed")
-    def post_fixed(h, app, path, query, body):
-        got = holder_ok(h, path)
-        if not got:
-            return
-        link, f, token = got
+    def form(h, keys: tuple) -> dict:
+        """The fields `keys` of a form or JSON body: nothing else of the record is reachable."""
         n = body_length(h)
         raw = h.rfile.read(n) if n else b""
         ctype = (h.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -659,9 +854,17 @@ def register(app) -> None:
                 raise BadRequest("the request body isn't valid JSON") from None
             req = req if isinstance(req, dict) else {}
         else:
-            form = parse_qs(raw.decode("utf-8", "replace"), max_num_fields=10)
-            req = {k: v[0] for k, v in form.items() if k in ("found", "done")}
-        req = {k: v for k, v in req.items() if k in ("found", "done")}  # nothing else of the record is reachable
+            got = parse_qs(raw.decode("utf-8", "replace"), max_num_fields=10)
+            req = {k: v[0] for k, v in got.items()}
+        return {k: v for k, v in req.items() if k in keys}
+
+    @app.route("POST", "/f/", "/f/{id}/fixed")
+    def post_fixed(h, app, path, query, body):
+        got = holder_ok(h, path)
+        if not got:
+            return
+        link, f, token = got
+        req = form(h, ("found", "done"))
         try:
             fx.act(app, f["id"], "fixed", {**req, "by": link["name"]}, holder(link))
             with app.pool.connection() as conn:
@@ -671,3 +874,41 @@ def register(app) -> None:
         except fx.FindingError as exc:
             done, status = f"Not recorded: {exc}", exc.status if exc.status in (400, 409) else 400
         _send_html(h, status, page(app, link, fx.load(app, f["id"]), token, done))
+
+    def again(h, token: str, status: int, done: str) -> None:
+        """The page once more, with what was just sent on the link read again."""
+        try:
+            link, f = by_token(app, token)
+        except LinkGone:  # closed meanwhile: its links stopped with it
+            _send_html(h, 410, GONE)
+            return
+        _send_html(h, status, page(app, link, f, token, done))
+
+    @app.route("POST", "/f/", "/f/{id}/claim")
+    def post_claim(h, app, path, query, body):
+        """#531: an answer other than "fixed", awaiting the site's confirmation."""
+        got = holder_ok(h, path)
+        if not got:
+            return
+        link, _f, token = got
+        req = form(h, ("answer", "note"))
+        try:
+            claim(app, link, req)
+            done, status = "Thank you: your answer is recorded. It awaits the site's confirmation.", 200
+        except fx.FindingError as exc:
+            done, status = f"Not recorded: {exc}", exc.status if exc.status in (400, 409) else 400
+        again(h, token, status, done)
+
+    @app.route("POST", "/f/", "/f/{id}/note")
+    def post_note(h, app, path, query, body):
+        """#566: a later note, once reported."""
+        got = holder_ok(h, path)
+        if not got:
+            return
+        link, _f, token = got
+        try:
+            add_note(app, link, form(h, ("note",)))
+            done, status = "Thank you: your note is added to the finding's history.", 200
+        except fx.FindingError as exc:
+            done, status = f"Not recorded: {exc}", exc.status if exc.status in (400, 409) else 400
+        again(h, token, status, done)

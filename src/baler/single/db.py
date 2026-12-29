@@ -669,6 +669,9 @@ COLUMNS_ADDED = [
     # frozen evidence: the finding_events row that produced each snapshot (findings.snapshots checks it). The rows
     # stored before it have none: the migration records where they end (meta snapshot_links_from)
     ("finding_snapshots", "event_id", "INTEGER"),
+    # #531: what a link holder answered other than "fixed" (not a fault, by design, bad sensor or data), awaiting the
+    # site's confirmation, or the site's rejection of it (JSON; findings_handoff.claim). NULL: no such answer
+    ("finding_links", "claim", "TEXT"),
 ]
 
 

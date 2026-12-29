@@ -426,6 +426,8 @@ NAMES_FINDINGS = {
         "a route: a state writer (above)", ("findings_handoff", "register.post_send"): "a route",
     ("findings_handoff", "register.holder_ok"): "a link (#findings/<id>)",
     ("findings_handoff", "send"): "reads", ("findings_handoff", "tell_sender"): "reads",
+    ("findings_handoff", "claim"): "reads its state (#531: an open finding takes a link's answer); never writes it",
+    ("findings_handoff", "add_note"): "reads its state (#566: a later note once reported); never writes it",
     ("findings_morning", "_zones_now"): "reads", ("findings_morning", "morning"): "a link (#findings/system)",
     ("findings_morning", "_done"): "reads (#592: what a note's writer did, for add_note and the notes as read)",
     ("findings", "_rename_connections"): "title and equip_dis only (#398: a data item named after its thing); "
@@ -581,7 +583,8 @@ def test_a_judgeable_fixed_finding_is_still_ready_and_verifiable_everywhere(app)
 # assertion). The negative one is behavioural, over every GET route in the app's route table: no path or name filter.
 ACT = "/findings/{n}/(ack|assign|fixed|verify|wontfix|reopen|snooze|unsnooze|recompute)"
 SHOWN = {("GET", "/findings"), ("POST", "/findings"), ("GET", "/findings/{n}"), ("PATCH", "/findings/{n}"),
-         ("POST", ACT), ("GET", "/f/{id}"), ("POST", "/f/{id}/ack"), ("POST", "/f/{id}/fixed"), ("GET", "/morning"),
+         ("POST", ACT), ("GET", "/f/{id}"), ("POST", "/f/{id}/ack"), ("POST", "/f/{id}/fixed"), ("POST", "/f/{id}/claim"),
+         ("POST", "/f/{id}/note"), ("GET", "/morning"),
          ("GET", "/findings/export.xlsx"), ("GET", "/findings/export.pdf")}
 
 
@@ -700,6 +703,9 @@ def test_every_route_that_serves_a_finding_honors_judgeable(app, served, monkeyp
         ("GET", "/f/{id}"): requests.get(f"{base}/f/{token}", timeout=30),
         ("POST", "/f/{id}/ack"): requests.post(f"{base}/f/{token}/ack", timeout=30),
         ("POST", "/f/{id}/fixed"): requests.post(f"{base}/f/{token}/fixed", data={"done": "again"}, timeout=30),
+        ("POST", "/f/{id}/note"): requests.post(f"{base}/f/{token}/note", data={"note": "later"}, timeout=30),
+        ("POST", "/f/{id}/claim"): requests.post(f"{base}/f/{token}/claim", data={"answer": "not_fault", "note": "x"},
+                                                 timeout=30),
         ("GET", "/morning"): requests.get(f"{base}/morning?site={SITE['alpha']}", headers=a, timeout=30),
         ("GET", "/findings/export.xlsx"): requests.get(f"{base}/findings/export.xlsx", headers=a, timeout=60),
         ("GET", "/findings/export.pdf"): requests.get(f"{base}/findings/export.pdf", headers=a, timeout=60),

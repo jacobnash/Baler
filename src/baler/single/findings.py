@@ -63,6 +63,11 @@ OUTCOMES = {"confirmed": "confirmed fixed", "false": "false finding", "other": "
 _OUTCOME = ("CASE WHEN state = 'verified' THEN 'confirmed' WHEN state = 'wontfix' AND wontfix_reason = ? THEN 'false' "
             "WHEN state = 'wontfix' THEN 'other' ELSE 'open' END")
 DUPLICATE = "duplicate"  # #406: closed for this reason, a finding names the one it duplicates (duplicate_of)
+# #531: what a repair link's holder may answer besides "fixed", in its words, and the won't-fix reason it closes with
+# once someone at the site confirms it: the answer alone never closes the finding (findings_handoff.claim)
+CLAIMS = {"not_fault": ("not a fault", FALSE_FINDING),
+          "by_design": ("by design / required operation", "required operation or by design"),
+          "bad_data": ("bad sensor or data", FALSE_FINDING)}
 # #484: what Assign needs besides a name, said on its form and in its refusal, in the form's own labels
 REACH = "Email or Phone is required: one of the two, to reach them"
 NOT_REPORTING = "data:not-reporting"
@@ -143,6 +148,18 @@ ACTIONS = {
     "sensor_flat": "Check the sensor's wiring and whether the controller is holding its last value.",
     "sensor_temp_range": "Check the sensor's wiring and its type set in the controller.",
     "sensor_humidity_range": "Check the humidity sensor's wiring and scaling.",
+}
+# #566: what to take to the unit, by pack rule, as the repair link's page says it ("What to bring"). Only where the
+# check first names an instrument or a part; a rule with none here (or a rule a person wrote) shows nothing.
+BRING = {
+    "ahu_filter": "Replacement filters of the size fitted (read it off the installed ones).",
+    "ahu_static_sp": "A manometer to read the duct static pressure at the sensor.",
+    "ahu_mat_bounds": "A calibrated thermometer to compare with the mixed air sensor.",
+    "vav_flow_sp": "A flow hood, or a manometer with a pitot tube, to check the box airflow.",
+    "sensor_flat": "A multimeter for the sensor's wiring, and a reference instrument for what it measures.",
+    "sensor_temp_range": "A multimeter for the sensor's wiring, and a calibrated thermometer to compare with it.",
+    "sensor_humidity_range": "A multimeter for the sensor's wiring, and a calibrated hygrometer to compare with it.",
+    "meter_voltage": "A multimeter rated for the supply, to compare with the meter's reading.",
 }
 # a unit's kind for its advice, the most specific first (a rooftop unit may carry ahu too)
 UNIT_KINDS = ("vav", "heatPump", "rtu", "fcu", "ahu", "chiller", "boiler", "pump", "meter")
@@ -2303,6 +2320,8 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
         event(conn, fid, actor, {"ack": "acknowledged", "assign": "assigned", "fixed": "reported fixed",
                                  "verify": "verified", "wontfix": "won't fix", "reopen": "reopened",
                                  "snooze": "snoozed", "unsnooze": "snooze cleared"}[action], st, to, note, detail, now)
+        if to not in OPEN:  # #531: an answer from a link awaiting confirmation ends here; a fixed report replaces it
+            conn.execute("UPDATE finding_links SET claim = NULL WHERE finding_id = ? AND claim IS NOT NULL", (fid,))
         if action == "ack":  # #469: and its alarms, by the same person at the same time
             ack_alarms(conn, fid, actor["who"], now)
         if to in CLOSED:  # a closed finding's hand-off links stop working with it
@@ -2577,6 +2596,24 @@ def repair_says(c: dict | None, note: str | None = None) -> list[list[str]]:
     return out or ([[DONE, note]] if note else [])
 
 
+def link_claims(app, f: dict, tz: str) -> list[dict]:
+    """#531: the answers link holders gave on an open finding that await someone at the site: who (the name the link
+    was sent to), what, their note and when; with the won't-fix reason Confirm closes it with."""
+    if f["state"] not in OPEN:
+        return []
+    with app.pool.connection() as conn:
+        rows = conn.execute("SELECT id, name, claim FROM finding_links WHERE finding_id = ? AND claim IS NOT NULL "
+                            "ORDER BY id", (f["id"],)).fetchall()
+    out = []
+    for lid, name, raw in rows:
+        c = json.loads(raw)
+        if c.get("status") == "pending" and c.get("kind") in CLAIMS:
+            words, reason = CLAIMS[c["kind"]]
+            out.append({"link": lid, "by": name, "kind": c["kind"], "words": words, "reason": reason,
+                        "note": c.get("note"), "at": c.get("at"), "at_local": local(c.get("at"), tz)})
+    return out
+
+
 NO_REASON = "reason not recorded"  # #482: a won't-fix closed without its reason stored
 
 
@@ -2745,6 +2782,8 @@ def _says(action: str, note: str | None, detail: dict | None) -> list[list[str]]
     the PDF print it: derived from what the event stored, never stored again."""
     if action == "reported fixed":
         return repair_says(detail, note)
+    if action in ("proposed", "proposal rejected") and (detail or {}).get("words"):  # #531: a link holder's answer
+        return [["Answer", detail["words"]]]
     if action == "won't fix":
         dup = (detail or {}).get("duplicate_of") or {}
         return [["Reason", (detail or {}).get("reason") or NO_REASON]] + (
@@ -3469,6 +3508,7 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
                           "at_local": sent[-1]["at_local"], "by": sent[-1]["who"]} if sent else None
         out["duplicates"] = _duplicates(app, f, claims)  # #406: the other side of "duplicate of"
         out["wontfix_reasons"] = list(WONTFIX_REASONS)  # what the Won't fix dialog offers
+        out["link_claims"] = link_claims(app, f, tz)  # #531: answers from a link awaiting confirmation
         out["alarm_mutes"] = alarm_mutes(app, f["id"], now, tz)  # #469: a mute on its alarms, said on it
         if with_duration:
             out["duration"] = duration(app, f, now)
