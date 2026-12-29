@@ -416,6 +416,8 @@ NAMES_FINDINGS = {
     ("findings", "register.get_by_rule"): "a route: by_rule()",
     ("findings", "register.patch_one"): "a route: edit()", ("findings", "register.post_act"): "a route: act()",
     ("findings", "register.post_new"): "a route: raise_finding()",
+    ("findings", "bulk"): "words only (\"findings at once\"); each finding's step is act()'s (#572)",
+    ("findings", "register.post_bulk"): "a route: bulk(), which calls act() for each (#572)",
     ("committee", "data"): "reads: counts of what was fixed and is open", ("committee", "render"): "a link (/ui/#findings)",
     ("shutdown", "_faults_through"): "reads: which findings were happening through a closure (#561)", ("shutdown", "check"): "calls it",
     ("exports", "<module>"): "words in the export's README", ("exports", "write_all"): "reads: the whole log as CSV",

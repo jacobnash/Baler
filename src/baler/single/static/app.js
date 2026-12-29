@@ -3067,6 +3067,10 @@
     wa.ontoggle = () => { if (wa.open && !$("#write-audit-table")) openWriteAudit(); };
     if (isEditor() && (arg === "audit" || wa.open)) openWriteAudit();
     loadRules().then(() => {  // an unsaved rule comes back into an empty form
+      // #572: a finding's "Open this rule": #alarms/rule?id= opens that rule in the form (an admin's)
+      const asked = (arg || "").startsWith("rule?") ? new URLSearchParams(arg.slice(5)).get("id") : null;
+      const one = asked && rules.find((r) => r.id === asked);
+      if (one && user.role === "admin") { editRule(one); return; }
       const f = $("#rule-form"), find = (k) => rules.find((r) => `rule.${r.id}` === k);
       const k = user && user.role === "admin" && !f.id.value && !f.name.value && !f.code.value && drafts("rule.").find((x) => x === "rule.new" || find(x));
       if (k) editRule(find(k) || null, false);

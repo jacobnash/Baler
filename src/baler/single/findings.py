@@ -23,6 +23,7 @@ history are append-only, and findings are never deleted: the database refuses (d
     PATCH /findings/<id> {class, owner_name, owner_email, owner_phone, due, action, measure, work_order}  operator
     POST  /findings/<id>/<action>  ack | assign | fixed | verify | wontfix | reopen | snooze | unsnooze |
                                    recompute                                                   operator
+    POST  /findings/bulk {ids, action, ...}        ack | assign | snooze | wontfix on up to 200, each in turn  operator
 """
 
 from __future__ import annotations
@@ -622,6 +623,33 @@ def _rule_as_judged(app, rule: dict | None, rule_id: str | None, subject: str, s
     else:
         out["version"] = "rule " + hashlib.sha256((r.get("code") or "").encode()).hexdigest()[:10]
     return out
+
+
+def tune_link(app, f: dict, claims: dict | None) -> dict | None:
+    """#572: where the rule that raised a finding is tuned for its site, for a reader who may change that (an
+    admin: the rules and their per-site settings are admins'); None for anyone else, a finding raised by hand, a
+    data item, or a rule that is gone. A rule moved to a periods calc has per-site settings (the calc's parameters,
+    opened on this site); a rule on Alarms has none yet (#528): its link opens the rule, and says so."""
+    from urllib.parse import urlencode
+
+    from baler import haystack_api as ha
+
+    rid = f.get("rule_id")
+    if (claims or {}).get("role") != "admin" or not rid or f.get("kind") in ("manual", "data") or rid == NOT_REPORTING:
+        return None
+    from baler.single import faults
+
+    r = faults.rules_and_calcs(app, only={rid}).get(rid)
+    cid = (r or {}).get("calc_id") or (int(rid[5:]) if rid.startswith("calc:") and rid[5:].isdigit() else None)
+    if cid:
+        q = urlencode({"calc": int(cid), "site": ha.uri_to_ref(f["site"]) if f.get("site") else ""})
+        return {"href": f"#calcs/periods?{q}", "words": f"Tune this rule for {site_name(app, f['site'])}",
+                "per_site": True}
+    if r is None:
+        return None
+    return {"href": f"#alarms/rule?{urlencode({'id': rid})}", "words": "Open this rule",
+            "per_site": False, "missing": "This rule has no settings for one site yet: a change to it applies at "
+                                          "every site"}
 
 
 def _tariff_text(tariff: dict) -> str:
@@ -2335,6 +2363,44 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
     return load(app, fid)
 
 
+# #572: the steps whose meaning is the same for many findings; "fixed" (a repair report) and a duplicate (names one
+# other finding) are one finding's own
+BULK_ACTIONS = ("ack", "assign", "snooze", "wontfix")
+BULK_MAX = 200
+NOT_FOUND = "no such finding"  # what the single route says of one the caller can't see: the same here
+
+
+def bulk(app, ids, action: str, req: dict, actor: dict, sc, now: float | None = None) -> dict:
+    """#572: one step on many findings, each exactly as act() takes it alone (its own checks, transaction and
+    history line), in turn. Not all-or-nothing: each is done or refused with the reason in words; one the caller
+    can't see is refused as not found. Raises FindingError for a request that is wrong as a whole."""
+    if action not in BULK_ACTIONS:
+        raise FindingError("one of Acknowledge, Assign, Snooze or Won't fix is taken on many findings at once")
+    if action == "wontfix" and req.get("reason") == DUPLICATE:
+        raise FindingError("a duplicate names the one finding it duplicates: close each from its own page")
+    if (not isinstance(ids, list) or not ids
+            or not all(isinstance(i, int) and not isinstance(i, bool) and 0 < i < 2**31 for i in ids)):
+        raise FindingError("ids is a list of findings' ids")
+    ids = list(dict.fromkeys(ids))
+    if len(ids) > BULK_MAX:
+        raise FindingError(f"at most {BULK_MAX} findings at once: {len(ids)} were chosen")
+    done, refused = [], []
+    for fid in ids:
+        f = load(app, fid)
+        if f is None or not visible(sc, f):
+            refused.append({"id": fid, "error": NOT_FOUND})
+            continue
+        ref = f"{site_short(app, f['site'])} F-{f['number']}".strip()
+        try:
+            act(app, fid, action, req, actor, now=now, sc=sc)
+        except FindingError as exc:
+            refused.append({"id": fid, "ref": ref, "error": str(exc)})
+            continue
+        done.append({"id": fid, "ref": ref})
+    return {"action": action, "done": done, "refused": refused,
+            "says": f"{len(done)} done, {len(refused)} refused"}
+
+
 def edit(app, fid: int, req: dict, actor: dict, now: float | None = None) -> dict:
     """The fields a person keeps (severity class, owner, due date, action, measure, work order): each change is in
     the history with old and new value. The frozen evidence has no field here."""
@@ -3510,6 +3576,7 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
         out["wontfix_reasons"] = list(WONTFIX_REASONS)  # what the Won't fix dialog offers
         out["link_claims"] = link_claims(app, f, tz)  # #531: answers from a link awaiting confirmation
         out["alarm_mutes"] = alarm_mutes(app, f["id"], now, tz)  # #469: a mute on its alarms, said on it
+        out["tune"] = tune_link(app, f, claims)  # #572: where its rule is tuned for its site (an admin's)
         if with_duration:
             out["duration"] = duration(app, f, now)
     return out
@@ -3781,6 +3848,22 @@ def register(app) -> None:
                                                       claims, now)], now)[0])
         except FindingError as exc:
             send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
+
+    @app.route("POST", "/findings/bulk")
+    def post_bulk(h, app, path, query, body):
+        """#572: one step on many findings, each as its own route takes it; answered per finding."""
+        claims = require(h, app, "operator")
+        if not claims:
+            return
+        req = json_body(h)
+        try:
+            out = bulk(app, req.get("ids"), str(req.get("action") or ""),
+                       {k: v for k, v in req.items() if k not in ("ids", "action")}, actor_of(app, claims),
+                       access.scope(app, claims))
+        except FindingError as exc:
+            send_json(h, exc.status, {"error": str(exc)})
+            return
+        send_json(h, 200, out)
 
     @app.route("POST", "/findings/",
                "/findings/{n}/(ack|assign|fixed|verify|wontfix|reopen|snooze|unsnooze|recompute)")

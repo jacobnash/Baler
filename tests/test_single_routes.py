@@ -176,6 +176,7 @@ ACCESS = {
     ("GET", "/findings/{n}"): "viewer",
     ("PATCH", "/findings/{n}"): "operator",
     ("POST", "/findings/{n}/(ack|assign|fixed|verify|wontfix|reopen|snooze|unsnooze|recompute)"): "operator",
+    ("POST", "/findings/bulk"): "operator",  # #572
     ("POST", "/findings/{n}/send"): "operator",
     ("GET", "/findings/{n}/links"): "operator",
     ("GET", "/findings/{n}/links/{n}/message"): "operator",

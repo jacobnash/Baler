@@ -55,6 +55,10 @@
     }
     showViewTabs();
     await load();
+    // #572: a finding's "Tune this rule": #calcs/periods?calc=&site= opens that calc's parameters on that site
+    const tune = new URLSearchParams(qs || "");
+    const c = tune.get("calc") && (C.calcs || []).find((x) => String(x.id) === tune.get("calc"));
+    if (c) { C.tuneSite = tune.get("site") || null; openEditor(c); }
   }
   function showViewTabs() {
     $$("#calc-views a").forEach((a) => a.classList.toggle("active", a.dataset.cview === C.view));
@@ -557,6 +561,9 @@
       { name: `version ${d.version}`, unit: "", t: Float64Array.from(d.chart.t), v: Float64Array.from(d.chart.new, (x) => (x == null ? NaN : x)) }], { zone: d.chart.tz });
   }
   async function params(c, el) {
+    const asked = C.tuneSite;  // #572: opened from a finding's "Tune this rule": the form is on its site
+    C.tuneSite = null;
+    if (asked) setTimeout(() => el.scrollIntoView({ block: "start" }), 0);
     let t;
     try { ({ data: t } = await api("GET", `/calcs/${c.id}/params`)); } catch (e) { put(el, h("p", { class: "muted small" }, e.message)); return; }
     const names = t.params.map((p) => p.name);
@@ -605,6 +612,7 @@
       };
       param.onchange = sync;
       scope.onchange = sync;
+      if (asked && t.sites.some((s) => s.id === asked)) { scope.value = "site"; site.value = asked; }
       sync();
       return h("form", { class: "row wrap", id: "calc-param-form", onsubmit: async (ev) => {
         ev.preventDefault();

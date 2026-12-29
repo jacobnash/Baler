@@ -271,6 +271,7 @@ ROUTES = {
     ("GET", "/findings/{n}"): SCOPED,
     ("PATCH", "/findings/{n}"): SCOPED,
     ("POST", "/findings/{n}/(ack|assign|fixed|verify|wontfix|reopen|snooze|unsnooze|recompute)"): SCOPED,
+    ("POST", "/findings/bulk"): SCOPED,  # #572: each finding as its own route takes it; another site's: not found
     ("POST", "/findings/{n}/send"): SCOPED,
     ("GET", "/findings/{n}/links"): SCOPED,
     ("GET", "/findings/{n}/links/{n}/message"): SCOPED,  # #479: a working link shown again

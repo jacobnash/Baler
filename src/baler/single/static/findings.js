@@ -6,6 +6,7 @@
   const UI = window.BalerUI;
   const { h, api, notify, uiDialog } = UI;
   const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => [...document.querySelectorAll(sel)];
   const gen = {};
   const latest = (k) => { const g = (gen[k] = (gen[k] || 0) + 1); return () => gen[k] === g; };
   const canAct = () => ["operator", "admin"].includes(UI.role());
@@ -290,16 +291,37 @@
     const pdf = h("button", { type: "button", id: "findings-export-pdf", onclick: () => exportLog("pdf") }, "PDF");
     const logo = UI.role() === "admin" ? h("label", { class: "small muted", title: "printed on the findings-log PDF" }, "PDF logo ",
       h("input", { type: "file", id: "findings-logo", accept: "image/png", onchange: (ev) => setLogo(ev.target) })) : null;
+    // #572: an operator picks rows and acts on them together; only what is shown can be picked
+    const pickable = canAct();
+    const shownIds = new Set([...rows, ...sysRows].map((f) => f.id));
+    for (const id of [...PICKED]) if (!shownIds.has(id)) PICKED.delete(id);
+    const bar = pickable ? h("div", { class: "row wrap small", id: "findings-bulk" }) : null;
+    const showBar = () => {
+      if (!bar) return;
+      bar.hidden = !PICKED.size;
+      bar.replaceChildren(h("b", {}, `${PICKED.size} selected`),
+        ...BULK.map(([label, fn]) => h("button", { type: "button", "data-bulk": label, onclick: () => fn([...PICKED], arg) }, label)),
+        h("button", { type: "button", class: "link", onclick: () => { PICKED.clear(); findings(arg); } }, "Clear selection"));
+      $$("input.finding-pick").forEach((c) => { c.checked = PICKED.has(+c.value); });
+      $$("input.finding-pick-all").forEach((c) => { const ids = c.dataset.ids.split(",").map(Number); c.checked = ids.length > 0 && ids.every((i) => PICKED.has(i)); });
+    };
     const tableOf = (rs, tid) => h("table", { class: "grid small", id: tid },
       h("thead", {}, h("tr", {}, Object.keys(SORTS).map((x) => {
         const [col, dir] = (kept("sort") || "").split(":"), on = col === x;
-        // #557: each heading sorts, and says which way; again: the other way
+        // #557: each heading sorts, and says which way; again: the other way. #572: the No. heading also holds
+        // "select all shown" (in the first column, not a column of its own: the columns stay where they were)
         return h("th", { "data-sort": x, "aria-sort": on ? (dir === "desc" ? "descending" : "ascending") : "none" },
+          pickable && x === "No" ? [h("input", { type: "checkbox", class: "finding-pick-all", title: "select all shown",
+            "aria-label": "select all shown", "data-ids": rs.map((f) => f.id).join(","),
+            onchange: (ev) => { rs.forEach((f) => (ev.target.checked ? PICKED.add(f.id) : PICKED.delete(f.id))); showBar(); }, style: "margin-right:.4em" })] : null,
           h("button", { type: "button", class: "link sort", onclick: () => { kept("sort", `${x}:${on && dir !== "desc" ? "desc" : "asc"}`); findings(arg); } },
             x === "No" ? "No." : x, on ? (dir === "desc" ? " ▼" : " ▲") : ""));
       }))),
       h("tbody", {}, sorted(rs).map((f) => h("tr", { "data-finding": f.id, class: "clickable", onclick: () => go(f.id) },
-        h("td", {}, sites ? f.site_ref : f.ref), h("td", {}, h("a", { href: `#findings/${f.id}` }, f.title),
+        h("td", {}, pickable ? [h("input", { type: "checkbox", class: "finding-pick", value: f.id,
+          "aria-label": `select ${sites ? f.site_ref : f.ref}`, checked: PICKED.has(f.id), onclick: (ev) => ev.stopPropagation(),
+          onchange: (ev) => { if (ev.target.checked) PICKED.add(f.id); else PICKED.delete(f.id); showBar(); }, style: "margin-right:.4em" })] : null,
+          sites ? f.site_ref : f.ref), h("td", {}, h("a", { href: `#findings/${f.id}` }, f.title),
           h("div", { class: "small finding-at-fault" }, `At fault: ${f.at_fault}`), h("div", { class: "muted" }, f.location || "")),
         h("td", {}, f.class), h("td", { class: "finding-state", "data-state": f.state }, f.state_name,  // the stored state, then what the data says
           f.state_word !== f.state_name ? h("div", { class: "muted" }, f.state_word) : null,
@@ -330,9 +352,51 @@
             open: "still open" }[only.get("outcome")] || "open or closed"} (${rows.length}). `, h("a", { href: "#findings" }, "All findings")) : null,
         picked ? h("p", { class: "small", id: "findings-today-left" }, `Only the ${rows.length} open finding${rows.length !== 1 ? "s" : ""} Today did not show${rows.length ? ` for ${rows[0].site_dis}` : ""}. `,
           h("a", { href: "#findings" }, "All findings")) : null,
-        sysLine, pastNote, zoneLine, table]
+        bar, BULK_SAID, sysLine, pastNote, zoneLine, table]
         .filter(Boolean));  // replaceChildren writes a null as the text "null"
+    BULK_SAID = null;  // said once, after the step it reports
+    showBar();
   }
+
+  // ------------------------------------------------------------ #572: one step on the selected findings
+  const PICKED = new Set();
+  let BULK_SAID = null;  // what the last step on many did: shown above the list it reloads
+  // sent as one request; the server takes each finding as its own page would, and answers for each
+  const bulkSend = (ids, action, arg) => async (v) => {
+    const { data } = await api("POST", "/findings/bulk", { ids, action, ...v });
+    BULK_SAID = h("div", { class: data.refused.length ? "card warn" : "card", id: "findings-bulk-said", role: "status" },
+      h("p", {}, h("b", {}, data.says)),
+      data.refused.length ? h("ul", { class: "small", id: "findings-bulk-refused" }, data.refused.map((r) =>
+        h("li", { "data-finding": r.id }, `${r.ref || "A finding you cannot open"}: ${r.error}`))) : null);
+    data.done.forEach((d) => PICKED.delete(d.id));
+    findings(arg);
+    return true;
+  };
+  const many = (ids) => `${ids.length} finding${ids.length === 1 ? "" : "s"}`;
+  const BULK = [
+    ["Acknowledge", (ids, arg) => uiDialog({ title: `Acknowledge ${many(ids)}`, text: "Only new ones are acknowledged; each keeps its own history line.",
+      ok: "Acknowledge", submit: bulkSend(ids, "ack", arg) })],
+    ["Snooze until…", (ids, arg) => uiDialog({ title: `Snooze ${many(ids)}`, text: "Health and safety findings are never snoozed.",
+      fields: [{ name: "until", label: "Until", type: "date", required: true,
+        hint: "A day on each finding's site clock: the snooze ends as that day starts there." }],
+      ok: "Snooze", submit: bulkSend(ids, "snooze", arg) })],
+    ["Assign…", (ids, arg) => uiDialog({ title: `Assign ${many(ids)}`, text: "Who they are with, and how to reach them: an email or a phone number is needed.",
+      fields: [{ name: "owner_name", label: "Who (needed)", required: true },
+        { name: "owner_email", label: "Email", hint: "this or a phone number is needed" },
+        { name: "owner_phone", label: "Phone", hint: "this or an email is needed" },
+        { name: "due", label: "Due (YYYY-MM-DD, optional)", hint: "A day on each finding's site clock: due by the end of that day there." }],
+      ok: "Assign", submit: async (v) => bulkSend(ids, "assign", arg)(filled(v)) })],
+    ["Won't fix…", async (ids, arg) => {
+      // the reasons as the server lists them (a finding's own page has them); a duplicate names one other finding,
+      // so it is closed from its own page
+      let reasons;
+      try { reasons = (await api("GET", `/findings/${ids[0]}`)).data.wontfix_reasons || []; } catch (e) { notify(e.message); return; }
+      const sel = h("select", { name: "reason" }, reasons.filter((r) => r !== "duplicate").map((r) => h("option", { value: r }, r)));
+      const note = h("input", { name: "note", placeholder: "note (optional)" });
+      await uiDialog({ title: `Close ${many(ids)} as won't fix`, text: "One reason and note for all of them. A duplicate is closed from its own page.",
+        body: h("div", {}, h("label", {}, "Reason ", sel), h("br"), note), ok: "Won't fix", danger: true,
+        submit: () => bulkSend(ids, "wontfix", arg)({ reason: sel.value, note: note.value || undefined }) });
+    }]];
 
   async function setLogo(input) {
     const file = input.files[0];
@@ -483,6 +547,9 @@
       f.handoff ? h("p", { class: f.handoff.state === "emailed" ? "small" : "small warn", id: "finding-handoff" },
         `${f.handoff.words}, by ${f.handoff.by} ${f.handoff.at_local}`) : null,
       canAct() ? actions(f) : h("p", { class: "muted small" }, "Read-only: an operator or admin can act on this finding."),
+      // #572: where its rule is tuned for its site (the server sends it to an admin only)
+      f.tune ? h("p", { class: "small", id: "finding-tune" }, h("a", { href: f.tune.href, id: "finding-tune-link" }, f.tune.words),
+        f.tune.missing ? h("span", { class: "muted" }, `. ${f.tune.missing}.`) : null) : null,
       liveBox, periods,
       h("section", { class: "card" }, h("div", { class: "row wrap" }, h("h2", { class: "sub" }, "Frozen evidence"), snapPick), chart, about,
         // a snapshot no event of this finding produced: said, never charted as its evidence

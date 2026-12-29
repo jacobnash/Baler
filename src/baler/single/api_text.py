@@ -148,6 +148,9 @@ ROUTES = {
                                         "finding stays open. Operators and admins.",
     "POST /findings/*/recompute": "Add a new dated copy of the evidence beside the first one, once an hour at most. Operators "
                                   "and admins.",
+    "POST /findings/bulk": "{ids, action, ...}: acknowledge, assign, snooze or close as won't fix up to 200 findings at once, "
+                           "each as its own action takes it (not a duplicate, nor a repair report). Answers which were "
+                           "done and which refused, with why. Operators and admins.",
     "GET /findings/by-rule": "?days=90: per rule and site, the findings it raised over the past days and how they ended "
                              "(confirmed fixed, false finding, by design or accepted, open), for the sites you reach.",
     "GET /findings/export.xlsx": "The findings log as a spreadsheet, for the sites you reach.",
