@@ -65,6 +65,9 @@ NOT_VALUES = {"id", "dis", "navName", "navId", "unit", "kind", "tz", "mod", "cur
               "writeVal", "writeLevel", "his", "hisStart", "hisEnd", "brickClass", "brickHasPart", "brickFeeds"}
 # what a record is: markers, never values, and never from a file's values cell
 STRUCTURE = {"site", "equip", "point", "space", "cur", "writable", "his"}
+# where a unit is and what it is (#532): text a file may set on any record. floor and room are Haystack markers on a
+# floor's or a room's own record; one that has the marker keeps it (import_csv refuses a value over a marker)
+PLACE_TAGS = {"floor", "room", "make", "model", "serialNumber", "buildingNumber"}
 MAX_VALUE = 1000  # characters in one text value from a file: longer text belongs in a document
 # the Haystack kinds a values cell may carry: numbers (with units) and text
 _VALUE_KINDS = {"number", "int", "str", "xstr", "uri", "coord"}
@@ -119,6 +122,8 @@ def value_tag_ok(tag: str, used: set[str]) -> str | None:
     if _not_value(tag):
         return (f"{tag} isn't set in the values cell (its own column, a ref, the site's, the connector's or "
                 "from history)")
+    if tag in PLACE_TAGS:
+        return None
     info = tagvocab.protos()["tags"].get(tag)
     if info is not None:
         if set(info.get("is") or ()) & _VALUE_KINDS:

@@ -22,6 +22,7 @@ AREAS = {
     "committee": "One printed page about the buildings for people who don't run them.",
     "evidence": "A point's record against its limits: each time it went outside them, the notes on it, and a page to print.",
     "exports": "Downloads in open formats: readings as CSV, and one site or everything as a zip file.",
+    "contacts": "Who to call about a building, by trade.",
     "faults": "Fault history: when each rule found a fault, on which equipment.",
     "fieldconn": "Connections that are read on a schedule: SQL, OPC UA, SNMP and oBIX.",
     "findings": "Findings: a fault being followed up, with an owner, a due date, a state and a history. Numbered per site.",
@@ -30,6 +31,7 @@ AREAS = {
     "findings_morning": "The Today page: what changed at a site since the last shift, and the notes left for the next one.",
     "history_load": "History kept by another system, loaded from a CSV file.",
     "findings_pdf": "The findings log as a PDF, with each finding's charts, and the logo printed on it.",
+    "inspections": "The inspections each building or system must have, their results and when the next is due.",
     "jobs": "Jobs: console code run on a schedule. The last 50 runs of each are kept.",
     "kpis": "KPIs over a period, by site and for all sites, against their goals.",
     "mutes": "Muting a fault for a while, with the reason.",
@@ -41,11 +43,14 @@ AREAS = {
     "script": "The Python console and its saved functions.",
     "security_page": "Each security control and its value, every port and destination, and where data is stored.",
     "site_calendar": "Each site's calendar: the holidays and closed days that energy baselines, tariffs and rules allow for.",
+    "site_copy": "Setting up a site by copying one like it.",
+    "site_groups": "Saved groups of sites, to pick as one.",
     "site_settings": "Settings that apply to the whole server. Each change is recorded.",
     "sources": "Other Haystack servers whose records and history are copied here on a schedule.",
     "system_page": "Backups, updates, disk space, and whether each part of the server is working.",
     "tagsuggest": "Tagging suggestions (experimental): what Baler proposes for a site, with its reasons.",
     "tagwork": "Tagging points and equipment. Every change can be previewed first and undone after.",
+    "unit_page": "What a unit's own page shows: its readings, what feeds it, its faults and repairs.",
     "ui": "The web pages.",
     "weather": "Hourly outdoor temperature and humidity for each site that has coordinates, from Open-Meteo.",
     "writes": "Commands to points and controllers' schedules. Each is checked first and recorded.",
@@ -269,6 +274,22 @@ ROUTES = {
     **{f"{m} /connectors/bacnet/api/write": "Always refused. Send commands with POST /writes, which checks and records them."
        for m in ("POST", "PATCH", "DELETE")},
     # records, tagging, pages, commands
+    "GET /records/summary": "?id=: a unit's readings beside their setpoints, whether it runs, what feeds it, and where and what it is; "
+                            "or a site's type, number and address, and how many of its points have readings.",
+    "GET /records/faults": "?id=: every finding on a unit, newest first: what was found and done, whether it held, how often it came back "
+                           "and how many days in a row.",
+    "POST /records/copy-site": "{from, dis, tz, country?, area?, dry_run?}: make a site with the same units and points as another, without its "
+                               "readings, connections or commands. dry_run only says what would be made. Operators and admins who reach every site.",
+    "GET /contacts": "Who to call, by trade, for one site (?site=) or all you reach. For people signed in, never an API key.",
+    "POST /contacts": "{site, trade, name, company?, phone?, email?, note?, id?}: add a contact, or change the one with that id. Operators and admins.",
+    "DELETE /contacts/*": "Remove a contact. Operators and admins, for the sites they reach.",
+    "GET /site-groups": "Your saved groups of sites and the shared ones, with the sites in each that you reach.",
+    "POST /site-groups": "{name, sites, shared?, id?}: save a group of sites, or change the one with that id. Operators and admins may share one.",
+    "DELETE /site-groups/*": "Remove a group you made. An admin removes any shared one.",
+    "GET /inspections": "The inspections kept for one site (?site=) or all you reach, each with its results and when it is next due.",
+    "POST /inspections": "{site, record?, kind, interval_months, source, id?}: add an inspection, or change the one with that id. Operators and admins.",
+    "POST /inspections/*/done": "{date, result, certificate?}: record that one was carried out. Operators and admins.",
+    "DELETE /inspections/*": "Delete an inspection with every result recorded for it. Admins only.",
     "GET /records/search": "?q=: the records you may see whose name holds every word, in any order and case; when there are none, "
                            "points and equipment tagged as that kind. The first 8 different words are read. "
                            "{rows, more, by: name or kind, none: what was searched, when nothing was found}.",

@@ -259,6 +259,19 @@ ACCESS = {
     ("GET", "/records/edits"): "viewer",
     ("GET", "/records/search"): "viewer",
     ("GET", "/records/units"): "viewer",
+    ("GET", "/records/summary"): "viewer",
+    ("GET", "/records/faults"): "viewer",
+    ("POST", "/records/copy-site"): "operator",
+    ("GET", "/contacts"): "viewer",
+    ("POST", "/contacts"): "operator",
+    ("DELETE", "/contacts/{n}"): "operator",
+    ("GET", "/site-groups"): "viewer",
+    ("POST", "/site-groups"): "viewer",
+    ("DELETE", "/site-groups/{n}"): "viewer",
+    ("GET", "/inspections"): "viewer",
+    ("POST", "/inspections"): "operator",
+    ("POST", "/inspections/{n}/done"): "operator",
+    ("DELETE", "/inspections/{n}"): "admin",
     ("GET", "/records/templates"): "viewer",
     ("POST", "/records/templates"): "operator",
     ("DELETE", "/records/templates/{id}"): "operator",
@@ -396,6 +409,8 @@ ACCESS = {
     ("POST", "/ingest"): "operator",
     ("POST", "/auth/logout"): "viewer",
 }
+# people's names and numbers: refused to every API key, whatever its role (#565)
+NO_KEYS = {("GET", "/contacts"), ("POST", "/contacts"), ("DELETE", "/contacts/{n}")}
 # "code": an admin with the code grant (saving calc expressions, rule code, saved functions, jobs)
 RANK = {"none": -1, "viewer": 0, "operator": 1, "admin": 2, "code": 3}
 PW = "correct-horse-9"
@@ -456,7 +471,7 @@ def test_every_route_answers_each_role_as_the_table_says(everyone):
             if token:
                 h["Authorization"] = "Bearer " + token
             code = requests.request(m, base + path, headers=h, data="{}", timeout=30, allow_redirects=False).status_code
-            if least == "never":
+            if least == "never" or ((m, t) in NO_KEYS and label in keys):
                 ok = code == 403
             elif least == "public":
                 ok = code != 403
@@ -485,6 +500,8 @@ def test_every_route_answers_each_role_as_the_table_says(everyone):
 # to all) unless it is listed here with why an operator may make it.
 DELETE_BY_OPERATOR = {
     ("DELETE", "/calendar/{n}"): "a closed day on a site they reach, in the administration audit with what it was (#560)",
+    ("DELETE", "/contacts/{n}"): "who to call at a site they reach, in the administration audit (#565)",
+    ("DELETE", "/site-groups/{n}"): "a saved choice of sites, removed by whoever made it, or an admin (#559)",
     ("DELETE", "/dashboards/{id}"): "a dashboard is a saved view of the data, deleted by the people who keep it",
     ("DELETE", "/records/templates/{id}"): "a template is a saved shape for making records, not a record",
 }

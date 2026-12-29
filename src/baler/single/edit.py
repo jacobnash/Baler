@@ -198,6 +198,8 @@ def forget(app, uris: list[str]) -> dict:
     hit = {"dashboards": 0, "site_tariffs": 0, "baseline_limits": 0, "occupancy_records": 0, "site_budgets": 0, "weather_sites": 0, "checkpoints": 0, "alarms": 0}
     now = time.time()
     with app.pool.connection() as conn, conn.transaction():
+        for u in gone:
+            conn.execute("DELETE FROM site_contacts WHERE site_uri = ?", (u,))  # people's details go with their building
         for did, scope in conn.execute("SELECT id, scope FROM dashboards").fetchall():
             sc = json.loads(scope or "{}")
             kept = {k: [x for x in (sc.get(k) or []) if ha.ref_to_uri(str(x)) not in gone] for k in ("sites", "equips")}
@@ -235,7 +237,7 @@ def search(app, text: str, sc) -> dict:
     by: "name" or "kind", none}: `none` says what was looked through when there is nothing, naming only sites in the caller's scope `sc`."""
     import openhay as oh
 
-    from baler.single import access
+    from baler.single import access, unit_page
     from baler.single import tagvocab as tv
 
     words = list(dict.fromkeys(_fold(text).split()))[:tv.ASKED_WORDS]  # each is looked for in every record
@@ -246,7 +248,7 @@ def search(app, text: str, sc) -> dict:
     forms = [(w, w[:-1]) if len(w) > 3 and w.endswith("s") else (w,) for w in words]
 
     def named(r) -> bool:
-        name = _fold(f"{r.get('dis') or ''} {r.get('navName') or ''}")
+        name = _fold(f"{r.get('dis') or ''} {r.get('navName') or ''} {unit_page.place_words(r)}")
         return all(any(x in name for x in f) for f in forms)
 
     by, hits = "name", [r for r in recs if named(r)]
@@ -302,6 +304,8 @@ _ONE_UNIT = re.compile(r"(?:geo|bacnet|modbus|windrow|obix|opcua|snmp|sql|haysta
                        r"|(?i:serial(?:num(?:ber)?)?|(?:ip|mac)(?:addr(?:ess)?)?|slotpath|(?:station|host)name|host|uri|url"
                        r"|busaddress|mstpmac|networknumber|timezone|password"
                        r"|(?:device|controller)_?(?:id|ip|name|instance|addr(?:ess)?|uri))")
+# and where it is and which one it is, as text (#532); `room` and `floor` as markers say what a record is, and stay
+_PLACE = ("floor", "room", "make", "model")
 
 
 def _general(tpl: dict) -> dict:
@@ -309,7 +313,8 @@ def _general(tpl: dict) -> dict:
     def keep(tags):
         # a command-affecting tag stays, so using an old template that has one is still refused, not quietly cleaned
         return {k: v for k, v in (tags or {}).items()
-                if command_affecting(k) or (k not in _KEEP and not _ONE_UNIT.fullmatch(k))}
+                if command_affecting(k) or (k not in _KEEP and not _ONE_UNIT.fullmatch(k)
+                                            and (k not in _PLACE or v is True))}
 
     return {**tpl, "equip": keep(tpl.get("equip")),
             "points": [{**p, "tags": keep(p.get("tags"))} for p in tpl.get("points") or []]}

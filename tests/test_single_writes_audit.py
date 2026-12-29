@@ -484,6 +484,7 @@ SUB_LOOKUPS = {
     ("findings.py", '"recorded_sub": actor.get("sub")'), ("findings.py", '(actor.get("sub") and actor["sub"] == corr.get("recorded_sub"))'),
     ("findings_handoff.py", '"role": None, "sub": None'),
     ("findings_handoff.py", 'or not actor.get("sub")'), ("findings_handoff.py", "get_user(actor"),  # who, by name
+    ("site_groups.py", 'return str(claims.get("sub"))'),  # whose group it is, matched and never shown
     ("writes.py", "else f\"user:{claims.get('sub')}\""),  # the rate limit's key: who, not a name
 }
 

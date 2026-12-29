@@ -338,6 +338,7 @@
     document.body.classList.toggle("is-editor", user.role === "admin" || user.role === "operator");
     document.body.classList.toggle("is-limited", Array.isArray(user.sites));  // limited to some sites (item 8)
     $$(".code-note").forEach((el) => { el.textContent = codeNote(); el.hidden = !codeNote(); });
+    window.BalerInspections.badge();
     // testing code not saved needs the grant too (#611): its button is off, saying why
     $("#rule-history").disabled = !!codeNote();
     $("#rule-history").title = codeNote() || "run this rule, as written, over the stored history; saves nothing";
@@ -370,7 +371,7 @@
   const retype = (f, was) => { for (const x of f.elements) if (x.name in was) x[x.type === "checkbox" ? "checked" : "value"] = was[x.name]; };
 
   // ------------------------------------------------------------ routing
-  const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "audit", "system", "security", "inhand", "password"];
+  const views = ["login", "today", "findings", "points", "alarms", "calcs", "console", "dash", "energy", "jobs", "connectors", "tagging", "keys", "users", "audit", "system", "security", "inhand", "inspections", "password"];
   function showView(name) {
     for (const v of views) $(`#view-${v}`).hidden = v !== name;
     $$("#tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === name));
@@ -413,7 +414,7 @@
       name = "today"; args = "";
     }
     showView(name);
-    const enter = { today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter(), audit: () => window.BalerAdmin.audit(), system: () => window.BalerAdmin.system(), security: () => window.BalerAdmin.security(), inhand: () => window.BalerAdmin.inHand() };
+    const enter = { today: (a) => window.BalerFindings.today(a), findings: (a) => window.BalerFindings.findings(a), points: enterPoints, alarms: enterAlarms, calcs: (a) => window.BalerCalcs.enter(a), console: enterConsole, dash: enterDash, energy: enterEnergy, jobs: enterJobs, connectors: enterConnectors, tagging: (a) => window.BalerTagging.enter(a), keys: enterKeys, users: () => window.BalerUsers.enter(), audit: () => window.BalerAdmin.audit(), system: () => window.BalerAdmin.system(), security: () => window.BalerAdmin.security(), inhand: () => window.BalerAdmin.inHand(), inspections: () => window.BalerInspections.enter() };
     if (Object.hasOwn(enter, name)) enter[name](args);  // name is one of `views` already: never an inherited property
   }
   window.addEventListener("hashchange", route);
@@ -571,6 +572,7 @@
     D.choices = v.choices;
     const chosen = sites && sites.length ? sites : v.scope.sites;
     fillSelect($("#dash-sites"), v.choices.sites, chosen);
+    window.BalerSites.groups($("#dash-sites"), v.choices.sites);
     fillSelect($("#dash-equips"), v.choices.equips.filter((e) => !chosen.length || chosen.includes(e.siteRef)), v.scope.equips);
     pickPeriod($("#dash-range"), range || "");
     msg.textContent = `${chosen.length ? `${chosen.length} site${chosen.length > 1 ? "s" : ""}` : "all sites"} · ${rangeWords(v.range)}${period(v.resolved)} · ${Math.round(performance.now() - t0)} ms`;
@@ -882,6 +884,7 @@
       fillSelect($("#bu-site"), EN.choices.sites);
       $("#bu-form").year.value = BalerChart.wall(Date.now(), "UTC").slice(0, 4);
     }
+    window.BalerSites.groups($("#en-sites"), EN.choices.sites);
     $("#cal-form").hidden = !canCal();
     $("#open-form").hidden = $("#bu-form").hidden = user.role !== "admin";
     loadCalendar();
@@ -940,6 +943,7 @@
     if (!ok()) return;
     msg.textContent = `${rangeWords(e.range)}${period(e.resolved)} · ${Math.round(performance.now() - t0)} ms`;
     showKpis(q);
+    $("#en-types").textContent = window.BalerSites.compared(e.sites.map((r) => r.site));
     if (!EN.baselinePicked) {  // the year before this period, until someone picks dates
       const ymd = e.resolved.first, back = (n) => BalerChart.wall(Date.parse(ymd) - n * 86400e3, "UTC").slice(0, 10);
       $("#bl-from").value = back(365); $("#bl-to").value = back(1);
@@ -1912,15 +1916,27 @@
     P.seq++;
     Object.assign(P, { loaded: false, current: null, shown: null });
     for (const m of [P.checked, P.his, P.recs]) m.clear();
+    window.BalerUnits.clear();
     for (const id of ["tree", "chart", "chart-legend", "chart-msg", "chart-limits", "point-title", "point-calc", "ctl-panel", "tags", "overrides-list"]) $(`#${id}`).replaceChildren();
     $("#chart")._chart = null;  // its canvases went: the chart's resize observer draws nothing until the next draw
     $("#overrides").hidden = true;
   }
 
-  async function enterPoints() {
+  // a record's own page, from a link: what feeds a unit, a unit named elsewhere
+  async function openRecord(id) {
+    const ok = latest("record");
+    try {
+      const { grid } = await hay("read", { id: "@" + id });
+      if (!ok()) return;
+      const r = (grid.rows || [])[0];
+      if (r) showTags(r); else notify("There is no such record, or it is on a site you can't open.");
+    } catch (e) { if (ok() && e.status !== 401) notify(e.message); }
+  }
+  async function enterPoints(arg) {
     $("#rec-bar").hidden = !isEditor();
     if (isEditor()) loadUnits();
     loadOverrides();
+    if (arg) openRecord(arg);
     if (P.loaded) { if (P.recount) P.recount(); return; }
     P.loaded = true;
     await loadTree();
@@ -2139,6 +2155,7 @@
     P.shown = r;
     $("#point-title").textContent = dis(r);
     pointStatus(r);
+    window.BalerUnits.show(r);
     const rows = Object.keys(r).sort().map((k) => h("tr", {}, h("td", {}, k), h("td", { class: "mono" }, show(r[k])),
       h("td", { class: "small muted" }, Object.hasOwn(TAG_WORDS, k) ? TAG_WORDS[k] : "")));
     $("#tags").replaceChildren(...rows);
@@ -2262,6 +2279,7 @@
     bar.replaceChildren(...[
       h("button", { type: "button", id: "rec-edit", onclick: () => editRecord(r) }, "Edit tags"),
       k !== "point" ? h("button", { type: "button", id: "rec-add-equip", onclick: () => newEquip(r) }, "Add equipment here") : null,
+      k === "site" && !Array.isArray(user.sites) ? h("button", { type: "button", id: "rec-copy-site", onclick: () => window.BalerSites.copySite(r) }, "Copy this site") : null,
       k === "equip" ? h("button", { type: "button", id: "rec-kind", onclick: async () => {
         const ok = latest("record");
         if (await window.BalerTagging.setKind(refVal(r.id), r.siteRef && refVal(r.siteRef))) afterChange(refVal(r.id), ok);
@@ -2270,7 +2288,7 @@
       k === "equip" ? h("button", { type: "button", id: "rec-save-tpl", onclick: () => saveTemplate(r) }, "Save as template") : null,
       k === "equip" && user.role === "admin" ? h("button", { type: "button", id: "rec-computed", title: "a point computed from this equip's points by a one-line expression",
         onclick: () => window.BalerCalcs.simple(r, $("#rec-panel")) }, "New computed point") : null,
-      h("button", { type: "button", id: "rec-history", onclick: () => recHistory(r) }, "History"),
+      h("button", { type: "button", id: "rec-history", title: "who changed this record's name and tags, and when", onclick: () => recHistory(r) }, "Changes to this record"),
       user.role === "admin" ? h("button", { type: "button", class: "danger", onclick: () => deleteRecord(r) }, "Delete")
         : h("span", { class: "small muted" }, `An admin deletes ${k === "equip" ? "equipment and adds computed points" : `a ${k || "record"}`}.`)].filter(Boolean));
   }
@@ -2801,7 +2819,7 @@
     const shown = latest("record");
     const { data } = await api("GET", `/records/edits?id=${encodeURIComponent("@" + refVal(r.id))}`);
     if (!shown()) return;
-    panel(`History of ${dis(r)}`, data.length ? h("table", { class: "grid small", id: "rec-history-table" }, h("tbody", {}, data.map((e) =>
+    panel(`Changes to the record of ${dis(r)}`, data.length ? h("table", { class: "grid small", id: "rec-history-table" }, h("tbody", {}, data.map((e) =>
       h("tr", {}, h("td", {}, fmtEpoch(e.ts, e.tz)), h("td", {}, e.action), h("td", {}, e.by || ""),
         h("td", { class: "mono" }, JSON.stringify(e.detail)))))) : h("p", { class: "muted small" }, "No edits yet."));
   }
@@ -4039,8 +4057,8 @@
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
-  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural, priced,
+  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, saveCsv, openRecord, reloadTree: loadTree, refOf, isEditor, fmtEpoch, fmtIso, plural, priced,
     role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER,
     readAll, refVal, switchSites, switchHistory, switchChange, writeAuditLink, changing, latest };
-  start();
+  document.addEventListener("DOMContentLoaded", start);  // every page's own script is in by then: a quick answer can't run ahead of one
 })();
