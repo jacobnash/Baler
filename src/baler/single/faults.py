@@ -79,7 +79,12 @@ def _records(app, ids: list[str]) -> dict[str, dict]:
     return {i: known[i] for i in ids if known.get(i)}
 
 
-def history(app, rng: str = "pastWeek", sites: list | None = None, equips: list | None = None, scope=None) -> dict:
+def history(app, rng: str = "pastWeek", sites: list | None = None, equips: list | None = None, scope=None,
+            accepted: bool = True) -> dict:
+    """`accepted` False (#469: a dashboard's default): the faults only findings closed as won't fix hold are left
+    out of the rows, hours and cost; either way "accepted" says how many there were, their hours and cost, and
+    whether they are in the figures."""
+    from baler.single import findings as fx
     from baler.single import unit_health
 
     resolved = ranges.resolve_sites(app, rng, sites)
@@ -90,8 +95,20 @@ def history(app, rng: str = "pastWeek", sites: list | None = None, equips: list 
         rows = conn.execute("SELECT rule_id, point_uri, opened_at, cleared_at, backfilled, id FROM alarms "
                             "WHERE opened_at < ? AND (cleared_at IS NULL OR cleared_at > ?) AND rule_id NOT LIKE "
                             "'connector:%'", (end, start)).fetchall()
-    out = summarize(app, rows, start, end, rules_and_calcs(app), sites, equips, spans, waiting=rejudging(app),
-                    backfill_notes=True)
+    ok = fx.accepted_alarms(app)
+    took = [r for r in rows if r[5] in ok]
+    if not accepted:
+        rows = [r for r in rows if r[5] not in ok]
+    calcs = rules_and_calcs(app)
+    out = summarize(app, rows, start, end, calcs, sites, equips, spans, waiting=rejudging(app), backfill_notes=True)
+    out["accepted"] = _accepted(summarize(app, took, start, end, calcs, sites, equips, spans) if took else None,
+                                accepted)
+    if accepted and took:  # a row of accepted faults, kept in: said so on it
+        from baler import haystack_api as ha
+
+        keys = {(r[0], r[1]) for r in took}
+        for r in out["rows"]:
+            r["accepted"] = any((r["rule_id"], ha.ref_to_uri(p)) in keys for p in r.get("point_ids") or [])
     out["judgement"] = judgement(app, out["rows"], sites, equips, scope)
     from baler.single import rule_verdict
 
@@ -220,7 +237,7 @@ def judgement(app, rows: list, sites: list | None = None, equips: list | None = 
             b["units_insufficient"] += bool(short)
             b["units_not_applicable"] += bool(na)
     order = {k: i for i, k in enumerate(("not_judged", "not_reporting", "fault", "open_finding", "fault_earlier",
-                                         "partly_checked", "healthy", "out_of_service"))}
+                                         "partly_checked", "accepted", "healthy", "out_of_service"))}
     out.sort(key=lambda e: (order[e["state"]], str(e["site_dis"]), str(e["equip_dis"])))
     return {"equips": out, "by_site": by_site, "not_judged": sum(1 for e in out if e["not_judged"]),
             "points_not_judged": sum(len(v) for k, v in nj_points.items()
@@ -523,6 +540,21 @@ def _serving(app) -> set[str]:
     if gen is not None:
         _SERVING[app] = (gen, out)
     return out
+
+
+def _accepted(got: dict | None, included: bool) -> dict:
+    """#469: what a fault figure says of the faults a person closed as won't fix: in it or left out, and how many."""
+    t = (got or {}).get("totals") or {"faults": 0, "hours": 0.0, "cost": None, "currency": None}
+    n = t["faults"]
+    cost = (f", {t['cost']:,.2f} {t.get('currency') or ''}".rstrip() if t.get("cost") is not None else
+            ", " + " and ".join(f"{x:,.2f} {c}" for c, x in t["cost_by_currency"].items()) if t.get("cost_by_currency")
+            else "")  # with its currency, as the tile's own figure; several never added
+    what = f"{n} fault{'s' if n != 1 else ''}, {t['hours']:,.2f} h{cost}"
+    words = ("Faults closed as won't fix (accepted, or set aside as false findings) are "
+             + ("included in" if included else "left out of")
+             + " these hours and cost: " + (what if n else "none in this range"))
+    return {"included": included, "faults": n, "hours": t["hours"], "cost": t.get("cost"),
+            "currency": t.get("currency"), "words": words}
 
 
 def summarize(app, rows: list, start: float, end: float, rules: dict, sites: list | None = None,

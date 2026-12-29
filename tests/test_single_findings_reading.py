@@ -659,7 +659,7 @@ def test_every_unit_has_one_state_in_words_and_the_totals_add_up(app):  # noqa: 
     # the header's parts add up to the units (the review, round 10): "reporting" overlapped them and is gone
     # #466: one part a state; how many were fully checked is apart (the only "judged" in a total)
     assert t["healthy"] == 0 and m["health"] == {"units": 2, "fault": 1, "fault_earlier": 0, "open_finding": 0,
-                                                 "healthy": 0, "partly_checked": 0, "not_judged": 1,
+                                                 "healthy": 0, "partly_checked": 0, "accepted": 0, "not_judged": 1,
                                                  "not_reporting": 0, "never_reported": 0, "out_of_service": 0,
                                                  # AHU-1's trend audit could not judge it: never fully checked
                                                  "fully_checked": 0,

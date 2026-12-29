@@ -2204,6 +2204,8 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
         event(conn, fid, actor, {"ack": "acknowledged", "assign": "assigned", "fixed": "reported fixed",
                                  "verify": "verified", "wontfix": "won't fix", "reopen": "reopened",
                                  "snooze": "snoozed", "unsnooze": "snooze cleared"}[action], st, to, note, detail, now)
+        if action == "ack":  # #469: and its alarms, by the same person at the same time
+            ack_alarms(conn, fid, actor["who"], now)
         if to in CLOSED:  # a closed finding's hand-off links stop working with it
             n = conn.execute("UPDATE finding_links SET revoked_at = ?, revoked_by = ? WHERE finding_id = ? AND "
                              "revoked_at IS NULL AND expires_at > ?", (now, actor["who"], fid, now)).rowcount
@@ -2485,6 +2487,118 @@ def wontfix_words(f: dict) -> str | None:
     if f.get("state") != "wontfix":
         return None
     return f.get("wontfix_reason") or NO_REASON
+
+
+# #469: what a person decided on a finding, said beside its alarms, its unit and its fault rows on the other pages
+_DECIDED = "f.id, f.number, f.site, f.state, f.snooze_until, f.wontfix_reason, f.duplicate_of, f.rule_id, f.subject"
+FALSE_FINDING = "false finding (sensor or data)"  # closed for this reason: set aside, never called an accepted fault
+FLAGS = "; the rule still flags it"  # said after it only where its rule's verdict now is that it is on
+# a won't-fix that is a duplicate is no decision about the fault: the finding it duplicates holds it, open or not
+_NOT_DUP = "NOT (f.state = 'wontfix' AND (f.duplicate_of IS NOT NULL OR f.wontfix_reason = 'duplicate'))"
+
+
+def _decided(app, r, now: float, shorts: dict) -> dict:
+    fid, number, site, state, until, reason, _dup, _rule, _subject = r
+    if site not in shorts:
+        shorts[site] = (site_short(app, site), site_tz(app, site or None))
+    short, tz = shorts[site]
+    ref = f"F-{number}"
+    closed = state == "wontfix"  # never a duplicate here (_NOT_DUP)
+    out = {"id": fid, "ref": ref, "site_ref": f"{short} {ref}".strip(), "state": state, "closed": closed,
+           "set_aside": closed and reason == FALSE_FINDING, "accepted": closed and reason != FALSE_FINDING,
+           "snoozed_until": until if until and until > now and state not in CLOSED else None}
+    out["snoozed_local"] = local(out["snoozed_until"], tz)
+    if out["set_aside"]:
+        out["reason"] = reason
+        out["words"] = f"closed as a {FALSE_FINDING}"  # what the rule says now is the caller's to add (FLAGS)
+    elif out["accepted"]:
+        out["reason"] = reason or NO_REASON
+        out["words"] = f"won't fix: {out['reason']}"
+    elif out["snoozed_until"]:
+        out["words"] = f"snoozed until {out['snoozed_local']}"
+    if out.get("words"):
+        out["line"] = f"{ref} {out['words']}"
+    return out
+
+
+def decided_by_alarm(app, aids, now: float | None = None) -> dict[int, dict]:
+    """#469: {alarm id: what the finding holding it says a person decided} for the Alarms list: its ref, whether it
+    was closed as won't fix (accepted, with its reason) and until when it is snoozed, in its site's clock."""
+    now = now or time.time()
+    aids = sorted(set(aids))
+    out: dict[int, dict] = {}
+    shorts: dict = {}
+    with app.pool.connection() as conn:
+        for i in range(0, len(aids), 500):
+            part = aids[i:i + 500]
+            for aid, *r in conn.execute(
+                    f"SELECT o.alarm_id, {_DECIDED} FROM finding_occurrences o CROSS JOIN findings f ON f.id = "
+                    f"o.finding_id WHERE f.kind != 'manual' AND {_NOT_DUP} AND o.alarm_id IN ({','.join('?' * len(part))}) "
+                    "ORDER BY f.state = 'wontfix' DESC", part):  # held by an open finding too: the open one says
+                out[aid] = _decided(app, r, now, shorts)
+    return out
+
+
+def decided_by_fault(app, keys, now: float | None = None) -> dict[tuple, dict]:
+    """#469: the same for fault rows, by (rule id, unit URI)."""
+    now = now or time.time()
+    keys = set(keys)
+    if not keys:
+        return {}
+    shorts: dict = {}
+    with app.pool.connection() as conn:
+        rows = conn.execute(f"SELECT {_DECIDED} FROM findings f WHERE f.kind != 'manual' AND f.rule_id IS NOT NULL "
+                            f"AND {_NOT_DUP} AND (f.state = 'wontfix' OR f.snooze_until > ?)", (now,)).fetchall()
+    return {(r[7], r[8]): _decided(app, r, now, shorts) for r in rows if (r[7], r[8]) in keys}
+
+
+def accepted_alarms(app) -> set[int]:
+    """#469: the alarms that only findings closed as won't fix hold (accepted, or set aside as false findings; never
+    a duplicate, whose fault the finding it duplicates holds): the faults left out of a dashboard's hours."""
+    with app.pool.connection() as conn:
+        return {a for (a,) in conn.execute(
+            "SELECT DISTINCT o.alarm_id FROM finding_occurrences o JOIN findings f ON f.id = o.finding_id WHERE "
+            f"f.state = 'wontfix' AND {_NOT_DUP} AND f.kind != 'manual' AND NOT EXISTS (SELECT 1 FROM "
+            "finding_occurrences p JOIN findings g ON g.id = p.finding_id WHERE p.alarm_id = o.alarm_id AND (g.state "
+            "!= 'wontfix' OR g.duplicate_of IS NOT NULL OR g.wontfix_reason = 'duplicate'))")}
+
+
+def accepted_units(app, site: str, now: float | None = None) -> dict[str, list[dict]]:
+    """#469: {unit URI: what was decided} for a site's findings closed as won't fix whose fault was on when last
+    seen (a duplicate is not: the finding it duplicates says the fault), each with judgeable()'s two verdicts now:
+    "on" (its fault is on: the only time a surface may say so) and "ok"; not ok, "not_judged" says why."""
+    now = now or time.time()
+    shorts: dict = {}
+    with app.pool.connection() as conn:
+        rows = conn.execute(f"SELECT {_DECIDED} FROM findings f WHERE f.site = ? AND f.state = 'wontfix' AND f.kind "
+                            f"= 'rule' AND f.occurring = 1 AND {_NOT_DUP} ORDER BY f.number",
+                            (site,)).fetchall()
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        j = judgeable(app, load(app, r[0]), now)
+        out.setdefault(r[8], []).append({**_decided(app, r, now, shorts), "on": j.on, "ok": j.ok,
+                                         "not_judged": None if j.ok or j.on else (j.words or "not judged")})
+    return out
+
+
+def ack_alarms(conn, fid: int, who: str, now: float) -> int:
+    """#469: a finding acknowledged acknowledges the alarms it holds that nobody has, with the same who and when."""
+    return conn.execute("UPDATE alarms SET acked_at = ?, acked_by = ? WHERE acked_at IS NULL AND id IN (SELECT "
+                        "alarm_id FROM finding_occurrences WHERE finding_id = ?)", (now, who, fid)).rowcount
+
+
+def alarm_mutes(app, fid: int, now: float, tz: str) -> list[dict]:
+    """#469: the mutes in force on the alarms a finding holds (an alarm's mute is not the finding's snooze)."""
+    from baler.single import mutes
+
+    muted = mutes.active(app, now)
+    if not muted:
+        return []
+    with app.pool.connection() as conn:
+        ids = [a for (a,) in conn.execute("SELECT DISTINCT alarm_id FROM finding_occurrences WHERE finding_id = ? "
+                                          "ORDER BY alarm_id", (fid,))]
+    return [{"alarm_id": a, "who": muted[a]["who"], "reason": muted[a]["reason"], "until": muted[a]["until"],
+             "until_local": local(muted[a]["until"], tz)} for a in ids if a in muted]
 
 
 # #479: what a hand-off's email did, as every surface says it: "emailed" only when the mail layer accepted it
@@ -3232,6 +3346,7 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
                           "at_local": sent[-1]["at_local"], "by": sent[-1]["who"]} if sent else None
         out["duplicates"] = _duplicates(app, f, claims)  # #406: the other side of "duplicate of"
         out["wontfix_reasons"] = list(WONTFIX_REASONS)  # what the Won't fix dialog offers
+        out["alarm_mutes"] = alarm_mutes(app, f["id"], now, tz)  # #469: a mute on its alarms, said on it
         if with_duration:
             out["duration"] = duration(app, f, now)
     return out

@@ -562,6 +562,7 @@
     if (sites && sites.length) q.set("sites", sites.join(","));
     if (eq.length) q.set("equips", eq.join(","));
     if (range) q.set("range", range);
+    if (D.accepted) q.set("accepted", "include");  // #469: faults closed as won't fix in the hours and cost
     const t0 = performance.now();
     const ok = latest("dash");
     let v;
@@ -674,10 +675,15 @@
       body.push(h("div", { class: "kpi-big" }, num(d.totals.hours), " ", h("small", { class: "muted" },
         "fault hours", d.totals.cost != null || d.totals.cost_by_currency ? ` · cost ${pricedTotal(d.totals)}${uncosted(d.totals)}`
           : d.totals.cost_ranges_says ? ` · not costed (${d.totals.cost_ranges_says})` : "")));
+      // #469: whether the faults a person closed as won't fix are in these figures, and the control that says
+      if (d.accepted) body.push(h("p", { class: "small muted accepted-says" }, d.accepted.words, " ",
+        h("label", { class: "small" }, h("input", { type: "checkbox", class: "accepted-include", checked: !!d.accepted.included,
+          onchange: (ev) => { D.accepted = ev.target.checked; showDash(D.current, selected($("#dash-sites")), $("#dash-range").value, selected($("#dash-equips"))); } }),
+        " include them")));
       body.push(h("table", { class: "grid small" }, h("tbody", {}, d.rows.slice(0, 10).map((r) =>
         h("tr", {}, h("td", {}, r.rule, r.evidence ? [" ", h("a", { class: "small evidence-link", title: "the trend and what it shows, in fault history",
             href: `#alarms/evidence?${new URLSearchParams({ rule: r.rule, equip: r.equip_dis, range: d.range || "pastWeek" })}` }, "evidence")] : null),
-          h("td", {}, r.equip_dis), h("td", {}, r.site_dis || ""),
+          h("td", {}, r.equip_dis, r.decided ? h("div", { class: "small muted fault-decided" }, r.decided) : null), h("td", {}, r.site_dis || ""),
           h("td", { class: "num" }, num(r.hours)), faultCost(r))))));
       // not judged is not clean (rule-engine audit G6)
       if (d.points_not_judged) body.push(h("p", { class: "warn not-judged-count" }, `${d.points_not_judged} point${d.points_not_judged === 1 ? "" : "s"} not judged`,
@@ -707,9 +713,11 @@
           h("td", { class: "num" }, priced(r.cost, r.currency)))))));
     } else if (d.kind === "alarms") {
       const n = d.open != null ? d.open : d.rows.length;
-      if (n) body.push(h("div", { class: "muted small" }, `${n} open in scope${n > d.rows.length ? ` (the first ${d.rows.length} listed)` : ""}`));
+      if (n) body.push(h("div", { class: "muted small" }, `${n} open in scope${n + (d.accepted || 0) + (d.set_aside || 0) > d.rows.length ? ` (the first ${d.rows.length} listed)` : ""}`));
+      if (d.accepted) body.push(h("div", { class: "muted small" }, `${d.accepted} closed as won't fix (accepted), not counted as open`));
+      if (d.set_aside) body.push(h("div", { class: "muted small" }, `${d.set_aside} set aside as false findings, not counted as open`));
       body.push(d.rows.length ? h("table", { class: "grid small" }, h("tbody", {}, d.rows.map((a) =>
-      h("tr", {}, h("td", {}, a.severity), h("td", {}, a.site || ""), h("td", {}, a.point), h("td", {}, a.message), h("td", {}, a.acked ? "acked" : "")))))
+      h("tr", {}, h("td", {}, a.accepted || a.set_aside ? a.decided : a.severity), h("td", {}, a.site || ""), h("td", {}, a.point), h("td", {}, a.message), h("td", {}, a.acked ? "acked" : "")))))
       : h("p", { class: "muted small" }, "No open alarms."));
     }
     // a table's figures of a KPI the bound refuses are blank, and why is said (a chart and a KPI tile say it above) (#412)
@@ -739,6 +747,7 @@
     const s = selected($("#dash-sites")); if (s.length) q.set("sites", s.join(","));
     const eq = selected($("#dash-equips")); if (eq.length) q.set("equips", eq.join(","));
     if ($("#dash-range").value) q.set("range", $("#dash-range").value);
+    if (D.accepted) q.set("accepted", "include");
     return q;
   }
   $("#dash-apply").addEventListener("click", () => {
@@ -3144,11 +3153,13 @@
       if (!ok()) return;
       const list = (Array.isArray(data) ? data : data.alarms || []).slice();
       list.sort((a, b) => (!a.cleared_at === !b.cleared_at ? 0 : a.cleared_at ? 1 : -1) || (b.opened_at || 0) - (a.opened_at || 0));
-      const open = list.filter((a) => !a.cleared_at).length;
+      const open = list.filter((a) => !a.cleared_at && !a.accepted && !a.set_aside).length;
+      const accepted = list.filter((a) => !a.cleared_at && a.accepted).length;
+      const aside = list.filter((a) => !a.cleared_at && a.set_aside).length;
       const unacked = list.filter((a) => !a.acked_at).length;
       const muted = list.filter((a) => a.muted);
       info.textContent = (state === "open" ? `${open} open` : `${list.length} shown · ${open} open · ${unacked} not acknowledged`)
-        + (muted.length ? ` · ${muted.length} muted` : "") + ` · updated ${fmtEpoch(Date.now() / 1000)}`;
+        + (accepted ? ` · ${accepted} accepted (won't fix)` : "") + (aside ? ` · ${aside} set aside (false findings)` : "") + (muted.length ? ` · ${muted.length} muted` : "") + ` · updated ${fmtEpoch(Date.now() / 1000)}`;
       if (!(user.role === "admin" || user.role === "operator") && list.some((a) => !a.acked_at && !a.cleared_at))
         info.textContent += " · viewer: you can't acknowledge or mute (an operator or admin can)";
       // muted faults: how many, who muted each and until when (calculations design A)
@@ -3201,9 +3212,14 @@
         try { await api("POST", `/alarms/${encodeURIComponent(a.id)}/ack`); loadAlarms(); }
         catch (e) { ev.target.disabled = false; notify(e.message); }
       } }, "Acknowledge");
-    return h("div", { class: `alarm sev-${sev}${a.cleared_at ? " closed" : ""}` },
+    // #469: a fault closed as won't fix is no open warning: it says what was decided instead of its severity
+    const dec = a.decided;
+    const closed = a.accepted ? "accepted" : a.set_aside ? "set aside" : null;  // closed as won't fix
+    return h("div", { class: `alarm ${closed ? closed.replace(" ", "-") : `sev-${sev}`}${a.cleared_at ? " closed" : ""}` },
       h("div", { class: "body" },
-        h("div", {}, h("span", { class: `sev sev-${sev}` }, a.severity || sev), " ", h("span", { class: "msg" }, a.message || a.rule_name || "")),
+        h("div", {}, closed ? h("span", { class: `sev ${closed.replace(" ", "-")}` }, closed) : h("span", { class: `sev sev-${sev}` }, a.severity || sev), " ", h("span", { class: "msg" }, a.message || a.rule_name || "")),
+        dec && dec.words ? h("div", { class: "small finding-decided" }, h("a", { href: `#findings/${dec.id}` }, dec.site_ref), ` ${dec.words}`,
+          dec.snoozed_until && !closed ? " (the finding is snoozed; this alarm is not muted)" : "") : null,
         h("div", { class: "small" }, a.point_dis || a.point_ref || "", a.rule_name ? h("span", { class: "muted" }, a.source === "connector" ? " · connector down: data from it has stopped" : ` · rule: ${a.rule_name}`) : null),
         // #475: when the fault began (or only when it was found), as its finding says it; the alarm's own open after
         h("div", { class: "small muted alarm-start" }, a.start_words || `opened ${fmtEpoch(a.opened_at)}`,
@@ -3355,7 +3371,7 @@
   // a not-judged reason as shown; one that says it already ("not judged for energy: ...") is shown as it is
   // #466: a census of units in the words Today's totals use, from one answer (unit_health.STATES)
   const censusWords = (u) => [["fault", "fault"], ["fault_earlier", "fault earlier (not now)"], ["open_finding", "open finding (raised by hand)"],
-    ["healthy", "healthy"], ["partly_checked", "partly checked"], ["not_judged", "not judged"],
+    ["healthy", "healthy"], ["partly_checked", "partly checked"], ["accepted", "closed as won't fix"], ["not_judged", "not judged"],
     ["not_reporting", "not reporting"], ["out_of_service", "out of service"]].filter(([k]) => u[k]).map(([k, w]) => `${u[k]} ${w}`).join(", ");
   const njText = (reason) => (reason.startsWith("not judged") ? reason : `not judged: ${reason}`);
   // a cost under half a cent but not nothing is "< 0.01", never a bare 0.00 (review round 2)

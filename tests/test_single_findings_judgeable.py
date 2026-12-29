@@ -437,6 +437,19 @@ NAMES_FINDINGS = {
     ("system_page", "<module>"): "words (#554)", ("system_page", "retention"): "words",
     ("unit_health", "estate"): "reads (every site's findings, once a request, #466)",
     ("unit_health", "site_units"): "reads (estate()'s findings)",
+    # #469: a person's decision carried to the other pages; none of them says a fault is on or off from it
+    ("findings", "decided_by_alarm"): "reads (#469): won't fix with its reason, or snoozed until when, of the "
+    "finding holding each alarm: a person's decision, no claim about the fault now (an open alarm's own row says it)",
+    ("findings", "decided_by_fault"): "reads (#469): the same for fault rows; \"the rule still flags it\" only on an "
+    "open period (dashboards._decided_line)",
+    ("findings", "accepted_alarms"): "reads (#469): the alarms only won't-fix findings hold, left out of a dashboard's "
+    "hours by a person's decision: no claim about the fault now",
+    ("findings", "accepted_units"): "reads (#469): with judgeable() for each: a unit says \"its fault on now\" only "
+    "when on, and is not judged (never Healthy) when it can't be judged",
+    ("alarms", "register.ack"): "a route (#469): which new findings hold the acknowledged alarm; acknowledged "
+    "through act() (ack is ungated: a person saw it)",
+    ("dashboards", "_alarm_count"): "words (#469: \"set aside as false findings\"): no statement",
+    ("faults", "_accepted"): "words (#469: \"set aside as false findings\"): no statement",
 }
 
 

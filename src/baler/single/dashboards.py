@@ -538,17 +538,35 @@ def _cost_cell(r: dict, tot: dict):
 NOT_JUDGED = ("not_judged", "not_reporting")  # the states "n of m units not judged" counts (unit_health.caveat)
 
 
-def _faults_tile(app, sites: list | None, equips: list | None, rng: str) -> dict:
-    from baler.single import faults, unit_health
+def _decided_line(d: dict | None, open_: bool) -> str | None:
+    """#469: a fault row's decision; a false finding's "the rule still flags it" only while its period is open."""
+    from baler.single import findings
 
-    f = faults.history(app, rng, sites, equips)
+    if not d or not d.get("line"):
+        return None
+    return d["line"] + (findings.FLAGS if d.get("set_aside") and open_ else "")
+
+
+def _faults_tile(app, sites: list | None, equips: list | None, rng: str, accepted: bool = False) -> dict:
+    """`accepted` (#469): the faults closed as won't fix in the hours and cost; by default left out, and said."""
+    from baler.single import access, faults, findings, unit_health
+
+    f = faults.history(app, rng, sites, equips, accepted=accepted)
+    shown = f["rows"][:50]
+    # #469: a person's decision on the finding of a row (snoozed until when; won't fix, with its reason), on the row
+    said = findings.decided_by_fault(app, {(r["rule_id"], access.to_uri(f"@{r['equip']}")) for r in shown
+                                           if r.get("rule_id") and r.get("equip")})
     return {"kind": "faults", "totals": f["totals"], "by_site": f["by_site"], "range": rng, "resolved": f["resolved"],
-            "rows": [{k: r.get(k) for k in ("rule", "equip_dis", "site_dis", "hours", "cost", "occurrences", "open",
-                                            "evidence", "currency", "cost_per_hour", "cost_basis", "not_costed", "partial",
-                                            "cost_shared_with", "cost_shared_hours", "cost_counted_elsewhere", "cost_below_cent",
-                                            "cost_range", "hours_priced", "hours_unknown", "cost_parts", "schedule",
-                                            "finding_class")}
-                     for r in f["rows"][:50]],
+            "accepted": f["accepted"],
+            "rows": [{**{k: r.get(k) for k in ("rule", "equip_dis", "site_dis", "hours", "cost", "occurrences", "open",
+                                               "evidence", "currency", "cost_per_hour", "cost_basis", "not_costed",
+                                               "partial", "cost_shared_with", "cost_shared_hours",
+                                               "cost_counted_elsewhere", "cost_below_cent", "cost_range",
+                                               "hours_priced", "hours_unknown", "cost_parts", "schedule",
+                                               "finding_class", "accepted")},
+                      "decided": _decided_line(said.get((r.get("rule_id"), access.to_uri(f"@{r['equip']}"))
+                                                        if r.get("equip") else None), r.get("open"))}
+                     for r in shown],
             # equipment a rule couldn't judge now, and how many are healthy (Today's count): not judged is not clean
             "not_judged": [{k: e[k] for k in ("equip", "equip_dis", "site_dis", "state", "says")}
                            | {"not_judged": e["not_judged"] or [{"reason": re.sub("^Not judged: ", "", e["health_words"])}]}
@@ -584,9 +602,15 @@ def _alarms_tile(app, sites: list | None, equips: list | None, rng: str | None =
         dis = {r["id"].id: str(r.get("dis") or r["id"].id) for r in app.backend.read_filter("site", None)}
         rows = [a for a in rows if (sites is None or owner.get(a["point_ref"], (None, None))[0] in sites)
                 and (equips is None or owner.get(a["point_ref"], (None, None))[1] in equips)]
-    return {"kind": "alarms", "open": len(rows),
-            "rows": [{"site": dis.get((owner.get(a["point_ref"]) or (None,))[0]), "point": a["point_dis"], "rule": a["rule_name"], "message": a["message"],
-                      "severity": a["severity"], "opened_at": a["opened_at"],
+    # #469: a fault closed as won't fix is not an open warning: counted apart, and its row says what was decided
+    accepted = sum(a["accepted"] for a in rows)
+    aside = sum(a["set_aside"] for a in rows)  # closed as false findings: not open either, and not "accepted"
+    return {"kind": "alarms", "open": len(rows) - accepted - aside, "accepted": accepted, "set_aside": aside,
+            "rows": [{"site": dis.get((owner.get(a["point_ref"]) or (None,))[0]), "point": a["point_dis"],
+                      "rule": a["rule_name"], "message": a["message"],
+                      "severity": a["severity"], "opened_at": a["opened_at"], "accepted": a["accepted"],
+                      "set_aside": a["set_aside"],
+                      "decided": (a.get("decided") or {}).get("line"),
                       "acked": a["acked_at"] is not None} for a in rows[:200]]}
 
 
@@ -640,7 +664,7 @@ SERVER_TILES = {"alarms": _alarms_tile, "faults": _faults_tile, "energy": _energ
 
 
 def view(app, d: dict, sites: list | None = None, equips: list | None = None, rng: str | None = None,
-         sc=None, hide_rates: bool = False) -> dict:
+         sc=None, hide_rates: bool = False, accepted: bool = False) -> dict:
     """Every tile's data for dashboard `d`, for the given scope (default:
     the dashboard's own; an empty list means the whole portfolio). `sc`: a site-limited caller's
     (baler.single.access.SiteScope): the scope is narrowed to their sites (access.NotFound for one outside
@@ -658,7 +682,7 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
         held = [i for i, t in enumerate(d["tiles"]) if t["type"] == "function"]
         if held:
             got = view(app, {**d, "tiles": [t for t in d["tiles"] if t["type"] != "function"]}, sites, equips, rng, sc,
-                       hide_rates)
+                       hide_rates, accepted)
             rest = iter(got["tiles"])
             got["tiles"] = [{**t, "data": {"kind": "error", "error": access.REFUSED_MESSAGE}}
                             if i in held else next(rest) for i, t in enumerate(d["tiles"])]
@@ -721,7 +745,8 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
     for t, r in zip(tiles, results):
         if t["type"] in SERVER_TILES:
             try:
-                r = SERVER_TILES[t["type"]](app, s_arg, e_arg, rng)
+                r = SERVER_TILES[t["type"]](app, s_arg, e_arg, rng, **({"accepted": accepted}
+                                                                       if t["type"] == "faults" else {}))
             except Exception as exc:  # noqa: BLE001 - one tile's failure stays in that tile
                 r = {"kind": "error", "error": f"{type(exc).__name__}: {exc}"}
         if isinstance(r, dict) and r.get("kind") in ("alarms", "faults") and not_judged():
@@ -744,6 +769,7 @@ def view(app, d: dict, sites: list | None = None, equips: list | None = None, rn
             r = energy.redact(r)
         out.append({**t, "data": r})
     v = {"id": d["id"], "name": d["name"], "range": rng, "resolved": resolved, "scope": {"sites": sites, "equips": equips},
+         "accepted": accepted,
          "generated_at": datetime.now(timezone.utc).isoformat(), "tiles": out, "choices": ch}
     v["provisional"] = provisional(v)  # the report's stamp, shown on the page too
     return v
@@ -1121,9 +1147,12 @@ def _data_word(r: dict) -> str:
 def _alarm_count(d: dict) -> str:
     """The alarms tile's scope, stated: how many were open when the report was made, and if the list is cut."""
     n = d.get("open", len(d["rows"]))
-    cut = f" (the first {len(d['rows'])} listed)" if n > len(d["rows"]) else ""
-    return (f"{n} open alarm{'' if n == 1 else 's'} in scope when this was generated{cut}" if n
-            else "No open alarms in scope when this was generated.")
+    acc, aside = d.get("accepted") or 0, d.get("set_aside") or 0
+    cut = f" (the first {len(d['rows'])} listed)" if n + acc + aside > len(d["rows"]) else ""
+    also = "".join(f"; {k} more {w}, not counted as open" for k, w in (
+        (acc, "closed as won't fix (accepted)"), (aside, "set aside as false findings")) if k)
+    return (f"{n} open alarm{'' if n == 1 else 's'} in scope when this was generated{cut}{also}" if n
+            else f"No open alarms in scope when this was generated{also}.")
 
 
 def _energy_warnings(d: dict) -> list[str]:
@@ -1285,7 +1314,8 @@ def render_html(v: dict) -> str:
         elif kind == "alarms":
             out.append(f'<p class=note>{_alarm_count(d)}</p>')
             out.append(_html_table(["Site", "Point", "Rule", "Severity", "Opened", "Acked"],
-                                   [[a.get("site"), a["point"], a["rule"], a["severity"],
+                                   [[a.get("site"), a["point"], a["rule"],
+                                     a.get("decided") if a.get("accepted") or a.get("set_aside") else a["severity"],
                                      _at(a["opened_at"], tz),
                                      "yes" if a["acked"] else "no"] for a in d["rows"]]) if d["rows"]
                        else "<p class=empty>No open alarms.</p>")
@@ -1315,9 +1345,12 @@ def render_html(v: dict) -> str:
                           if tot["cost"] is not None or tot.get("cost_by_currency") or tot.get("cost_ranges") else "")
                        + "</small></p>")
             out.append(_html_table(["Rule", "Equip", "Site", "Hours", _cost_head(tot)],
-                                   [[r["rule"], r["equip_dis"], r["site_dis"], _fault_hours(r),
+                                   [[r["rule"], r["equip_dis"] + (f" ({r['decided']})" if r.get("decided") else ""),
+                                     r["site_dis"], _fault_hours(r),
                                      _fault_cost(r) if r.get("cost") is None else _cost_cell(r, tot)]
                                     for r in d["rows"]]) if d["rows"] else "<p class=empty>No faults in this period.</p>")
+            if d.get("accepted"):  # #469: whether the faults closed as won't fix are in these figures
+                out.append(f'<p class="note accepted">{html.escape(d["accepted"]["words"])}</p>')
             out += [f"<p class=note>{html.escape(x)}</p>" for x in _not_judged_lines(d)]
             out += [f"<p class=note>{html.escape(x)}</p>" for x in _data_quality_lines(d)]
         out += [f'<p class=warn><b>{html.escape(label)}</b>: {html.escape(w)}</p>' for label, w in _tile_marks(d)]
@@ -1377,7 +1410,9 @@ def render_text(v: dict) -> str:
             lines += [f"  NOT TRUSTED: {w}" for w in _not_trusted(d)]
         elif kind == "alarms":
             lines.append(f"  {_alarm_count(d)}")
-            lines += [f"  {a['severity']}: {a['site'] + ': ' if a.get('site') else ''}{a['point']} - {a['message']}" for a in d["rows"]]
+            lines += [f"  {a.get('decided') if a.get('accepted') or a.get('set_aside') else a['severity']}: "
+                      f"{a['site'] + ': ' if a.get('site') else ''}{a['point']} - {a['message']}"
+                      for a in d["rows"]]
         elif kind == "energy":
             lines.append(f"  {_fmt(d['totals']['kwh'])} kWh, cost {_money(d['totals'])}"
                          + (f" {_energy_only(d)}" if _energy_only(d) else ""))
@@ -1389,6 +1424,7 @@ def render_text(v: dict) -> str:
             lines += [f"  {r['rule']} on {r['equip_dis']}: {_fault_hours(r, ' h')}, cost "
                       f"{_fmt(_fault_cost(r) if r.get('cost') is None else _cost_cell(r, d['totals']))}"
                       for r in d["rows"][:20]]
+            lines += [f"  {d['accepted']['words']}"] if d.get("accepted") else []
             lines += ["  " + x for x in _not_judged_lines(d)]
             lines += ["  " + x for x in _data_quality_lines(d)]
         elif kind == "error":
@@ -1523,7 +1559,9 @@ def register(app) -> None:
         try:
             # the printable report may be passed on to anyone: it hides the rates whenever the setting is on
             hide = energy.hide_rates(None if parts[2] == "report" else claims)
-            v = view(app, d, _list_arg(query, "sites"), _list_arg(query, "equips"), rng, sc, hide) \
+            # #469: ?accepted=include puts the faults closed as won't fix in the hours and cost (default: left out)
+            v = view(app, d, _list_arg(query, "sites"), _list_arg(query, "equips"), rng, sc, hide,
+                     (query.get("accepted") or [""])[0] == "include") \
                 if parts[2] in ("data", "report") else None
         except access.NotFound as exc:
             send_json(h, 404, {"error": str(exc)})

@@ -503,7 +503,7 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
 
 HEALTH_PARTS = (("fault", "fault"), ("fault_earlier", "fault earlier (not now)"),
                 ("open_finding", "open finding (raised by hand)"), ("healthy", "healthy"),
-                ("partly_checked", "partly checked"), ("not_judged", "not judged"), ("not_reporting", "not reporting"),
+                ("partly_checked", "partly checked"), ("accepted", "closed as won't fix"), ("not_judged", "not judged"), ("not_reporting", "not reporting"),
                 ("never_reported", "never reported"), ("out_of_service", "out of service"))
 
 

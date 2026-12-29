@@ -160,7 +160,7 @@
     const cell = (k, label) => h("span", { class: `mv-total mv-${k}` }, h("b", {}, String(t[k])), ` ${label}`);
     return card("All units", h("p", { class: "mv-totals" }, cell("fault", "fault"), cell("fault_earlier", "fault earlier (not now)"),
       cell("open_finding", "open finding (raised by hand)"), cell("healthy", "healthy"),
-      cell("partly_checked", "partly checked"), cell("not_judged", "not judged"), cell("not_reporting", "not reporting"), cell("out_of_service", "out of service"),
+      cell("partly_checked", "partly checked"), cell("accepted", "closed as won't fix"), cell("not_judged", "not judged"), cell("not_reporting", "not reporting"), cell("out_of_service", "out of service"),
       h("span", { class: "muted" }, ` = ${t.units} units`),
       // #466: apart from the states, how many had every check for their kind run (the only "judged" in a total)
       t.fully_checked != null ? h("span", { class: "muted mv-fully-checked" }, ` · ${t.fully_checked} of ${t.units} fully checked`) : null),
@@ -353,6 +353,9 @@
       h("h1", {}, `${f.ref} ${f.title}`),
       h("p", { class: "muted" }, f.location || ""),
       h("p", {}, h("b", {}, f.state_word), " · ", f.sentence, f.snoozed ? ` · snoozed until ${f.snooze_local}` : ""),
+      // #469: a mute on its alarms (Alarms page): not notified until then; a mute is not the finding's snooze
+      (f.alarm_mutes || []).length ? h("p", { class: "small muted", id: "finding-alarm-mutes" }, f.alarm_mutes.map((m) =>
+        `Its alarm is muted by ${m.who} until ${m.until_local}: ${m.reason} (not notified until then${f.snoozed ? "" : "; the finding is not snoozed"})`).join("; ")) : null,
       // #482: why it was closed as won't fix
       f.wontfix_words ? h("p", { id: "finding-wontfix" }, h("b", {}, "Won't fix, reason: "), f.wontfix_words,
         f.duplicate_of ? [" of ", f.duplicate_of.id ? h("a", { href: `#findings/${f.duplicate_of.id}`, class: "duplicate-of" }, f.duplicate_of.ref)

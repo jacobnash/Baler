@@ -109,12 +109,15 @@ def reason(code: str, words: str) -> dict:
     return {"code": code, "words": words}
 
 
-STATES = ("fault", "fault_earlier", "open_finding", "healthy", "partly_checked", "not_judged", "not_reporting",
-          "out_of_service")
+# #469: "accepted": nothing else on it now but a fault a person closed as won't fix (accepted, or set aside as a
+# false finding): never counted healthy, said with what was decided
+STATES = ("fault", "fault_earlier", "open_finding", "healthy", "partly_checked", "accepted", "not_judged",
+          "not_reporting", "out_of_service")
 # Each state in the words Today's header uses (a list joined with commas: no comma inside one): a census said
 # anywhere else (the dashboard tile, the Alarms page)
 STATE_WORDS = {"fault": "fault", "fault_earlier": "fault earlier (not now)", "open_finding": "open finding (raised by hand)",
-               "healthy": "healthy", "partly_checked": "partly checked", "not_judged": "not judged",
+               "healthy": "healthy", "partly_checked": "partly checked", "accepted": "closed as won't fix",
+               "not_judged": "not judged",
                "not_reporting": "not reporting", "out_of_service": "out of service"}
 
 
@@ -860,6 +863,9 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str, 
             by_hand.setdefault(f["subject"], []).append((f["ref"], fx.WORDS[f["state"]].lower()))
         elif f["kind"] != "data" and f["state"] not in fx.CLOSED and f["subject"].startswith("urn:"):
             open_by.setdefault(f["subject"], []).append(f)
+    # #469: what a person decided on a unit's findings: closed as won't fix with its fault on now (never "Healthy"
+    # then: the decision is said instead), and snoozed until when
+    accepted = fx.accepted_units(app, site, now)
     out = []
     for r in equips:
         e = ha.ref_to_uri(r["id"].id)
@@ -948,6 +954,24 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str, 
                 st, why = "healthy", "Healthy"
             if mine_open and not on and not denied and st not in ("fault_earlier",):  # the earlier fault, still said
                 why += " · fault earlier, not now"
+        # "on now" only on judgeable()'s positive verdict; one that can't be judged now says so, never "on" or
+        # "Healthy"; one judged not on says nothing (the unit's own state says it)
+        took = [d for d in accepted.get(e, []) if d["on"]]
+        unsure = [d for d in accepted.get(e, []) if d["not_judged"]]
+        said_took = [d["line"] + (fx.FLAGS if d.get("set_aside") else ", its fault on now") for d in took]
+        said_took += [f"{d['line']}; {d['not_judged']}" for d in unsure]
+        if took and st in ("healthy", "partly_checked"):  # its only problem now is one a person closed: own count
+            st = "accepted"
+            why = "; ".join(f"{w[:1].upper()}{w[1:]}" for w in said_took) + (f" · checked {partly}" if partly else "")
+        elif unsure and st in ("healthy", "partly_checked"):  # never "Healthy" beside a fault not judged now
+            reasons += [reason("finding_not_judged", f"Won't-fix finding {d['ref']}, {d['not_judged']}")
+                        for d in unsure]
+            st, why = "not_judged", "Not judged: " + "; ".join(said_took)
+        elif said_took:
+            why += " · " + "; ".join(said_took)
+        snoozed = [f for f in open_by.get(e, []) if f.get("snoozed")]
+        if snoozed:
+            why += " · " + "; ".join(f"{f['ref']} snoozed until {f['snooze_local']}" for f in snoozed)
         if hand and st not in ("open_finding",):
             why += " · raised by hand: " + ", ".join(f"{ref} ({w}; no rule judges it)" for ref, w in hand)
         if off and st not in ("out_of_service",):
@@ -967,7 +991,8 @@ def units(app, site: str, findings: list[dict], rep: dict, now: float, tz: str, 
                     "went_quiet": bool(st == "not_reporting" and last),
                     # a fault earlier known only from stored history (#396): the census says how many
                     "from_history": bool(st == "fault_earlier" and said and None not in said),
-                    "by_hand": [ref for ref, _w in hand]})
+                    "by_hand": [ref for ref, _w in hand],
+                    "accepted": [d["ref"] for d in took]})
     return sorted(out, key=lambda x: x["dis"].lower())
 
 

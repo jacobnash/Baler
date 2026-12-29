@@ -1981,6 +1981,12 @@ def list_alarms(app, state: str = "open", scope=None, now: float | None = None) 
     # cannot be checked, rule changed), read for the whole page at once (held_states); one no finding holds says
     # when it stopped, in its site's clock (the shared formatter)
     held = held_states(app, [r[0] for r in rows if r[7] is not None], now)
+    # #469: what a person decided on the finding holding each (won't fix, with its reason; snoozed until when)
+    decided = fx.decided_by_alarm(app, [r[0] for r in rows], now)
+    for r in rows:  # set aside as a false finding, its alarm still open: the rule flags it now, said so
+        d = decided.get(r[0])
+        if d and d["set_aside"] and r[7] is None:
+            decided[r[0]] = {**d, "words": d["words"] + fx.FLAGS, "line": d["line"] + fx.FLAGS}
 
     def _ended(aid, cleared, uri):
         if cleared is None:
@@ -2008,7 +2014,9 @@ def list_alarms(app, state: str = "open", scope=None, now: float | None = None) 
              "source": source(r[1]), "point_ref": ref, "point_dis": dis.get(ref) or conn_names.get(r[3]) or ref,
              "message": r[4], "severity": r[5], "opened_at": r[6], "cleared_at": r[7], "acked_at": r[8],
              "acked_by": r[9], "continues": r[10], "cleared_why": r[11], "began": r[12] or r[6],
-             "inputs_valid": r[13], **_start(r[0], r[3]), **_ended(r[0], r[7], r[3])}
+             "inputs_valid": r[13], **_start(r[0], r[3]), **_ended(r[0], r[7], r[3]),
+             "decided": decided.get(r[0]), "accepted": bool((decided.get(r[0]) or {}).get("accepted")),
+             "set_aside": bool((decided.get(r[0]) or {}).get("set_aside"))}
             for r, ref in zip(rows, refs)]
 
 
@@ -2300,10 +2308,23 @@ def register(app) -> None:
             if row is None or not sc.allows(row[0]):
                 send_json(h, 404, {"ok": False, "error": "no such alarm"})
                 return
+        now = time.time()
         with app.pool.connection() as conn:
             n = conn.execute("UPDATE alarms SET acked_at = ?, acked_by = ? WHERE id = ? AND acked_at IS NULL",
-                             (time.time(), who, int(parts[1]))).rowcount
+                             (now, who, int(parts[1]))).rowcount
             there = n or conn.execute("SELECT 1 FROM alarms WHERE id = ?", (int(parts[1]),)).fetchone()
+            new = [f for (f,) in conn.execute("SELECT DISTINCT f.id FROM finding_occurrences o JOIN findings f ON f.id = "
+                                              "o.finding_id WHERE o.alarm_id = ? AND f.kind != 'manual' AND f.state = "
+                                              "'new'", (int(parts[1]),))] if n else []
+        if new:  # #469: its finding is acknowledged with it, by the same person at the same time
+            from baler.single import findings as fx
+
+            actor = {**fx.actor_of(app, claims), "who": who}
+            for fid in new:
+                try:
+                    fx.act(app, fid, "ack", {"note": "acknowledged with its alarm"}, actor, now)
+                except fx.FindingError:  # changed meanwhile: it says its own state
+                    pass
         if n:
             send_json(h, 200, {"ok": True})
         else:  # said in words, as every other refusal is

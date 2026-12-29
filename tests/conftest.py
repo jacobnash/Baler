@@ -207,6 +207,7 @@ SLOW_FILES = {
     "tests/test_single_findings_dates.py": 57.0,  # measured locally: rule packs replayed and judged on a served site
     "tests/test_single_findings_window.py": 36.0,  # measured locally: the same, with readings drawn for the charts
     "tests/test_single_findings_actions.py": 36.0,  # measured locally: one browser run per finding dialog
+    "tests/test_single_state_carry.py": 21.0,  # measured locally: a served site, each action read on four pages, a browser run
     "tests/test_single_demo_fast.py": 191.0,
     "tests/test_single_calcs_periods.py": 154.0,
     "tests/test_hs_decisions.py": 131.0,
