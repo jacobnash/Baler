@@ -34,6 +34,8 @@
     h("a", { href: `#findings/${x.id}` }, chip(x.chip, (x.chip || "").toLowerCase().replace(/[^a-z]/g, "") || "cost"),
       " ", h("b", {}, x.title)),
     h("div", { class: "small" }, x.state_word, " · ", x.age, x.owner ? ` · with ${x.owner}` : "", x.new ? [" ", chip("new", "new")] : null),
+    // #390: what to do next, from what the finding holds (findings_morning.next_step)
+    x.next ? h("div", { class: "small mv-next" }, h("b", {}, "Next: "), x.next) : null,
     extra || null);
 
   // the System line's words for n data and connection items: findings.system_words says the same (change them together)
@@ -138,8 +140,12 @@
     const head = `Top findings (${t.shown} of ${t.of})`;
     if (!m.top.length) return card(head, h("p", { class: "muted small" }, "No open findings to show."));
     const left = notShown(t);
+    // #420: what the cap held back cannot be missed when it is on now or raised by hand, and its link opens exactly
+    // those findings, at this site
+    const lo = t.left_out || {}, n = (t.left_out_ids || []).length;
     return card(head, h("ol", { class: "mv-list", id: "mv-top" }, m.top.map((x) => findingRow(x))),
-      left ? h("p", { class: "small", id: "mv-left-out" }, left, h("a", { href: "#findings" }, "See them in Findings")) : null,
+      left ? h("p", { class: lo.now || lo.by_hand ? "warn mv-left-out" : "small mv-left-out", id: "mv-left-out" }, h("b", {}, left),
+        h("a", { href: t.link || "#findings" }, n ? `Show ${n === 1 ? "it" : `these ${n}`} in Findings` : "See them in Findings")) : null,
       h("p", { class: "small muted" }, `Ranked: ${t.rule}. `, h("a", { href: "#findings" }, "All findings")));
   }
 
@@ -171,21 +177,24 @@
       `${n} of the ${t.fault_earlier} "fault earlier" ${n === 1 ? "unit is" : "units are"} counted from findings found in past readings (faults that cleared within the last ${m.history_days} days, in readings Baler already held).`) : null)(
       m.units.filter((u) => u.from_history).length),
     h("details", {}, h("summary", { class: "small" }, "Every unit"),
-      h("ul", { class: "small" }, m.units.map((u) => h("li", {}, h("b", {}, u.dis), `: ${u.words}`)))));
+      h("ul", { class: "small" }, m.units.map((u) => h("li", { "data-unit": u.equip }, h("b", {}, u.dis), `: ${u.words}`,
+        // #390: a unit in fault opens the finding that leads its faults, and says what to do next
+        u.finding ? [" · ", h("a", { href: `#findings/${u.finding.id}` }, u.finding.ref), u.next ? h("span", { class: "mv-next" }, ` · Next: ${u.next}`) : ""] : null)))));
   }
 
   function sinceBlock(m) {
     const k = m.marks;
-    // found in stored history (#396): recorded since, but read from history already stored, never "New"
-    const lines = [["New", k.new], ["Found in past readings, not new", k.found_in_history || []], ["Cleared", k.cleared], ["Came back", k.came_back], ["Reported fixed", k.reported_fixed],
-      ["Done by the last shift", k.done_by_last_shift]].filter(([, xs]) => xs.length);
+    // #415: one line a finding, under the heading that matters most now (findings_morning.SINCE_ORDER), its words
+    // saying what happened to it in order; a heading's count is of findings. Found in past readings (#396): never "New"
+    const lines = [["Came back", k.came_back], ["Came back on", k.came_back_on || []], ["Reported fixed", k.reported_fixed],
+      ["Cleared", k.cleared], ["New", k.new], ["Found in past readings, not new", k.found_in_history || []],
+      ["Done by the last shift", k.done_by_last_shift]].filter(([, xs]) => xs && xs.length);
     const quiet = k.went_quiet.length ? h("li", {}, h("b", {}, "Went quiet: "), k.went_quiet.map((u) => `${u.dis} (${u.last_local})`).join(", ")) : null;
     if (!lines.length && !quiet) return card("Since last shift", h("p", { class: "muted small" }, "Nothing changed."));
-    return card("Since last shift", h("ul", { class: "small" }, lines.map(([label, xs]) => h("li", {}, h("b", {}, `${label}: `),
-      xs.flatMap((x, i) => [i ? ", " : "", h("a", { href: `#findings/${x.id}` }, x.ref),
-        // New: its state in the words Today's list says it ("Not judged since ...")
-        (label === "New" || label.startsWith("Found")) && x.state_word ? h("span", { class: "mv-state" }, ` (${x.state_word})`) : "",
-        x.who ? ` (${x.who}${x.action && label.startsWith("Done") ? `: ${x.action}` : ""})` : ""]))), quiet));
+    return card("Since last shift", h("ul", { class: "small", id: "mv-since-list" }, lines.map(([label, xs]) => h("li", {}, h("b", {}, `${label} (${xs.length}): `),
+      xs.flatMap((x, i) => [i ? "; " : "", h("a", { href: `#findings/${x.id}` }, x.ref),
+        // its words, and where it was first recorded in the period its state as Today's list says it
+        h("span", { class: "mv-state" }, ` (${x.words || x.action}${(label === "New" || label.startsWith("Found")) && x.state_word ? ` · ${x.state_word}` : ""})`)]))), quiet));
   }
 
   // ------------------------------------------------------------ the findings list and one finding
@@ -232,12 +241,17 @@
     const only = !system && qs ? new URLSearchParams(qs) : null;
     const of = only && only.get("rule") ? ["rule", "site", "outcome", "from", "to"].filter((k) => only.get(k))
       .map((k) => `&${k}=${encodeURIComponent(only.get(k))}`).join("") : "";
-    try { ({ data: rows } = await api("GET", of ? `/findings?state=all${of}` : `/findings?state=${STATE}${q}`)); }
+    // #420: from Today's "Not shown": exactly the open findings it held back, at its site (of those this account reads):
+    // the server picks them, by id and site, whatever the size of the estate
+    const picked = !of && only && only.get("ids") ? new Set(only.get("ids").split(",").map(Number)) : null;
+    const pickedQ = picked ? `/findings?state=open&limit=2000&site=${encodeURIComponent(only.get("site") || "")}&ids=${[...picked].join(",")}` : "";
+    try { ({ data: rows } = await api("GET", of ? `/findings?state=all${of}` : picked ? pickedQ : `/findings?state=${STATE}${q}`)); }
     catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error" }, e.message)); return; }
     if (!ok()) return;
+    if (picked) rows = rows.filter((f) => picked.has(f.id) && f.site === only.get("site"));
     if (system && STATE === "open") rows = rows.filter((f) => f.occurring);
     // #557: only what is happening now, on the list itself (a System page or a rule's count is its own list)
-    const nowBox = !system && !of;
+    const nowBox = !system && !of && !picked;
     // only of the Open view: a closed finding is never on now, so Closed and All are never cut by it
     const NOW_ONLY = nowBox && STATE === "open" && nowOnly();
     // #405: one site's findings, chosen here and kept in this browser; the choice lists the sites the list holds
@@ -261,7 +275,7 @@
     // #398: an operator's list is the building; the data and connection items are one System line that opens in
     // place, counted as Today counts them (the ones on now, of the open). An admin, who keeps the system running,
     // sees them in the list as before; the export has them all
-    const split = !system && !of && UI.role() !== "admin";
+    const split = !system && !of && !picked && UI.role() !== "admin";
     const sysRows = split ? rows.filter((f) => f.kind === "data" && (STATE !== "open" || f.occurring)) : [];
     if (split) rows = rows.filter((f) => f.kind !== "data");
     const notNow = NOW_ONLY ? rows.filter((f) => !f.occurring).length : 0;  // (the System line counts its own)
@@ -314,6 +328,8 @@
         of ? h("p", { class: "small", id: "findings-of-rule" }, `Only the findings “${only.get("name") || only.get("rule")}” raised in the past ${only.get("period") || "period"}`,
           `, ${{ confirmed: "confirmed fixed", false: "closed as false findings", other: "closed as by design or accepted",
             open: "still open" }[only.get("outcome")] || "open or closed"} (${rows.length}). `, h("a", { href: "#findings" }, "All findings")) : null,
+        picked ? h("p", { class: "small", id: "findings-today-left" }, `Only the ${rows.length} open finding${rows.length !== 1 ? "s" : ""} Today did not show${rows.length ? ` for ${rows[0].site_dis}` : ""}. `,
+          h("a", { href: "#findings" }, "All findings")) : null,
         sysLine, pastNote, zoneLine, table]
         .filter(Boolean));  // replaceChildren writes a null as the text "null"
   }

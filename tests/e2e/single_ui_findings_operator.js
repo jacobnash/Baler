@@ -46,13 +46,14 @@ const W = 15000;  // waits for what may not be there
   await part("Since last shift says each new finding's state", async () => {  // the review of 26d6670, LOW 5
     const got = await p.evaluate(() => {
       const card = [...document.querySelectorAll("#view-today section")].find((s) => s.querySelector("h2")?.textContent === "Since last shift");
-      const li = card && [...card.querySelectorAll("li")].find((l) => l.textContent.startsWith("New:"));
+      const li = card && [...card.querySelectorAll("li")].find((l) => /^New \(\d+\): /.test(l.textContent));  // #415: its count
       const rows = [...document.querySelectorAll("#view-today .mv-row")].map((r) => [r.dataset.finding, r.querySelector(".small")?.textContent || ""]);
       return li ? [...li.querySelectorAll("a")].map((a) => [a.getAttribute("href").split("/").pop(), a.nextSibling?.textContent || "",
         (rows.find(([id]) => id === a.getAttribute("href").split("/").pop()) || [])[1]]) : null;
     });
     check(got && got.length && got.every(([, said]) => /^ \(.+\)$/.test(said)), `each new one has its state: ${JSON.stringify(got)}`);
-    check(got.every(([, said, row]) => !row || row.startsWith(said.slice(2, -1))), `in the words the Today list says it: ${JSON.stringify(got)}`);
+    // #415: its line says what happened to it, then its state as the Today list says it
+    check(got.every(([, said, row]) => !row || row.startsWith(said.slice(2, -1).split(" · ").pop())), `in the words the Today list says it: ${JSON.stringify(got)}`);
     if (SHOTS) {
       const card = p.locator("#view-today section", { hasText: "Since last shift" }).first();
       await card.screenshot({ path: `${SHOTS}/today-since-last-shift.png` });

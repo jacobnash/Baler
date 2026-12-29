@@ -10,15 +10,17 @@ with no chart. In order:
                     occupied, with the unit serving each (thresholds are ours, not from a standard)
     4 overrides     levels Baler holds and manual levels the controllers report, new ones first
     5 top findings  safety (never capped), then at most five of the rest, in the order RANKED says: happening
-                    now, raised by hand and still open, not judged, not happening now; within each: comfort
-                    likely, cost per day (costed before not costed), oldest first. Each row says why it ranks
-                    where it does; top_of.left_out counts what the cap left out, by group, and the page says it
+                    now, raised by hand and still open (at most two places while others wait, #420), not judged,
+                    not happening now; within each: comfort likely, cost per day (costed before not costed),
+                    oldest first. Each row says why it ranks where it does, and what to do next (next_step, #390);
+                    top_of.left_out counts what the cap left out, by group, and the page says it, with a link to
+                    exactly those findings (top_of.link)
     6 came back     recurred, fixed and waiting for data, ready to confirm, overdue
     7 not checked   units not reporting or not judged, with the reason in words (#389: "Not checked", never
                     healthy, never a fault); the data items are the System line's
     8 totals        fault, fault earlier (not now), open finding (raised by hand), healthy, partly checked (no
                     fault on the checks that could run, #466), not judged, not reporting, out of service: they add
-                    up to the unit count
+                    up to the unit count; a unit in fault links its leading finding and says its next step
 
 Every unit carries exactly one state in words (§5.3), from THE one definition (unit_health.units, #403): healthy
 only if every rule that applies to it ran inside its window and found nothing. "Not judged" and "not reporting"
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from urllib.parse import quote
 
@@ -50,8 +53,10 @@ CAP = 5
 RANKED = (
     "safety findings first, all of them (those here cannot be judged now or are not on now, in that order, oldest "
     "first; the others are under Action now); then up to five more: faults on now, then findings raised by hand "
-    "and still open, then findings that cannot be judged now, then faults not on now; within each: comfort "
-    "first, then the highest cost a day (one with a cost before one without), then the oldest")
+    "and still open (at most two of the five while other findings wait), then findings that cannot be judged now, "
+    "then faults not on now; within each: comfort first, then the highest cost a day (one with a cost before one "
+    "without), then the oldest")
+BY_HAND_PLACES = 2  # #420: RANKED's "at most two": old complaints never take every place from the rule findings
 # attention()'s answers, in the order they rank: a fault happening now is above every finding raised by hand
 GROUP = {"now": 0, "by_hand": 1, "not_judged": 2, "not_now": 3}
 STOPPED_RULES = ("ahu_fan_mismatch", "chiller_mismatch")
@@ -325,7 +330,49 @@ def rank(f: dict, comfort_equips: set[str]) -> tuple[tuple, str]:
             f["number"]), chip
 
 
-def _item(f: dict, chip: str | None, now: float, cutoff: float) -> dict:
+def _places(rest: list) -> list:
+    """#420: the CAP places of the ranked list (safety apart), in its order: findings raised by hand take at most
+    BY_HAND_PLACES of them while other findings wait, and every place nothing else wants."""
+    hand = [f["id"] for _kc, f in rest if attention(f) == "by_hand"]
+    keep = set(hand[:max(BY_HAND_PLACES, CAP - (len(rest) - len(hand)))])
+    return [x for x in rest if attention(x[1]) != "by_hand" or x[1]["id"] in keep][:CAP]
+
+
+def next_step(f: dict, can_act: bool = True) -> str | None:
+    """#390: what to do next with a finding, in a few words, from what it already holds, never beside its row
+    saying otherwise. A repair reported: its check, as the check stands (its data stopped: the finding's own
+    not-judged words; conditions not seen: which); an owner: who and by when; new with nobody on it: acknowledge it;
+    else its "Check first" advice (the first sentence); else that nobody has it yet. A reader who cannot act
+    (can_act False) is given only what the finding's state says, never an instruction. None for one closed."""
+    cs = f.get("check_state") or {}
+    st = cs.get("status")
+    if f["state"] in fx.CLOSED:
+        return None
+    if f["state"] == "fixed":
+        if st == "not_judged":
+            return f"{(f.get('judgeable') or {}).get('words') or cs.get('reason')}: the repair check cannot run"
+        if st == "still_on":
+            return ("look again: " if can_act else "") + "the fault is still on after the repair"
+        if st == "ready":
+            return "confirm the repair" if can_act else "the repair is ready to be confirmed"
+        if st == "manual":
+            return "confirm the repair" if can_act else "the repair waits for a person to confirm it"
+        if cs.get("reason"):  # conditions not seen since the fix, a clock restarted: in the check's own words
+            return f"waiting on the repair check: {cs['reason']}"
+        return f"waiting on the repair check ({cs.get('days_clear', 0)} of {cs.get('of', '?')} days clear)"
+    if f.get("owner_name"):
+        return f"assigned to {f['owner_name']}" + (f", due {f['due_local']}" if f.get("due_local") else "")
+    if not can_act:
+        return None
+    if f["state"] == "new":
+        return "acknowledge"
+    advice = (f.get("action") or "").strip()
+    if advice:
+        return "check first: " + re.split(r"(?<=[.!?])\s", advice, maxsplit=1)[0]
+    return "assign it to someone"
+
+
+def _item(f: dict, chip: str | None, now: float, cutoff: float, can_act: bool = True) -> dict:
     return {"id": f["id"], "ref": f["ref"], "title": f["title"], "equip_dis": f["equip_dis"], "location": f["location"],
             "class": f["class"], "state": f["state"], "state_word": f["state_word"], "occurring": f["occurring"],
             # #475: since when, or only when it was found, as every page says it (fault_dates, through public())
@@ -336,7 +383,22 @@ def _item(f: dict, chip: str | None, now: float, cutoff: float) -> dict:
             "new": (f["first_seen"] > cutoff or f["created_at"] > cutoff) and not f.get("from_history"),
             "check": f.get("check_state"),
             "judgeable": f["judgeable"], "can_verify": f["can_verify"],
-            "cost": f.get("cost"), "action": f["action"], "from_history": f.get("from_history")}
+            "cost": f.get("cost"), "action": f["action"], "from_history": f.get("from_history"),
+            "next": next_step(f, can_act)}
+
+
+def _unit_next(units: list[dict], every: list[dict], can_act: bool = True) -> None:
+    """#390: each unit in fault names the finding on now that leads its faults (safety first, then the oldest) and
+    its next step (next_step); only from the findings the reader's list holds."""
+    for u in units:
+        if u["state"] != "fault":
+            continue
+        on = sorted((f for f in every if f["subject"] == u["equip"] and f["kind"] != "data"
+                     and f["state"] not in fx.CLOSED and (f.get("judgeable") or {}).get("on")),
+                    key=lambda f: (f["class"] != "safety", f["first_seen"], f["number"]))
+        if on:
+            u["finding"] = {"id": on[0]["id"], "ref": on[0]["ref"]}
+            u["next"] = next_step(on[0], can_act)
 
 
 NOTICE_WORDS = {"stopped_by_hand": "stopped by hand", "driver_missing": "cannot run: its driver is not installed",
@@ -389,6 +451,8 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
     every = fx.listing(app, sc, uri, "all", now, closed_since=cutoff)  # never every finding ever closed
     rules = fx.all_rules(app)
     units = _equip_states(app, uri, every, rep, now, tz)
+    can_act = claims.get("role") in ("operator", "admin")
+    _unit_next(units, every, can_act)
     zones = _zones(app, uri, now, tz)
     comfort_equips = {z["equip"] for z in zones} | {z["ahu"] for z in zones if z["ahu"]}
     live = [f for f in every if f["kind"] != "data"]
@@ -405,17 +469,19 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
         now_on = f["judgeable"].get("on") or (f["kind"] == "manual" and f["class"] == "safety")
         if now_on and (f["class"] == "safety" or stopped(f) or sev == "critical"):
             word = "Stopped, should be running" if stopped(f) else f["state_word"]
-            action_now.append({**_item(f, "SAFETY" if f["class"] == "safety" else "ALARM", now, cutoff),
+            action_now.append({**_item(f, "SAFETY" if f["class"] == "safety" else "ALARM", now, cutoff, can_act),
                                "state_word": word})
             continue
         top_pool.append(f)
     ranked = sorted(((rank(f, comfort_equips), f) for f in top_pool), key=lambda x: x[0][0])
     safety = [x for x in ranked if x[1]["class"] == "safety"]
     rest = [x for x in ranked if x[1]["class"] != "safety"]
-    top = [_item(f, chip, now, cutoff) for (_k, chip), f in safety + rest[:CAP]]
+    shown = _places(rest)
+    held = [x for x in rest if x[1]["id"] not in {f["id"] for _kc, f in shown}]
+    top = [_item(f, chip, now, cutoff, can_act) for (_k, chip), f in safety + shown]
     left_out = dict.fromkeys(GROUP, 0)  # what the cap holds back, by attention(): never silently missing
     not_now_out: dict[str, int] = {}  # #472: the "not now" ones held back, by which of the four they are
-    for _kc, f in rest[CAP:]:
+    for _kc, f in held:
         # #472 review M1: counted as each item says itself: one fault_dates.not_now places (a rule switched off,
         # a check that can't run now) by its state, never as "not judged" beside an item that says "Rule switched off"
         group = "not_now" if f.get("not_now") else attention(f)
@@ -442,10 +508,10 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
             kind, words = "overdue", f"Overdue: due {f['due_local']}, with {f['owner_name']}"
         else:
             continue
-        came_back.append({**_item(f, None, now, cutoff), "kind": kind, "words": words})
+        came_back.append({**_item(f, None, now, cutoff, can_act), "kind": kind, "words": words})
     order = {"recurred": 0, "still_on": 1, "ready": 2, "overdue": 3, "waiting": 4}
     came_back.sort(key=lambda x: order[x["kind"]])
-    data_items = [_item(f, "DATA", now, cutoff) for f in every if f["kind"] == "data" and f["occurring"]
+    data_items = [_item(f, "DATA", now, cutoff, can_act) for f in every if f["kind"] == "data" and f["occurring"]
                   and f["state"] not in fx.CLOSED]
     cant = [u for u in units if u["state"] in ("not_reporting", "not_judged")]
     totals = {k: sum(1 for u in units if u["state"] == k) for k in unit_health.STATES}
@@ -459,7 +525,7 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
             not_judged_by[code] = not_judged_by.get(code, 0) + 1
         for code in dict.fromkeys(x["code"] for x in u["not_checked"]):
             not_checked_by[code] = not_checked_by.get(code, 0) + 1
-    marks = _since(app, every, units, cutoff, me["who"], tz)
+    marks = _since(app, every, units, cutoff, me["who"], tz, now)
     with app.pool.connection() as conn:
         rows = conn.execute("SELECT id, text, who, at, done FROM shift_notes WHERE site = ? AND dismissed_at IS NULL "
                             "ORDER BY at DESC", (uri,)).fetchall()
@@ -470,7 +536,6 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
         if record and claims.get("role") in ("operator", "admin") and claims.get("kind") in (None, "user"):
             conn.execute("INSERT INTO morning_visits (site, who, role, at) VALUES (?,?,?,?) ON CONFLICT (site, who) "
                          "DO UPDATE SET at = excluded.at, role = excluded.role", (uri, me["email"] or me["who"], claims["role"], now))
-    can_act = claims.get("role") in ("operator", "admin")
     pool_n = len(top_pool)
     told = _connection_notices(app, uri, tz)
     said = ([fx.system_words(len(data_items))] if data_items else []) + [n["words"] for n in told]
@@ -484,6 +549,10 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
         "overrides": _overrides(app, uri, rep, cutoff, now, tz), "top": top,
         "top_of": {"shown": len(top), "of": pool_n, "safety": len(safety), "cap": CAP, "left_out": left_out,
                    "left_out_not_now": not_now_out,
+                   # #420: exactly the findings held back, and the Findings list showing only those, at this site
+                   "left_out_ids": [f["id"] for _kc, f in held],
+                   "link": (f"#findings/?site={quote(uri, safe='')}&ids={','.join(str(f['id']) for _kc, f in held)}"
+                            if held else None),
                    "rule": RANKED},
         "came_back": came_back, "cant_vouch": cant, "not_judged_by": not_judged_by,
         "not_checked_by": not_checked_by, "data_items": data_items, "totals": totals, "units": units,
@@ -525,7 +594,14 @@ def health(units: list[dict]) -> dict:
     return {"units": len(units), **n, "fully_checked": full, "words": words}
 
 
-def _since(app, every: list[dict], units: list[dict], cutoff: float, me: str, tz: str) -> dict:
+PEOPLE = ("user", "key", "link")  # who_kind of a person's action (a key's and a repair link's too)
+DONE = ("acknowledged", "assigned", "sent", "snoozed", "won't fix", "verified", "changed")
+# "Since last shift"'s headings, the one that matters most first: a finding is under the first that fits (#415)
+SINCE_ORDER = ("came_back", "came_back_on", "reported_fixed", "cleared", "new", "found_in_history",
+               "done_by_last_shift")
+
+
+def _since(app, every: list[dict], units: list[dict], cutoff: float, me: str, tz: str, now: float) -> dict:
     """§5.4: what changed since the cut-off."""
     ids = [f["id"] for f in every if f["kind"] != "data"]  # the building's: the data items are the System line's
     events = []
@@ -541,41 +617,79 @@ def _since(app, every: list[dict], units: list[dict], cutoff: float, me: str, tz
         # the state in the same words the Today list says it ("Not judged since ...", "Fault now")
         return {"id": fid, "ref": f["ref"], "title": f["title"], "at_local": fx.local(at, tz), "who": who,
                 "action": action, "note": note, "state_word": f["state_word"], "from_history": f.get("from_history")}
-    # One statement a finding for the period (#386). "New" went by when the record was made and "cleared" by when
-    # the fault ended: two clocks, so one first recorded in the period and not on now was in both. First recorded
-    # in the period is New (its state word says whether it is on now); Cleared is for one the last shift had.
-    # Found in history (#396: fx.HISTORY, fx.REPLAYED): recorded in the period, but read from history already
-    # stored: their own line, never "New"
-    new, cleared, found = [], [], []
+    # One line a finding for the period (#386, #415): each under exactly one heading, the one that matters most now
+    # (SINCE_ORDER), its line saying everything that happened to it in the period in order, in a few words. Found in
+    # history (#396: fx.HISTORY, fx.REPLAYED) ranks as New but is never called new. Came back: after a repair (a
+    # "recurred" event); Came back on: a fault the last shift had, on again in the period with no repair (a period
+    # of its fault that started in it). A clear is its fault's end (fault_dates: the alarm's own clear), never the
+    # last moment the sync saw it on. Done by the last shift: someone else's actions (a key's too), and nothing else
+    mine: dict[int, list] = {}
+    for i, at, w, k, a, n in events:
+        if a in ("recurred", "reported fixed") or (k in PEOPLE and w != me and a in DONE):
+            mine.setdefault(i, []).append((at, w, k, a, n))
+    out: dict[str, list] = {h: [] for h in SINCE_ORDER}
     for f in every:
         if f["kind"] == "data":
             continue
-        gone = (not f["occurring"] and f["judgeable"]["ok"] and f["last_seen"] > cutoff and f["kind"] == "rule"
+        tl = f.get("timeline") or {}
+        end = tl.get("end") or f["last_seen"]
+        gone = (not f["occurring"] and f["judgeable"]["ok"] and end > cutoff and f["kind"] == "rule"
                 and f["state"] not in fx.CLOSED)  # data that stopped is not a fault that cleared
-        # a clear seen after it was recorded is said on its row; one found in history that had cleared before the
-        # record was made: nobody saw that clear in the period
-        seen = gone and f["last_seen"] >= f["created_at"]
-        if f["created_at"] > cutoff and f.get("from_history"):
-            found.append({**row(f["id"], f["created_at"], None, "found in history", f["from_history"]),
-                          "cleared_local": fx.local(f["last_seen"], tz) if seen else None})
-        elif f["created_at"] > cutoff:
-            new.append({**row(f["id"], f["created_at"], None, "new", None),
-                        "cleared_local": fx.local(f["last_seen"], tz) if seen else None})
-        elif gone:
-            cleared.append(row(f["id"], f["last_seen"], None, "cleared", None))
-    return {
-        "new": new,
-        "found_in_history": found,
-        "cleared": cleared,
-        "came_back": [row(i, at, w, a, n) for i, at, w, k, a, n in events if a == "recurred"],
-        "reported_fixed": [row(i, at, w, a, n) for i, at, w, k, a, n in events if a == "reported fixed"],
-        "went_quiet": [{"dis": u["dis"], "last_local": fx.local(u["last"], tz)} for u in units
-                       if u["state"] == "not_reporting" and u["last"] and u["last"] > cutoff],
-        "done_by_last_shift": [row(i, at, w, a, n) for i, at, w, k, a, n in events
-                               if k in ("user", "key", "link") and w != me and a in (
-                                   "acknowledged", "assigned", "sent", "snoozed", "reported fixed", "won't fix",
-                                   "verified", "changed")],
-    }
+        # a clear seen after it was recorded; one found in history that had cleared before the record was made:
+        # nobody saw that clear in the period
+        clr = gone and end >= f["created_at"]
+        latest = tl.get("latest") or {}
+        made = f["created_at"] > cutoff
+        evs = mine.get(f["id"], [])
+        backs = [e for e in evs if e[3] == "recurred"]
+        on_again = (not made and not backs and f["kind"] == "rule" and f["state"] not in fx.CLOSED
+                    and (latest.get("start") or 0) > cutoff and latest["start"] > (tl.get("start") or latest["start"]))
+        said = []  # (when, words), put in order; a fault's own times where known, not when a sync recorded them
+        if made:
+            t0 = (f["start"] if f.get("start_known") and not f.get("from_history") and f["start"] > cutoff
+                  else f["created_at"])
+            said.append((t0, f"{'found in past readings' if f.get('from_history') else 'new'} {_hm(t0, tz, now)}"))
+        if backs:
+            n, t1 = len(backs), (latest["start"] if (latest.get("start") or 0) > cutoff else backs[-1][0])
+            said.append((t1, f"came back {_hm(t1, tz, now)}" if n == 1 else
+                         f"came back {'twice' if n == 2 else f'{n} times'}, last {_hm(t1, tz, now)}"))
+        for at, w, k, a, _n in evs:
+            if a != "recurred":
+                said.append((at, f"{a} {_hm(at, tz, now)}" + (f" by {w}" if k in PEOPLE else "")))
+        if on_again:
+            said.append((latest["start"], f"on again {_hm(latest['start'], tz, now)}"))
+        if clr:
+            said.append((end, f"cleared {_hm(end, tz, now)}"))
+        acts = [e for e in evs if e[3] != "recurred"]
+        fixes = [e for e in acts if e[3] == "reported fixed"]
+        if backs:
+            head, at, who, action = "came_back", backs[-1][0], backs[-1][1], "recurred"
+        elif on_again:
+            head, at, who, action = "came_back_on", latest["start"], None, "came back on"
+        elif fixes:
+            head, at, who, action = "reported_fixed", fixes[-1][0], fixes[-1][1], "reported fixed"
+        elif clr:  # the last shift's, or first recorded in the period, and cleared in it
+            head, at, who, action = "cleared", end, None, "cleared"
+        elif made:
+            head = "found_in_history" if f.get("from_history") else "new"
+            at, who, action = f["created_at"], None, "found in history" if f.get("from_history") else "new"
+        elif acts:
+            head, at, who, action = "done_by_last_shift", acts[-1][0], acts[-1][1], acts[-1][3]
+        else:
+            continue
+        out[head].append({**row(f["id"], at, who, action, f.get("from_history") if head == "found_in_history" else None),
+                          "words": " · ".join(w for _at, w in sorted(said, key=lambda x: x[0])),
+                          "cleared_local": fx.local(end, tz) if clr else None})
+    out["went_quiet"] = [{"dis": u["dis"], "last_local": fx.local(u["last"], tz)} for u in units
+                         if u["state"] == "not_reporting" and u["last"] and u["last"] > cutoff]
+    return out
+
+
+def _hm(at: float, tz: str, now: float) -> str:
+    """A time in a line of "Since last shift", on the site's clock with its zone: "14:05 EST" today, "12-27 22:40
+    EST" on another day."""
+    t = fx.local(at, tz)
+    return t[11:] if t[:10] == fx.local(now, tz)[:10] else t[5:]
 
 
 # ------------------------------------------------------------------ the shift note (§4.2)

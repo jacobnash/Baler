@@ -457,8 +457,9 @@ def test_what_is_happening_now_ranks_above_what_is_not_whatever_its_class(app, k
     assert m["top_of"]["rule"] == fm.RANKED == (  # #389: in plain words, the same order
         "safety findings first, all of them (those here cannot be judged now or are not on now, in that order, oldest "
         "first; the others are under Action now); then up to five more: faults on now, then findings raised by hand "
-        "and still open, then findings that cannot be judged now, then faults not on now; within each: comfort "
-        "first, then the highest cost a day (one with a cost before one without), then the oldest")
+        "and still open (at most two of the five while other findings wait), then findings that cannot be judged now, "
+        "then faults not on now; within each: comfort first, then the highest cost a day (one with a cost before one "
+        "without), then the oldest")
     assert list(fm.GROUP) == ["now", "by_hand", "not_judged", "not_now"] and list(fm.GROUP.values()) == [0, 1, 2, 3]
 
 
@@ -513,7 +514,9 @@ def test_the_page_says_in_one_line_what_the_cap_left_out(tmp_path):
 
     js = (Path(fm.__file__).parent / "static" / "findings.js").read_text()
     top = js[js.index("  function topBlock(m) {"):js.index("  function cameBack(m) {")]
-    assert "notShown(t)" in top and top.count('href: "#findings"') == 2 and "innerHTML" not in top, top
+    # #420: the "Not shown" link is top_of.link (exactly the findings held back); "All findings" is the list
+    assert "notShown(t)" in top and top.count('href: "#findings"') == 1 and "href: t.link" in top, top
+    assert "innerHTML" not in top, top
     got = re.search(r"  function notShown\(t\) \{\n.*?\n  \}\n", js, re.DOTALL)
     assert got and "left_out" in got.group(0), "the page does not read top_of.left_out"
     assert all(f"{k}:" in got.group(0) or f'"{k}"' in got.group(0) for k in fm.GROUP), "a group the page cannot say"
@@ -687,14 +690,15 @@ def test_what_an_api_key_did_since_the_last_shift_is_still_listed_now_it_is_a_ke
     it did when a key was recorded as a "user"; a shift's boundary is still a person's visit."""
     a = {"role": "operator", "sub": "op-a"}
     b = {"role": "operator", "sub": "op-b"}
+    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 12 * H)  # #415: the last shift already had it, so the key's
+    fx.sync(app, NOW - 11 * H)  # action is its line, under Done by the last shift (one new in the shift is under New)
     fm.morning(app, a, SITE["alpha"], now=NOW - 10 * H)
-    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 5 * H)
-    fx.sync(app, NOW - 4 * H)
     f = only(app, subject=EQ["alpha.ahu1"])
     bot = {"who": 'API key "Dispatch bot"', "email": None, "kind": "key", "role": "operator", "sub": "k1"}
     fx.act(app, f["id"], "ack", {}, bot, now=NOW - 3 * H)
     m = fm.morning(app, b, SITE["alpha"], now=NOW)
     assert [(x["who"], x["action"]) for x in m["marks"]["done_by_last_shift"]] == [('API key "Dispatch bot"', "acknowledged")]
+    assert m["marks"]["done_by_last_shift"][0]["words"] == 'acknowledged 09:00 EST by API key "Dispatch bot"'
 
 
 def test_action_now_holds_safety_happening_now_and_the_rest_waits_in_the_list(app):  # noqa: F811 - fixtures
@@ -718,8 +722,9 @@ def test_since_last_shift_is_the_previous_operators_visit_and_lists_what_changed
     fx.act(app, f["id"], "ack", {}, {**OPERATOR, "who": "op-a", "sub": "op-a"}, now=NOW - 3 * H)
     m = fm.morning(app, b, SITE["alpha"], now=NOW)
     assert m["since"]["why"] == "the last shift" and m["since"]["at"] == NOW - 10 * H
-    assert [x["ref"] for x in m["marks"]["new"]] == ["F-1"]
-    assert [(x["who"], x["action"]) for x in m["marks"]["done_by_last_shift"]] == [("op-a", "acknowledged")]
+    assert [x["ref"] for x in m["marks"]["new"]] == ["F-1"]  # #415: one line, saying who acknowledged it
+    assert m["marks"]["new"][0]["words"] == "new 07:00 EST · acknowledged 09:00 EST by op-a", m["marks"]["new"]
+    assert m["marks"]["done_by_last_shift"] == []
     # nobody before: 24 hours
     m = fm.morning(app, a, SITE["zulu"], now=NOW)
     assert m["since"]["why"] == "24 hours"
@@ -741,11 +746,13 @@ def test_since_last_shift_names_each_finding_in_one_group_and_keeps_a_real_clear
     old, new = only(app, subject=EQ["alpha.ahu1"]), only(app, subject=EQ["alpha.ahu2"])
     assert not old["occurring"] and not new["occurring"]
     marks = fm.morning(app, b, SITE["alpha"], now=NOW)["marks"]
-    assert [x["id"] for x in marks["new"]] == [new["id"]], marks
-    assert [x["id"] for x in marks["cleared"]] == [old["id"]], marks
-    row = marks["new"][0]  # the real clear is still said, on the one row
+    # #415: one line each, under the heading that matters most now: both cleared; the new one's line says so
+    assert marks["new"] == [] and [x["id"] for x in marks["cleared"]] == [old["id"], new["id"]], marks
+    row = marks["cleared"][1]
     assert row["state_word"] == f"Stopped {fx.local(NOW - 2 * H, new['tz'])}", row  # #472: when it ended
-    assert row["cleared_local"] == new["last_seen_local"], row
+    assert row["words"] == "new 07:00 EST · cleared 10:00 EST", row
+    # #415: the real clear (the alarm's), never the last sync that saw it on
+    assert row["cleared_local"] == fx.local(NOW - 2 * H, new["tz"]) != new["last_seen_local"], row
 
 
 def test_a_zone_off_setpoint_while_occupied_is_shown_with_the_unit_serving_it(app):  # noqa: F811 - fixtures

@@ -3537,11 +3537,14 @@ def duration(app, f: dict, now: float) -> dict:
             "hours_since_first_seen": round(span, 2), "share": round(hours / span, 3) if span > 0 else None}
 
 
+IDS_MAX = 2000  # GET /findings?ids=: as many as one page holds (limit's most)
+
+
 def listing(app, sc, site: str | None = None, state: str = "open", now: float | None = None, limit: int | None = None,
             offset: int = 0, closed_since: float | None = None, kind: str | None = None,
             costed: bool = True, rule_id: str | None = None, outcome: str | None = None,
-            raised: tuple | None = None) -> list[dict]:
-    """The findings a caller may see. closed_since: the open ones, and only the closed ones changed since then.
+            raised: tuple | None = None, ids: list[int] | None = None) -> list[dict]:
+    """The findings a caller may see. ids: only these (#420: the ones Today held back), inside the same scope. closed_since: the open ones, and only the closed ones changed since then.
     kind: "data" (the System line's data and connection items) or "building" (every other). costed False: a
     reader that never shows a cost (a unit's state) is not given one (#478: "cost" is then the frozen one).
     rule_id, outcome (OUTCOMES) and raised (from, to: when it was raised): the ones a rule's count is of (#534)."""
@@ -3558,6 +3561,9 @@ def listing(app, sc, site: str | None = None, state: str = "open", now: float | 
     if raised:
         where.append("created_at >= ? AND created_at < ?")
         args += [float(raised[0]), float(raised[1])]
+    if ids is not None:
+        where.append(f"id IN ({','.join('?' * len(ids))})" if ids else "0")
+        args += [int(i) for i in ids]
     if kind == "data":
         where.append("kind = 'data'")
     elif kind == "building":
@@ -3665,10 +3671,16 @@ def register(app) -> None:
                     raise ValueError
             except ValueError:
                 raise FindingError("from and to are times in seconds") from None
+            ids = None
+            if query.get("ids"):  # #420: Today's "Not shown" link: whole numbers, at most IDS_MAX
+                ids = [x.strip() for x in query["ids"][0].split(",") if x.strip()]
+                if not all(x.isdigit() and len(x) < 16 for x in ids) or len(ids) > IDS_MAX:
+                    raise FindingError(f"ids is at most {IDS_MAX} finding ids, whole numbers, separated by commas")
+                ids = [int(x) for x in ids]
             send_json(h, 200, listing(app, access.scope(app, claims), (query.get("site") or [None])[0],
                                       (query.get("state") or ["open"])[0], limit=limit, offset=offset,
                                       kind=(query.get("kind") or [None])[0], rule_id=one["rule"],
-                                      outcome=one["outcome"], raised=raised))
+                                      outcome=one["outcome"], raised=raised, ids=ids))
         except FindingError as exc:
             send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
 
