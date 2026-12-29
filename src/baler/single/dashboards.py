@@ -1421,7 +1421,8 @@ def render_text(v: dict) -> str:
                       + f", HDD {_dd(r, 'hdd')}, CDD {_dd(r, 'cdd')}" for r in d["sites"]]
         elif kind == "faults":
             lines.append(f"  {_fmt(d['totals']['hours'])} fault hours, cost {_money(d['totals'])}{_uncosted(d['totals'])}")
-            lines += [f"  {r['rule']} on {r['equip_dis']}: {_fault_hours(r, ' h')}, cost "
+            lines += [f"  {r['rule']} on {r['equip_dis']}{' (' + r['site_dis'] + ')' if r.get('site_dis') else ''}: "
+                      f"{_fault_hours(r, ' h')}, cost "
                       f"{_fmt(_fault_cost(r) if r.get('cost') is None else _cost_cell(r, d['totals']))}"
                       for r in d["rows"][:20]]
             lines += [f"  {d['accepted']['words']}"] if d.get("accepted") else []

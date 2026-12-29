@@ -3158,15 +3158,18 @@
       const aside = list.filter((a) => !a.cleared_at && a.set_aside).length;
       const unacked = list.filter((a) => !a.acked_at).length;
       const muted = list.filter((a) => a.muted);
+      const one = BalerChart.sharedZone(list.length ? list.map((a) => a.tz) : [null]);  // the sites' one clock, if they share it
       info.textContent = (state === "open" ? `${open} open` : `${list.length} shown · ${open} open · ${unacked} not acknowledged`)
-        + (accepted ? ` · ${accepted} accepted (won't fix)` : "") + (aside ? ` · ${aside} set aside (false findings)` : "") + (muted.length ? ` · ${muted.length} muted` : "") + ` · updated ${fmtEpoch(Date.now() / 1000)}`;
+        + (accepted ? ` · ${accepted} accepted (won't fix)` : "") + (aside ? ` · ${aside} set aside (false findings)` : "") + (muted.length ? ` · ${muted.length} muted` : "") + ` · updated ${fmtEpoch(Date.now() / 1000, one)}`
+        // #607: each alarm's times are on its site's clock; a list of sites on several clocks says so, once
+        + (list.length && !one ? " · times are each site's own clock, with its zone" : "");
       if (!(user.role === "admin" || user.role === "operator") && list.some((a) => !a.acked_at && !a.cleared_at))
         info.textContent += " · viewer: you can't acknowledge or mute (an operator or admin can)";
       // muted faults: how many, who muted each and until when (calculations design A)
       $("#alarms-muted").replaceChildren(...(muted.length ? [h("p", { class: "muted-note", id: "muted-count" },
         `${plural(muted.length, "fault")} muted, not notified until each mute ends:`),
-        h("ul", {}, muted.map((a) => h("li", { "data-muted": a.id }, `${a.point_dis || a.point_ref}: ${a.message || a.rule_name || ""} — `,
-          `muted by ${a.muted.who} until ${fmtEpoch(a.muted.until)}: ${a.muted.reason}`)))] : []));
+        h("ul", {}, muted.map((a) => h("li", { "data-muted": a.id }, `${a.site_dis ? `${a.site_dis}: ` : ""}${a.point_dis || a.point_ref}: ${a.message || a.rule_name || ""} — `,
+          `muted by ${a.muted.who} until ${fmtEpoch(a.muted.until, a.tz)}: ${a.muted.reason}`)))] : []));
       if (isEditor()) loadMuteAudit();
       const empty = { open: "Nothing is in alarm right now. Past faults are in Fault history below.",
                       unacked: "Nothing waiting to be acknowledged.", all: "No alarms yet." }[state];
@@ -3182,11 +3185,12 @@
     try { ({ data: rows } = await api("GET", "/writes/audit?via=mute&limit=100")); } catch (e) { return; }
     if (!ok()) return;
     $("#mute-audit summary").replaceChildren(`Mute audit (${rows.length}); commands are in the `, writeAuditLink(false));
-    $("#mute-audit-list").replaceChildren(auditTable(rows));
+    $("#mute-audit-list").replaceChildren(auditTable(rows, null, true));  // #607: each mute on its site's clock, and what it is on
     $("#mute-audit-list table").id = "mute-audit-table";
   }
   async function muteAlarm(a) {
-    const end = BalerChart.wall(Date.now() + 4 * 3600_000), zone = fmtEpoch(Date.now() / 1000).slice(17);
+    // #607: the end typed is read on the alarm's site's clock, and the form says which before it is saved
+    const end = BalerChart.wall(Date.now() + 4 * 3600_000, a.tz), zone = `${a.site_dis ? `${a.site_dis}'s clock, ` : ""}${a.tz || "the page's zone"}, ${fmtEpoch(Date.now() / 1000, a.tz).slice(17)}`;
     const why = h("input", { name: "reason", id: "mute-reason", placeholder: "e.g. contractor on site, valve replaced Friday", required: true });
     const until = h("input", { type: "datetime-local", name: "until", id: "mute-until", value: end, step: "1" });
     const got = await uiDialog({ title: a.muted ? "Renew the mute" : "Mute this fault",
@@ -3195,8 +3199,8 @@
     if (got === null) return;
     changing("alarms");
     try {
-      await api("POST", `/periods/${a.id}/mute`, { reason: why.value, until: new Date(BalerChart.unwall(until.value)).toISOString() });
-      notify(`Muted until ${fmtEpoch(BalerChart.unwall(until.value) / 1000)}`, "done");
+      await api("POST", `/periods/${a.id}/mute`, { reason: why.value, until: new Date(BalerChart.unwall(until.value, a.tz)).toISOString() });
+      notify(`Muted until ${fmtEpoch(BalerChart.unwall(until.value, a.tz) / 1000, a.tz)}`, "done");
     } catch (e) { notify(e.message); }
     loadAlarms();
     loadFaults();
@@ -3205,7 +3209,7 @@
     const sev = sevClass(a.severity);
     const canAck = user.role === "admin" || user.role === "operator";
     const ack = a.acked_at
-      ? h("span", { class: "small muted" }, `acked ${fmtEpoch(a.acked_at)}${a.acked_by ? " by " + a.acked_by : ""}`)
+      ? h("span", { class: "small muted alarm-acked" }, `acked ${fmtEpoch(a.acked_at, a.tz)}${a.acked_by ? " by " + a.acked_by : ""}`)
       : !canAck ? null : h("button", { type: "button", class: "ack", onclick: async (ev) => {
         ev.target.disabled = true;
         changing("alarms");
@@ -3220,14 +3224,15 @@
         h("div", {}, closed ? h("span", { class: `sev ${closed.replace(" ", "-")}` }, closed) : h("span", { class: `sev sev-${sev}` }, a.severity || sev), " ", h("span", { class: "msg" }, a.message || a.rule_name || "")),
         dec && dec.words ? h("div", { class: "small finding-decided" }, h("a", { href: `#findings/${dec.id}` }, dec.site_ref), ` ${dec.words}`,
           dec.snoozed_until && !closed ? " (the finding is snoozed; this alarm is not muted)" : "") : null,
-        h("div", { class: "small" }, a.point_dis || a.point_ref || "", a.rule_name ? h("span", { class: "muted" }, a.source === "connector" ? " · connector down: data from it has stopped" : ` · rule: ${a.rule_name}`) : null),
+        // #405: which site, before the point: two sites' "AHU-1" are told apart
+        h("div", { class: "small" }, a.site_dis ? h("b", { class: "alarm-site" }, `${a.site_dis}: `) : null, a.point_dis || a.point_ref || "", a.rule_name ? h("span", { class: "muted" }, a.source === "connector" ? " · connector down: data from it has stopped" : ` · rule: ${a.rule_name}`) : null),
         // #475: when the fault began (or only when it was found), as its finding says it; the alarm's own open after
-        h("div", { class: "small muted alarm-start" }, a.start_words || `opened ${fmtEpoch(a.opened_at)}`,
-          a.start_words && Math.abs((a.start || 0) - a.opened_at) >= 60 ? ` · alarm opened ${fmtEpoch(a.opened_at)}` : "",
+        h("div", { class: "small muted alarm-start" }, a.start_words || `opened ${fmtEpoch(a.opened_at, a.tz)}`,
+          a.start_words && Math.abs((a.start || 0) - a.opened_at) >= 60 ? ` · alarm opened ${fmtEpoch(a.opened_at, a.tz)}` : "",
           // #472: what the finding holding it says of it now (alarms.held_states); one no finding holds: when it
           // stopped, in the site's clock
-          a.cleared_at ? ` · ${a.ended_words || `stopped ${fmtEpoch(a.cleared_at)}`}` : " · open"),
-        a.muted ? h("div", { class: "small muted-note mute-note" }, `muted by ${a.muted.who} until ${fmtEpoch(a.muted.until)}: ${a.muted.reason}`) : null),
+          a.cleared_at ? ` · ${a.ended_words || `stopped ${fmtEpoch(a.cleared_at, a.tz)}`}` : " · open"),
+        a.muted ? h("div", { class: "small muted-note mute-note" }, `muted by ${a.muted.who} until ${fmtEpoch(a.muted.until, a.tz)}: ${a.muted.reason}`) : null),
       ack,  // first: the alarm's own action; mute after it
       !a.cleared_at && canAck ? h("button", { type: "button", class: "mute", onclick: () => muteAlarm(a) }, a.muted ? "Renew mute" : "Mute") : null);
   }
@@ -3486,8 +3491,9 @@
       return;
     }
     const span = f.end - f.start;
-    const bar = (r) => h("div", { class: "timeline", title: `${fmtWhen(f.start)} – ${fmtWhen(f.end)}` },
-      r.intervals.map(([a, b]) => h("span", { class: `seg sev-${sevClass(r.severity)}`, title: `${fmtWhen(a)} – ${fmtWhen(b)}`,
+    // #607: a fault's times on its site's clock (r.tz); the period's ends on the sites' one clock, else the page's (named)
+    const bar = (r) => h("div", { class: "timeline", title: `${fmtEpoch(f.start, (f.resolved || {}).tz)} – ${fmtEpoch(f.end, (f.resolved || {}).tz)}` },
+      r.intervals.map(([a, b]) => h("span", { class: `seg sev-${sevClass(r.severity)}`, title: `${fmtEpoch(a, r.tz)} – ${fmtEpoch(b, r.tz)}`,
         style: `left:${(100 * (a - f.start)) / span}%;width:${Math.max(0.4, (100 * (b - a)) / span)}%` })));
     list.replaceChildren(...unknown, ...notJudged, ...notApplicable, ...dqNotes, h("table", { class: "grid small faults" },
       h("thead", {}, h("tr", {}, ["Rule", "Equip", "Site", "Hours", "Cost", "Timeline"].map((x) => h("th", {}, x)))),
@@ -3515,7 +3521,7 @@
           // OP-1: the stored flag, from when it was judged: on stale (or undecided) inputs it is not a building fault
           r.inputs ? h("span", { class: "muted fault-inputs", title: r.inputs.why },
             r.inputs.building_fault ? ` (${r.inputs.not_valid} of ${r.inputs.of} judged on stale data)` : " (judged on stale data: not a building fault)") : null,
-          r.muted ? h("span", { class: "muted-note fault-muted", title: r.muted.reason }, ` (muted by ${r.muted.who} until ${fmtEpoch(r.muted.until)})`) : null),
+          r.muted ? h("span", { class: "muted-note fault-muted", title: r.muted.reason }, ` (muted by ${r.muted.who} until ${fmtEpoch(r.muted.until, r.tz)})`) : null),
         h("td", {}, r.site_dis || ""), h("td", { class: "num" }, money(r.hours)), faultCost(r),
         h("td", { class: "tl" }, bar(r),
           // OP-6: a finding already holds this fault: open it; otherwise raising one is a clear action, confirmed first

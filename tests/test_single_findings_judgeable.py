@@ -434,6 +434,7 @@ NAMES_FINDINGS = {
     ("findings_pdf", "register.delete_logo"): "a route", ("findings_pdf", "register.export_pdf"): "a route",
     ("findings_pdf", "register.get_logo"): "a route", ("findings_pdf", "register.put_logo"): "a route",
     ("findings_pdf", "render"): "words",
+    ("findings_pdf", "header"): "the page header: the sites and when the log is as of, nothing about a finding",
     ("person_access", "<module>"): "reads: the finding a person's repair links open (#555)",
     ("security_page", "destinations"): "words (#553)", ("security_page", "storage"): "words",
     ("system_page", "<module>"): "words (#554)", ("system_page", "retention"): "words",

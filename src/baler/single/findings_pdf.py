@@ -97,6 +97,25 @@ def wrap(s: str, w: float, size: float, bold: bool = False) -> list[str]:
     return out
 
 
+HEADER_SIZE = 7
+STAMP_W = 100  # the PROVISIONAL stamp at the header's left, with a gap
+
+
+def header(m: dict) -> str:
+    """The running header, on one line inside the margins beside the stamp (#607): "as of" once, on the first clock
+    where the sites' differ (the cover gives each); a site list too long for the line said as "Alpha and 4 more"."""
+    room = PAGE_W - 2 * M - (STAMP_W if m.get("provisional") else 0)
+    names = [s["dis"] for s in m["chosen"]]
+    tail = f" · as of {m.get('as_of_short') or m['as_of']}"
+    for sites in (", ".join(names) or "no sites", f"{names[0]} and {len(names) - 1} more" if len(names) > 1 else None):
+        if sites and width(f"Findings log · {sites}{tail}", HEADER_SIZE) <= room:
+            return f"Findings log · {sites}{tail}"
+    out = f"Findings log{tail}"  # still too long (a very long name): the sites are on the cover
+    while width(out, HEADER_SIZE) > room and len(out) > 20:
+        out = out[:-2] + "…"
+    return out
+
+
 class Doc:
     def __init__(self, header: str, stamp: str | None, logo: tuple[int, int, bytes] | None):
         self.pages: list[list[str]] = []
@@ -120,7 +139,7 @@ class Doc:
         if self.stamp:
             self.op(f"0.80 0.10 0.10 rg {M:.1f} {top - 5:.1f} 92 15 re f")
             self.op(self.text_op(M + 5, top, "PROVISIONAL", 10, True, color="1 g"))
-        self.op(self.text_op(PAGE_W - M, top, self.header, 7, color="0.4 g", right=True))
+        self.op(self.text_op(PAGE_W - M, top, self.header, HEADER_SIZE, color="0.4 g", right=True))
         self.y = PAGE_H - M - 8
 
     def op(self, s: str):
@@ -319,8 +338,7 @@ def render(app, m: dict) -> bytes:
         except zlib.error:
             decoded = None  # a stored logo that doesn't read (or a newer limit) is left off, never fatal
     sites = ", ".join(s["dis"] for s in m["chosen"]) or "no sites"
-    asof = fx.local(m["now"], m["tz"])
-    doc = Doc(f"Findings log · {sites[:60]} · as of {asof}", "; ".join(m["provisional"]) or None, decoded)
+    doc = Doc(header(m), "; ".join(m["provisional"]) or None, decoded)
     # the cover
     if decoded:
         lw, lh, _ = decoded

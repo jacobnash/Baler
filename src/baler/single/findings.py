@@ -287,9 +287,16 @@ def site_short(app, site: str | None) -> str:
             if len(us) > 1:
                 for u in us:
                     out[u] = f"{out[u]} ({u.rsplit(':', 1)[-1]})"
-        cached = (key, out)
+        cached = (key, out, {u: str(r.get("dis") or u.rsplit(":", 1)[-1]) for u, r in recs.items()})
         app._site_short = cached
     return cached[1].get(site or "", "")
+
+
+def site_name(app, site: str | None) -> str:
+    """#405: a site's name, as a list that mixes sites says it on each row (read with site_short's names)."""
+    site_short(app, site)
+    cached = getattr(app, "_site_short", None)
+    return cached[2].get(site or "", "") if cached else ""
 
 
 def local(ts: float | None, tz: str, seconds: bool = False) -> str | None:
@@ -787,6 +794,7 @@ def _cost_of(f: dict, row: dict | None, a: float, b: float, end: float | None, t
             "exact_per_hour": row.get("exact_per_hour"), "basis": basis,
             "estimated": not (row.get("season_measured") or "measured" in basis),
             "partial": row.get("partial"), "shared_with": row.get("cost_shared_with"),
+            "counted_elsewhere": bool(row.get("cost_counted_elsewhere")),  # all of it under another fault's
             "shared_hours": row.get("cost_shared_hours"), "formula": formula, "text": text,
             # #476 review L3: what a role that may not see rates gets in the formula's place
             "formula_no_rate": f"{hours}: {row['cost']:,.2f}{cu}",
@@ -3288,6 +3296,7 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
     late = _on_after_fix(app, f)
     f["history_after_fix"] = late[2] if late else None
     out = {**f, "ref": f"F-{f['number']}", "site_ref": f"{site_short(app, f['site'])} F-{f['number']}".strip(),
+           "site_dis": site_name(app, f["site"]),  # #405: each row names its site
            "state_word": state_word(f, now), "state_name": WORDS[f["state"]],
            "start": tl["start"], "start_known": tl["start_known"], "start_words": tl["words"],
            "sentence": sentence(f, tz, now), "tz": tz, "snoozed": bool(f["snooze_until"] and f["snooze_until"] > now),

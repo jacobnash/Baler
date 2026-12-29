@@ -307,8 +307,19 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
     if multi:
         for f in listed:
             f["ref"] = f["site_ref"]
-    zones = {fx.site_tz(app, s["uri"]) for s in chosen}  # building time: the sites' zone when they share one
-    tz = zones.pop() if len(zones) == 1 else "UTC"
+    # building time: the sites' zone when their clocks agree (ranges.shared: by their rules, not their names); sites
+    # on different clocks: a time on the cover is given on each, with its zone and its sites (#607), never the server's
+    from baler.single import ranges
+
+    zone_of = {s["uri"]: fx.site_tz(app, s["uri"]) for s in chosen}
+    tz = ranges.shared(zone_of.values()) if zone_of else ranges.zone_of(app)
+    clocks = ranges.clocks(zone_of.values())
+    on: dict = {}
+    for s in chosen:
+        on.setdefault(clocks[zone_of[s["uri"]]], []).append(s["dis"])
+
+    def at(t):
+        return fx.local(t, tz) if tz else "; ".join(f"{fx.local(t, z)} ({', '.join(ns)})" for z, ns in on.items())
     me = fx.actor_of(app, claims)
     from baler.single import energy
 
@@ -418,13 +429,16 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
     with app.pool.connection() as conn:
         rules_sig = hashlib.sha256("".join(sorted(f"{i}:{c}" for i, c in conn.execute(
             "SELECT id, code FROM rules WHERE enabled = 1"))).encode()).hexdigest()[:12]
-    period = (f"{fx.local(min(f['start'] for f in listed), tz)} to {fx.local(now, tz)}" if listed else "no findings")
+    period = (f"{at(min(f['start'] for f in listed))} to {at(now)}" if listed else "no findings")
+    zones_said = (f"{tz} (each finding's times are in its site's zone)" if tz else
+                  "each site's own: " + "; ".join(f"{z} ({', '.join(ns)})" for z, ns in on.items())
+                  + " (each finding's times, and each time on this cover, are on its site's clock)")
     cover = [("Site", ", ".join(s["dis"] for s in chosen) or "no sites"), ("Period", period),
-             ("Findings", f"{len(rows)} ({state})"), ("Time zone", f"{tz} (each finding's times are in its site's zone)"),
+             ("Findings", f"{len(rows)} ({state})"), ("Time zone", zones_said),
              ("Currency", ", ".join(sorted(currencies)) or "no costs"),
              ("Tariff", "; ".join(sorted(tariffs)) or "no tariff"),
              ("Rule library version", f"enabled rules {rules_sig} (SHA-256 of their ids and code)"),
-             ("Exported by", me["who"]), ("As of", fx.local(now, tz)),
+             ("Exported by", me["who"]), ("As of", at(now)),
              ("Frozen evidence", ("each finding's rule, window, samples and assumptions are as captured when it "
                                   "was raised; the checksum column lets a reviewer confirm the record matches")),
              ("Cost", ("each finding's cost is its whole fault's, from its start to its end or the date above, worked "
@@ -432,7 +446,9 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
                        "worked out then")),
              ("Numbers that are ours", ("clear period, coverage, comfort and not-reporting thresholds are site "
                                         "settings, not from a standard"))]
-    m = {"chosen": chosen, "tz": tz, "me": me, "rows": rows, "cut": cut, "not_judged": not_judged, "cover": cover,
+    first = next(iter(on), None)  # a running header's "as of": once, on the first clock, saying the rest differ
+    m = {"chosen": chosen, "tz": tz or ranges.zone_of(app), "as_of": at(now), "me": me,
+         "as_of_short": at(now) if tz or not first else f"{fx.local(now, first)} (times: each site's own clock)", "rows": rows, "cut": cut, "not_judged": not_judged, "cover": cover,
          "state": state, "now": now, "rules_sig": rules_sig}
     m["provisional"] = provisional(m)
     m["cover"].insert(0, ("Status", ("PROVISIONAL: " + "; ".join(m["provisional"])) if m["provisional"]
@@ -538,7 +554,7 @@ def xlsx(m: dict) -> bytes:
         nj.row(*x)
     if len(nj.rows) == 1:
         nj.row("all", "nothing", "every unit reporting and checked by a rule at the time of export",
-               fx.local(m["now"], m["tz"]), "")
+               m["as_of"], "")
     cover = Sheet("Cover", [30, 90])
     cover.row("Findings log" + (" (PROVISIONAL)" if m["provisional"] else ""), bold=True)
     for k, v in m["cover"]:

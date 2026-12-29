@@ -345,7 +345,8 @@ def public(f: dict) -> dict:
     rows = []
     for r in f["rows"]:
         z = site_zone.get(r.get("site")) or zone
-        rows.append({**r, "intervals": [[ranges.iso(a, z), ranges.iso(b, z)] for a, b in r["intervals"]],
+        rows.append({**r, "tz": z,  # #607: the zone the page shows its times in (its site's)
+                     "intervals": [[ranges.iso(a, z), ranges.iso(b, z)] for a, b in r["intervals"]],
                      "intervals_ts": r["intervals"]})
     return {**f, "start": ranges.iso(f["start"], zone), "end": ranges.iso(f["end"], zone), "start_ts": f["start"],
             "end_ts": f["end"], "rows": rows, "resolved": ranges.public(f.get("resolved"))}

@@ -370,7 +370,7 @@ def test_m3_m5_the_report_says_the_hours_priced_and_the_ranges_the_total_leaves_
     lo, hi = sum(r["cost_range"][0] for r in ranged), sum(r["cost_range"][1] for r in ranged)
     assert tot["cost_ranges_says"] == f"plus {len(ranged)} with a cost range, {lo:,.2f} to {hi:,.2f} CAD", tot
     text = dashboards.render_text(v)
-    assert "AHU fan running around the clock on T-AHU-A: 118.00 h priced of 168.00 h in fault, cost 168.00" in text
+    assert "AHU fan running around the clock on T-AHU-A (RV Toronto): 118.00 h priced of 168.00 h in fault, cost 168.00" in text
     assert tot["cost_ranges_says"] in text
     html = dashboards.render_html(v)
     assert "118.00 priced of 168.00 in fault" in html

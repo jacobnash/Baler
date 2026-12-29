@@ -92,6 +92,8 @@ async function part(name, fn) {
   });
   // #389: one wording for findings read from readings Baler already held, on every screen that says so
   await part("past readings, in one wording", async () => {
+    await p.uncheck("#findings-now");  // #557: an operator's list opens on what is happening now; this fault is past
+    await p.waitForSelector("#findings-from-history", { timeout: W });
     const note = await p.textContent("#findings-from-history");
     check(note.includes("found in past readings") && !(await p.textContent("#view-findings")).includes("stored history"), `the Findings list: "${note}"`);
     await p.goto(BASE + `/ui/#findings/${process.env.PAST}`);

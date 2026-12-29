@@ -1975,7 +1975,8 @@ def list_alarms(app, state: str = "open", scope=None, now: float | None = None) 
         site = (pm.get(uri) or (None, None))[1]
         if site not in zones:
             zones[site] = fx.site_tz(app, site)
-        return {"start": t, "start_known": ok, "start_words": _fd.words(t, ok, zones[site]), "tz": zones[site]}
+        return {"start": t, "start_known": ok, "start_words": _fd.words(t, ok, zones[site]), "tz": zones[site],
+                "site_dis": fx.site_name(app, site) if site else None}  # #405: each alarm names its site
     conn_names = connector_alarms.labels(app) if any(r[1].startswith(connector_alarms.RULE_PREFIX) for r in rows) else {}
     # #472: a cleared fault says what the finding holding it says of it now (fault_dates.not_now: stopped, unit off,
     # cannot be checked, rule changed), read for the whole page at once (held_states); one no finding holds says

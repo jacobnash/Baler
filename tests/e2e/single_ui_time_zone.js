@@ -62,7 +62,7 @@ const inZone = (ms, zone) => {
   // muting: the end time is asked for and confirmed on the site's clock, not the browser's
   await p.click("#view-alarms button.mute");
   await p.waitForSelector("#mute-until");
-  check(/Ends at \(E[SD]T\)/.test(await p.textContent("#ui-dialog")), "Mute: the end time's zone is named");
+  check(/Ends at \([^)]*\bE[SD]T\)/.test(await p.textContent("#ui-dialog")), "Mute: the end time's zone is named");  // #607: with its site and zone name
   const end = await p.inputValue("#mute-until");
   check([t, t - 60e3, t + 60e3].some((x) => inZone(x + 4 * 3600e3, SITE).slice(0, 16) === end.replace("T", " ").slice(0, 16)),
     "Mute: the offered end is four hours on, by the site's clock: " + end);

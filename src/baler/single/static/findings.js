@@ -25,6 +25,8 @@
       : c.range ? [h("span", { class: "cost-range" }, `${UI.priced(c.range[0], c.currency)} to ${UI.priced(c.range[1], c.currency)} ${c.period.words}`), `: ${c.why}`]
       : `not costed: ${c.why}`),
     c.calendar ? h("p", { class: "small warn cost-calendar" }, `${c.calendar[0].toUpperCase()}${c.calendar.slice(1)}.`) : null));
+  // a site's clock in words: "America/Toronto (EST)" (#607)
+  const zoneName = (z) => `${z} (${BalerChart.fmtTime(Date.now(), true, z).slice(17)})`;
   const card = (title, ...kids) => h("section", { class: "card mv-block" }, title ? h("h2", { class: "sub" }, title) : null, ...kids);
   const chip = (text, kind) => text ? h("span", { class: `chip chip-${kind || "plain"}` }, text) : null;
   const go = (id) => { location.hash = `findings/${id}`; };
@@ -188,8 +190,34 @@
 
   // ------------------------------------------------------------ the findings list and one finding
   let STATE = "open";
+  let EXPORT_SITE = "";  // #405: the export is of the site the list shows
   let HIDE_SNOOZED = false;
   let REASON = "";  // #482: the list shows only the won't-fix ones closed for this reason
+  // #557: what the list is limited to and sorted by, remembered in this browser
+  const kept = (k, v) => { try { if (v === undefined) return localStorage.getItem(`baler.findings.${k}`); localStorage.setItem(`baler.findings.${k}`, v); } catch (e) { /* private mode: not kept */ } return null; };
+  // "Happening now" (the record's occurring): an operator's list opens that way; anyone's choice is kept
+  const nowOnly = () => { const v = kept("now"); return v === null ? UI.role() === "operator" : v === "1"; };
+  // a cost as its record says it: the figure, a range as a range, else "not costed" (findings.costs, never worked out here)
+  // a cost counted under another fault says so, as the finding's page does, not 0.00
+  const costCell = (c) => (c && c.counted_elsewhere ? `counted under ${(c.shared_with || []).join(", ")}`
+    : c && c.costed ? UI.priced(c.cost, c.currency) + (c.shared_with ? ` (${c.shared_hours} h counted under ${c.shared_with.join(", ")})` : "")
+    : c && c.range ? `${UI.priced(c.range[0], c.currency)} to ${UI.priced(c.range[1], c.currency)}` : "not costed");
+  // what each heading sorts by; not costed (and no due date, no owner) last whichever way
+  const SORTS = {
+    No: (f) => [f.site_dis || "", f.number], Finding: (f) => f.title, Class: (f) => f.class,
+    State: (f) => [f.state_name, f.state_word], When: (f) => f.start, Owner: (f) => f.owner_name || null,
+    Due: (f) => f.due_at ?? null, Cost: (f) => (!f.cost ? null : f.cost.costed ? f.cost.cost : f.cost.range ? f.cost.range[0] : null) };
+  const cmp = (a, b) => (Array.isArray(a) ? a.reduce((r, x, i) => r || cmp(x, b[i]), 0)
+    : typeof a === "number" && typeof b === "number" ? a - b : String(a ?? "").localeCompare(String(b ?? ""), undefined, { numeric: true }));
+  function sorted(rows) {
+    const [col, dir] = (kept("sort") || "").split(":");
+    const key = SORTS[col];
+    if (!key) return rows;  // as the server sends them: by site, then number
+    const k = new Map(rows.map((f) => [f, key(f)]));
+    return [...rows].sort((a, b) => { const x = k.get(a), y = k.get(b);
+      if (x === null || y === null) return (x === null) - (y === null);
+      return (dir === "desc" ? -1 : 1) * cmp(x, y); });
+  }
   async function findings(arg) {
     const [id, qs] = (arg || "").split("?");
     if (id && /^\d+$/.test(id)) return one(+id);
@@ -208,6 +236,19 @@
     catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error" }, e.message)); return; }
     if (!ok()) return;
     if (system && STATE === "open") rows = rows.filter((f) => f.occurring);
+    // #557: only what is happening now, on the list itself (a System page or a rule's count is its own list)
+    const nowBox = !system && !of;
+    // only of the Open view: a closed finding is never on now, so Closed and All are never cut by it
+    const NOW_ONLY = nowBox && STATE === "open" && nowOnly();
+    // #405: one site's findings, chosen here and kept in this browser; the choice lists the sites the list holds
+    const siteNames = new Map(rows.filter((f) => f.site).map((f) => [f.site, f.site_dis || f.site]));
+    let SITE_ONLY = nowBox ? kept("site") || "" : "";
+    if (SITE_ONLY && !siteNames.has(SITE_ONLY)) SITE_ONLY = "";  // none of its findings here now: every site
+    if (SITE_ONLY) rows = rows.filter((f) => f.site === SITE_ONLY);
+    const sitePick = nowBox && siteNames.size > 1 ? h("select", { id: "findings-site", onchange: (ev) => { kept("site", ev.target.value); findings(arg); } },
+      h("option", { value: "" }, "Every site"), [...siteNames].sort((a, b) => a[1].localeCompare(b[1]))
+        .map(([u, n]) => h("option", { value: u, selected: u === SITE_ONLY }, n))) : null;
+    EXPORT_SITE = SITE_ONLY;
     const snoozed = rows.filter((f) => f.snoozed).length;
     if (HIDE_SNOOZED) rows = rows.filter((f) => !f.snoozed);
     // #482: the won't-fix ones by their reason, in the server's words
@@ -223,17 +264,27 @@
     const split = !system && !of && UI.role() !== "admin";
     const sysRows = split ? rows.filter((f) => f.kind === "data" && (STATE !== "open" || f.occurring)) : [];
     if (split) rows = rows.filter((f) => f.kind !== "data");
+    const notNow = NOW_ONLY ? rows.filter((f) => !f.occurring).length : 0;  // (the System line counts its own)
+    if (NOW_ONLY) rows = rows.filter((f) => f.occurring);
     const pick = h("select", { id: "findings-state", onchange: (ev) => { STATE = ev.target.value; findings(arg); } },
       [["open", "Open"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => h("option", { value: v, selected: v === STATE }, l)));
     const hide = h("label", { class: "small" }, h("input", { type: "checkbox", id: "findings-hide-snoozed", checked: HIDE_SNOOZED,
       onchange: (ev) => { HIDE_SNOOZED = ev.target.checked; findings(arg); } }), ` Hide snoozed (${snoozed})`);
+    const nowPick = nowBox && STATE === "open" ? h("label", { class: "small", title: "findings whose fault is on now" }, h("input", { type: "checkbox", id: "findings-now", checked: NOW_ONLY,
+      onchange: (ev) => { kept("now", ev.target.checked ? "1" : "0"); findings(arg); } }), " Happening now", NOW_ONLY && notNow ? ` (${notNow} not on now left out)` : "") : null;
     const exp = h("button", { type: "button", id: "findings-export", onclick: () => exportLog("xlsx") }, "Export findings log");
     const pdf = h("button", { type: "button", id: "findings-export-pdf", onclick: () => exportLog("pdf") }, "PDF");
     const logo = UI.role() === "admin" ? h("label", { class: "small muted", title: "printed on the findings-log PDF" }, "PDF logo ",
       h("input", { type: "file", id: "findings-logo", accept: "image/png", onchange: (ev) => setLogo(ev.target) })) : null;
     const tableOf = (rs, tid) => h("table", { class: "grid small", id: tid },
-      h("thead", {}, h("tr", {}, ["", "Finding", "Class", "State", "When", "Owner", "Due"].map((x) => h("th", {}, x)))),
-      h("tbody", {}, rs.map((f) => h("tr", { "data-finding": f.id, class: "clickable", onclick: () => go(f.id) },
+      h("thead", {}, h("tr", {}, Object.keys(SORTS).map((x) => {
+        const [col, dir] = (kept("sort") || "").split(":"), on = col === x;
+        // #557: each heading sorts, and says which way; again: the other way
+        return h("th", { "data-sort": x, "aria-sort": on ? (dir === "desc" ? "descending" : "ascending") : "none" },
+          h("button", { type: "button", class: "link sort", onclick: () => { kept("sort", `${x}:${on && dir !== "desc" ? "desc" : "asc"}`); findings(arg); } },
+            x === "No" ? "No." : x, on ? (dir === "desc" ? " ▼" : " ▲") : ""));
+      }))),
+      h("tbody", {}, sorted(rs).map((f) => h("tr", { "data-finding": f.id, class: "clickable", onclick: () => go(f.id) },
         h("td", {}, sites ? f.site_ref : f.ref), h("td", {}, h("a", { href: `#findings/${f.id}` }, f.title),
           h("div", { class: "small finding-at-fault" }, `At fault: ${f.at_fault}`), h("div", { class: "muted" }, f.location || "")),
         h("td", {}, f.class), h("td", { class: "finding-state", "data-state": f.state }, f.state_name,  // the stored state, then what the data says
@@ -241,8 +292,14 @@
           f.wontfix_words ? h("div", { class: "finding-reason" }, `Reason: ${f.wontfix_words}`,
             f.duplicate_of ? ` of ${sites ? f.duplicate_of.site_ref : f.duplicate_of.ref}` : "") : null,
           f.snoozed ? h("div", { class: "muted snoozed" }, `snoozed until ${f.snooze_local}`) : null), h("td", { class: "finding-start" }, f.start_words),
-        h("td", {}, f.owner_name || ""), h("td", { class: f.overdue ? "warn" : "" }, f.due_local || "")))));
-    const table = rows.length ? tableOf(rows, "findings-table") : h("p", { class: "muted small" }, "No findings here.");
+        h("td", {}, f.owner_name || ""), h("td", { class: f.overdue ? "warn" : "" }, f.due_local || ""),
+        h("td", { class: `num finding-cost${f.cost && f.cost.costed ? "" : " muted"}`, title: f.cost && !f.cost.costed ? f.cost.why || "" : (f.cost || {}).text || "" }, costCell(f.cost))))));
+    // #607: each finding's times are on its site's clock, named on each; the list says once which clock that is
+    const zone = rows.length ? BalerChart.sharedZone(rows.map((f) => f.tz)) : null;
+    const zoneLine = !rows.length ? null : h("p", { class: "muted small", id: "findings-zone" }, zone
+      ? `Times are ${zoneName(zone)}.` : "Times are each site's own clock, with its zone.");
+    const table = rows.length ? tableOf(rows, "findings-table") : h("p", { class: "muted small", id: "findings-none" },
+      NOW_ONLY && notNow ? `Nothing here is happening now: untick “Happening now” to see the ${notNow} not on now.` : "No findings here.");
     const sysLine = !split ? null : sysRows.length
       ? h("details", { class: "small warn mv-system", id: "findings-system" }, h("summary", {}, h("b", {}, "System: "), systemWords(sysRows.length)),
         tableOf(sysRows, "findings-system-table"))
@@ -252,12 +309,12 @@
     const past = rows.filter((f) => f.from_history);
     const pastNote = past.length ? h("p", { class: "muted small", id: "findings-from-history" },
       `${past.length} of these ${rows.length} ${past.length === 1 ? "was" : "were"} found in past readings: readings Baler already held, going back at most ${past[0].history_days} days (findings.new_since_days). Whether each is happening now is its state.`) : null;
-    box.replaceChildren(h("div", { class: "row wrap" }, h("h1", {}, system ? "System: data and connections" : "Findings"), pick, byReason, hide, exp, pdf, logo),
+    box.replaceChildren(h("div", { class: "row wrap" }, h("h1", {}, system ? "System: data and connections" : "Findings"), pick, sitePick, nowPick, byReason, hide, exp, pdf, logo),
       ...[system ? h("p", { class: "muted small" }, "Data and connection items; not counted as building faults. ", h("a", { href: "#findings" }, "All findings")) : null,
         of ? h("p", { class: "small", id: "findings-of-rule" }, `Only the findings “${only.get("name") || only.get("rule")}” raised in the past ${only.get("period") || "period"}`,
           `, ${{ confirmed: "confirmed fixed", false: "closed as false findings", other: "closed as by design or accepted",
             open: "still open" }[only.get("outcome")] || "open or closed"} (${rows.length}). `, h("a", { href: "#findings" }, "All findings")) : null,
-        sysLine, pastNote, table]
+        sysLine, pastNote, zoneLine, table]
         .filter(Boolean));  // replaceChildren writes a null as the text "null"
   }
 
@@ -274,7 +331,7 @@
 
   async function exportLog(ext) {
     try {
-      const res = await fetch(`/findings/export.${ext}?state=${STATE}`, { headers: { Authorization: `Bearer ${localStorage.getItem("baler.token")}` } });
+      const res = await fetch(`/findings/export.${ext}?state=${STATE}${EXPORT_SITE ? `&site=${encodeURIComponent(EXPORT_SITE)}` : ""}`, { headers: { Authorization: `Bearer ${localStorage.getItem("baler.token")}` } });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
       const name = (/filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "") || [])[1] || `findings.${ext}`;
       const a = h("a", { href: URL.createObjectURL(await res.blob()), download: name });
@@ -451,6 +508,8 @@
   const filled = (v) => Object.fromEntries(Object.entries(v).filter(([, x]) => x));
   const inDialog = (f, action, body) => async (v) => { await api("POST", `/findings/${f.id}/${action}`, body ? body(v) : filled(v)); one(f.id); return true; };
 
+  // #607: a due day is read on the site's clock, due by its end there: said before it is saved
+  const dueHint = (f) => `A day on the site's clock, ${zoneName(f.tz)}: due by the end of that day there.`;
   function actions(f) {
     const open = ["new", "acknowledged", "assigned", "recurred"].includes(f.state);
     const b = (label, fn, cls) => h("button", { type: "button", class: cls || "", "data-act": label, onclick: fn }, label);
@@ -460,7 +519,7 @@
       open ? b("Assign", () => uiDialog({ title: "Assign", text: "Who it is with, and how to reach them: an email or a phone number is needed.",
         fields: [{ name: "owner_name", label: "Who (needed)", required: true },
           { name: "owner_email", label: "Email", hint: "this or a phone number is needed" },
-          { name: "owner_phone", label: "Phone", hint: "this or an email is needed" }, { name: "due", label: "Due (YYYY-MM-DD, optional)" }],
+          { name: "owner_phone", label: "Phone", hint: "this or an email is needed" }, { name: "due", label: "Due (YYYY-MM-DD, optional)", hint: dueHint(f) }],
         ok: "Assign", submit: inDialog(f, "assign") })) : null,
       open ? b("Report fixed", () => uiDialog({ title: "Report it fixed",
         fields: [{ name: "found", label: "What was found" }, { name: "done", label: "What was done (needed)", required: true },
@@ -481,7 +540,8 @@
             if (ev.detail > 1) return; // the second click of a double-click on Snooze lands here
             ev.target.form.elements.until.value = day(n); ev.target.form.querySelector("#ui-dialog-ok").click(); } }, `${label}, ${word(n)}`), " "]);
         await uiDialog({ title: "Snooze until", ok: "Snooze", body: h("p", {}, quick),
-          fields: [{ name: "until", label: "or another day", type: "date", min: day(1), required: true }], submit: inDialog(f, "snooze") });
+          fields: [{ name: "until", label: "or another day", type: "date", min: day(1), required: true,
+            hint: `A day on the site's clock, ${zoneName(f.tz)}: the snooze ends as that day starts there.` }], submit: inDialog(f, "snooze") });
       }) : null,
       f.snoozed ? b("Unsnooze", () => step(f, "unsnooze")) : null,
       b("Recompute", () => step(f, "recompute"), "link"));
@@ -510,7 +570,7 @@
     let v;
     const out = await uiDialog({ title: `Send ${f.ref} to someone`, text: `They get an email with everything needed, and a link to this one finding.${opens}`,
       fields: [{ name: "name", label: "Name (needed)", required: true }, { name: "email", label: "Email (needed)", required: true },
-        { name: "due", label: "Due (YYYY-MM-DD, optional)" }, { name: "note", label: "Note (optional)" }], ok: "Send",
+        { name: "due", label: "Due (YYYY-MM-DD, optional)", hint: dueHint(f) }, { name: "note", label: "Note (optional)" }], ok: "Send",
       submit: async (typed) => { v = typed; return (await api("POST", `/findings/${f.id}/send`, filled(typed))).data; } });
     if (!out) return;
     await uiDialog({ title: out.emailed ? `Emailed to ${v.name}` : "Link made, not emailed: pass it on yourself", ok: "Done", cancel: null,
