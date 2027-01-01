@@ -535,7 +535,7 @@ def test_a_new_rules_undecided_health_check_says_what_it_waits_for(live):
 
 def test_the_calculations_rule_form_in_a_browser(live):
     """tests/e2e/single_ui_calc_authoring.js: each shape's own examples, and a rule's Test over the days chosen."""
-    _ui("single_ui_calc_authoring.js", live[1], 9)
+    _ui("single_ui_calc_authoring.js", live[1], 10)
 
 
 @pytest.fixture(scope="module")

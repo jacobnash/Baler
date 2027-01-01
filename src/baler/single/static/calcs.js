@@ -59,6 +59,8 @@
     const tune = new URLSearchParams(qs || "");
     const c = tune.get("calc") && (C.calcs || []).find((x) => String(x.id) === tune.get("calc"));
     if (c) { C.tuneSite = tune.get("site") || null; openEditor(c); }
+    // #636: a link to a calc deleted since says so, not the list alone
+    else if (tune.get("calc") && C.calcs) notify("The calculation this link opens no longer exists: it was deleted. The list shows the ones there are.");
   }
   function showViewTabs() {
     $$("#calc-views a").forEach((a) => a.classList.toggle("active", a.dataset.cview === C.view));
