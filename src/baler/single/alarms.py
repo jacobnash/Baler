@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import logging
 import math
 import os
 import time
@@ -49,6 +50,7 @@ from baler.single import (
     health_safety as _hs,  # clinical, lab and collection spaces: no energy advice
 )
 
+log = logging.getLogger(__name__)
 SEVERITIES = ("info", "warning", "critical")
 _WRAP = """
 points = read_all({filter!r})
@@ -1734,6 +1736,9 @@ def record_judgement(app, rule: dict, res: dict, now: float | None = None) -> in
         src = res.get("not_judged_points") or {}
     fault = set(res.get("matches") or ()) | set(res.get("still_matching") or ())  # in fault: judged, whatever else
     nj = {p: x for p, x in src.items() if x.get("now") and p not in fault}
+    if (rule.get("form") or "window") != "frame":  # #442: a window rule's point whose reading is not valid now
+        quiet = window_quiet(app, {p: ha.ref_to_uri(p) for p in ids if p not in fault and p not in nj}, now)
+        nj.update({p: {"reason": why, "share": None, "now": True} for p, why in quiet.items()})
     rows = [(rule["id"], ha.ref_to_uri(p), 0 if p in nj else 1, (nj.get(p) or {}).get("reason"),
              (nj.get(p) or {}).get("detail"), (nj.get(p) or {}).get("share"), now) for p in ids]
     with app.pool.connection() as conn, conn.transaction():
@@ -1741,6 +1746,71 @@ def record_judgement(app, rule: dict, res: dict, now: float | None = None) -> in
         conn.executemany("INSERT OR REPLACE INTO rule_judgement (rule_id, point_uri, judged, reason, detail, share, at) "
                          "VALUES (?,?,?,?,?,?,?)", rows)
     return len(nj)
+
+
+COV_HINT = " (if this point is trended on change of value, tag it hisMode: \"cov\")"  # as the frame's own
+
+
+def window_quiet(app, refs: dict[str, str], now: float) -> dict[str, str]:
+    """{point ref: why} of `refs` ({ref: uri}) whose last reading is not valid at `now` (#442), by the engine's one
+    definition (baler.single.validity, the site's `validity` setting), as a frame rule reads its target: a window
+    rule cannot judge them now. A point with nothing stored is "no readings" (the frame's word, rule_verdict's); a
+    reading within the floor is valid whatever its cadence, so only a point quiet past it is read further: its
+    last validity.N_GAPS + 1 readings, and a change-of-value one's equipment-mates' when its own has run out."""
+    from baler.single import findings as fx
+    from baler.single import history, validity
+
+    if not refs:
+        return {}
+    vs = validity_setting(app)
+    floor_s, factor = vs["floor_minutes"] * 60, vs["factor"]
+    uris = list(refs.values())
+    last: dict[str, float | None] = {}
+    with app.pool.connection() as conn:
+        for i in range(0, len(uris), 500):
+            part = uris[i:i + 500]
+            last.update((u, None if t is None else t / 1000) for u, t in conn.execute(
+                f"SELECT uri, last_ts FROM points WHERE uri IN ({','.join('?' * len(part))})", part))
+    out = {p: rule_verdict.NO_READINGS for p, u in refs.items() if last.get(u) is None}
+    quiet = {p: u for p, u in refs.items() if p not in out and now - last[u] > floor_s}
+    if not quiet:
+        return out
+    import openhay as oh
+
+    from baler import haystack_api as ha
+
+    recs = {}
+    try:
+        recs = {ha.ref_to_uri(r["id"].id): r for r in app.backend.read_ids([oh.Ref(ha.uri_to_ref(u))
+                                                                             for u in quiet.values()]) if r}
+    except Exception:
+        log.warning("window_quiet: records not readable", exc_info=True)
+    pm = fx._point_map(app) if any(_is_cov(recs.get(u)) for u in quiet.values()) else {}
+    mates: dict = {}
+    for u, (e, _s) in pm.items():
+        if e is not None:
+            mates.setdefault(e, []).append(u)
+    ms = int(now * 1000) + 1
+    with app.pool.connection() as conn:
+        def times(u):
+            return [t / 1000 for t, _v in history.samples_before(conn, u, ms, validity.N_GAPS + 1)]
+        for p, u in quiet.items():
+            cov = _is_cov(recs.get(u))
+            pt = {"times": times(u), "cov": cov}
+            if cov and now - last[u] > validity.cov_allowance(floor_s):
+                e = (pm.get(u) or (None, None))[0]
+                if e is not None:
+                    pt["equip_times"] = [t for m in mates.get(e, []) if m != u for t in times(m)]
+            ok, why = validity.validity(pt, now, factor=factor, floor_s=floor_s, source=vs["source"])
+            if not ok:
+                out[p] = why + ("" if (cov or why == "no reading") else COV_HINT)
+    return out
+
+
+def _is_cov(rec) -> bool:
+    """A record trended on change of value: hisMode or hisInterpolate "cov", or a cov marker (the frame's _COV)."""
+    return bool(rec) and ("cov" in rec or any(str(rec.get(t) or "").lower() == "cov"
+                                              for t in ("hisMode", "hisInterpolate")))
 
 
 def history_verdict(app, rule: dict, intervals: list, v: dict, start: float, end: float) -> tuple[dict, dict]:
