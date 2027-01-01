@@ -587,6 +587,16 @@ def test_refused_changes_and_admin_pages_are_audited_and_ordinary_reads_are_not(
     assert "secret-in-code" not in str(app.accounts.throttle.recent(1000))
 
 
+def test_a_refused_read_of_the_audit_system_or_security_page_is_audited(make):
+    """#628: the admin pages that show the audit and the install were refused without a row."""
+    base, _app, _clock = make()
+    tok = _login(base, "viewer@example.com", PW).json()["token"]
+    for path in ("/audit", "/audit.csv", "/system", "/security"):
+        assert _req(base, tok, "GET", path).status_code == 403, path
+    got = {e["detail"] for e in _audit(base) if e["event"] == "view refused"}
+    assert {f"GET {p}, as viewer" for p in ("/audit", "/audit.csv", "/system", "/security")} <= got, got
+
+
 def test_a_key_that_no_longer_works_is_audited_by_name_and_reason(make):
     base, app, _clock = make()
     uid = app.accounts.get_user_by_email("viewer@example.com")["id"]
