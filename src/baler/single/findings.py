@@ -2953,9 +2953,9 @@ def _on_points(app, fid: int, opened_by: float | None = None) -> set[str]:
             (fid, opened_by, opened_by))}
 
 
-def _point_names(app, f: dict, uris: list[str]) -> dict[str, str]:
+def _point_names(app, f: dict, uris: list[str], bare: str | None = None) -> dict[str, str]:
     """A point's name for the words: its record's dis, else (no longer in the model) the one its first snapshot
-    froze, else its id."""
+    froze, else its id (`bare`, when given, in place of the id)."""
     recs = _records(app, uris)
     out = {u: _dis(recs.get(u)) for u in uris if recs.get(u)}
     missing = [u for u in uris if u not in out]
@@ -2967,7 +2967,7 @@ def _point_names(app, f: dict, uris: list[str]) -> dict[str, str]:
                     "json_valid(finding_snapshots.evidence)", (f["id"],)):
                 if u in missing and d and u not in out:
                     out[u] = str(d)
-    return {u: out.get(u) or u.rsplit("/", 1)[-1] for u in uris}
+    return {u: out.get(u) or (bare if bare is not None else u.rsplit("/", 1)[-1]) for u in uris}
 
 
 NO_NAME = "a point with no name"
@@ -2986,7 +2986,7 @@ def at_fault(app, f: dict) -> str:
     names = {u: known[u] for u in pts if known.get(u)}
     left = [u for u in pts if u not in names]
     if left:
-        names.update({u: n if n != u.rsplit("/", 1)[-1] else NO_NAME for u, n in _point_names(app, f, left).items()})
+        names.update(_point_names(app, f, left, NO_NAME))  # #632: a name that is the end of its id is still its name
     said = list(dict.fromkeys(names[u] for u in pts))
     return ", ".join(said[:3]) + (f" and {len(said) - 3} more" if len(said) > 3 else "")
 

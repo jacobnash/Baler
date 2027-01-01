@@ -74,6 +74,15 @@ def test_a_point_no_longer_in_the_model_is_named_from_its_evidence_never_by_its_
     assert fx.at_fault(app, fx.load(app, f["id"])) == "AHU-1 heating valve"  # its creation snapshot's name
 
 
+def test_a_point_named_as_the_end_of_its_id_is_named_so_not_said_to_have_no_name(app):  # noqa: F811 - fixtures
+    """#632: a name equal to the last part of the point's id read "a point with no name"."""
+    from baler import record_edit
+
+    f = _raised(app)
+    record_edit.apply_edit(app.store, uri("alpha.ahu1.hv"), {"id": uri("alpha.ahu1.hv"), "set": {"dis": "alpha.ahu1.hv"}})
+    assert fx.at_fault(app, fx.load(app, f["id"])) == "alpha.ahu1.hv"
+
+
 # ------------------------------------------------------------------ #480 advice that fits the kind of unit
 
 # the points a unit of each kind can have (its markers), and the parts it can have that advice may name
