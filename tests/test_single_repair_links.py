@@ -448,6 +448,20 @@ def test_reporting_it_fixed_twice_says_so_plainly(app, served):  # noqa: F811 - 
     assert "awaiting verification finding" not in said
 
 
+def test_only_the_link_that_reported_it_fixed_adds_later_notes(app, served):  # noqa: F811 - fixtures
+    """#636: another link on the same finding has reported nothing, so takes no later note."""
+    base, _h = served
+    alpha, _z = _two_sites(app)
+    mine, _l = fh.issue(app, alpha["id"], "Tom Tech", None, "admin@example.com")
+    theirs, _l = fh.issue(app, alpha["id"], "Ann Other", None, "admin@example.com")
+    assert _post(f"{base}/f/{mine}/fixed", INSIDE, data={"done": "Re-clamped the actuator"}).status_code == 200
+    r = _post(f"{base}/f/{theirs}/note", INSIDE, data={"note": "not mine to say"})
+    assert r.status_code == 409 and "once you have reported it fixed" in html.unescape(r.text)
+    assert 'id="notes"' not in _get(f"{base}/f/{theirs}", INSIDE).text
+    assert _post(f"{base}/f/{mine}/note", INSIDE, data={"note": "also tightened it"}).status_code == 200
+    assert [e["who"] for e in fx.history(app, alpha["id"]) if e["action"] == "note added"] == ["Tom Tech"]
+
+
 def test_a_rejected_answer_goes_back_to_the_link_with_its_note_and_a_fixed_report_replaces_one(app, served):  # noqa: F811
     base, h = served
     alpha, zulu = _two_sites(app)

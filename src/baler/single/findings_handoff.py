@@ -236,10 +236,22 @@ def claim(app, link: dict, req: dict, now: float | None = None) -> None:
                  {"link": link["id"], "answer": kind, "words": words, "reason": reason}, now)
 
 
-def _reported(state: str, claim_: str | dict | None) -> bool:
+def _reported(state: str, claim_: str | dict | None, other: bool = False) -> bool:
     """#566: a later note is taken once the finding is reported fixed or this link gave another answer, until it
-    closes (its links then stop working anyway)."""
-    return state not in fx.CLOSED and (state == "fixed" or bool(claim_))
+    closes (its links then stop working anyway). `other`: another link reported it fixed (#636: not this one's)."""
+    return state not in fx.CLOSED and ((state == "fixed" and not other) or bool(claim_))
+
+
+def _fixed_by_other(conn, fid: int, link: dict) -> bool:
+    """#636: the finding's last fixed report came from another repair link (by its id; a report stored before the
+    id was kept, by the name the link carries)."""
+    r = conn.execute("SELECT who, who_kind, detail FROM finding_events WHERE finding_id = ? AND action = 'reported "
+                     "fixed' ORDER BY id DESC LIMIT 1", (fid,)).fetchone()
+    if r is None or r[1] != "link":
+        return False
+    d = json.loads(r[2]) if r[2] else {}
+    lid = d.get("link") if isinstance(d, dict) else None
+    return lid != link["id"] if lid else r[0] != link["name"]
 
 
 def add_note(app, link: dict, req: dict, now: float | None = None) -> None:
@@ -253,7 +265,7 @@ def add_note(app, link: dict, req: dict, now: float | None = None) -> None:
     with app.pool.connection() as conn, conn.transaction():
         st = conn.execute("SELECT state FROM findings WHERE id = ?", (fid,)).fetchone()[0]
         held = conn.execute("SELECT claim FROM finding_links WHERE id = ?", (link["id"],)).fetchone()[0]
-        if not _reported(st, held):
+        if not _reported(st, held, _fixed_by_other(conn, fid, link)):
             raise fx.FindingError("a note is added once you have reported it fixed or given another answer", 409)
         conn.execute("UPDATE finding_links SET last_used_at = ? WHERE id = ?", (now, link["id"]))
         fx.event(conn, fid, holder(link), "note added", st, st, note, {"link": link["id"]}, now)
@@ -308,7 +320,9 @@ def _bring(app, f: dict) -> str | None:
 
 def _notes_part(app, link: dict, f: dict, token: str, tz: str) -> str:
     """#566: once reported, the holder's own later notes and a box for another, until the finding closes."""
-    if not _reported(f["state"], link.get("claim")):
+    with app.pool.connection() as conn:
+        other = _fixed_by_other(conn, f["id"], link)
+    if not _reported(f["state"], link.get("claim"), other):
         return ""
     mine = [e for e in fx.history(app, f["id"]) if e["action"] == "note added" and e["who_kind"] == "link"
             and (e["detail"] or {}).get("link") == link["id"]]

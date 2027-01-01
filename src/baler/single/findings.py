@@ -2254,7 +2254,7 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
                                           "at the equipment"})}
         to = "fixed"
         note = note or done
-        detail = {"by": by, "found": found, "done": done}
+        detail = {"by": by, "found": found, "done": done, **({"link": actor["link"]} if actor.get("link") else {})}
     elif action == "verify":
         cs = f["check_state"] or {}
         j = None
