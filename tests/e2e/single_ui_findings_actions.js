@@ -131,6 +131,8 @@ const INTERNAL = /owner_|_email|_phone|: note$|^(done|note|until|reason|name|ema
     await p.waitForSelector("#findings-state", { timeout: T });
     await p.selectOption("#findings-state", "closed");
     await p.waitForSelector("#findings-reason", { timeout: T });
+    await p.selectOption("#findings-site", "");  // #635: the list opens on Today's site; these two are at two sites
+    await p.waitForFunction(() => document.querySelectorAll("#findings-table tbody tr").length === 2, null, { timeout: T });
     const listed = async () => p.$$eval("#findings-table tbody tr", (rs) => rs.map((r) => r.querySelector(".finding-reason")?.textContent || ""));
     const all = await listed();
     check(all.length === 2 && all.includes("Reason: required operation or by design") && all.includes("Reason: accepted by owner"),
