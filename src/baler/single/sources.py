@@ -321,7 +321,7 @@ def register(app) -> None:
         if not require(h, app, "admin"):
             return
         if src is None or action != "run":
-            send_json(h, 404, {"error": "POST /sources/<id>/run or /pin"})
+            send_json(h, 404, {"error": "a source is run or its certificate accepted by its own address (run, pin)"})
             return
         send_json(h, 200, run(app, src))
 

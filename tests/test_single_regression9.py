@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -74,7 +74,8 @@ def test_a_future_month_across_three_zones_is_empty_and_the_span_says_what_it_is
     past = ranges.resolve_sites(app, "2026-11", now=now)  # a whole past month: New York's start to LA's end
     assert past["start"] == datetime(2026, 11, 1, 4, tzinfo=timezone.utc).timestamp()
     assert past["end"] == datetime(2026, 12, 1, 8, tzinfo=timezone.utc).timestamp()
-    f = requests.get(base + "/faults", params={"range": "2027-02"}, headers=hdr).json()
+    future = f"{datetime.now(timezone.utc) + timedelta(days=40):%Y-%m}"  # a month after today's, on the real clock
+    f = requests.get(base + "/faults", params={"range": future}, headers=hdr).json()
     assert f["start"] == f["end"] and f["rows"] == []
 
 

@@ -37,6 +37,8 @@ const reload = async (p) => { await p.reload(); await p.waitForSelector("#findin
     check(got.length === 2 && got.every((r) => api.find((f) => f.title === r.title).occurring), `only what is on now: ${JSON.stringify(got)}`);
     const label = await p.textContent("label:has(#findings-now)");
     check(label.includes("(2 not on now left out)"), `and says what it leaves out: "${label}"`);
+    const snoozed = await p.textContent("label:has(#findings-hide-snoozed)");
+    check(snoozed.includes("Hide snoozed (0)"), `the snoozed count is of what Happening now shows (#635): "${snoozed}"`);
     // of the Open view only: All (and Closed) are never cut by it, and the box is not offered there
     await p.selectOption("#findings-state", "all");
     await p.waitForFunction(() => !document.querySelector("#findings-now") && document.querySelectorAll("#findings-table tbody tr").length === 4, null, { timeout: W });
@@ -48,6 +50,7 @@ const reload = async (p) => { await p.reload(); await p.waitForSelector("#findin
   await part("the cost column", async () => {
     await p.uncheck("#findings-now");
     await p.waitForFunction(() => document.querySelectorAll("#findings-table tbody tr").length === 4, null, { timeout: W });
+    check((await p.textContent("label:has(#findings-hide-snoozed)")).includes("Hide snoozed (1)"), "and of every finding with the box unticked");
     const got = await rows(p);
     const head = await p.$$eval("#findings-table thead th", (ts) => ts.map((t) => t.textContent.trim()));
     check(head[head.length - 1] === "Cost" && head.length === 8, `a Cost heading: ${head.join(", ")}`);
@@ -107,6 +110,23 @@ const reload = async (p) => { await p.reload(); await p.waitForSelector("#findin
     check(url.searchParams.get("site") === "urn:equip:haystack:site:zulu", `the export is of that site: ${url.search}`);
     await p.selectOption("#findings-site", "");
     await p.waitForFunction(() => document.querySelectorAll("#findings-table tbody tr").length === 4, null, { timeout: W });
+  });
+  await part("a list with no site chosen yet opens on Today's site", async () => {
+    const c = await b.newContext({ viewport: { width: 1366, height: 900 } });
+    const q = await c.newPage();
+    q.on("pageerror", (e) => errs.push("pageerror " + e));
+    await q.goto(BASE + "/ui/");
+    await q.waitForSelector("#view-login:not([hidden])", { timeout: T });
+    await q.fill("[name=email]", "operator@example.com");
+    await q.fill("[name=password]", PASS);
+    await q.click("#login-submit");
+    await q.waitForSelector("#mv-site", { timeout: T });
+    const today = await q.$eval("#mv-site", (s) => s.selectedOptions[0].textContent);
+    await q.goto(BASE + "/ui/#findings");
+    await q.waitForSelector("#findings-site", { timeout: T });
+    const chosen = await q.$eval("#findings-site", (s) => s.selectedOptions[0].textContent);
+    check(chosen === today, `the Findings site is Today's (#635): ${chosen}, Today ${today}`);
+    await c.close();
   });
   await part("an admin's list opens as before", async () => {
     const a = await signIn(b, "admin@example.com");

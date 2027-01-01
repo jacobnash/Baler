@@ -605,3 +605,9 @@ def test_no_two_lines_of_a_reports_chart_share_colour_and_dash():
     assert len(set(drawn)) == 8 and [x for x, _n in legend] == drawn
     dashes = [x.partition("dasharray=")[2] for x in drawn]
     assert len(set(dashes[:5])) == 5, dashes
+
+    # #628: a ninth line and more are drawn too, each still its own colour and dash
+    page = db._svg({"ts": ["2026-06-01T00:00:00Z", "2026-06-01T01:00:00Z"],
+                    "series": [{"name": f"Line {i}", "values": [i, i + 1]} for i in range(12)]}, "UTC")
+    drawn = re.findall(r'<polyline fill="none" (stroke=.*?) points=', page)
+    assert len(drawn) == 12 == len(set(drawn)) and "Line 11" in page

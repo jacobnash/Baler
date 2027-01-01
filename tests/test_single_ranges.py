@@ -5,7 +5,7 @@ and a future range empty, never a negative interval."""
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -79,14 +79,15 @@ def test_a_future_range_is_empty_and_no_fault_has_negative_hours(app):
     """QA B7: /faults?range=2027-01 gave an open fault of -239.851 h, starting after it ended."""
     from baler.single import faults, ranges
 
-    r = ranges.resolve(app, "2027-01", app.sites, now=NOW)
+    future = f"{datetime.now(timezone.utc) + timedelta(days=40):%Y-%m}"  # a month after today's, on the real clock
+    r = ranges.resolve(app, future, app.sites, now=NOW)
     assert r["start"] == r["end"] and r["partial"] is True
     point = "urn:point:haystack/site/s1.ahu1.sat"
     with app.pool.connection() as conn:
         conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, cleared_at) "
                      "VALUES ('r1', ?, 'Sensor not reporting', 'warning', ?, NULL)", (point, NOW.timestamp() - 3600))
     try:
-        f = faults.history(app, "2027-01")
+        f = faults.history(app, future)
         assert f["rows"] == [] and f["totals"]["hours"] == 0
         now_ish = faults.history(app, "today")  # the open fault does count in a range that holds it
         assert now_ish["rows"] and all(x["hours"] > 0 for x in now_ish["rows"])

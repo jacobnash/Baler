@@ -327,7 +327,7 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
     rows, currencies, tariffs = [], set(), set()
     n_charted, budget = 0, MAX_EVIDENCE_ROWS
     for f in listed:
-        full = fx.public(app, fx.load(app, f["id"]), claims, now, full=True, with_duration=False)
+        full = fx.public(app, fx.load(app, f["id"]), claims, now, full=True, with_duration=False, tune=False)
         if multi:
             full["ref"] = full["site_ref"]
         snaps = full["snapshots"]

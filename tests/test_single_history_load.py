@@ -86,6 +86,8 @@ def test_a_file_of_history_is_shown_first_and_never_changes_a_reading_held(node)
     assert one["from"] == 1743685200
     assert "2 points" in post({"csv": "ts,Supply Temp\n2025-01-01,50\n", "site": None}).json()["unmatched"][0]["why"]
     assert "future" in post({"csv": "ts,Supply Temp\n2999-01-01,50\n"}).json()["problems"][0]["why"]
+    for old in ("0001-01-01", "1969-12-31T00:00:00Z"):  # #628: nor a time before any history could be
+        assert "before 1970" in post({"csv": f"ts,Supply Temp\n{old},50\n"}).json()["problems"][0]["why"], old
 
     # a comma separates thousands and nothing else: 72,5 is refused with why, never kept as 725
     pv = post({"csv": 'ts,Supply Temp\n2025-01-01,"72,5"\n2025-01-02,"0,725"\n2025-01-03,"1.234,5"\n2025-01-04,1 234\n2025-01-05,"1,234.5"\n2025-01-06,"-1,234,567 °F"\n'}).json()
@@ -97,6 +99,12 @@ def test_a_file_of_history_is_shown_first_and_never_changes_a_reading_held(node)
     see = lambda who, q="": requests.get(base + "/history/loads" + q, headers=hdr(who)).json()
     assert [(r["file"], r["rows"], r["who"]) for r in see("viewer", "?point=@urn:point:hand~2Fhq~2Fahu~2Fsat")] == [("old.csv", 3, "admin@example.com"), ("old.csv", 1, "admin@example.com")]
     assert {r["who"] for r in see("hq")} == {None} and see("pier") == []
+    theirs = len(see("hq"))
+    # #628: the newest the caller may see, however many of another site's are newer
+    with app.pool.connection() as conn:
+        conn.executemany("INSERT INTO history_loads (ts, who, file, point_uri, tz, rows, from_ts, to_ts) VALUES (?,?,?,?,?,?,?,?)",
+                         [(time.time(), "admin", "pier.csv", "urn:point:hand/pier/ahu/sat", "UTC", 1, 0, 0)] * (history_load.LIST_MAX + 1))
+    assert len(see("hq")) == theirs > 0 and len(see("admin")) == history_load.LIST_MAX
     assert post({"csv": text}, "operator").status_code == 403
 
 

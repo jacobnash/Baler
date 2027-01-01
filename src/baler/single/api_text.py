@@ -10,7 +10,7 @@ AREAS = {
     "app": "Signing in, users, API keys, sessions, the server's health, and readings sent in or read back.",
     "calc_library": "Ready-made calculations to add and then change like any other.",
     "calcs": "Calculations: points and KPIs worked out from other points, kept up to date, with every change recorded.",
-    "connectors": "BACnet and Modbus devices, reached through Windrow, the connector this server runs.",
+    "connectors": "BACnet and Modbus devices, reached through the BACnet driver this server runs.",
     "dashboards": "Dashboards, and the reports made from them.",
     "edit": "Creating, changing and deleting sites, equipment and points, by hand or from a template.",
     "energy": "Energy use, tariffs, cost and weather-adjusted baselines, for one site or all of them.",
@@ -128,8 +128,8 @@ ROUTES = {
     "POST /findings": "{rule_id, equip} to raise a finding from a fault, or {equip, title, ...} to raise one by hand. "
                       "Operators and admins.",
     "GET /findings/*": "One finding, with its evidence and history.",
-    "GET /findings": "?state, site, kind; rule, outcome, from, to (the ones a rule's count on Alarms is of): the findings at "
-                     "the sites you reach.",
+    "GET /findings": "?state, site, kind; rule, outcome, from, to (the ones a rule's count on Alarms is of); reason (only "
+                     "those closed as won't fix for it): the findings at the sites you reach.",
     "PATCH /findings/*": "Change any of class, owner_name, owner_email, owner_phone, due, action, measure and work_order. "
                          "Operators and admins.",
     "POST /findings/*/ack": "Acknowledge a new finding. Operators and admins.",
@@ -254,8 +254,8 @@ ROUTES = {
     "POST /connectors/sources": "{id?, kind, name, settings, secrets?, schedule?, enabled?}: add a connection, or change the one with "
                                 "that id. Admins only.",
     "DELETE /connectors/sources/*": "Remove a connection. Admins only.",
-    "GET /connectors/bacnet/api/status": "Windrow's state: its connections, devices and last error. Operators and admins.",
-    "GET /connectors/bacnet/api/bacnet/network": "The BACnet network Windrow is on. Operators and admins.",
+    "GET /connectors/bacnet/api/status": "The BACnet driver's state: its connections, devices and last error. Operators and admins.",
+    "GET /connectors/bacnet/api/bacnet/network": "The BACnet network the BACnet driver is on. Operators and admins.",
     "GET /connectors/bacnet/api/announced": "The devices that announced themselves. Operators and admins.",
     "GET /connectors/bacnet/api/devices": "The known devices, with the status of each. Operators and admins.",
     "PATCH /connectors/bacnet/api/devices/*": "Change a device's status. Admins only.",

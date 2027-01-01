@@ -528,7 +528,7 @@ def require(handler, app: App, role: str | None = None) -> dict | None:
 
 
 # the reads whose refusal is audited: accounts, keys, settings, code, jobs and connectors. Every refused change is
-AUDITED_READS = ("/auth/", "/settings", "/script/", "/jobs", "/connectors")
+AUDITED_READS = ("/auth/", "/settings", "/script/", "/jobs", "/connectors", "/audit", "/system", "/security")  # #628
 
 
 UNLISTED = "/connectors/bacnet/api/"  # the connector's own API: only the paths connectors._ALLOWED names are passed on

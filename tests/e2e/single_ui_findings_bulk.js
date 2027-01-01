@@ -20,6 +20,10 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.waitForSelector("#view-today:not([hidden])", { timeout: T });
   await p.goto(`${BASE}/ui/#findings`);
   await p.waitForSelector("#findings-table", { timeout: T });
+  if (await p.$("#findings-site")) {  // #635: the list opens on Today's site; this test acts across sites
+    await p.selectOption("#findings-site", "");
+    await p.waitForSelector("#findings-table", { timeout: T });
+  }
   const rows = await p.$$eval("#findings-table tbody tr", (xs) => xs.length);
   check(rows > 1 && (await p.$$eval("#findings-table input.finding-pick", (xs) => xs.length)) === rows, `each of the ${rows} rows has a checkbox`);
   check(await p.isHidden("#findings-bulk"), "no bar while nothing is selected");

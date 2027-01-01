@@ -154,6 +154,12 @@ def write_all(app, out, site: str | None, who: str) -> None:
     z = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED)
     try:
         skipped = NOT_INCLUDED + (() if site is None else NOT_ONE_SITE)
+        # #628: an excursion note on a point deleted since has no site to be exported under: said, never silently dropped
+        here = {access.to_uri(_ref(r["id"])) for r in (recs if site is None else app.backend.read_filter("point", None))}
+        with app.pool.connection() as conn:
+            gone = sum(1 for (p,) in conn.execute("SELECT point_uri FROM excursion_notes") if p not in here)
+        if gone:
+            skipped += (f"{gone} excursion note{'s' if gone != 1 else ''} on points deleted since",)
         z.writestr("README.txt", "\n".join([
             f"Baler export of {dis.get(site, site) if site else 'every site'}, made {ranges.iso(time.time(), tz({'site': uris[0] if site else None}))} by {who}.",
             "", "CSV files are UTF-8, with a heading row. Every time is on its site's own clock with the offset from UTC, and",
@@ -198,6 +204,8 @@ def write_all(app, out, site: str | None, who: str) -> None:
             ids = {_ref(r["id"]) for r in sites}
             on = [r for r in conn.execute("SELECT site_ref, tariff_id FROM site_tariffs") if site is None or r[0] in ids]
             used = {t for _s, t in on}
+            if site is not None and not on:  # #628: a site with no tariff of its own is priced at the default
+                used |= {i for (i,) in conn.execute("SELECT id FROM tariffs WHERE is_default = 1")}
             tariffs = [{"id": i, **json.loads(b), "default": bool(d), "sites": [s for s, t in on if t == i]}
                        for i, b, d in conn.execute("SELECT id, body, is_default FROM tariffs") if site is None or i in used]
             whole = {} if site else {

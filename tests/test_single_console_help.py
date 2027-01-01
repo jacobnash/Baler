@@ -311,16 +311,16 @@ def test_translated_axon_goes_through_the_same_run_as_typed_code(app, monkeypatc
 
 # ------------------------------------------------------------------ 6. the Points page's filter box
 
-def test_the_points_filter_box_is_labelled_a_haystack_filter_with_an_example():
+def test_the_points_filter_box_says_it_takes_tag_names_and_gives_an_example():
     import baler.single
 
     STATIC = Path(baler.single.__file__).parent / "static"  # the package's own (tests/e2e: a browser run)
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     form = html.split('<form id="search-form"', 1)[1].split("</form>", 1)[0]
-    assert '<label for="search"' in form and "Haystack filter" in form
+    assert ('<label for="search"' in form and "tags joined with and, or, not" in form and "Haystack filter" not in form)
     assert 'placeholder="e.g. point and temp and equipRef-&gt;ahu"' in form or "e.g. point and temp" in form
     js = (STATIC / "app.js").read_text(encoding="utf-8")
-    assert "isn't a Haystack filter the server can read" in js and "filterError(e.message)" in js
+    assert "isn't a tag search the server can read" in js and "filterError(e.message)" in js
     assert "markerTip(filter)" in js
 
 

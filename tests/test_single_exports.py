@@ -78,4 +78,37 @@ def test_an_admin_takes_one_site_or_everything_and_nobody_else_does(two):  # noq
     assert not [n for n in z.namelist() if b"zulu" in z.read(n).lower() or "zulu" in n.lower()]
     assert "rules.json" not in z.namelist() and "rules, calculations" in z.read("README.txt").decode()
     assert call(two, "admin", "GET", "/export/all.zip?site=nowhere").status_code == 404
+
+
+def test_one_sites_export_holds_the_default_tariff_it_is_priced_at(two):  # noqa: F811
+    """#628: a site with no tariff assigned is priced at the default, and its export left that tariff out."""
+    from baler.single import energy
+
+    app = two["app"]
+    with app.pool.connection() as conn:
+        (had,) = conn.execute("SELECT tariff_id FROM site_tariffs WHERE site_ref = ?", (SITE["alpha"],)).fetchone()
+    house = energy.save_tariff(app, {"name": "House rate", "energy_rate": 0.2, "default": True})["id"]
+    energy.assign(app, SITE["alpha"], None)
+    try:
+        z = zipfile.ZipFile(io.BytesIO(call(two, "admin", "GET", f"/export/all.zip?site={quote(SITE['alpha'])}").content))
+        assert [t["name"] for t in json.loads(z.read("tariffs.json"))] == ["House rate"]
+        z = zipfile.ZipFile(io.BytesIO(call(two, "admin", "GET", f"/export/all.zip?site={quote(SITE['zulu'])}").content))
+        assert [t["name"] for t in json.loads(z.read("tariffs.json"))] == ["Zulu rate card"]  # its own, not the default
+    finally:
+        energy.assign(app, SITE["alpha"], had)
+        with app.pool.connection() as conn:
+            conn.execute("DELETE FROM tariffs WHERE id = ?", (house,))
     assert [c["target"] for c in two["app"].accounts.changes() if c["event"] == "data exported"][-1] == "every site"
+
+
+def test_an_excursion_note_on_a_deleted_point_is_said_to_be_left_out(two):  # noqa: F811
+    """#628: notes on a point deleted since were left out of the export without a word. (Notes are append-only: this
+    one stays in the module's install, so this test is the file's last.)"""
+    app = two["app"]
+    with app.pool.connection() as conn:
+        conn.execute("INSERT INTO excursion_notes (point_uri, at_ms, cause, action, who, noted_at) VALUES "
+                     "('urn:point:gone/ahu/sat', 0, 'door open', NULL, 'admin', 0)")
+    for q in ("", f"?site={quote(SITE['alpha'])}"):
+        z = zipfile.ZipFile(io.BytesIO(call(two, "admin", "GET", "/export/all.zip" + q).content))
+        assert "- 1 excursion note on points deleted since" in z.read("README.txt").decode(), q
+        assert "door open" not in z.read("excursion_notes.csv").decode()

@@ -193,7 +193,7 @@ def fault_text(fault: dict) -> str:
     """A start fault in words: what the Connectors page and the connector alarm both say. What happened and what to
     do come first: a notification's subject is cut (notify._subject_body), and the option names can be many."""
     names = ", ".join(fault["arguments"])
-    return ("Windrow rejected its start arguments. Update Windrow to the version this server expects"
+    return ("The BACnet driver rejected its start arguments. Update it to the version this server expects"
             + (f" (this one does not know {names})" if names else "")
             + ". The version installed is older or different, so it reads nothing until it is updated; it then starts "
             "by itself.")
@@ -373,7 +373,7 @@ class Windrow:
                 proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, errors="replace")
             except Exception as exc:  # noqa: BLE001 - say why and try again later
-                self.log.append(f"[baler] couldn't start Windrow: {exc}")
+                self.log.append(f"[baler] couldn't start the BACnet driver: {exc}")
                 self._wake.wait(backoff)
                 backoff = min(backoff * 2, 60.0)
                 continue
@@ -381,7 +381,7 @@ class Windrow:
             self.cov_polled.clear()
             with self._lock:
                 self.proc, self.started_at = proc, time.time()
-            self.log.append(f"[baler] started Windrow (pid {proc.pid}) on {cfg['address']}, site {cfg['site']}")
+            self.log.append(f"[baler] started the BACnet driver (pid {proc.pid}) on {cfg['address']}, site {cfg['site']}")
             usage = refusal = ""  # of everything this start prints (a usage alone is longer than the tail shown)
             for line in proc.stdout:  # until it exits
                 self.log.append(line.rstrip())
@@ -401,7 +401,7 @@ class Windrow:
             found = start_fault(code, cmd, [usage, refusal])
             self.fault = found and {**found, "ran_s": ran, "since": (self.fault or {}).get("since") or time.time()}
             backoff = 1.0 if ran > 60 else min(backoff * 2, 60.0)
-            self.log.append(f"[baler] Windrow exited ({code}) after {ran:.0f} s; starting again in {backoff:.0f} s")
+            self.log.append(f"[baler] the BACnet driver exited ({code}) after {ran:.0f} s; starting again in {backoff:.0f} s")
             self._wake.wait(backoff)
 
     def note_cov(self, line: str) -> None:

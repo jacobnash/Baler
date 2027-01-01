@@ -358,7 +358,7 @@ def test_a_calc_reading_one_with_a_three_day_window_gets_what_it_changed(app):
     ({"expr": "dat.rolling('7D').mean() - sp", "reach": 86400}, r"looks back 7 days"),
     ({"expr": "(dat - sp).cumsum()", "reach": "month", "unit": "Δ°F"}, "running total since the start"),
     ({"expr": "(dat - sp).shift(-2)", "interval": "1h"}, "can't look ahead"),
-    ({"expr": "dat - sp", "reach": "fortnight"}, "reach is seconds"),
+    ({"expr": "dat - sp", "reach": "fortnight"}, r"output can differ \(reach\) is seconds"),
 ])
 def test_a_reach_shorter_than_the_expression_needs_is_refused(app, req, says):
     with pytest.raises(calcs.CalcError, match=says):

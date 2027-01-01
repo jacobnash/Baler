@@ -195,7 +195,7 @@ def forget(app, uris: list[str]) -> dict:
     them are cleared. The graph side (Ref tags, brickHasPart) goes with
     record_edit.delete_record. Returns the counts, for the log and the tests."""
     gone = set(uris)
-    hit = {"dashboards": 0, "site_tariffs": 0, "baseline_limits": 0, "occupancy_records": 0, "site_budgets": 0, "weather_sites": 0, "checkpoints": 0, "alarms": 0}
+    hit = {"dashboards": 0, "site_tariffs": 0, "baseline_limits": 0, "occupancy_records": 0, "site_budgets": 0, "weather_sites": 0, "checkpoints": 0, "alarms": 0, "planned_points": 0, "history_loads": 0}
     now = time.time()
     with app.pool.connection() as conn, conn.transaction():
         for did, scope in conn.execute("SELECT id, scope FROM dashboards").fetchall():
@@ -209,6 +209,15 @@ def forget(app, uris: list[str]) -> dict:
                 if ha.ref_to_uri(str(v)) in gone:
                     conn.execute(f"DELETE FROM {table} WHERE {col} = ?", (v,))
                     hit[table] += 1
+        for table, col in (("planned_points", "uri"), ("planned_points", "equip_uri"), ("history_loads", "point_uri")):
+            # #628: a points list's plan and a history file's loads of a deleted record go with it
+            # one pass over each table however many records go (these columns have no index)
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
+                conn.execute("CREATE TEMP TABLE IF NOT EXISTS forget_gone (u TEXT PRIMARY KEY)")
+                conn.execute("DELETE FROM forget_gone")
+                conn.executemany("INSERT OR IGNORE INTO forget_gone (u) VALUES (?)", [(u,) for u in gone])
+                hit[table] += conn.execute(f"DELETE FROM {table} WHERE {col} IN (SELECT u FROM forget_gone)").rowcount
+                conn.execute("DELETE FROM forget_gone")
         for u in gone:
             hit["checkpoints"] += conn.execute("DELETE FROM haystack_pull_checkpoint WHERE point_uri = ?", (u,)).rowcount
             hit["alarms"] += conn.execute("UPDATE alarms SET cleared_at = ? WHERE point_uri = ? AND cleared_at IS NULL",

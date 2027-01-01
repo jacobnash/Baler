@@ -210,6 +210,7 @@ SLOW_FILES = {
     "tests/test_single_findings_actions.py": 36.0,  # measured locally: one browser run per finding dialog
     "tests/test_single_findings_bulk.py": 42.0,  # measured locally: a browser run, a served app per test (#572)
     "tests/test_single_state_carry.py": 21.0,  # measured locally: a served site, each action read on four pages, a browser run
+    "tests/test_single_window_quiet_reads_442.py": 12.0,  # measured locally: three small sites built and read
     "tests/test_single_demo_fast.py": 191.0,
     "tests/test_single_calcs_periods.py": 154.0,
     "tests/test_hs_decisions.py": 131.0,

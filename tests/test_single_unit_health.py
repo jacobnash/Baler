@@ -478,7 +478,7 @@ def test_a_connector_alarm_notifies_once_when_it_opens_once_when_it_clears_and_n
         sent = []
         monkeypatch.setattr(notify, "deliver", lambda t, ev, al: (sent.append((al["id"], ev)), (True, None))[1])
         now = time.time()
-        msg = "BACnet/Modbus connector (Windrow) not answering since {}: last exit 1, {} restarts"
+        msg = "The BACnet driver not answering since {}: last exit 1, {} restarts"
         with a.pool.connection() as conn:
             aid = conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at) VALUES "
                                "('connector:bacnet', 'urn:baler:connector/windrow/process', ?, 'critical', ?) "

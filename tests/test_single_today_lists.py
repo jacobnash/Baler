@@ -176,6 +176,31 @@ def test_a_data_item_stored_under_an_internal_name_takes_its_name_at_the_next_sy
     assert not got["occurring"] and got["title"] == "Not reporting: Daily energy output for Alpha Campus", got
 
 
+def test_renaming_a_stored_data_item_is_written_in_the_findings_history_once(app):  # noqa: F811 - fixtures
+    """#629: the finding's history says its data item took a new name, and from what; the next sync adds nothing."""
+    _feeds(app, pts=KINDS[:1])
+    fx.sync(app, NOW)
+    (f,) = fx.listing(app, EVERYTHING, state="all", now=NOW, kind="data")
+    _store_old_name(app, f["id"])
+    fx.sync(app, NOW + 60)
+    fx.sync(app, NOW + 120)
+    said = [e for e in fx.history(app, f["id"]) if e["action"] == "renamed"]
+    assert len(said) == 1 and said[0]["from"] == said[0]["to"] and said[0]["who_kind"] == "system"
+    assert said[0]["note"] == ('the data item is now called "Daily energy output for Alpha Campus" '
+                               '(it was "computed points 53")'), said[0]["note"]
+
+
+
+
+def test_a_data_item_with_a_very_long_name_is_not_renamed_at_every_sync(app):  # noqa: F811 - fixtures
+    """The stored title is cut at 300 characters: a longer name must not read as a new name each time."""
+    long = ("Chilled water plant supply temperature reset " * 7).strip()
+    _feeds(app, pts=[("calc/53/alpha", long, None)])
+    for i in range(6):
+        fx.sync(app, NOW + 60 * i)
+    (f,) = fx.listing(app, EVERYTHING, state="all", now=NOW + 400, kind="data")
+    assert len([e for e in fx.history(app, f["id"]) if e["action"] == "renamed"]) <= 1
+
 def test_two_items_of_one_site_never_read_the_same_and_a_name_never_says_the_site_or_a_marker_twice(app):  # noqa: F811
     """The real install's case: two calculations' outputs both called "Zone comfort" (one calculation since gone),
     a point named with its site's name in front, and a script's outputs each marked "(Daily KPIs job, retired)"."""

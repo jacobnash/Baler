@@ -595,7 +595,7 @@ def test_bacnet_end_to_end_through_windrow_run_by_baler(node, tmp_path):
             m, f"{base}/connectors/bacnet/api/{path}", headers=hdr(email), json=body, timeout=130)
         _until(lambda: api("GET", "status", email="op@example.com").status_code == 200, "Windrow answering through Baler")
         st = requests.get(base + "/connectors", headers=hdr()).json()
-        assert st["running"] and any("started Windrow" in line for line in st["log"])
+        assert st["running"] and any("started the BACnet driver" in line for line in st["log"])
         assert app.accounts.get_user_by_email("windrow@site-a")["role"] == "device"
         assert oct((Path(app.data) / "windrow" / "device.json").stat().st_mode & 0o777) == "0o600"
 
@@ -792,8 +792,8 @@ def test_a_connector_that_rejects_a_start_argument_says_so_in_its_state_and_its_
     app, get, update = older_connector
     problem = _until(lambda: get().json()["problem"], "the state to say why the connector isn't running", 20)
     # the state the Connectors page shows: what happened, the option's name, the version mismatch, what to do
-    assert "Windrow rejected its start arguments" in problem and "does not know --command-state-file" in problem
-    assert "Update Windrow to the version this server expects" in problem and "older or different" in problem
+    assert "The BACnet driver rejected its start arguments" in problem and "does not know --command-state-file" in problem
+    assert "Update it to the version this server expects" in problem and "older or different" in problem
     assert get().json()["running"] is False
     # the alarm: open at once (a refused start is no blip), in the same words, for a viewer too
     connector_alarms.evaluate(app)
@@ -801,7 +801,7 @@ def test_a_connector_that_rejects_a_start_argument_says_so_in_its_state_and_its_
     assert msg.startswith("BACnet/Modbus connector can't start: ") and problem in msg, msg
     # a notification's subject is cut at 200 characters: what happened, what to do and the option are before that
     subject = notify._subject_body("open", {"severity": "critical", "message": msg, "point_dis": "x"})[0]
-    assert "Update Windrow to the version this server expects" in subject and "--command-state-file" in subject, subject
+    assert "Update it to the version this server expects" in subject and "--command-state-file" in subject, subject
     assert "not answering" not in msg
     seen = get("/alarms?state=open", "view")
     assert seen.status_code == 200 and "does not know --command-state-file" in seen.text, seen.text

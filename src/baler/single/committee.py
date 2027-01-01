@@ -175,6 +175,10 @@ def register(app) -> None:
         asked = [s.strip().lstrip("@") for s in (query.get("sites") or [""])[0].split(",") if s.strip()]
         try:
             sites = access.narrow_sites(access.scope(app, claims), asked or None)
+            known = {s["id"] for s in access.all_sites(app)}
+            for s in asked:  # #628: an unknown site is refused, never a page about no buildings
+                if s not in known:
+                    raise access.NotFound(f"no such site: {s}")
         except access.NotFound as exc:
             send_json(h, 404, {"error": str(exc)})
             return

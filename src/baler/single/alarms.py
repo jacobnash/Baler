@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import logging
 import math
 import os
 import time
@@ -49,6 +50,7 @@ from baler.single import (
     health_safety as _hs,  # clinical, lab and collection spaces: no energy advice
 )
 
+log = logging.getLogger(__name__)
 SEVERITIES = ("info", "warning", "critical")
 _WRAP = """
 points = read_all({filter!r})
@@ -161,11 +163,10 @@ def _absent(exc, his):
         if k not in his.columns or not his[k].notna().any():
             return f"no reading of {k} in the window"
     return None
-_m = _start
+_m = _t = _start  # the steps go on from START across each month's read: a month never restarts them (Jan 1 2027)
 while _m < _end:
     _m2 = min(_end, (_m.tz_convert("UTC").tz_localize(None).to_period("M") + 1).to_timestamp().tz_localize("UTC"))
     _CH.update(start=_m - _win, end=_m2, frames={})
-    _t = _m
     while _t < _m2:
         _steps += 1
         his = _slice(_ids, _t - _win, _t)
@@ -1589,18 +1590,21 @@ REPLAY_PAST = "replay end: still on where a replay asked to stop in the past sto
 
 
 def _replays_done(conn, rule_ids, end: float, done: float, site: str | None = None,
-                  started: float | None = None) -> None:
+                  started: float | None = None, start: float | None = None) -> None:
     """When the replay up to the present (`end`) of each rule finished, and how long it took from `started` (#396:
     findings._reach), over one site (a site's catch-up: its own finish) or every one. A switch-on that runs
     several (a rule pack's, a site's catch-up) says so again once all are done: the live loop looks after that.
-    Without `started` the time it took is not known, and a period on at `end` reaches no further than its end."""
+    Without `started` the time it took is not known, and a period on at `end` reaches no further than its end.
+    `start`: where in history it began judging (#622: a fault found before it was not judged again by it); None
+    where not known (a switch-on's), read as all of it, as before it was kept."""
     from baler import haystack_api as ha
 
     s = ha.ref_to_uri(site) if site else ""
     took = 0.0 if started is None else max(0.0, done - started)  # not known: it reaches nothing past its end
-    conn.executemany("INSERT INTO replay_runs (rule_id, site, end, done, took) VALUES (?, ?, ?, ?, ?) ON CONFLICT "
-                     "(rule_id, site, end) DO UPDATE SET done = max(done, excluded.done), took = max(coalesce(took, "
-                     "0), excluded.took)", [(r, s, end, done, took) for r in rule_ids])
+    conn.executemany("INSERT INTO replay_runs (rule_id, site, end, done, took, start) VALUES (?, ?, ?, ?, ?, ?) ON "
+                     "CONFLICT (rule_id, site, end) DO UPDATE SET done = max(done, excluded.done), took = max(coalesce("
+                     "took, 0), excluded.took), start = CASE WHEN start IS NULL OR excluded.start IS NULL THEN NULL "
+                     "ELSE min(start, excluded.start) END", [(r, s, end, done, took, start) for r in rule_ids])
 
 
 def replays_done(app, rule_ids, end: float, site: str | None = None) -> None:
@@ -1672,7 +1676,7 @@ def backfill(app, rule: dict, start: float, end: float, step_s: int = 3600, site
                          f"({','.join('?' * len(part))}) OR continues IN ({','.join('?' * len(part))}))",
                          (REPLAY_END if present else REPLAY_PAST, end - 1, *part, *part))
         if present:
-            _replays_done(conn, [rule["id"]], end, time.time(), site, min(began, end))
+            _replays_done(conn, [rule["id"]], end, time.time(), site, min(began, end), start)
     if site is None and end >= time.time() - 3600:  # it reaches now: what it could not judge is said so
         record_judgement(app, rule, res)
     out = {"ok": True, "stored": n, "replaced": removed, **{k: res[k] for k in (
@@ -1734,6 +1738,9 @@ def record_judgement(app, rule: dict, res: dict, now: float | None = None) -> in
         src = res.get("not_judged_points") or {}
     fault = set(res.get("matches") or ()) | set(res.get("still_matching") or ())  # in fault: judged, whatever else
     nj = {p: x for p, x in src.items() if x.get("now") and p not in fault}
+    if (rule.get("form") or "window") != "frame":  # #442: a window rule's point whose reading is not valid now
+        quiet = window_quiet(app, {p: ha.ref_to_uri(p) for p in ids if p not in fault and p not in nj}, now)
+        nj.update({p: {"reason": why, "share": None, "now": True} for p, why in quiet.items()})
     rows = [(rule["id"], ha.ref_to_uri(p), 0 if p in nj else 1, (nj.get(p) or {}).get("reason"),
              (nj.get(p) or {}).get("detail"), (nj.get(p) or {}).get("share"), now) for p in ids]
     with app.pool.connection() as conn, conn.transaction():
@@ -1741,6 +1748,121 @@ def record_judgement(app, rule: dict, res: dict, now: float | None = None) -> in
         conn.executemany("INSERT OR REPLACE INTO rule_judgement (rule_id, point_uri, judged, reason, detail, share, at) "
                          "VALUES (?,?,?,?,?,?,?)", rows)
     return len(nj)
+
+
+COV_HINT = " (if this point is trended on change of value, tag it hisMode: \"cov\")"  # as the frame's own
+
+
+QUIET_TTL = 120.0  # seconds a quiet point's last readings are reused while its first and last reading are unchanged
+QUIET_MAX = 20000  # the most points whose last readings an app keeps for window_quiet (then it starts again)
+
+
+def _ends(conn, uris) -> dict[str, tuple[int, int | None, bool]]:
+    """{uri: (last_ts ms, first_ts ms, its last reading is not null)} of the points among `uris` with any reading."""
+    out = {}
+    uris = list(uris)
+    for i in range(0, len(uris), 500):
+        part = uris[i:i + 500]
+        out.update((u, (t, f, bool(ok))) for u, t, f, ok in conn.execute(
+            "SELECT uri, last_ts, first_ts, (last_v IS NOT NULL OR last_s IS NOT NULL) FROM points "
+            f"WHERE last_ts IS NOT NULL AND uri IN ({','.join('?' * len(part))})", part))
+    return out
+
+
+def window_quiet(app, refs: dict[str, str], now: float) -> dict[str, str]:
+    """{point ref: why} of `refs` ({ref: uri}) whose last reading is not valid at `now` (#442), by the engine's one
+    definition (baler.single.validity, the site's `validity` setting), as a frame rule reads its target: a window
+    rule cannot judge them now. A point with nothing stored is "no readings" (the frame's word, rule_verdict's); a
+    reading within the floor is valid whatever its cadence, so only a point quiet past it is read further: its
+    last validity.N_GAPS + 1 readings, and a change-of-value one's equipment-mates' when its own has run out.
+
+    What it reads is bounded: a change-of-value point needs only its last reading (points.last_ts, where that is
+    not null), and its equipment reports wherever a mate's last reading is within the floor (the polled rule holds
+    any reading that young), so in the ordinary case nothing is read from history; each point's readings are read
+    at most once a call, and kept on the app (QUIET_TTL, QUIET_MAX) while its first and last reading stay the same,
+    so an unchanged quiet point is not read again by every rule every pass."""
+    from baler.single import findings as fx
+    from baler.single import history, validity
+
+    if not refs:
+        return {}
+    vs = validity_setting(app)
+    floor_s, factor = vs["floor_minutes"] * 60, vs["factor"]
+    ms = int(now * 1000) + 1
+    with app.pool.connection() as conn:
+        ends = _ends(conn, refs.values())
+    last = {u: e[0] / 1000 for u, e in ends.items()}
+    out = {p: rule_verdict.NO_READINGS for p, u in refs.items() if u not in last}
+    quiet = {p: u for p, u in refs.items() if p not in out and now - last[u] > floor_s}
+    if not quiet:
+        return out
+    import openhay as oh
+
+    from baler import haystack_api as ha
+
+    recs = {}
+    try:
+        recs = {ha.ref_to_uri(r["id"].id): r for r in app.backend.read_ids([oh.Ref(ha.uri_to_ref(u))
+                                                                             for u in quiet.values()]) if r}
+    except Exception:
+        log.warning("window_quiet: records not readable", exc_info=True)
+    cov = {u: _is_cov(recs.get(u)) for u in quiet.values()}
+    pm = fx._point_map(app) if any(cov.values()) else {}
+    # the equipment of each change-of-value point quiet past its own allowance: it stands while that reports
+    eq_of = {u: (pm.get(u) or (None, None))[0] for u in quiet.values()
+             if cov[u] and now - last[u] > validity.cov_allowance(floor_s)}
+    mates: dict = {}
+    if any(e is not None for e in eq_of.values()):
+        want = {e for e in eq_of.values() if e is not None}
+        for u, (e, _s) in pm.items():
+            if e in want:
+                mates.setdefault(e, []).append(u)
+    with app.pool.connection() as conn:
+        ends.update(_ends(conn, {m for ml in mates.values() for m in ml} - set(ends)))
+        # an equipment with a mate whose last (not null) reading is within the floor reports: no history read
+        fresh = {e for e, ml in mates.items()
+                 if any((x := ends.get(m)) and x[2] and 0 <= now - x[0] / 1000 <= floor_s for m in ml)}
+        cache = app.__dict__.setdefault("_quiet_reads", {})
+        mono = time.monotonic()
+        if len(cache) > QUIET_MAX:
+            cache.clear()
+
+        seen: dict[str, list] = {}  # this call's: each point read at most once, however many quiet mates it has
+
+        def times(u):
+            if u in seen:
+                return seen[u]
+            end = ends.get(u)
+            keep = end is not None and end[0] < ms  # its last N_GAPS + 1 readings: the same at any later `now`
+            got = cache.get(u) if keep else None
+            if got and got[0] == end[:2] and mono - got[1] < QUIET_TTL:
+                seen[u] = got[2]
+                return got[2]
+            t = seen[u] = [x / 1000 for x, _v in history.samples_before(conn, u, ms, validity.N_GAPS + 1)]
+            if keep:
+                cache[u] = (end[:2], mono, t)
+            return t
+
+        for p, u in quiet.items():
+            e = eq_of.get(u)
+            own = ends[u]
+            # a change-of-value point's verdict is its last reading's age (then its equipment's): that reading is
+            # points.last_ts where it is not null
+            pt = {"times": [own[0] / 1000] if cov[u] and own[2] else times(u), "cov": cov[u]}
+            if e in fresh and pt["times"]:
+                continue  # its equipment reports (validity: valid while it does)
+            if e is not None and e not in fresh:
+                pt["equip_times"] = [t for m in mates.get(e, []) if m != u for t in times(m)]
+            ok, why = validity.validity(pt, now, factor=factor, floor_s=floor_s, source=vs["source"])
+            if not ok:
+                out[p] = why + ("" if (cov[u] or why == "no reading") else COV_HINT)
+    return out
+
+
+def _is_cov(rec) -> bool:
+    """A record trended on change of value: hisMode or hisInterpolate "cov", or a cov marker (the frame's _COV)."""
+    return bool(rec) and ("cov" in rec or any(str(rec.get(t) or "").lower() == "cov"
+                                              for t in ("hisMode", "hisInterpolate")))
 
 
 def history_verdict(app, rule: dict, intervals: list, v: dict, start: float, end: float) -> tuple[dict, dict]:
@@ -2589,6 +2711,10 @@ def register(app) -> None:
                     fx.act(app, fid, "ack", {"note": "acknowledged with its alarm"}, actor, now)
                 except fx.FindingError:  # changed meanwhile: it says its own state
                     pass
+                except Exception:  # #630: the alarm is acknowledged: said so, and why its finding is not, logged
+                    import logging
+
+                    logging.getLogger(__name__).exception("alarms: acknowledging finding %s with alarm %s", fid, parts[1])
         if n:
             send_json(h, 200, {"ok": True})
         else:  # said in words, as every other refusal is

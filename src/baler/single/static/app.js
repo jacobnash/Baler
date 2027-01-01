@@ -54,7 +54,9 @@
         ev.target.textContent = on ? "Hide" : "Show";
         ev.target.setAttribute("aria-pressed", String(on));
       } }, "Show");
-      const form = h("form", { method: "dialog", class: "ui-dialog" },
+      // with `submit` the server's refusal says what is missing in the box, in the form's words (#626), never the
+      // browser's own popup for a blank required field
+      const form = h("form", { method: "dialog", class: "ui-dialog", novalidate: !!submit },
         title ? h("h3", {}, title) : null, text ? h("p", {}, text) : null, body,
         fields.map((f, i) => [h("label", {}, f.label, h("br"), inputs[i], f.hint ? h("span", { class: "small muted", "data-hint": f.name }, h("br"), f.hint) : null),
           f.type === "password" ? shows(inputs[i]) : null]).flat(),
@@ -786,7 +788,9 @@
       window.history.replaceState(null, "", "#dash");
     }
     f.name.value = d ? d.name : "";
-    f.range.value = d ? d.range : "pastWeek";
+    const saved = d ? d.range : "pastWeek";  // a period the menu doesn't list (two dates) is added, in words
+    if (![...f.range.options].some((o) => o.value === saved)) f.range.append(h("option", { value: saved }, saved.replaceAll("..", " to ")));
+    f.range.value = saved;
     f.report_schedule.value = d && d.report_schedule ? d.report_schedule : "";
     f.report_schedule.dispatchEvent(new Event("input"));
     f.report_to.value = d && d.report_to ? d.report_to : "";
@@ -1082,7 +1086,9 @@
       ...e.sites.flatMap((r) => Object.keys(r.daily).sort().map((d) => { const part = (r.partial_days || {})[d], bad = ((r.energy_check || {}).doubtful_days || {})[d];
         return [r.dis, d, siteTz(r), r.daily[d], part ? part.hours : "", [part ? "partial day" : "", bad ? "doubtful" : ""].filter(Boolean).join("; ")]; }))]);
   });
-  $("#en-area").addEventListener("change", showEnergy);
+  // #628: the unit of area chosen is kept in this browser
+  try { const a = localStorage.getItem("baler.energy.area"); if (a !== null && [...$("#en-area").options].some((o) => o.value === a)) $("#en-area").value = a; } catch { /* no storage */ }
+  $("#en-area").addEventListener("change", () => { try { localStorage.setItem("baler.energy.area", $("#en-area").value); } catch { /* no storage */ } showEnergy(); });
   // QA B9: the ± worked out in the open, with its source, so it can be checked by hand
   function uncertaintyWorking(u, total) {
     const f = (x, d = 0) => Number(x).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
@@ -2110,8 +2116,8 @@
   }
   // a bad filter, said as one: what was wrong (the server's words) and what a filter looks like
   function filterError(msg) {
-    return `That isn't a Haystack filter the server can read (${String(msg).replace(/^filter:\s*/, "")}). ` +
-      "A filter is tag names joined by and, or, not, with comparisons and ->, e.g. point and temp and equipRef->ahu, " +
+    return `That isn't a tag search the server can read (${String(msg).replace(/^filter:\s*/, "")}). ` +
+      "A tag search is tag names joined by and, or, not, with comparisons and ->, e.g. point and temp and equipRef->ahu, " +
       "ahu and not airHandlingEquip, point and unit==\"°F\".";
   }
   // `ahu == false` matches nothing: a marker has no true/false value
@@ -3309,7 +3315,8 @@
     const link = (n, site, outcome, words) => {
       const q = new URLSearchParams({ rule: r.id, name: r.name || r.id, site, from: ruleCounts.from, to: ruleCounts.to, period });
       if (outcome) q.set("outcome", outcome);
-      return n ? h("a", { href: `#findings/?${q}`, "data-outcome": outcome || "raised" }, `${n} ${words}`) : `0 ${words}`;
+      const said = n === 1 || !words.endsWith(" finding") ? words : `${words}s`;  // #632: "0 false findings"
+      return n ? h("a", { href: `#findings/?${q}`, "data-outcome": outcome || "raised" }, `${n} ${said}`) : `0 ${said}`;
     };
     return h("div", { class: "small rule-counts" }, by.map((c) => h("div", { "data-site": c.site },
       `${c.site_dis}, past ${period}: `, link(c.raised, c.site, "", "raised"),
@@ -3388,8 +3395,11 @@
   // fault history: each rule's alarms as hours (and cost) per equip, with a timeline (baler.single.faults)
   const money = (x) => (x == null ? "" : x.toLocaleString(undefined, { maximumFractionDigits: 2 }));
   // what a range word resolved to (baler.single.ranges): " (2026-11-22 to 2026-12-22, America/New_York)"
-  const RANGE_WORDS = { pastWeek: "past 7 days", pastMonth: "past 30 days", thisMonth: "this month so far", lastMonth: "last calendar month",
-    pastYear: "past year", thisYear: "this year so far" };
+  // the one map from a period's name (the words the server reads) to what a page says (#576): every page and every
+  // period menu takes its words from here
+  const RANGE_WORDS = { today: "today", yesterday: "yesterday", thisWeek: "this week so far", lastWeek: "last week (Monday to Sunday)",
+    pastWeek: "past 7 days", thisMonth: "this month so far", lastMonth: "last calendar month", pastMonth: "past 30 days",
+    thisYear: "this year so far", lastYear: "last calendar year", pastYear: "past 12 months" };
   const rangeWords = (r) => (Object.hasOwn(RANGE_WORDS, r) ? RANGE_WORDS[r] : r);
   function period(r) {
     if (!r) return "";
@@ -3513,7 +3523,7 @@
           // one no finding holds: when it stopped, in the site's clock
           !r.open && r.finding && r.finding.not_now ? h("span", { class: "muted fault-not-now", "data-state": r.finding.not_now.state }, ` (${r.finding.state_word})`)
             : !r.open && r.ended_words ? h("span", { class: "muted fault-ended" }, ` (${r.ended_words})`) : null,
-          r.backfilled ? h("span", { class: "muted", title: "from the rule replayed over stored history" }, " (backfilled)") : null,
+          r.backfilled ? h("span", { class: "muted", title: "found in past readings, when the rule was replayed over them" }, " (backfilled)") : null,
           // QA B9: an override on it changed; until the next pass judges it again this is from the old value
           r.rejudging ? h("span", { class: "muted rejudging", title: r.rejudging }, " (being judged again)") : null,
           // #502: found by the rule before it was changed, and not judged again since: said, with a way to judge it
@@ -4196,7 +4206,12 @@
   // ------------------------------------------------------------ start
   // every sign-in comes through here: /auth/me says what a sign-in's own reply does not, the zone times show in
   let lastId;  // who was signed in on this page last: what they typed in the Console is not for anyone else
+  // every period menu says its periods in words, from the one map
+  function periodMenus() {
+    $$("select[data-periods] option").forEach((o) => { if (Object.hasOwn(RANGE_WORDS, o.value)) o.textContent = RANGE_WORDS[o.value]; });
+  }
   async function start() {
+    periodMenus();
     if (!localStorage.getItem(TOKEN)) { showLogin(); return; }
     try {
       const { data } = await api("GET", "/auth/me");
@@ -4212,6 +4227,6 @@
     .catch(() => {});
   window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural, priced,
     role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER,
-    readAll, refVal, switchSites, switchHistory, switchChange, writeAuditLink, changing, latest };
+    readAll, refVal, switchSites, switchHistory, switchChange, writeAuditLink, changing, latest, rangeWords, RANGE_WORDS };
   start();
 })();

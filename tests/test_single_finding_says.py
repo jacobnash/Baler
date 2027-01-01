@@ -4,6 +4,8 @@ rule counts its findings by how they ended (#534)."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 requests = pytest.importorskip("requests")
@@ -70,6 +72,15 @@ def test_a_point_no_longer_in_the_model_is_named_from_its_evidence_never_by_its_
 
     record_edit.delete_record(app.store, uri("alpha.ahu1.hv"))
     assert fx.at_fault(app, fx.load(app, f["id"])) == "AHU-1 heating valve"  # its creation snapshot's name
+
+
+def test_a_point_named_as_the_end_of_its_id_is_named_so_not_said_to_have_no_name(app):  # noqa: F811 - fixtures
+    """#632: a name equal to the last part of the point's id read "a point with no name"."""
+    from baler import record_edit
+
+    f = _raised(app)
+    record_edit.apply_edit(app.store, uri("alpha.ahu1.hv"), {"id": uri("alpha.ahu1.hv"), "set": {"dis": "alpha.ahu1.hv"}})
+    assert fx.at_fault(app, fx.load(app, f["id"])) == "alpha.ahu1.hv"
 
 
 # ------------------------------------------------------------------ #480 advice that fits the kind of unit
@@ -347,7 +358,7 @@ def test_the_point_at_fault_and_a_rules_counts_in_a_browser(app, served):  # noq
                                                    "FID": str(got[EQ["alpha.ahu1"]])},
                        capture_output=True, text=True, timeout=240, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 6, r.stdout
+    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 8, r.stdout
 
 
 # ------------------------------------------------------------------ the review of batch/finding-says
@@ -388,3 +399,13 @@ def test_the_rule_counts_route_has_a_site_decision():
     from baler.single import access
 
     assert access.ROUTES[("GET", "/findings/by-rule")] == access.SCOPED
+
+
+def test_a_fixed_findings_link_page_not_judged_keeps_its_zone_as_written(app):  # noqa: F811 - fixtures
+    """#632: "Not judged since ... EST" was capitalised as a whole word: "... est"."""
+    from test_single_findings import _fixed
+
+    fid = _fixed(app, NOW - 3 * D + H)  # its data stops at NOW: nine days on it can't be judged
+    page = _link_page(app, fid, NOW + 9 * D)
+    said = re.search(r"Not judged since \d{4}-\d\d-\d\d \d\d:\d\d (\w+):", page)
+    assert said and said.group(1) in ("EST", "EDT"), page[-1500:]

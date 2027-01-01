@@ -4,6 +4,10 @@
 (function () {
   "use strict";
   const UI = window.BalerUI;
+  // what each kind of kept evidence is called on the page (#576)
+  const KIND_WORDS = { creation: "Evidence when first found", recurrence: "Evidence when it came back", verification: "Evidence after the fix",
+    recompute: "Evidence worked out again", history: "Evidence from past readings" };
+  const kindWords = (k) => (Object.hasOwn(KIND_WORDS, k) ? KIND_WORDS[k] : `${k[0].toUpperCase()}${k.slice(1)} evidence`);
   const { h, api, notify, uiDialog } = UI;
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -203,6 +207,7 @@
   let EXPORT_SITE = "";  // #405: the export is of the site the list shows
   let HIDE_SNOOZED = false;
   let REASON = "";  // #482: the list shows only the won't-fix ones closed for this reason
+  let REASONS_SEEN = [];  // #626: the reasons the list held when none was chosen
   // #557: what the list is limited to and sorted by, remembered in this browser
   const kept = (k, v) => { try { if (v === undefined) return localStorage.getItem(`baler.findings.${k}`); localStorage.setItem(`baler.findings.${k}`, v); } catch (e) { /* private mode: not kept */ } return null; };
   // "Happening now" (the record's occurring): an operator's list opens that way; anyone's choice is kept
@@ -246,7 +251,9 @@
     // the server picks them, by id and site, whatever the size of the estate
     const picked = !of && only && only.get("ids") ? new Set(only.get("ids").split(",").map(Number)) : null;
     const pickedQ = picked ? `/findings?state=open&limit=2000&site=${encodeURIComponent(only.get("site") || "")}&ids=${[...picked].join(",")}` : "";
-    try { ({ data: rows } = await api("GET", of ? `/findings?state=all${of}` : picked ? pickedQ : `/findings?state=${STATE}${q}`)); }
+    // #626: a won't-fix reason chosen on Closed or All is asked of the server, so it is every one, not a page's
+    const reasonQ = !system && !of && !picked && REASON && STATE !== "open" ? `&reason=${encodeURIComponent(REASON)}` : "";
+    try { ({ data: rows } = await api("GET", of ? `/findings?state=all${of}` : picked ? pickedQ : `/findings?state=${STATE}${q}${reasonQ}`)); }
     catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error" }, e.message)); return; }
     if (!ok()) return;
     if (picked) rows = rows.filter((f) => picked.has(f.id) && f.site === only.get("site"));
@@ -257,33 +264,36 @@
     const NOW_ONLY = nowBox && STATE === "open" && nowOnly();
     // #405: one site's findings, chosen here and kept in this browser; the choice lists the sites the list holds
     const siteNames = new Map(rows.filter((f) => f.site).map((f) => [f.site, f.site_dis || f.site]));
-    let SITE_ONLY = nowBox ? kept("site") || "" : "";
+    let SITE_ONLY = nowBox ? (kept("site") ?? SITE) || "" : "";  // #635: none chosen yet: Today's site
     if (SITE_ONLY && !siteNames.has(SITE_ONLY)) SITE_ONLY = "";  // none of its findings here now: every site
     if (SITE_ONLY) rows = rows.filter((f) => f.site === SITE_ONLY);
     const sitePick = nowBox && siteNames.size > 1 ? h("select", { id: "findings-site", onchange: (ev) => { kept("site", ev.target.value); findings(arg); } },
       h("option", { value: "" }, "Every site"), [...siteNames].sort((a, b) => a[1].localeCompare(b[1]))
         .map(([u, n]) => h("option", { value: u, selected: u === SITE_ONLY }, n))) : null;
     EXPORT_SITE = SITE_ONLY;
-    const snoozed = rows.filter((f) => f.snoozed).length;
-    if (HIDE_SNOOZED) rows = rows.filter((f) => !f.snoozed);
     // #482: the won't-fix ones by their reason, in the server's words
-    const reasons = [...new Set(rows.map((f) => f.wontfix_words).filter(Boolean))].sort();
+    // the choices: those on the list as last loaded with none chosen, so choosing one still offers the others
+    if (!reasonQ && !of) REASONS_SEEN = rows.map((f) => f.wontfix_words).filter(Boolean);
+    const reasons = [...new Set(REASONS_SEEN.concat(reasonQ ? [REASON] : []))].sort();
     if (REASON && !reasons.includes(REASON)) REASON = "";
-    if (REASON) rows = rows.filter((f) => f.wontfix_words === REASON);
-    const byReason = reasons.length ? h("select", { id: "findings-reason", onchange: (ev) => { REASON = ev.target.value; findings(arg); } },
+    if (REASON && !of) rows = rows.filter((f) => f.wontfix_words === REASON);
+    const byReason = reasons.length && !of ? h("select", { id: "findings-reason", onchange: (ev) => { REASON = ev.target.value; findings(arg); } },
       h("option", { value: "" }, "Any won't-fix reason"), reasons.map((r) => h("option", { value: r, selected: r === REASON }, r))) : null;
     const sites = new Set(rows.map((f) => f.site)).size > 1;  // more than one site: the number carries the site's short name
     // #398: an operator's list is the building; the data and connection items are one System line that opens in
     // place, counted as Today counts them (the ones on now, of the open). An admin, who keeps the system running,
     // sees them in the list as before; the export has them all
     const split = !system && !of && !picked && UI.role() !== "admin";
-    const sysRows = split ? rows.filter((f) => f.kind === "data" && (STATE !== "open" || f.occurring)) : [];
+    const sysRows = split ? rows.filter((f) => f.kind === "data" && (STATE !== "open" || f.occurring) && !(HIDE_SNOOZED && f.snoozed)) : [];
     if (split) rows = rows.filter((f) => f.kind !== "data");
     const notNow = NOW_ONLY ? rows.filter((f) => !f.occurring).length : 0;  // (the System line counts its own)
     if (NOW_ONLY) rows = rows.filter((f) => f.occurring);
-    const pick = h("select", { id: "findings-state", onchange: (ev) => { STATE = ev.target.value; findings(arg); } },
+    // #635: the snoozed count is of what the list would show, after Happening now and the System line
+    const snoozed = rows.filter((f) => f.snoozed).length;
+    if (HIDE_SNOOZED && !of) rows = rows.filter((f) => !f.snoozed);  // #632: a rule's count is its own list
+    const pick = of ? null : h("select", { id: "findings-state", onchange: (ev) => { STATE = ev.target.value; findings(arg); } },
       [["open", "Open"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => h("option", { value: v, selected: v === STATE }, l)));
-    const hide = h("label", { class: "small" }, h("input", { type: "checkbox", id: "findings-hide-snoozed", checked: HIDE_SNOOZED,
+    const hide = of ? null : h("label", { class: "small" }, h("input", { type: "checkbox", id: "findings-hide-snoozed", checked: HIDE_SNOOZED,
       onchange: (ev) => { HIDE_SNOOZED = ev.target.checked; findings(arg); } }), ` Hide snoozed (${snoozed})`);
     const nowPick = nowBox && STATE === "open" ? h("label", { class: "small", title: "findings whose fault is on now" }, h("input", { type: "checkbox", id: "findings-now", checked: NOW_ONLY,
       onchange: (ev) => { kept("now", ev.target.checked ? "1" : "0"); findings(arg); } }), " Happening now", NOW_ONLY && notNow ? ` (${notNow} not on now left out)` : "") : null;
@@ -344,7 +354,7 @@
     // already stored, at most history_days back; whether each is on now is its own state
     const past = rows.filter((f) => f.from_history);
     const pastNote = past.length ? h("p", { class: "muted small", id: "findings-from-history" },
-      `${past.length} of these ${rows.length} ${past.length === 1 ? "was" : "were"} found in past readings: readings Baler already held, going back at most ${past[0].history_days} days (findings.new_since_days). Whether each is happening now is its state.`) : null;
+      `${past.length} of these ${rows.length} ${past.length === 1 ? "was" : "were"} found in past readings: readings Baler already held, going back at most ${past[0].history_days} days (the site's setting for how far back a fault opens a finding). Whether each is happening now is its state.`) : null;
     box.replaceChildren(h("div", { class: "row wrap" }, h("h1", {}, system ? "System: data and connections" : "Findings"), pick, sitePick, nowPick, byReason, hide, exp, pdf, logo),
       ...[system ? h("p", { class: "muted small" }, "Data and connection items; not counted as building faults. ", h("a", { href: "#findings" }, "All findings")) : null,
         of ? h("p", { class: "small", id: "findings-of-rule" }, `Only the findings “${only.get("name") || only.get("rule")}” raised in the past ${only.get("period") || "period"}`,
@@ -453,19 +463,20 @@
       chartOf(chart, s);
       const r = s.rule || {}, c = s.cost || {};
       about.replaceChildren(
-        h("p", {}, h("b", {}, `${s.kind[0].toUpperCase()}${s.kind.slice(1)} snapshot`), `, taken ${s.captured_at_local} by ${s.who || "Baler"}`),
+        h("p", {}, h("b", {}, kindWords(s.kind)), `, taken ${s.captured_at_local} by ${s.who || "Baler"}`),
         h("p", {}, `Window: ${s.window.start_local} to ${s.window.end_local}`),
         h("p", {}, `Rule: ${r.name || ""}, version ${r.version || ""}`, r.description ? ` — ${r.description}` : ""),
         h("p", {}, `Data: ${(s.sufficiency || {}).outcome || ""}`),
-        // #478: the cost frozen with this snapshot, as worked out when it was taken (never rewritten); the cost now is above
-        h("p", { class: "snap-cost" }, `Cost as worked out when this snapshot was taken (${s.captured_at_local}): `,
+        // #478: the cost kept with this evidence, as worked out when it was taken (never rewritten); the cost now is above
+        h("p", { class: "snap-cost" }, `Cost as worked out when this evidence was taken (${s.captured_at_local}): `,
           c.costed ? (c.text || `${UI.priced(c.per_day, c.currency)} a day${c.window ? ` over ${c.window[0]} to ${c.window[1]}` : ""}`) : `not costed (${c.why || "no cost basis"})`,
           c.formula ? `; ${c.formula}` : "", `; tariff: ${c.tariff || "no tariff"}`),
         h("details", {}, h("summary", {}, "Assumptions"), h("ul", {}, (s.assumptions || []).map((a) => h("li", {}, `${a.what}: ${a.value} (source: ${a.source})`)))),
-        h("p", { class: "muted mono" }, `SHA-256 ${s.checksum}`));
+        h("p", { class: "muted small" }, "Check code: a fingerprint of this evidence. If any of it were changed, the code would no longer match."),
+        h("p", { class: "muted mono" }, s.checksum));
     };
     const snapPick = snaps.length > 1 ? h("select", { id: "finding-snap", onchange: (ev) => showSnap(snaps[+ev.target.value]) },
-      snaps.map((s, i) => h("option", { value: i, selected: s === shown }, `${s.kind}, ${s.captured_at_local} (${s.window.start_local} to ${s.window.end_local})`))) : null;
+      snaps.map((s, i) => h("option", { value: i, selected: s === shown }, `${kindWords(s.kind)}, ${s.captured_at_local} (${s.window.start_local} to ${s.window.end_local})`))) : null;
     // #470: evidence frozen over another window than the fault's most recent period: that period drawn now, beside
     // it, from the stored readings (never frozen, and said so)
     const lc = f.live_chart;
@@ -545,19 +556,20 @@
       f.owner_name ? h("p", { class: "small" }, `With ${f.owner_name}${f.owner_email ? ` <${f.owner_email}>` : ""}${f.due_local ? `, due ${f.due_local}` : ""}${f.overdue ? " (overdue)" : ""}`) : null,
       // #479: what the last hand-off's email did; "emailed" only when the mail server accepted it
       f.handoff ? h("p", { class: f.handoff.state === "emailed" ? "small" : "small warn", id: "finding-handoff" },
-        `${f.handoff.words}, by ${f.handoff.by} ${f.handoff.at_local}`) : null,
+        `${f.handoff.words}, by ${f.handoff.by} ${f.handoff.at_local}`, f.handoff.since ? ` · since then ${f.handoff.since}` : "") : null,
       canAct() ? actions(f) : h("p", { class: "muted small" }, "Read-only: an operator or admin can act on this finding."),
       // #572: where its rule is tuned for its site (the server sends it to an admin only)
       f.tune ? h("p", { class: "small", id: "finding-tune" }, h("a", { href: f.tune.href, id: "finding-tune-link" }, f.tune.words),
         f.tune.missing ? h("span", { class: "muted" }, `. ${f.tune.missing}.`) : null) : null,
       liveBox, periods,
-      h("section", { class: "card" }, h("div", { class: "row wrap" }, h("h2", { class: "sub" }, "Frozen evidence"), snapPick), chart, about,
+      h("section", { class: "card" }, h("div", { class: "row wrap" }, h("h2", { class: "sub" }, "The evidence as it was kept"), snapPick),
+        h("p", { class: "muted small", id: "finding-evidence-words" }, "Kept as it was when it was taken, so it cannot change afterwards."), chart, about,
         // a snapshot no event of this finding produced: said, never charted as its evidence
         (f.unlinked_evidence || []).length ? h("p", { class: "warn", id: "finding-unlinked" },
-          (f.unlinked_evidence || []).map((u) => `${u.kind} snapshot ${u.id}: ${u.unlinked}`).join("; ")) : null),
+          (f.unlinked_evidence || []).map((u) => `${kindWords(u.kind)} ${u.id}: ${u.unlinked}`).join("; ")) : null),
       links ? h("section", { class: "card" }, h("h2", { class: "sub" }, "Links sent"), links) : null,
       h("section", { class: "card" }, h("h2", { class: "sub" }, "History"), hist)].filter(Boolean));
-    if (shown) showSnap(shown); else chart.replaceChildren(h("p", { class: "muted small" }, "No snapshot."));
+    if (shown) showSnap(shown); else chart.replaceChildren(h("p", { class: "muted small" }, "No evidence kept yet."));
     if (lc) chartOf($("#finding-live"), lc);
     if (links) loadLinks(f, links);
   }
@@ -640,7 +652,8 @@
             hint: `A day on the site's clock, ${zoneName(f.tz)}: the snooze ends as that day starts there.` }], submit: inDialog(f, "snooze") });
       }) : null,
       f.snoozed ? b("Unsnooze", () => step(f, "unsnooze")) : null,
-      b("Recompute", () => step(f, "recompute"), "link"));
+      b("Add fresh evidence", () => step(f, "recompute"), "link"),
+      h("span", { class: "muted small", id: "finding-fresh-words" }, " Works out the evidence again now and keeps it beside the first, dated; once an hour at most."));
   }
 
   async function wontfix(f) {
