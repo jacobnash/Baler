@@ -203,6 +203,7 @@
   let EXPORT_SITE = "";  // #405: the export is of the site the list shows
   let HIDE_SNOOZED = false;
   let REASON = "";  // #482: the list shows only the won't-fix ones closed for this reason
+  let REASONS_SEEN = [];  // #626: the reasons the list held when none was chosen
   // #557: what the list is limited to and sorted by, remembered in this browser
   const kept = (k, v) => { try { if (v === undefined) return localStorage.getItem(`baler.findings.${k}`); localStorage.setItem(`baler.findings.${k}`, v); } catch (e) { /* private mode: not kept */ } return null; };
   // "Happening now" (the record's occurring): an operator's list opens that way; anyone's choice is kept
@@ -246,7 +247,9 @@
     // the server picks them, by id and site, whatever the size of the estate
     const picked = !of && only && only.get("ids") ? new Set(only.get("ids").split(",").map(Number)) : null;
     const pickedQ = picked ? `/findings?state=open&limit=2000&site=${encodeURIComponent(only.get("site") || "")}&ids=${[...picked].join(",")}` : "";
-    try { ({ data: rows } = await api("GET", of ? `/findings?state=all${of}` : picked ? pickedQ : `/findings?state=${STATE}${q}`)); }
+    // #626: a won't-fix reason chosen on Closed or All is asked of the server, so it is every one, not a page's
+    const reasonQ = !system && !of && !picked && REASON && STATE !== "open" ? `&reason=${encodeURIComponent(REASON)}` : "";
+    try { ({ data: rows } = await api("GET", of ? `/findings?state=all${of}` : picked ? pickedQ : `/findings?state=${STATE}${q}${reasonQ}`)); }
     catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error" }, e.message)); return; }
     if (!ok()) return;
     if (picked) rows = rows.filter((f) => picked.has(f.id) && f.site === only.get("site"));
@@ -267,7 +270,9 @@
     const snoozed = rows.filter((f) => f.snoozed).length;
     if (HIDE_SNOOZED) rows = rows.filter((f) => !f.snoozed);
     // #482: the won't-fix ones by their reason, in the server's words
-    const reasons = [...new Set(rows.map((f) => f.wontfix_words).filter(Boolean))].sort();
+    // the choices: those on the list as last loaded with none chosen, so choosing one still offers the others
+    if (!reasonQ) REASONS_SEEN = rows.map((f) => f.wontfix_words).filter(Boolean);
+    const reasons = [...new Set(REASONS_SEEN.concat(reasonQ ? [REASON] : []))].sort();
     if (REASON && !reasons.includes(REASON)) REASON = "";
     if (REASON) rows = rows.filter((f) => f.wontfix_words === REASON);
     const byReason = reasons.length ? h("select", { id: "findings-reason", onchange: (ev) => { REASON = ev.target.value; findings(arg); } },

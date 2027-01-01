@@ -221,6 +221,23 @@ def test_the_wontfix_reason_shows_on_the_finding_its_history_the_closed_list_and
         _flat("Reason: required operation or by design") in _flat(" ".join(texts))
 
 
+def test_the_closed_list_by_reason_is_every_one_closed_for_it_not_a_page(app):  # noqa: F811 - fixtures
+    """#626: the reason is asked of the server, so one past the first page is still found."""
+    a1, a2, z = _two(app)
+    fx.act(app, a1["id"], "wontfix", {"reason": "needs vendor"}, OPERATOR, now=NOW)
+    fx.act(app, z["id"], "wontfix", {"reason": "needs vendor"}, OPERATOR, now=NOW)
+    fx.act(app, a2["id"], "wontfix", {"reason": "controller offline"}, OPERATOR, now=NOW)
+    page = fx.listing(app, _everything(), state="closed", now=NOW + 60, limit=1)
+    assert [f["wontfix_words"] for f in page] == ["needs vendor"]  # the first page holds no "controller offline"
+    got = fx.listing(app, _everything(), state="closed", now=NOW + 60, limit=1, reason="controller offline")
+    assert [f["id"] for f in got] == [a2["id"]]
+    assert {f["id"] for f in fx.listing(app, _everything(), state="all", now=NOW + 60, reason="needs vendor")} == \
+        {a1["id"], z["id"]}
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE findings SET wontfix_reason = NULL WHERE id = ?", (a2["id"],))
+    assert [f["id"] for f in fx.listing(app, _everything(), state="closed", now=NOW + 60, reason=fx.NO_REASON)] == [a2["id"]]
+
+
 def test_a_finding_closed_without_its_reason_stored_says_reason_not_recorded(app):  # noqa: F811 - fixtures
     fid = _closed(app)
     with app.pool.connection() as conn:  # as a record closed by a release that kept no reason would be

@@ -3681,11 +3681,12 @@ IDS_MAX = 2000  # GET /findings?ids=: as many as one page holds (limit's most)
 def listing(app, sc, site: str | None = None, state: str = "open", now: float | None = None, limit: int | None = None,
             offset: int = 0, closed_since: float | None = None, kind: str | None = None,
             costed: bool = True, rule_id: str | None = None, outcome: str | None = None,
-            raised: tuple | None = None, ids: list[int] | None = None) -> list[dict]:
+            raised: tuple | None = None, ids: list[int] | None = None, reason: str | None = None) -> list[dict]:
     """The findings a caller may see. ids: only these (#420: the ones Today held back), inside the same scope. closed_since: the open ones, and only the closed ones changed since then.
     kind: "data" (the System line's data and connection items) or "building" (every other). costed False: a
     reader that never shows a cost (a unit's state) is not given one (#478: "cost" is then the frozen one).
-    rule_id, outcome (OUTCOMES) and raised (from, to: when it was raised): the ones a rule's count is of (#534)."""
+    rule_id, outcome (OUTCOMES) and raised (from, to: when it was raised): the ones a rule's count is of (#534).
+    reason: only those closed as won't fix for it, as wontfix_words says it (#626: every one, not a page's)."""
     now = now or time.time()
     where, args = [], []
     if rule_id:
@@ -3699,6 +3700,9 @@ def listing(app, sc, site: str | None = None, state: str = "open", now: float | 
     if raised:
         where.append("created_at >= ? AND created_at < ?")
         args += [float(raised[0]), float(raised[1])]
+    if reason:
+        where.append("state = 'wontfix' AND (wontfix_reason = ? OR (? AND wontfix_reason IS NULL))")
+        args += [reason, int(reason == NO_REASON)]
     if ids is not None:
         where.append(f"id IN ({','.join('?' * len(ids))})" if ids else "0")
         args += [int(i) for i in ids]
@@ -3818,7 +3822,8 @@ def register(app) -> None:
             send_json(h, 200, listing(app, access.scope(app, claims), (query.get("site") or [None])[0],
                                       (query.get("state") or ["open"])[0], limit=limit, offset=offset,
                                       kind=(query.get("kind") or [None])[0], rule_id=one["rule"],
-                                      outcome=one["outcome"], raised=raised, ids=ids))
+                                      outcome=one["outcome"], raised=raised, ids=ids,
+                                      reason=((query.get("reason") or [""])[0] or "")[:200] or None))
         except FindingError as exc:
             send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
 
