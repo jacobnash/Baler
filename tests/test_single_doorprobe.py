@@ -434,8 +434,11 @@ def test_a_run_is_judged_by_the_worker_that_takes_it(node):
     """The newest worker's report isn't what decides: the one handed the job is."""
     app, base = node
     _refuse(base, _login(base, "admin@example.com"))
-    app.console.sandbox = {**app.console.sandbox, "network": "namespace", "caps": "dropped"}  # the latest report: all there
-    assert app.console.refusal({"role": "operator"}) is None
+    # the latest report: all there. Held against the warm pool's refill, whose worker still starting would otherwise
+    # report after this and be the latest (#628: it failed so once in CI)
+    with app.console._fill:
+        app.console.sandbox = {**app.console.sandbox, "network": "namespace", "caps": "dropped"}
+        assert app.console.refusal({"role": "operator"}) is None
     token = script.STARTED_BY.set({"role": "operator"})
     try:
         res = app.console.run("result = 1", None)  # this worker (Worker.ready, replaced) reported no namespace
