@@ -190,6 +190,7 @@ def holder(link: dict) -> dict:
 SAID_MAX = 2000      # characters in an answer's note or a later note
 CLAIMS_PER_LINK = 5  # #531: answers one link may give (one awaiting confirmation at a time)
 NOTES_PER_LINK = 10  # #566: later notes one link may add
+AHEAD_S = 120        # #636: a reading dated further ahead than this is said to be ahead of the clock
 STALE_S = 3600       # #566: a point with no reading for this long is said to have none in the last hour
 
 
@@ -291,7 +292,8 @@ def _readings(app, f: dict, snap: dict | None, tz: str, now: float) -> list[tupl
             out.append((dis, "no reading in the last hour"))
             continue
         mins = int(max(0.0, now - at) // 60)
-        ago = "just now" if mins < 1 else f"{mins} min ago"
+        ago = ("dated ahead of this server's clock" if at > now + AHEAD_S  # #636: never "just now"
+               else "just now" if mins < 1 else f"{mins} min ago")
         out.append((dis, f"{_value_words(v, unit)}, {ago} ({fx.local(at, tz)})"))
     return out
 

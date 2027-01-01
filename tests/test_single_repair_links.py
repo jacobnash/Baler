@@ -515,6 +515,20 @@ def test_the_link_shows_the_charted_points_readings_now_and_no_other_point(app, 
     assert "77" not in said.group(1) and "AHU-2" not in page and "Zulu" not in page
 
 
+def test_a_reading_dated_in_the_future_is_said_to_be_ahead_never_just_now(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    now = time.time()
+    write(app, "alpha.ahu1.dat", now + 2 * 3600, now + 2 * 3600 + 1, value=lambda t: 61.0)  # #636: a clock ahead
+    write(app, "alpha.ahu1.datsp", now - 30, now - 29, value=lambda t: 60.0)
+    link = base + _send(base, h, alpha["id"])["path"]
+    said = re.search(r'id="readings"><b>Readings now</b><ul>(.*?)</ul>', html.unescape(_get(link, INSIDE).text))
+    rows = re.findall(r"<li>(.*?)</li>", said.group(1))
+    dat = next(r for r in rows if r.startswith("AHU-1 DAT:"))
+    assert "dated ahead of this server's clock" in dat and "just now" not in dat, rows
+    assert any(r.startswith("AHU-1 DAT SP: 60 °F, just now") for r in rows), rows
+
+
 def test_a_note_is_added_after_reporting_until_it_closes_capped_and_text_only(app, served, monkeypatch):  # noqa: F811
     base, h = served
     alpha, zulu = _two_sites(app)
