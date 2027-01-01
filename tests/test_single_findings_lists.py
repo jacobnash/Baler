@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -146,7 +147,9 @@ def test_a_cost_all_counted_under_another_fault_says_so(app):  # noqa: F811 - fi
 def live(app):  # noqa: F811 - fixtures
     from baler.single.app import make_server
 
-    _four(app, time.time())
+    got = _four(app, time.time())
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=3)).date().isoformat()  # snoozed, and not on now (#635)
+    fx.act(app, got[EQ["alpha.ahu2"] + "+hand"]["id"], "snooze", {"until": tomorrow}, ADMIN, now=time.time())
     app.accounts.create_user("operator@example.com", PW, "operator")
     app.accounts.create_user("admin@example.com", PW, "admin")
     app.accounts.throttle.wait_why = lambda keys: (0.0, "")
@@ -165,7 +168,7 @@ def test_the_findings_list_in_a_browser(live):
                        env={**os.environ, "BASE": base, "PASS": PW, "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                        capture_output=True, text=True, timeout=240, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 20, r.stdout
+    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 22, r.stdout
 
 
 # ------------------------------------------------------------------ #607: the site's clock, never the server's

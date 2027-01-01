@@ -267,8 +267,6 @@
       h("option", { value: "" }, "Every site"), [...siteNames].sort((a, b) => a[1].localeCompare(b[1]))
         .map(([u, n]) => h("option", { value: u, selected: u === SITE_ONLY }, n))) : null;
     EXPORT_SITE = SITE_ONLY;
-    const snoozed = rows.filter((f) => f.snoozed).length;
-    if (HIDE_SNOOZED && !of) rows = rows.filter((f) => !f.snoozed);  // #632: a rule's count is its own list
     // #482: the won't-fix ones by their reason, in the server's words
     // the choices: those on the list as last loaded with none chosen, so choosing one still offers the others
     if (!reasonQ && !of) REASONS_SEEN = rows.map((f) => f.wontfix_words).filter(Boolean);
@@ -282,10 +280,13 @@
     // place, counted as Today counts them (the ones on now, of the open). An admin, who keeps the system running,
     // sees them in the list as before; the export has them all
     const split = !system && !of && !picked && UI.role() !== "admin";
-    const sysRows = split ? rows.filter((f) => f.kind === "data" && (STATE !== "open" || f.occurring)) : [];
+    const sysRows = split ? rows.filter((f) => f.kind === "data" && (STATE !== "open" || f.occurring) && !(HIDE_SNOOZED && f.snoozed)) : [];
     if (split) rows = rows.filter((f) => f.kind !== "data");
     const notNow = NOW_ONLY ? rows.filter((f) => !f.occurring).length : 0;  // (the System line counts its own)
     if (NOW_ONLY) rows = rows.filter((f) => f.occurring);
+    // #635: the snoozed count is of what the list would show, after Happening now and the System line
+    const snoozed = rows.filter((f) => f.snoozed).length;
+    if (HIDE_SNOOZED && !of) rows = rows.filter((f) => !f.snoozed);  // #632: a rule's count is its own list
     const pick = of ? null : h("select", { id: "findings-state", onchange: (ev) => { STATE = ev.target.value; findings(arg); } },
       [["open", "Open"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => h("option", { value: v, selected: v === STATE }, l)));
     const hide = of ? null : h("label", { class: "small" }, h("input", { type: "checkbox", id: "findings-hide-snoozed", checked: HIDE_SNOOZED,

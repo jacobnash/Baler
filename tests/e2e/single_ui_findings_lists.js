@@ -37,6 +37,8 @@ const reload = async (p) => { await p.reload(); await p.waitForSelector("#findin
     check(got.length === 2 && got.every((r) => api.find((f) => f.title === r.title).occurring), `only what is on now: ${JSON.stringify(got)}`);
     const label = await p.textContent("label:has(#findings-now)");
     check(label.includes("(2 not on now left out)"), `and says what it leaves out: "${label}"`);
+    const snoozed = await p.textContent("label:has(#findings-hide-snoozed)");
+    check(snoozed.includes("Hide snoozed (0)"), `the snoozed count is of what Happening now shows (#635): "${snoozed}"`);
     // of the Open view only: All (and Closed) are never cut by it, and the box is not offered there
     await p.selectOption("#findings-state", "all");
     await p.waitForFunction(() => !document.querySelector("#findings-now") && document.querySelectorAll("#findings-table tbody tr").length === 4, null, { timeout: W });
@@ -48,6 +50,7 @@ const reload = async (p) => { await p.reload(); await p.waitForSelector("#findin
   await part("the cost column", async () => {
     await p.uncheck("#findings-now");
     await p.waitForFunction(() => document.querySelectorAll("#findings-table tbody tr").length === 4, null, { timeout: W });
+    check((await p.textContent("label:has(#findings-hide-snoozed)")).includes("Hide snoozed (1)"), "and of every finding with the box unticked");
     const got = await rows(p);
     const head = await p.$$eval("#findings-table thead th", (ts) => ts.map((t) => t.textContent.trim()));
     check(head[head.length - 1] === "Cost" && head.length === 8, `a Cost heading: ${head.join(", ")}`);
