@@ -198,6 +198,8 @@ def write_all(app, out, site: str | None, who: str) -> None:
             ids = {_ref(r["id"]) for r in sites}
             on = [r for r in conn.execute("SELECT site_ref, tariff_id FROM site_tariffs") if site is None or r[0] in ids]
             used = {t for _s, t in on}
+            if site is not None and not on:  # #628: a site with no tariff of its own is priced at the default
+                used |= {i for (i,) in conn.execute("SELECT id FROM tariffs WHERE is_default = 1")}
             tariffs = [{"id": i, **json.loads(b), "default": bool(d), "sites": [s for s, t in on if t == i]}
                        for i, b, d in conn.execute("SELECT id, body, is_default FROM tariffs") if site is None or i in used]
             whole = {} if site else {
