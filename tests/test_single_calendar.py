@@ -574,6 +574,13 @@ def test_a_report_of_closed_days_only_says_there_is_nothing_to_compare():
     assert r["verdict"].startswith("No saving shown: every report day is a closed day in the site calendar")
 
 
+def test_a_report_with_no_readings_says_so_not_that_every_day_is_closed():
+    """#631: a report period without a whole day of readings read as "every report day is a closed day"."""
+    r = mv.savings(mv.fit(BASE, _use(BASE)), [], [], context=_context())
+    assert r["finding"] is False and r["closed_days_left_out"] == []
+    assert r["verdict"].startswith("No saving shown: the report period has no whole day of meter readings"), r["verdict"]
+
+
 def test_who_added_an_entry_is_not_shown_to_a_viewer(live):
     """Review L5: created_by is an email now; a viewer doesn't see it (as /jobs), an operator and an admin do."""
     import requests

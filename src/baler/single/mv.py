@@ -773,6 +773,9 @@ def savings(f: dict, days: list[str], actual, hdd=None, cdd=None, calendar: dict
         finding = False
     if not f["reliable"]:
         verdict = f"Not reliable enough to report savings: {f['reason']}."
+    elif not m and not left_out:  # #631: no whole day of readings at all is not a closure
+        verdict = ("No saving shown: the report period has no whole day of meter readings. Choose another report "
+                   "period, or check the meter.")
     elif not m:
         verdict = ("No saving shown: every report day is a closed day in the site calendar, and the baseline has "
                    "none to compare them with. Choose a baseline that holds closed days too, or another report period.")
