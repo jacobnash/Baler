@@ -405,6 +405,22 @@ def _price(pricer, rule: dict, g: dict, intervals: list, hours: float, safety: b
         eff = cost / hp if hp else 0.0
         return {**out, "cph": round(eff, 2), "exact": eff, "price": price, "cost": cost,
                 "streams": {p["stream"]: (*price["coef"][p["stream"]], p["iv"]) for p in off["parts"]} or None}
+    if rule.get("pack_rule") in fault_cost.COOL_SEASON:  # #618: its cooling only while the cooling command reads on
+        sea = pricer.in_season(rule.get("pack_rule"), g["equip"], g["site"], intervals)
+        price = sea["price"]
+        if not price or price.get("cost_per_hour") is None:
+            return {**out, "cph": None, "exact": None, "price": price}
+        if not sea["read"]:  # no cooling command reading over the whole fault: no season known, so no figure
+            return {**out, "cph": None, "exact": None, "price": {
+                **price, "cost_per_hour": None,
+                "not_costed": "its cooling is priced only while the unit's cooling command reads on, and there is "
+                              "no cooling command reading over this fault"}}
+        cost = sum(round(p["cost"], 2) for p in sea["parts"])  # part by part, each to the cent
+        hp = sea["hours_priced"]
+        eff = cost / hp if hp else price["exact_per_hour"]  # no hour with the cooling on: 0.00, at its rate when on
+        out["iv"] = _merge([tuple(x) for p in sea["parts"] for x in p["iv"]])
+        return {**out, "cph": round(eff, 2), "exact": eff, "price": price, "cost": cost, "season": sea,
+                "streams": {p["stream"]: (*price["coef"][p["stream"]], p["iv"]) for p in sea["parts"]} or None}
     price = pricer.per_hour(rule.get("pack_rule"), g["equip"], g["site"], intervals)
     cph = price["cost_per_hour"] if price else None
     exact = price.get("exact_per_hour", cph) if price else None
@@ -422,10 +438,11 @@ def _week_part(pricer, rule: dict, g: dict, intervals: list, got: dict, w0: floa
     from baler.single.fault_cost import _clip, _hours
 
     cut = [[w0, float("inf")]]
-    off = got["off"]
-    if off and "parts" in off:
+    off = got["off"] if got["off"] and "parts" in got["off"] else got.get("season")  # #618: in-season parts alike
+    if off:
         coef = off["price"]["coef"]
-        return {"w0": w0, "hours_priced": _hours(_clip(off["schedule"]["priced"], cut)),
+        priced = off["schedule"]["priced"] if "schedule" in off else got["iv"]
+        return {"w0": w0, "hours_priced": _hours(_clip(priced, cut)),
                 "cost": sum(round(pricer.stream_cost(g["site"], coef[p["stream"]], _clip(p["iv"], cut)), 2)
                             for p in off["parts"])}
     iv = _clip(intervals, cut)
@@ -441,6 +458,12 @@ def _week_part(pricer, rule: dict, g: dict, intervals: list, got: dict, w0: floa
     price = pricer.per_hour(rule.get("pack_rule"), g["equip"], g["site"], iv) if iv else None
     exact = price.get("exact_per_hour", price.get("cost_per_hour")) if price else None
     return {"w0": w0, "hours_priced": h, "cost": h * exact if exact is not None else (0.0 if not iv else None)}
+
+
+def _season_fields(sea: dict) -> dict:
+    """#618: a cooling fault's parts, priced only while its cooling command reads on, as every page shows them."""
+    return {"cost_parts": [{"what": p["what"], "hours": round(p["hours"], 3), "cost": p["cost"]} for p in sea["parts"]],
+            "season_measured": sea["measured"], **({"season_left": sea["cool_left"]} if sea["cool_left"] else {})}
 
 
 def _off_fields(off: dict, hours: float) -> dict:
@@ -629,9 +652,12 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
     try:  # #476 review M4: every fan fault's occupancy and command readings, read together (a failure: one by one)
         wants = []
         for (rule_id, _k), g in groups.items():
-            if (rules.get(rule_id) or {}).get("pack_rule") in fault_cost.OFF_SCHEDULE and g["equip"] and g["spans"]:
+            pr = (rules.get(rule_id) or {}).get("pack_rule")
+            if (pr in fault_cost.OFF_SCHEDULE or pr in fault_cost.COOL_SEASON) and g["equip"] and g["spans"]:
                 a, b = min(x for x, _y in g["spans"]), max(y for _x, y in g["spans"])
-                for flt in (fault_cost.OCCUPANCY, *(f for f, _w in fault_cost.SEASON.values())):
+                flts = ((fault_cost.OCCUPANCY, *(f for f, _w in fault_cost.SEASON.values()))
+                        if pr in fault_cost.OFF_SCHEDULE else (fault_cost.SEASON["cool"][0],))
+                for flt in flts:
                     wants += [(p, a, b) for p in pricer._equip_points(g["equip"], flt)]
         pricer.prefetch(wants)
     except Exception:  # each fault reads its own then, and one that fails is priced "could not be priced"
@@ -685,6 +711,7 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
                     "cost_below_cent": cost_exact is not None and 0 < abs(cost_exact) < 0.005,
                     # #476: a fault of running when it should be off counts only its hours outside the schedule
                     **(_off_fields(off, hours) if off else {}),
+                    **(_season_fields(got["season"]) if got.get("season") else {}),
                     **({"left_out": price["left_out"]} if (price or {}).get("left_out") else {}),
                     "cost_per_hour": cph, "exact_per_hour": exact, "cost_basis": price["basis"] if price else None,
                     # QA B8: null is "not costed", with why; it is never shown or added as 0
