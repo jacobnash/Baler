@@ -111,6 +111,23 @@ const reload = async (p) => { await p.reload(); await p.waitForSelector("#findin
     await p.selectOption("#findings-site", "");
     await p.waitForFunction(() => document.querySelectorAll("#findings-table tbody tr").length === 4, null, { timeout: W });
   });
+  await part("a list with no site chosen yet opens on Today's site", async () => {
+    const c = await b.newContext({ viewport: { width: 1366, height: 900 } });
+    const q = await c.newPage();
+    q.on("pageerror", (e) => errs.push("pageerror " + e));
+    await q.goto(BASE + "/ui/");
+    await q.waitForSelector("#view-login:not([hidden])", { timeout: T });
+    await q.fill("[name=email]", "operator@example.com");
+    await q.fill("[name=password]", PASS);
+    await q.click("#login-submit");
+    await q.waitForSelector("#mv-site", { timeout: T });
+    const today = await q.$eval("#mv-site", (s) => s.selectedOptions[0].textContent);
+    await q.goto(BASE + "/ui/#findings");
+    await q.waitForSelector("#findings-site", { timeout: T });
+    const chosen = await q.$eval("#findings-site", (s) => s.selectedOptions[0].textContent);
+    check(chosen === today, `the Findings site is Today's (#635): ${chosen}, Today ${today}`);
+    await c.close();
+  });
   await part("an admin's list opens as before", async () => {
     const a = await signIn(b, "admin@example.com");
     check(!(await a.isChecked("#findings-now")), "Happening now is not ticked for an admin");

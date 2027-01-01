@@ -260,7 +260,7 @@
     const NOW_ONLY = nowBox && STATE === "open" && nowOnly();
     // #405: one site's findings, chosen here and kept in this browser; the choice lists the sites the list holds
     const siteNames = new Map(rows.filter((f) => f.site).map((f) => [f.site, f.site_dis || f.site]));
-    let SITE_ONLY = nowBox ? kept("site") || "" : "";
+    let SITE_ONLY = nowBox ? (kept("site") ?? SITE) || "" : "";  // #635: none chosen yet: Today's site
     if (SITE_ONLY && !siteNames.has(SITE_ONLY)) SITE_ONLY = "";  // none of its findings here now: every site
     if (SITE_ONLY) rows = rows.filter((f) => f.site === SITE_ONLY);
     const sitePick = nowBox && siteNames.size > 1 ? h("select", { id: "findings-site", onchange: (ev) => { kept("site", ev.target.value); findings(arg); } },
