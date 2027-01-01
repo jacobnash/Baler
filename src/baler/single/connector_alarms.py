@@ -107,7 +107,7 @@ def _windrow(app, now: float) -> dict | tuple[dict, bool]:
         why = "it isn't installed" if not connectors.installed() else \
             f"last exit {w.last_exit['code']} at {_when(w.last_exit['at'])}, {w.restarts} restarts" if w.last_exit \
             else "it hasn't started"
-        return {key: ("critical", f"BACnet/Modbus connector (Windrow) not answering since {_when(first)}: {why}")}, True
+        return {key: ("critical", f"The BACnet driver not answering since {_when(first)}: {why}")}, True
     since.pop("process", None)
     status, data, _ = w.call("GET", "connections", timeout=10)
     try:
@@ -119,7 +119,7 @@ def _windrow(app, now: float) -> dict | tuple[dict, bool]:
         if now - first < GRACE_S:
             return {}, True
         why = f"HTTP {status}" if status >= 400 else "its answer isn't JSON"
-        return {key: ("warning", (f"BACnet/Modbus connector (Windrow) answers, but its device list can't be read "
+        return {key: ("warning", (f"The BACnet driver answers, but its device list can't be read "
                                  f"since {_when(first)} ({why}): its devices' alarms are held as they were"))}, True
     since.pop("devices", None)
     conns = conns.get("connections", conns) if isinstance(conns, dict) else conns
@@ -201,7 +201,7 @@ def labels(app) -> dict[str, str]:
     """A connection's alarm URI: its name, for the alarm list."""
     from baler.single import fieldconn, sources
 
-    out = {"urn:baler:connector/windrow/process": "BACnet/Modbus connector (Windrow)"}
+    out = {"urn:baler:connector/windrow/process": "The BACnet driver"}
     try:
         out |= {f"urn:baler:connector/{c['kind']}/{c['id']}": f"Connection {c['name']}" for c in fieldconn.connections(app)}
         out |= {f"urn:baler:connector/haystack/{s['id']}": f"Haystack source {s['name']}" for s in sources.sources(app)}

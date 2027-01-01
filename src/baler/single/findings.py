@@ -334,7 +334,7 @@ def connector_of(point_uri: str) -> str:
 
 def connector_name(key: str) -> str:
     kind, _, name = key.partition("/")
-    word = {"fbf": "Windrow connection", "haystack": "Haystack source", "calc": "computed points",
+    word = {"fbf": "BACnet driver connection", "haystack": "Haystack source", "calc": "computed points",
             "opcua": "OPC UA connection", "snmp": "SNMP connection", "sql": "SQL source", "obix": "oBIX connection"}
     return f"{word.get(kind, kind + ' connection')} {name}".strip() if name else word.get(kind, kind)
 
