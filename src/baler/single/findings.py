@@ -2237,6 +2237,8 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
         to = "assigned"
         detail = {"owner": name, "due": upd["due_at"], "how": _text(req, "how", 60) or "recorded"}
     elif action == "fixed":
+        if st == "fixed":  # #625: said plainly, not "a fixed, awaiting verification finding can't be ..."
+            raise FindingError("it is already reported fixed and awaits verification", 409)
         if st not in OPEN:
             raise FindingError(f"a {WORDS[st].lower()} finding can't be reported fixed", 409)
         found, done = _text(req, "found", 2000), _text(req, "done", 2000, required=True, label="What was done")

@@ -437,6 +437,17 @@ def test_a_confirmed_answer_keeps_a_note_at_the_length_limit_whole(app):  # noqa
     assert ev["note"].endswith(note) and ev["note"].startswith("confirmed Tom Tech's answer"), ev["note"][:80]
 
 
+def test_reporting_it_fixed_twice_says_so_plainly(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    link = base + _send(base, h, alpha["id"])["path"]
+    assert _post(link + "/fixed", INSIDE, data={"done": "Re-clamped the actuator"}).status_code == 200
+    r = _post(link + "/fixed", INSIDE, data={"done": "Re-clamped it again"})
+    said = html.unescape(r.text)
+    assert r.status_code == 409 and "Not recorded: it is already reported fixed and awaits verification" in said, said[-800:]
+    assert "awaiting verification finding" not in said
+
+
 def test_a_rejected_answer_goes_back_to_the_link_with_its_note_and_a_fixed_report_replaces_one(app, served):  # noqa: F811
     base, h = served
     alpha, zulu = _two_sites(app)
