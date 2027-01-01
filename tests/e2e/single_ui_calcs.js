@@ -146,6 +146,28 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await p.waitForSelector("#calc-diff-card", { timeout: T });
   check((await text("#calc-diff-card")).includes("values move"), `the diff: "${(await text("#calc-diff-card")).slice(0, 120)}"`);
   await shot("calcs-diff");
+  // #568: which version is live while another is computed; any version's code as text, against another
+  const live = await text("#calc-live");
+  check(live.includes("Version 1 is live") && live.includes("Version 2 is being computed") && live.includes("stays live"), `the page says which version is live: "${live}"`);
+  await p.click('#calc-versions-table tr[data-version="2"] .v-code');
+  await p.waitForSelector("#calc-code-text", { timeout: T });
+  check((await text("#calc-code-text")).includes("e * 3"), "version 2's code is read as text");
+  await p.selectOption("#calc-code-against", "1");
+  await p.waitForSelector("#calc-code-diff", { timeout: T });
+  const lines = await p.$$eval("#calc-code-diff div", (l) => l.map((d) => d.textContent));
+  check(lines.some((l) => l.startsWith("+") && l.includes("e * 3")) && lines.some((l) => l.startsWith("-") && l.includes("e *")), `compared with version 1 as text: ${JSON.stringify(lines)}`);
+  await shot("568-code-compare-and-live-version");
+  // a rule's pending version: each unit and period it adds or removes, by name (the server's answer is stood in for
+  // here: tests/test_single_calcs_read_and_remove.py checks what it holds)
+  await p.route("**/calcs/*/diff?version=2", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({
+    shape: "periods", version: 2, from_version: 1, added: 1, removed: 1, changed: 0, not_judged: {},
+    added_periods: [{ dis: "AHU-1 zone temp", start: 1780000000, end: null, open: true }],
+    removed_periods: [{ dis: "AHU-2 zone temp", start: 1780000000, end: 1780003600, open: false }], changed_periods: [] }) }));
+  await p.click('#calc-versions-table tr[data-version="2"] .v-diff');
+  await p.waitForSelector('#calc-diff-card [data-list="Periods it adds"]', { timeout: T });
+  const adds = await text('#calc-diff-card [data-list="Periods it adds"]');
+  check(adds.includes("AHU-1 zone temp") && adds.includes("to now") && (await text('#calc-diff-card [data-list="Periods it removes"]')).includes("AHU-2 zone temp"), `the periods it adds and removes are named: "${adds}"`);
+  await p.unroute("**/calcs/*/diff?version=2");
   await p.click('#calc-versions-table tr[data-version="2"] .v-accept');
   await reason("checked the diff");
   await p.waitForSelector('#calc-versions-table tr[data-version="2"][data-state="current"]', { timeout: T });
@@ -154,6 +176,28 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await reason("back to doubling");
   await p.waitForSelector('#calc-versions-table tr[data-version="1"][data-state="current"]', { timeout: T });
   check(await p.isVisible('#calc-versions-table tr[data-version="2"][data-state="superseded"]'), "rolled back: version 1 current again, 2 superseded");
+  check((await text("#calc-live")).includes("Version 1 is live"), "after the rollback the page says version 1 is live");
+
+  // #568: switched off, then deleted (the box says what goes with it), then brought back
+  await p.click("a[data-tab=calcs]");
+  await p.waitForSelector('#calc-list tr[data-name="S1 kWh x10"]', { timeout: T });
+  await openCalc("S1 kWh x10");
+  await p.click("#calc-switch-off");
+  await reason("not needed this month");
+  await p.waitForSelector("#calc-switch-on", { timeout: T });
+  check(await p.isHidden("#calc-switch-off"), "switched off: the button to switch it on shows");
+  await p.click("#calc-delete");
+  await p.waitForSelector("#calc-delete-says", { timeout: T });
+  const box = await text("#calc-delete-says");
+  check(box.includes("put aside for 7 days") && box.includes("values already in them stay"), `the delete box says what goes and what stays: "${box}"`);
+  await shot("568-delete-box");
+  await reason("tidy up");
+  await p.waitForSelector("#calc-deleted tr[data-calc]", { timeout: T });
+  check(!(await p.isVisible('#calc-list tr[data-name="S1 kWh x10"]')) && (await text("#calc-deleted")).includes("S1 kWh x10"), "deleted: gone from the list, kept under Deleted calculations");
+  await p.click("#calc-deleted .calc-restore");
+  await reason("needed after all");
+  await p.waitForSelector('#calc-list tr[data-name="S1 kWh x10"]', { timeout: T });
+  check(true, "restored: back in the list");
 
   // the KPIs view: two axes. The data status (four states, neutral, a shape and a word, each one click from
   // Explain); the goal result only beside a good or uncertain figure; each filtered and sorted apart; rolled up.

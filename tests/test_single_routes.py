@@ -163,8 +163,9 @@ ACCESS = {
     ("POST", "/alarms/{n}/ack"): "operator",
     ("GET", "/calcs/(untracked|storage|deleted|audit|capacity|hints)"): "viewer",
     ("GET", "/calcs/{n}"): "viewer",
-    ("GET", "/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs)"): "viewer",
+    ("GET", "/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs|removal)"): "viewer",  # removal: admin, in the handler
     ("GET", "/calcs/{n}/versions/{n}"): "viewer",
+    ("GET", "/calcs/{n}/versions/{n}/code"): "viewer",  # refused to viewers in the handler, as the diff is
     ("GET", "/calcs"): "viewer",
     ("POST", "/calcs/bind"): "admin",
     ("POST", "/calcs/test"): "code",  # runs code not saved (#611)

@@ -307,8 +307,9 @@ ROUTES = {
     ("GET", "/calcs"): SCOPED,
     ("GET", "/calcs/(untracked|storage|deleted|audit|capacity|hints)"): SCOPED,
     ("GET", "/calcs/{n}"): SCOPED,
-    ("GET", "/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs)"): SCOPED,
+    ("GET", "/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs|removal)"): SCOPED,
     ("GET", "/calcs/{n}/versions/{n}"): SCOPED,
+    ("GET", "/calcs/{n}/versions/{n}/code"): SCOPED,
     ("GET", "/calcs/library"): SCOPED,
     ("GET", "/settings"): GLOBAL,
     # records
