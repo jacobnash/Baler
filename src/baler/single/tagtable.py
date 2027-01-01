@@ -456,7 +456,7 @@ def import_csv(app, site: str | None, text: str, scope=None) -> tuple[list[dict]
             if t not in r:  # not given on this row
                 continue
             v = r[t].strip()
-            if v == _fact_cell(rec, t):  # as exported
+            if v == _fact_cell(rec, t).strip():  # as exported (a cell is read without the spaces at its ends)
                 continue
             if len(v) > MAX_VALUE:
                 bad(row, t, v[:40], f"{len(v):,} characters; a value from a file is at most {MAX_VALUE:,}")
