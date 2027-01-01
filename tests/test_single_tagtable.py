@@ -612,3 +612,13 @@ def test_532_a_units_location_make_model_and_serial_number_import_in_bulk_from_t
     tagchanges.apply(app, ops, WHO, "from a CSV file", recompute=False)
     tags = _eqs(app)["AHU-1"]["tags"]
     assert "serialNumber" not in tags and tags["model"] == "M-40"
+
+
+def test_532_a_file_exported_and_imported_unedited_changes_no_unit_fact_with_spaces_at_its_ends(app):
+    from baler import record_edit
+
+    record_edit.apply_edit(app.store, _eqs(app)["AHU-1"]["uri"], {"set": {
+        "location": " padded ", "manufacturer": "'quoted", "model": "=SUM(1)", "serialNumber": "a\nb"}})
+    rows, _by = _grid(app)
+    ops, info = tagtable.import_csv(app, app.site_id, _write(rows))
+    assert ops == [] and not info["problems"], (ops, info["problems"])
