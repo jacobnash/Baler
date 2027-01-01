@@ -47,11 +47,13 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.waitForTimeout(300);
   check(sent === 0 && await p.isVisible("#ui-dialog[open]"), "the second click of a double-click chooses no day");
 
-  // a day that has come is not sent
+  // a day that has come is refused in the dialog's own box, the date kept (#626: the server's words, not the browser's popup)
   await p.fill("#ui-dialog input[name=until]", "2020-01-01");
   await p.click("#ui-dialog-ok");
-  check(await p.evaluate(() => document.querySelector("#ui-dialog").open && document.querySelector("#ui-dialog input[name=until]").validity.rangeUnderflow) && sent === 0,
-    "a past date keeps the dialog open and nothing is sent");
+  await p.waitForSelector("#ui-dialog-error:not([hidden])", { timeout: T });
+  const said = await p.textContent("#ui-dialog-error");
+  check(await p.isVisible("#ui-dialog[open]") && /already come/.test(said) && await p.inputValue("#ui-dialog input[name=until]") === "2020-01-01"
+    && await p.isVisible('button[data-act="Snooze"]'), `a past date keeps the dialog open, says why and snoozes nothing (${said})`);
 
   // the days on a Sunday, a Monday and the last day of a year (noon UTC is the same day at the site)
   for (const [today, want] of [["2026-12-27", "Tomorrow, Mon 28 Dec 2026-12-28|One week, Sun 3 Jan 2027-01-03"],
@@ -68,6 +70,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.click("#ui-dialog-cancel");
 
   clicks = 0;
+  sent = 0;
   await click('button[data-act="Snooze"]');
   await click(`#ui-dialog button[data-snooze="${MONDAY}"]`);
   await p.waitForSelector('button[data-act="Unsnooze"]', { timeout: T });
