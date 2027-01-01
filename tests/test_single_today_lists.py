@@ -190,6 +190,17 @@ def test_renaming_a_stored_data_item_is_written_in_the_findings_history_once(app
                                '(it was "computed points 53")'), said[0]["note"]
 
 
+
+
+def test_a_data_item_with_a_very_long_name_is_not_renamed_at_every_sync(app):  # noqa: F811 - fixtures
+    """The stored title is cut at 300 characters: a longer name must not read as a new name each time."""
+    long = ("Chilled water plant supply temperature reset " * 7).strip()
+    _feeds(app, pts=[("calc/53/alpha", long, None)])
+    for i in range(6):
+        fx.sync(app, NOW + 60 * i)
+    (f,) = fx.listing(app, EVERYTHING, state="all", now=NOW + 400, kind="data")
+    assert len([e for e in fx.history(app, f["id"]) if e["action"] == "renamed"]) <= 1
+
 def test_two_items_of_one_site_never_read_the_same_and_a_name_never_says_the_site_or_a_marker_twice(app):  # noqa: F811
     """The real install's case: two calculations' outputs both called "Zone comfort" (one calculation since gone),
     a point named with its site's name in front, and a script's outputs each marked "(Daily KPIs job, retired)"."""

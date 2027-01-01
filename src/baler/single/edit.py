@@ -211,9 +211,13 @@ def forget(app, uris: list[str]) -> dict:
                     hit[table] += 1
         for table, col in (("planned_points", "uri"), ("planned_points", "equip_uri"), ("history_loads", "point_uri")):
             # #628: a points list's plan and a history file's loads of a deleted record go with it
+            # one pass over each table however many records go (these columns have no index)
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
-                for u in gone:
-                    hit[table] += conn.execute(f"DELETE FROM {table} WHERE {col} = ?", (u,)).rowcount
+                conn.execute("CREATE TEMP TABLE IF NOT EXISTS forget_gone (u TEXT PRIMARY KEY)")
+                conn.execute("DELETE FROM forget_gone")
+                conn.executemany("INSERT OR IGNORE INTO forget_gone (u) VALUES (?)", [(u,) for u in gone])
+                hit[table] += conn.execute(f"DELETE FROM {table} WHERE {col} IN (SELECT u FROM forget_gone)").rowcount
+                conn.execute("DELETE FROM forget_gone")
         for u in gone:
             hit["checkpoints"] += conn.execute("DELETE FROM haystack_pull_checkpoint WHERE point_uri = ?", (u,)).rowcount
             hit["alarms"] += conn.execute("UPDATE alarms SET cleared_at = ? WHERE point_uri = ? AND cleared_at IS NULL",

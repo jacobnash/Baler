@@ -1739,10 +1739,11 @@ def _rename_connections(app, existing: dict, groups: dict) -> None:
         f = existing[subject]
         if f["state"] not in CLOSED and seen[(f["site"], name)] > 1:
             name = f"{name} ({_made_by(app, key)})"
-        if f["title"] != f"Not reporting: {name}":
+        title = f"Not reporting: {name}"[:300]  # as stored: a longer name must not read as renamed at every sync
+        if f["title"] != title:
             with app.pool.connection() as conn, conn.transaction():
                 conn.execute("UPDATE findings SET title = ?, equip_dis = ? WHERE id = ?",
-                             (f"Not reporting: {name}"[:300], name, f["id"]))
+                             (title, name, f["id"]))
                 # #629: the history says the data item's name changed, and from what (its state is untouched)
                 event(conn, f["id"], SYSTEM, "renamed", f["state"], f["state"],
                       note=f'the data item is now called "{name}" (it was "{f["title"].removeprefix("Not reporting: ")}")')
