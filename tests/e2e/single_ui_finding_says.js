@@ -28,6 +28,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const said = await p.$$eval("[data-rule=r-hc] .rule-counts > div", (ds) => ds.map((d) => d.textContent));
   check(said.length === 2 && said[0].startsWith("Alpha Campus, past 90 days: 2 raised · 0 confirmed fixed · 1 false finding · 1 by design or accepted · 0 open"),
     `the rule's counts per site: ${JSON.stringify(said)}`);
+  check(said[1].includes(" · 0 false findings · "), `a count other than one is plural (#632): ${JSON.stringify(said)}`);
   await p.click("[data-rule=r-hc] [data-site] a[data-outcome=false]");
   await p.waitForSelector("#findings-of-rule", { timeout: T });
   const rows = await p.$$eval("#findings-table tbody tr", (rs) => rs.map((r) => r.textContent));

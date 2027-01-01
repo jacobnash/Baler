@@ -3311,7 +3311,8 @@
     const link = (n, site, outcome, words) => {
       const q = new URLSearchParams({ rule: r.id, name: r.name || r.id, site, from: ruleCounts.from, to: ruleCounts.to, period });
       if (outcome) q.set("outcome", outcome);
-      return n ? h("a", { href: `#findings/?${q}`, "data-outcome": outcome || "raised" }, `${n} ${words}`) : `0 ${words}`;
+      const said = n === 1 || !words.endsWith(" finding") ? words : `${words}s`;  // #632: "0 false findings"
+      return n ? h("a", { href: `#findings/?${q}`, "data-outcome": outcome || "raised" }, `${n} ${said}`) : `0 ${said}`;
     };
     return h("div", { class: "small rule-counts" }, by.map((c) => h("div", { "data-site": c.site },
       `${c.site_dis}, past ${period}: `, link(c.raised, c.site, "", "raised"),
