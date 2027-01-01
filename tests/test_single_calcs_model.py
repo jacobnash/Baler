@@ -113,6 +113,29 @@ def test_a_definition_that_is_wrong_says_what(change, says):
         calcs.parse({**SPREAD, **change})
 
 
+@pytest.mark.parametrize(("change", "says"), [
+    ({"pick": "all"}, "Which points it takes (pick) is one of"),
+    ({"refresh": 5}, "How often the calc runs (refresh) is seconds"),
+    ({"quality": {"min_coverage": 2}}, "The share of an interval its readings must cover (quality min_coverage)"),
+    ({"quality": {"mask_faulted": 1}}, "Whether readings in a fault are left out (quality mask_faulted)"),
+    ({"quality": {"min_members": 2}}, "The share of its points that must report (quality min_members)"),
+    ({"shape": "periods", "form": "hourly"}, "The rule's form (form) is one of frame, window"),
+    ({"shape": "periods", "lookback_min": 0}, "how far back it looks (lookback_min)"),
+    ({"shape": "periods", "step": 7}, "How often the rule is judged (step)"),
+    ({"shape": "periods", "history_days": -1}, "How far back a new rule looks the first time (history_days)"),
+    ({"shape": "periods", "cost_per_hour": -1}, "What an hour in fault costs (cost_per_hour)"),
+    ({"shape": "periods", "lag_s": -1}, "so readings stamped before it have arrived (lag_s)"),
+])
+def test_a_save_error_says_in_words_what_the_field_is(change, says):
+    """#622: a save error names what a field is in words, the field's own name after it in brackets, never the
+    bare request field ("form is one of frame, window", "quality: min_coverage ...")."""
+    base = {**SPREAD, "inputs": {}, "expr": "dat > 1"} if change.get("shape") == "periods" else SPREAD
+    with pytest.raises(calcs.CalcError) as got:
+        calcs.parse({**base, **change})
+    assert says in str(got.value), str(got.value)
+    assert str(got.value)[0].isupper(), str(got.value)
+
+
 def test_a_definition_takes_keyword_arguments_and_named_steps():
     assert calcs.parse({**SPREAD, "expr": "(dat - sp).rolling(window=3).mean()"})["expr"].startswith("(dat")
     d = calcs.parse({**SPREAD, "expr": "gap = dat - sp\nresult = gap.where(gap > band)",

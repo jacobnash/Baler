@@ -109,7 +109,9 @@ TEST_DAYS = {"series": 7, "kpi": 7, "periods": 30}
 # A field's name as the Calculations form labels it: what an error says, so it names something on the form (#503)
 LABELS = {"name": "Name", "description": "Description", "shape": "Shape", "targets": "Targets", "expr": "Expression",
           "inputs": "Inputs", "params": "Parameters (JSON)", "interval": "Interval", "fold": "Fold", "unit": "Unit",
-          "precision": "Decimals", "note": "Note", "reason": "Reason"}
+          "precision": "Decimals", "note": "Note", "reason": "Reason", "pick": "Which points it takes (pick)",
+          "severity": "Severity", "form": "The rule's form (form)", "quality": "Quality (quality)",
+          "kpi": "The KPI's settings (kpi)"}
 
 
 def text_field(req: dict, key: str, required: bool = False, what: str | None = None, strip: bool = True) -> str:
@@ -367,25 +369,26 @@ def parse(req: dict) -> dict:
     if reach not in (None, ""):
         ok = reach in ("day", "week", "month", "quarter", "year", "unbounded") or number_ok(reach, 0)
         if not ok:
-            raise CalcError("reach is seconds (0 or more), day, week, month, quarter, year or unbounded: how far after "
-                            "an input changes the output can differ")
+            raise CalcError("How far after an input changes the output can differ (reach) is seconds (0 or more), "
+                            "day, week, month, quarter, year or unbounded")
         d["reach"] = reach
     refresh = req.get("refresh")
     if refresh not in (None, ""):
         if not number_ok(refresh, 60, 366 * 86400):
-            raise CalcError("refresh is seconds, 60 to 31622400 (a year): how often the calc runs")
+            raise CalcError("How often the calc runs (refresh) is seconds, 60 to 31622400 (a year)")
         d["refresh"] = int(refresh)
     q = mapping(req, "quality", "{min_coverage, partial, mask_faulted, min_members}")
     if not isinstance(q.get("mask_faulted", True), bool):
-        raise CalcError("quality: mask_faulted is true or false")
+        raise CalcError("Whether readings in a fault are left out (quality mask_faulted) is true or false")
     cov = q.get("min_coverage", 0.9)
     if not number_ok(cov, 0, 1) or not isinstance(q.get("partial", "exclude"), str) or q.get("partial", "exclude") not in PARTIAL:
-        raise CalcError(f"quality: min_coverage 0 to 1, partial one of {', '.join(PARTIAL)}")
+        raise CalcError("The share of an interval its readings must cover (quality min_coverage) is 0 to 1, and what "
+                        f"an interval short of it does (quality partial) is one of {', '.join(PARTIAL)}")
     d["quality"] = {"min_coverage": cov, "partial": q.get("partial", "exclude"), "mask_faulted": bool(q.get("mask_faulted", True))}
     if "min_members" in q:  # the share of an every-matching-point input's members that must report (default 0.9);
         mm = q["min_members"]  # kept out of the definition unless given, so a calc saved again unchanged stays one version
         if not number_ok(mm, 0, 1):
-            raise CalcError("quality: min_members is a share, 0 to 1")
+            raise CalcError("The share of its points that must report (quality min_members) is 0 to 1")
         d["quality"]["min_members"] = mm
     if d["shape"] == "periods":
         d["severity"] = choice(req, "severity", ("info", "warning", "critical"), "warning")
@@ -394,13 +397,14 @@ def parse(req: dict) -> dict:
         look, step, hist = req.get("lookback_min", 60), req.get("step", 900), req.get("history_days", 30)
         cost = req.get("cost_per_hour")
         if d["form"] not in ("frame", "window") or not _int(look) or not 1 <= look <= 60 * 1440:
-            raise CalcError("form is frame or window; lookback_min is 1 to 86400 (60 days)")
+            raise CalcError("The rule's form (form) is frame or window, and how far back it looks (lookback_min) is 1 to "
+                            "86400 minutes (60 days)")
         if not _int(step) or not 60 <= step <= 3600 or 86400 % step:
-            raise CalcError("step is seconds, 60 to 3600, dividing a day: the moments the rule is judged at")
+            raise CalcError("How often the rule is judged (step) is seconds, 60 to 3600, dividing a day")
         if not _int(hist) or not 0 <= hist <= 3660:
-            raise CalcError("history_days is 0 to 3660: how far back a new periods calc looks the first time")
+            raise CalcError("How far back a new rule looks the first time (history_days) is 0 to 3660 days")
         if cost not in (None, "") and not number_ok(cost, 0):
-            raise CalcError(f"cost_per_hour is a number, 0 to {MAX_NUMBER:g}")
+            raise CalcError(f"What an hour in fault costs (cost_per_hour) is a number, 0 to {MAX_NUMBER:g}")
         from baler.single.alarms import holds_past
 
         if d["form"] == "frame" and holds_past(d["expr"], look):
@@ -409,8 +413,8 @@ def parse(req: dict) -> dict:
                  cost_per_hour=None if cost in (None, "") else cost)
         lag = req.get("lag_s", LAG_S)
         if not isinstance(lag, int) or isinstance(lag, bool) or not 0 <= lag <= step:
-            raise CalcError("lag_s is seconds, 0 to the step: how long after a moment it is judged, so readings "
-                            "stamped before it have arrived")
+            raise CalcError("How long after a moment it is judged, so readings stamped before it have arrived (lag_s), "
+                            "is seconds, 0 to how often it is judged")
         if lag != LAG_S:  # the default is left out, so a definition saved before it existed is unchanged
             d["lag_s"] = lag
         for k in ("rule_id", "pack_rule"):  # a rule moved here: its stored periods keep the rule's id; its cost

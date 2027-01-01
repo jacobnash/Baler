@@ -49,8 +49,8 @@ when, as of now:
   point not reporting is never called stuck, and a stuck one is never counted as not reporting.
 Its words: "Stuck at <the held value and unit> since <when the flatline began>" (or "found <time>" where only
 when it was found is known: fault_dates.alarm_starts, the one source of a fault's start). Cost: one indexed query
-for the rule's open alarms (alarms_rule), one for those points' latest readings, one or two reads per open alarm
-for its held value and one read of their records, cached for TTL seconds: at 2,000 points a page view costs nothing
+for the rule's open alarms (alarms_rule), one for those points' latest readings, two for their held values
+(history.values_before, #616) and one read of their records, cached for TTL seconds: at 2,000 points a page view costs nothing
 more than at 20 unless many of them are flatlined.
 """
 
@@ -182,9 +182,10 @@ def stuck(app, now: float | None = None) -> dict[str, dict]:
         # the alarm's text); a reading since that differs by more than the test's tolerance is a sensor moving
         # again: not stuck now (its finding says "Stuck: not confirmed now" until the rule clears it)
         held = {}
-        with app.pool.connection() as conn:
+        with app.pool.connection() as conn:  # every held value in one read (#616), not two reads an alarm
+            before = history.values_before(conn, [(u, int(open_[u][2] * 1000) + 1) for u in units])
             for u in units:
-                vb = history.value_before(conn, u, int(open_[u][2] * 1000) + 1)
+                vb = before.get(u)
                 v = vb[1] if vb else None
                 if not isinstance(v, (int, float)) or isinstance(v, bool) or math.isnan(v):
                     continue
