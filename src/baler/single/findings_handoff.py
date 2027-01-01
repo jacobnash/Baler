@@ -688,7 +688,7 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
                      f"{escape(fx.local(c.get('at'), tz) or '')}.{said}<br>" + (
                          escape(_persists(j) + ".") if j.get("persists") else
                          "Baler is watching the data to confirm it stays fixed." if j["ok"] else
-                         escape(_not_judged(j).capitalize() + ": " + j["clock"]) + (
+                         escape(_not_judged(j)[:1].upper() + _not_judged(j)[1:] + ": " + j["clock"]) + (  # #632: "EST"
                              "" if j["restarts"] else " until its data comes back, then it restarts") + ".") + "</div>")
         parts.append(_after_repair(app, f, j))
     else:

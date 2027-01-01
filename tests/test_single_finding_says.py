@@ -4,6 +4,8 @@ rule counts its findings by how they ended (#534)."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 requests = pytest.importorskip("requests")
@@ -388,3 +390,13 @@ def test_the_rule_counts_route_has_a_site_decision():
     from baler.single import access
 
     assert access.ROUTES[("GET", "/findings/by-rule")] == access.SCOPED
+
+
+def test_a_fixed_findings_link_page_not_judged_keeps_its_zone_as_written(app):  # noqa: F811 - fixtures
+    """#632: "Not judged since ... EST" was capitalised as a whole word: "... est"."""
+    from test_single_findings import _fixed
+
+    fid = _fixed(app, NOW - 3 * D + H)  # its data stops at NOW: nine days on it can't be judged
+    page = _link_page(app, fid, NOW + 9 * D)
+    said = re.search(r"Not judged since \d{4}-\d\d-\d\d \d\d:\d\d (\w+):", page)
+    assert said and said.group(1) in ("EST", "EDT"), page[-1500:]
