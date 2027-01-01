@@ -3437,6 +3437,16 @@ def _ref_of(app, fid: int, claims: dict | None = None) -> dict | None:
     return {"id": g["id"], "ref": f"F-{g['number']}", "site_ref": f"{site_short(app, g['site'])} F-{g['number']}".strip()}
 
 
+def _dup_seen(app, e: dict, claims: dict | None) -> dict:
+    """#626: a won't-fix history line names the finding it duplicated only as _ref_of names it to the caller."""
+    dup = (e.get("detail") or {}).get("duplicate_of") if isinstance(e.get("detail"), dict) else None
+    if not claims or not isinstance(dup, dict) or not dup.get("id"):
+        return e
+    seen = _ref_of(app, dup["id"], claims) or {"id": None, "ref": HIDDEN_REF}
+    det = {**e["detail"], "duplicate_of": {"id": seen["id"], "ref": seen["ref"]}}
+    return {**e, "detail": det, "says": _says(e["action"], e.get("note"), det)}
+
+
 def _duplicates(app, f: dict, claims: dict | None) -> list[dict]:
     """#406: the findings closed as won't fix because they duplicate this one, that the caller may see."""
     from baler.single import access
@@ -3567,7 +3577,7 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
             s["covers_latest"] for s in ev) else None
         out["unlinked_evidence"] = [{k: x[k] for k in ("id", "kind", "at", "who", "checksum", "unlinked", "intact")}
                                     for x in snapshots(app, f["id"], with_series=False, unlinked=True)]
-        out["history"] = [{**e, "at_local": local(e["at"], tz)} for e in history(app, f["id"])]
+        out["history"] = [_dup_seen(app, {**e, "at_local": local(e["at"], tz)}, claims) for e in history(app, f["id"])]
         sent = [e for e in out["history"] if e["action"] == "sent"]
         # #479: what the last hand-off's email did, in one line with its person ("emailed to ..." only if accepted)
         out["handoff"] = {**delivery(sent[-1]["detail"]), "words": sent_words(sent[-1]["detail"]),

@@ -22,6 +22,7 @@ Each test names what it holds; each fails on an assertion before its fix."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -283,6 +284,10 @@ def test_a_duplicate_names_another_finding_only_to_who_may_open_it(app, monkeypa
     p = fx.public(app, fx.load(app, a2["id"]), {"sub": "limited"}, NOW + 60, full=True)
     assert p["duplicate_of"] == {"id": None, "ref": fx.HIDDEN_REF, "site_ref": fx.HIDDEN_REF}
     assert fx.wontfix_line(p) == "duplicate of a finding you cannot open"
+    ev = next(e for e in p["history"] if e["action"] == "won't fix")  # #626: nor its history line
+    assert ev["says"] == [["Reason", "duplicate"], ["Duplicate of", fx.HIDDEN_REF]], ev
+    assert ev["detail"]["duplicate_of"] == {"id": None, "ref": fx.HIDDEN_REF}
+    assert "F-1" not in json.dumps(p["history"]) and str(a1["id"]) not in json.dumps(ev["detail"])
     assert fx.public(app, fx.load(app, a2["id"]), None, NOW + 60)["duplicate_of"]["id"] == a1["id"]
 
 
