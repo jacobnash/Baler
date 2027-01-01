@@ -4,6 +4,10 @@
 (function () {
   "use strict";
   const UI = window.BalerUI;
+  // what each kind of kept evidence is called on the page (#576)
+  const KIND_WORDS = { creation: "Evidence when first found", recurrence: "Evidence when it came back", verification: "Evidence after the fix",
+    recompute: "Evidence worked out again", history: "Evidence from past readings" };
+  const kindWords = (k) => (Object.hasOwn(KIND_WORDS, k) ? KIND_WORDS[k] : `${k[0].toUpperCase()}${k.slice(1)} evidence`);
   const { h, api, notify, uiDialog } = UI;
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -344,7 +348,7 @@
     // already stored, at most history_days back; whether each is on now is its own state
     const past = rows.filter((f) => f.from_history);
     const pastNote = past.length ? h("p", { class: "muted small", id: "findings-from-history" },
-      `${past.length} of these ${rows.length} ${past.length === 1 ? "was" : "were"} found in past readings: readings Baler already held, going back at most ${past[0].history_days} days (findings.new_since_days). Whether each is happening now is its state.`) : null;
+      `${past.length} of these ${rows.length} ${past.length === 1 ? "was" : "were"} found in past readings: readings Baler already held, going back at most ${past[0].history_days} days (the site's setting for how far back a fault opens a finding). Whether each is happening now is its state.`) : null;
     box.replaceChildren(h("div", { class: "row wrap" }, h("h1", {}, system ? "System: data and connections" : "Findings"), pick, sitePick, nowPick, byReason, hide, exp, pdf, logo),
       ...[system ? h("p", { class: "muted small" }, "Data and connection items; not counted as building faults. ", h("a", { href: "#findings" }, "All findings")) : null,
         of ? h("p", { class: "small", id: "findings-of-rule" }, `Only the findings “${only.get("name") || only.get("rule")}” raised in the past ${only.get("period") || "period"}`,
@@ -453,19 +457,20 @@
       chartOf(chart, s);
       const r = s.rule || {}, c = s.cost || {};
       about.replaceChildren(
-        h("p", {}, h("b", {}, `${s.kind[0].toUpperCase()}${s.kind.slice(1)} snapshot`), `, taken ${s.captured_at_local} by ${s.who || "Baler"}`),
+        h("p", {}, h("b", {}, kindWords(s.kind)), `, taken ${s.captured_at_local} by ${s.who || "Baler"}`),
         h("p", {}, `Window: ${s.window.start_local} to ${s.window.end_local}`),
         h("p", {}, `Rule: ${r.name || ""}, version ${r.version || ""}`, r.description ? ` — ${r.description}` : ""),
         h("p", {}, `Data: ${(s.sufficiency || {}).outcome || ""}`),
-        // #478: the cost frozen with this snapshot, as worked out when it was taken (never rewritten); the cost now is above
-        h("p", { class: "snap-cost" }, `Cost as worked out when this snapshot was taken (${s.captured_at_local}): `,
+        // #478: the cost kept with this evidence, as worked out when it was taken (never rewritten); the cost now is above
+        h("p", { class: "snap-cost" }, `Cost as worked out when this evidence was taken (${s.captured_at_local}): `,
           c.costed ? (c.text || `${UI.priced(c.per_day, c.currency)} a day${c.window ? ` over ${c.window[0]} to ${c.window[1]}` : ""}`) : `not costed (${c.why || "no cost basis"})`,
           c.formula ? `; ${c.formula}` : "", `; tariff: ${c.tariff || "no tariff"}`),
         h("details", {}, h("summary", {}, "Assumptions"), h("ul", {}, (s.assumptions || []).map((a) => h("li", {}, `${a.what}: ${a.value} (source: ${a.source})`)))),
-        h("p", { class: "muted mono" }, `SHA-256 ${s.checksum}`));
+        h("p", { class: "muted small" }, "Check code: a fingerprint of this evidence. If any of it were changed, the code would no longer match."),
+        h("p", { class: "muted mono" }, s.checksum));
     };
     const snapPick = snaps.length > 1 ? h("select", { id: "finding-snap", onchange: (ev) => showSnap(snaps[+ev.target.value]) },
-      snaps.map((s, i) => h("option", { value: i, selected: s === shown }, `${s.kind}, ${s.captured_at_local} (${s.window.start_local} to ${s.window.end_local})`))) : null;
+      snaps.map((s, i) => h("option", { value: i, selected: s === shown }, `${kindWords(s.kind)}, ${s.captured_at_local} (${s.window.start_local} to ${s.window.end_local})`))) : null;
     // #470: evidence frozen over another window than the fault's most recent period: that period drawn now, beside
     // it, from the stored readings (never frozen, and said so)
     const lc = f.live_chart;
@@ -551,13 +556,14 @@
       f.tune ? h("p", { class: "small", id: "finding-tune" }, h("a", { href: f.tune.href, id: "finding-tune-link" }, f.tune.words),
         f.tune.missing ? h("span", { class: "muted" }, `. ${f.tune.missing}.`) : null) : null,
       liveBox, periods,
-      h("section", { class: "card" }, h("div", { class: "row wrap" }, h("h2", { class: "sub" }, "Frozen evidence"), snapPick), chart, about,
+      h("section", { class: "card" }, h("div", { class: "row wrap" }, h("h2", { class: "sub" }, "The evidence as it was kept"), snapPick),
+        h("p", { class: "muted small", id: "finding-evidence-words" }, "Kept as it was when it was taken, so it cannot change afterwards."), chart, about,
         // a snapshot no event of this finding produced: said, never charted as its evidence
         (f.unlinked_evidence || []).length ? h("p", { class: "warn", id: "finding-unlinked" },
-          (f.unlinked_evidence || []).map((u) => `${u.kind} snapshot ${u.id}: ${u.unlinked}`).join("; ")) : null),
+          (f.unlinked_evidence || []).map((u) => `${kindWords(u.kind)} ${u.id}: ${u.unlinked}`).join("; ")) : null),
       links ? h("section", { class: "card" }, h("h2", { class: "sub" }, "Links sent"), links) : null,
       h("section", { class: "card" }, h("h2", { class: "sub" }, "History"), hist)].filter(Boolean));
-    if (shown) showSnap(shown); else chart.replaceChildren(h("p", { class: "muted small" }, "No snapshot."));
+    if (shown) showSnap(shown); else chart.replaceChildren(h("p", { class: "muted small" }, "No evidence kept yet."));
     if (lc) chartOf($("#finding-live"), lc);
     if (links) loadLinks(f, links);
   }
@@ -640,7 +646,8 @@
             hint: `A day on the site's clock, ${zoneName(f.tz)}: the snooze ends as that day starts there.` }], submit: inDialog(f, "snooze") });
       }) : null,
       f.snoozed ? b("Unsnooze", () => step(f, "unsnooze")) : null,
-      b("Recompute", () => step(f, "recompute"), "link"));
+      b("Add fresh evidence", () => step(f, "recompute"), "link"),
+      h("span", { class: "muted small", id: "finding-fresh-words" }, " Works out the evidence again now and keeps it beside the first, dated; once an hour at most."));
   }
 
   async function wontfix(f) {
