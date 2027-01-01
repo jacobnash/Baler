@@ -575,3 +575,40 @@ def test_a_refused_enum_is_told_what_it_is_not_called_a_marker(app):
     for t in ("enum", "minVal", "maxVal"):
         assert "marker" not in got[t] and "a write limit is an admin edit in the record editor" in got[t], got[t]
     assert "a command route is an admin edit in the record editor" in got["windrowSite"], got
+
+
+def test_532_a_units_location_make_model_and_serial_number_import_in_bulk_from_the_tagging_file(app):
+    """#532: the tagging file has a column each for a unit's location, make, model and serial number: filled, they
+    are set on the equip in one change set; exported, they read back as set; emptied, taken away; a file without
+    the columns (exported before them) leaves them as they are; on a point row, refused by name."""
+    rows, by = _grid(app)
+    assert [c for c in tagtable.UNIT_FACTS if c not in rows[0]] == []
+    by["AHU-1"].update(location="Roof, north end", manufacturer="Trane", model="M-40", serialNumber="K12345")
+    by["AHU-2"].update(model="IntelliPak 2")
+    by["VAV-1 ZNT"].update(serialNumber="S-1")  # a point's: refused, named
+    rows.append({"type": "equip", "id": "", "name": "EF-1", "markers": "fan exhaust", "location": "Level 3 plant room"})
+    ops, info = tagtable.import_csv(app, app.site_id, _write(rows))
+    assert [(p["row"], p["column"]) for p in info["problems"]] == [
+        (next(i for i, r in enumerate(rows, 2) if r["name"] == "VAV-1 ZNT"), "serialNumber")], info["problems"]
+    assert "set it on its equip's row" in info["problems"][0]["reason"]
+    tagchanges.apply(app, ops, WHO, "from a CSV file", recompute=False)
+    eqs = _eqs(app)
+    assert {k: eqs["AHU-1"]["tags"].get(k) for k in tagtable.UNIT_FACTS} == {
+        "location": "Roof, north end", "manufacturer": "Trane", "model": "M-40", "serialNumber": "K12345"}
+    assert eqs["AHU-2"]["tags"]["model"] == "IntelliPak 2" and eqs["EF-1"]["tags"]["location"] == "Level 3 plant room"
+    assert "serialNumber" not in next(p for p in tagwork.state(app, app.site_id)[0]["points"].values()
+                                      if p["name"] == "VAV-1 ZNT")["tags"]
+    rows, by = _grid(app)  # read back in their own columns, never in the values cell
+    assert (by["AHU-1"]["manufacturer"], by["AHU-1"]["values"]) == ("Trane", "")
+    ops, info = tagtable.import_csv(app, app.site_id, _write(rows))
+    assert ops == [] and info["problems"] == []
+    # a file from before the columns: nothing taken away
+    old = [{k: v for k, v in r.items() if k not in tagtable.UNIT_FACTS} for r in rows]
+    ops, info = tagtable.import_csv(app, app.site_id, _write(old))
+    assert ops == [] and info["problems"] == [] and info["unknown_columns"] == []
+    # an emptied cell takes that one away
+    by["AHU-1"]["serialNumber"] = ""
+    ops, _info = tagtable.import_csv(app, app.site_id, _write(rows))
+    tagchanges.apply(app, ops, WHO, "from a CSV file", recompute=False)
+    tags = _eqs(app)["AHU-1"]["tags"]
+    assert "serialNumber" not in tags and tags["model"] == "M-40"

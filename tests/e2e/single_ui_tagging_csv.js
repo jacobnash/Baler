@@ -32,7 +32,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const text = fs.readFileSync(await dl.path(), "utf8");
   const lines = text.trim().split("\n").map((l) => l.split(","));
   const head = lines[0];
-  check(head.join(",") === "type,id,name,equip,markers,unit,kind,path,values", `the header: ${head.join(",")}`);
+  check(head.join(",") === "type,id,name,equip,markers,unit,kind,path,values,location,manufacturer,model,serialNumber", `the header: ${head.join(",")}`);
   const col = (n) => head.indexOf(n);
   const row = (name) => lines.find((l) => l[col("name")] === name);
 
