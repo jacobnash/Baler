@@ -150,6 +150,8 @@ def plan(app, req: dict, scope) -> dict:
             ms = to_ms(read_time(when, dates), pt["zone"], pt["all"])
             if ms > now:
                 raise ValueError(f"{when.strip()} is in the future")
+            if ms < 0:  # #628: year 1 was loaded; no building's history is older than 1970
+                raise ValueError(f"{when.strip()} is before 1970")
             value = read_value(raw, pt["rec"], pt["unit"])
         except ValueError as exc:
             bad += 1

@@ -86,6 +86,8 @@ def test_a_file_of_history_is_shown_first_and_never_changes_a_reading_held(node)
     assert one["from"] == 1743685200
     assert "2 points" in post({"csv": "ts,Supply Temp\n2025-01-01,50\n", "site": None}).json()["unmatched"][0]["why"]
     assert "future" in post({"csv": "ts,Supply Temp\n2999-01-01,50\n"}).json()["problems"][0]["why"]
+    for old in ("0001-01-01", "1969-12-31T00:00:00Z"):  # #628: nor a time before any history could be
+        assert "before 1970" in post({"csv": f"ts,Supply Temp\n{old},50\n"}).json()["problems"][0]["why"], old
 
     # a comma separates thousands and nothing else: 72,5 is refused with why, never kept as 725
     pv = post({"csv": 'ts,Supply Temp\n2025-01-01,"72,5"\n2025-01-02,"0,725"\n2025-01-03,"1.234,5"\n2025-01-04,1 234\n2025-01-05,"1,234.5"\n2025-01-06,"-1,234,567 °F"\n'}).json()
