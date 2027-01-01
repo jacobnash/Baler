@@ -215,7 +215,10 @@ def test_the_emailed_address_is_the_configured_one_never_the_requests(app, serve
     ("", None), ("http://baler.example.org", None), ("https://me@baler.example.org", None), ("https://me:pw@baler.example.org", None),
     ("https://baler.example.org?x=1", None), ("https://baler.example.org/?", None), ("https://baler.example.org#a", None),
     ("https://baler.example.org/x", None), ("https://", None), ("baler.example.org", None), ("https://[::1", None),
-    ("javascript:alert(1)", None), ("https://a b", None)])
+    ("javascript:alert(1)", None), ("https://a b", None),
+    ("https://baler.example.org:99999", None), ("https://baler.example.org:0", None), ("https://-", None),
+    ("https://-baler.example.org", None), ("https://baler..example.org", None), ("https://baler-.example.org", None),
+    ("https://10.0.0.5:8443", "https://10.0.0.5:8443"), ("https://[::1]:8443", "https://[::1]:8443")])
 def test_what_counts_as_a_public_address(monkeypatch, url, want):
     monkeypatch.setenv("BALER_PUBLIC_URL", url)
     assert fh.public_address() == want

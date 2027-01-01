@@ -61,6 +61,7 @@ log = logging.getLogger(__name__)
 
 TOKEN_BYTES = 32
 _EMAIL = re.compile(r"^[^@\s<>,;\"']{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
+_LABEL = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")  # one part of a host name (#625)
 _HOST = re.compile(r"^[A-Za-z0-9.\-]{1,253}(:[0-9]{1,5})?$|^\[[0-9A-Fa-f:.]{2,45}\](:[0-9]{1,5})?$")
 
 
@@ -443,7 +444,13 @@ def public_address() -> str | None:
     except ValueError:
         return None
     plain = url.lower() == f"https://{got.netloc}".lower() and _HOST.match(got.netloc)
-    return f"https://{got.netloc}" if plain else None
+    try:
+        port_ok = got.port is None or got.port > 0  # #625: no port 99999 or 0
+    except ValueError:
+        port_ok = False
+    name = got.hostname or ""
+    host_ok = name.startswith("[") or ":" in name or all(_LABEL.match(x) for x in name.rstrip(".").split("."))
+    return f"https://{got.netloc}" if plain and port_ok and host_ok else None
 
 
 def send(app, fid: int, req: dict, actor: dict, base: str | None, now: float | None = None) -> dict:
