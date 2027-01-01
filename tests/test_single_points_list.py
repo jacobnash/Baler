@@ -80,3 +80,11 @@ def test_a_points_list_makes_points_that_wait_for_a_controller(node):  # noqa: F
     with app.pool.connection() as conn, history.writer("machine", "test"):
         history.write_point_values(conn, [("urn:point:" + see("operator")[0]["prefix"] + "/supply-temp", 55.0, int(time.time() * 1000), "°F")])
     assert [r["dis"] for r in see("operator") if r["connected"]] == ["Supply Temp"]
+
+    # #628: deleting the unit takes its plan and its points' history loads with it
+    assert requests.delete(base + "/records", headers=hdr("admin"), params={"id": equip, "cascade": "1"}).status_code == 200
+    assert see("operator") == [] and see("admin") == []
+    with app.pool.connection() as conn:
+        assert conn.execute("SELECT count(*) FROM planned_points").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM history_loads").fetchone()[0] == 0
+    assert requests.get(base + "/history/loads", headers=hdr("admin")).json() == []
