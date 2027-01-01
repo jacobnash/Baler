@@ -175,6 +175,17 @@ def test_a_rule_moved_to_a_calc_is_tuned_on_its_calcs_parameters_for_the_finding
     assert fx.tune_link(app, {**fx.load(app, a1["id"]), "kind": "manual"}, {"role": "admin"}) is None
 
 
+def test_an_admins_export_looks_up_no_tuning_link(app, monkeypatch):  # noqa: F811 - fixtures
+    """#636: the export never shows one, so it never reads the rules for one (two queries a row)."""
+    from baler.single import findings_export as fe
+
+    _three(app)
+    asked = []
+    monkeypatch.setattr(fx, "tune_link", lambda *a, **k: asked.append(a) or None)
+    m = fe.model(app, {"sub": "x", "role": "admin", "kind": "user"}, None, "all", time.time())
+    assert m["rows"] and asked == []
+
+
 def test_rows_are_selected_and_acknowledged_together_in_a_browser(live):  # noqa: F811 - fixtures
     """tests/e2e/single_ui_findings_bulk.js"""
     if subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False).returncode:

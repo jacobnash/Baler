@@ -3388,9 +3388,11 @@ def _data_of(app, f: dict, now: float) -> None:
 
 
 def public(app, f: dict, claims: dict | None, now: float | None = None, full: bool = False,
-           with_duration: bool = True, timeline: dict | None = None, not_now_facts: dict | None = None) -> dict:
+           with_duration: bool = True, timeline: dict | None = None, not_now_facts: dict | None = None,
+           tune: bool = True) -> dict:
     """`timeline`: fault_dates' answer for it, read for a whole list at once (listing); `not_now_facts`: what
-    fault_dates.not_now decides from, read for the same list (#472)."""
+    fault_dates.not_now decides from, read for the same list (#472). `tune` False: no tuning link (#636: an export
+    never shows one)."""
     from baler.single import fault_dates
 
     now = now or time.time()
@@ -3422,7 +3424,7 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
            # #483: the last repair reported, both its texts labelled
            "repair": {"by": f["correction"].get("by"), "at_local": local(f["correction"].get("at"), tz),
                       "says": repair_says(f["correction"])} if f.get("correction") else None}
-    return _public_rest(app, f, claims, now, full, with_duration, out, tl, tz)
+    return _public_rest(app, f, claims, now, full, with_duration, out, tl, tz, tune)
 
 
 HIDDEN_REF = "a finding you cannot open"  # #406: a duplicate's other finding, outside what the caller may see
@@ -3564,7 +3566,7 @@ def states(app, fids: list[int], now: float | None = None) -> dict[int, dict]:
 
 
 def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with_duration: bool, out: dict,
-                 tl: dict, tz: str) -> dict:
+                 tl: dict, tz: str, tune: bool = True) -> dict:
     """public()'s cost, measure and, with `full`, its own page's snapshots, periods, chart and history."""
     from baler.single import fault_dates
 
@@ -3607,7 +3609,7 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
         out["wontfix_reasons"] = list(WONTFIX_REASONS)  # what the Won't fix dialog offers
         out["link_claims"] = link_claims(app, f, tz)  # #531: answers from a link awaiting confirmation
         out["alarm_mutes"] = alarm_mutes(app, f["id"], now, tz)  # #469: a mute on its alarms, said on it
-        out["tune"] = tune_link(app, f, claims)  # #572: where its rule is tuned for its site (an admin's)
+        out["tune"] = tune_link(app, f, claims) if tune else None  # #572: where its rule is tuned for its site (an admin's)
         if with_duration:
             out["duration"] = duration(app, f, now)
     return out
