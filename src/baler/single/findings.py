@@ -2200,6 +2200,8 @@ def _duplicated(app, f: dict, v, sc=None) -> dict:
         raise FindingError(f"Duplicate of: there is no finding F-{n} at this site", 404)
     if other["id"] == f["id"]:
         raise FindingError("Duplicate of names another finding, not this one")
+    if other["state"] in CLOSED:  # #626: never a closed one, so never a loop (A of B, B of A)
+        raise FindingError(f"Duplicate of: F-{n} is {WORDS[other['state']].lower()}; name a finding that is not closed")
     return other
 
 

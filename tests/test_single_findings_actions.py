@@ -265,6 +265,15 @@ def test_duplicate_names_the_other_finding_and_both_say_so(app):  # noqa: F811 -
     assert fx.public(app, fx.load(app, a1["id"]), None, NOW + 180, full=True)["duplicates"] == []
 
 
+def test_a_duplicate_names_no_closed_finding_so_no_loop(app):  # noqa: F811 - fixtures
+    """#626: B duplicating A, A is not then closed as a duplicate of B; nor is anything a duplicate of a closed one."""
+    a1, a2, _z = _two(app)
+    fx.act(app, a2["id"], "wontfix", {"reason": "duplicate", "duplicate_of": a1["ref"]}, OPERATOR, now=NOW)
+    with pytest.raises(fx.FindingError, match=f"^Duplicate of: {a2['ref']} is won't fix; name a finding that is not"):
+        fx.act(app, a1["id"], "wontfix", {"reason": "duplicate", "duplicate_of": a2["ref"]}, OPERATOR, now=NOW + 60)
+    assert fx.load(app, a1["id"])["state"] != "wontfix"
+
+
 @pytest.mark.parametrize("typed", [" f-1 ", "F-1", "f-1", " 1 ", 1])
 def test_duplicate_of_is_read_with_spaces_and_either_case(app, typed):  # noqa: F811 - fixtures
     """Spaces are trimmed before the "F-" is taken off: " f-1 " is F-1, never F--1."""
