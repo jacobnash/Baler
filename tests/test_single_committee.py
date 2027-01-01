@@ -88,3 +88,15 @@ def test_a_page_is_about_the_callers_sites_only(two):  # noqa: F811
     assert r.status_code == 200 and r.headers["Content-Type"].startswith("text/html"), r.text
     assert "1 building " in r.text and "zulu" not in r.text.lower() and REF["zulu"] not in r.text
     assert call(two, "viewer", "GET", f"/reports/committee?range=2026-05&sites={ha.uri_to_ref(SITE['zulu'])}").status_code == 404
+
+
+def test_an_unknown_site_is_refused_not_a_page_about_no_buildings(two):  # noqa: F811
+    """#628: it answered 200 with no buildings for every role."""
+    for who in ("admin", "wide", "viewer"):
+        r = call(two, who, "GET", "/reports/committee?range=2026-05&sites=nosuchsite")
+        assert r.status_code == 404 and "no such site" in r.text, (who, r.status_code)
+    from test_single_site_access import SITE
+
+    from baler import haystack_api as ha
+
+    assert call(two, "admin", "GET", f"/reports/committee?range=2026-05&sites={ha.uri_to_ref(SITE['zulu'])}").status_code == 200
