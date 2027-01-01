@@ -1084,7 +1084,9 @@
       ...e.sites.flatMap((r) => Object.keys(r.daily).sort().map((d) => { const part = (r.partial_days || {})[d], bad = ((r.energy_check || {}).doubtful_days || {})[d];
         return [r.dis, d, siteTz(r), r.daily[d], part ? part.hours : "", [part ? "partial day" : "", bad ? "doubtful" : ""].filter(Boolean).join("; ")]; }))]);
   });
-  $("#en-area").addEventListener("change", showEnergy);
+  // #628: the unit of area chosen is kept in this browser
+  try { const a = localStorage.getItem("baler.energy.area"); if (a !== null && [...$("#en-area").options].some((o) => o.value === a)) $("#en-area").value = a; } catch { /* no storage */ }
+  $("#en-area").addEventListener("change", () => { try { localStorage.setItem("baler.energy.area", $("#en-area").value); } catch { /* no storage */ } showEnergy(); });
   // QA B9: the ± worked out in the open, with its source, so it can be checked by hand
   function uncertaintyWorking(u, total) {
     const f = (x, d = 0) => Number(x).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });

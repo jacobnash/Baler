@@ -68,6 +68,9 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   const shaded = await p.textContent("#en-chart .legend span:last-child");
   check(shaded.includes(`Demo Office ${day} (Snow day)`), `the closed day is shaded: "${shaded}"`);
   if (SHOTS) await p.screenshot({ path: `${SHOTS}/energy-sorted.png`, fullPage: true });
+  await p.reload();
+  await p.waitForSelector("#en-area", { state: "attached", timeout: T });
+  check(await p.$eval("#en-area", (s) => s.value) === "m2", "the unit of area chosen is kept after a reload (#628)");
   if (errs.length) throw new Error(errs.join("\n"));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });
