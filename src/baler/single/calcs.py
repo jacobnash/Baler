@@ -21,6 +21,8 @@ its parameters):
     GET    /calcs/<n>                 one calc
     GET    /calcs/<n>/versions        its versions
     GET    /calcs/<n>/versions/<v>    one of them
+    GET    /calcs/<n>/versions/<v>/code   admin, operator: the version as text (?against=<v2>: the lines that differ)
+    GET    /calcs/<n>/removal         admin: what deleting it takes with it, and what still reads it
     GET    /calcs/<n>/diff            a pending version against the current one
     GET    /calcs/<n>/params          its parameters and overrides
     GET    /calcs/<n>/params/audit    who changed them, when and why
@@ -2156,6 +2158,35 @@ def delete(app, cid: int, who: str | None = None, force: bool = False, reason: s
     return True
 
 
+def removal(app, cid: int) -> dict:
+    """What deleting calc `cid` takes with it, in words, for the box that asks first: what is kept and for how long,
+    what stays, and what reads it (a calc that reads it blocks the delete; a dashboard tile is shown without it)."""
+    from baler.single import calc_versions
+
+    c = get(app, cid)
+    if c is None:
+        raise NotFound(f"no calc {cid}")
+    deps = dependents(app, cid)
+    readers = [d for d in deps if d.startswith("calc ")]
+    with app.pool.connection() as conn:
+        part = calc_versions.accepting(conn, cid)
+        moved = conn.execute("SELECT count(*) FROM rules WHERE calc_id = ?", (cid,)).fetchone()[0]
+    days = KEEP_DELETED_S // 86400
+    n = len(c["versions"])
+    says = [(f"Its {n} version{'s' if n != 1 else ''}, its settings, its run records and the values waiting to be "
+             f"accepted are put aside for {days} days, then removed. An administrator can bring it back until then."),
+            "The points it wrote and the values already in them stay where they are; nothing new is worked out for them."]
+    if c["shape"] == "periods":
+        says.append("The fault periods it found stay in the fault history." + (
+            " The rule it took over goes back to the Alarms page." if moved else ""))
+    if deps and not readers:
+        says.append("It is used in: " + "; ".join(deps) + ". Those places lose it.")
+    blocked = ("other calcs read this one, change them first: " + "; ".join(readers)) if readers else (
+        calc_versions.held_says(part[0]) + "; then delete" if part else None)
+    return {"id": cid, "name": c["name"], "shape": c["shape"], "enabled": c["enabled"], "versions": n,
+            "kept_days": days, "used_by": deps, "says": says, "blocked": blocked}
+
+
 def deleted(app) -> list[dict]:
     purge(app)
     with app.pool.connection() as conn:
@@ -2289,7 +2320,8 @@ def register(app) -> None:
 
     @app.route("GET", "/calcs")
     @app.route("GET", "/calcs/", "/calcs/(untracked|storage|deleted|audit|capacity|hints)", "/calcs/{n}",
-                "/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs)", "/calcs/{n}/versions/{n}")
+                "/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs|removal)",
+                "/calcs/{n}/versions/{n}", "/calcs/{n}/versions/{n}/code")
     def get_calcs(h, app, path, query, body):
         claims = require(h, app)
         if not claims:
@@ -2433,6 +2465,25 @@ def register(app) -> None:
                     out.append({**v, "stage": st, "progress": calc_versions.progress(app, cid, v["version"])
                                 if st and st["kind"] == "pending" and st["state"] in ("staging", "ready") else None})
                 send_json(h, 200, out)
+            elif rest == ["removal"]:  # the box before a delete: what goes with the calc
+                if claims.get("role") != "admin":
+                    send_json(h, 403, {"error": "deleting is for admins"})
+                    return
+                send_json(h, 200, removal(app, cid))
+            elif len(rest) == 3 and rest[0] == "versions" and rest[2] == "code" and _num(rest[1]) is not None:
+                ids = {x["version"] for x in c["versions"]}
+                v = _num(rest[1])
+                against = _num((query.get("against") or [""])[0])
+                if (query.get("against") or [""])[0] and against is None:
+                    send_json(h, 400, {"error": "against=<another version>"})
+                    return
+                if claims.get("role") == "viewer":  # viewers read outputs, not code
+                    send_json(h, 403, {"error": "code is for operators and admins"})
+                    return
+                if v not in ids or (against is not None and against not in ids):
+                    send_json(h, 404, {"error": f"calc {cid} has no version {against if v in ids else v}"})
+                    return
+                send_json(h, 200, calc_versions.version_code(app, cid, v, against))
             elif len(rest) == 2 and rest[0] == "versions" and _num(rest[1]) is not None:
                 if _num(rest[1]) not in {x["version"] for x in c["versions"]}:
                     send_json(h, 404, {"error": f"calc {cid} has no version {_num(rest[1])}"})

@@ -122,6 +122,9 @@ ROUTES = {
     "POST /calcs/*/versions/*/rollback": "Bring back an old version: it is worked out again and waits to be accepted. Admins who may "
                                          "save code.",
     "POST /calcs/*/check": "{target}: work out one target in full, to see how far back the calculation reaches. Admins only.",
+    "GET /calcs/*/versions/*/code": "One version of a calculation as text; with against=<another version>, the lines that differ. "
+                                    "Operators and admins.",
+    "GET /calcs/*/removal": "What deleting a calculation would take with it, and what still reads it. Admins only.",
     "POST /calcs/*/switch": "{on: true or false, reason}: turn a calculation on or off. Admins only.",
     "GET /kpis/peak": "The highest demand of all the sites together: their demand added up at each moment.",
     # findings and the Today page
