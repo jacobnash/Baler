@@ -1754,12 +1754,34 @@ def record_judgement(app, rule: dict, res: dict, now: float | None = None) -> in
 COV_HINT = " (if this point is trended on change of value, tag it hisMode: \"cov\")"  # as the frame's own
 
 
+QUIET_TTL = 120.0  # seconds a quiet point's last readings are reused while its first and last reading are unchanged
+QUIET_MAX = 20000  # the most points whose last readings an app keeps for window_quiet (then it starts again)
+
+
+def _ends(conn, uris) -> dict[str, tuple[int, int | None, bool]]:
+    """{uri: (last_ts ms, first_ts ms, its last reading is not null)} of the points among `uris` with any reading."""
+    out = {}
+    uris = list(uris)
+    for i in range(0, len(uris), 500):
+        part = uris[i:i + 500]
+        out.update((u, (t, f, bool(ok))) for u, t, f, ok in conn.execute(
+            "SELECT uri, last_ts, first_ts, (last_v IS NOT NULL OR last_s IS NOT NULL) FROM points "
+            f"WHERE last_ts IS NOT NULL AND uri IN ({','.join('?' * len(part))})", part))
+    return out
+
+
 def window_quiet(app, refs: dict[str, str], now: float) -> dict[str, str]:
     """{point ref: why} of `refs` ({ref: uri}) whose last reading is not valid at `now` (#442), by the engine's one
     definition (baler.single.validity, the site's `validity` setting), as a frame rule reads its target: a window
     rule cannot judge them now. A point with nothing stored is "no readings" (the frame's word, rule_verdict's); a
     reading within the floor is valid whatever its cadence, so only a point quiet past it is read further: its
-    last validity.N_GAPS + 1 readings, and a change-of-value one's equipment-mates' when its own has run out."""
+    last validity.N_GAPS + 1 readings, and a change-of-value one's equipment-mates' when its own has run out.
+
+    What it reads is bounded: a change-of-value point needs only its last reading (points.last_ts, where that is
+    not null), and its equipment reports wherever a mate's last reading is within the floor (the polled rule holds
+    any reading that young), so in the ordinary case nothing is read from history; each point's readings are read
+    at most once a call, and kept on the app (QUIET_TTL, QUIET_MAX) while its first and last reading stay the same,
+    so an unchanged quiet point is not read again by every rule every pass."""
     from baler.single import findings as fx
     from baler.single import history, validity
 
@@ -1767,14 +1789,11 @@ def window_quiet(app, refs: dict[str, str], now: float) -> dict[str, str]:
         return {}
     vs = validity_setting(app)
     floor_s, factor = vs["floor_minutes"] * 60, vs["factor"]
-    uris = list(refs.values())
-    last: dict[str, float | None] = {}
+    ms = int(now * 1000) + 1
     with app.pool.connection() as conn:
-        for i in range(0, len(uris), 500):
-            part = uris[i:i + 500]
-            last.update((u, None if t is None else t / 1000) for u, t in conn.execute(
-                f"SELECT uri, last_ts FROM points WHERE uri IN ({','.join('?' * len(part))})", part))
-    out = {p: rule_verdict.NO_READINGS for p, u in refs.items() if last.get(u) is None}
+        ends = _ends(conn, refs.values())
+    last = {u: e[0] / 1000 for u, e in ends.items()}
+    out = {p: rule_verdict.NO_READINGS for p, u in refs.items() if u not in last}
     quiet = {p: u for p, u in refs.items() if p not in out and now - last[u] > floor_s}
     if not quiet:
         return out
@@ -1788,25 +1807,56 @@ def window_quiet(app, refs: dict[str, str], now: float) -> dict[str, str]:
                                                                              for u in quiet.values()]) if r}
     except Exception:
         log.warning("window_quiet: records not readable", exc_info=True)
-    pm = fx._point_map(app) if any(_is_cov(recs.get(u)) for u in quiet.values()) else {}
+    cov = {u: _is_cov(recs.get(u)) for u in quiet.values()}
+    pm = fx._point_map(app) if any(cov.values()) else {}
+    # the equipment of each change-of-value point quiet past its own allowance: it stands while that reports
+    eq_of = {u: (pm.get(u) or (None, None))[0] for u in quiet.values()
+             if cov[u] and now - last[u] > validity.cov_allowance(floor_s)}
     mates: dict = {}
-    for u, (e, _s) in pm.items():
-        if e is not None:
-            mates.setdefault(e, []).append(u)
-    ms = int(now * 1000) + 1
+    if any(e is not None for e in eq_of.values()):
+        want = {e for e in eq_of.values() if e is not None}
+        for u, (e, _s) in pm.items():
+            if e in want:
+                mates.setdefault(e, []).append(u)
     with app.pool.connection() as conn:
+        ends.update(_ends(conn, {m for ml in mates.values() for m in ml} - set(ends)))
+        # an equipment with a mate whose last (not null) reading is within the floor reports: no history read
+        fresh = {e for e, ml in mates.items()
+                 if any((x := ends.get(m)) and x[2] and 0 <= now - x[0] / 1000 <= floor_s for m in ml)}
+        cache = app.__dict__.setdefault("_quiet_reads", {})
+        mono = time.monotonic()
+        if len(cache) > QUIET_MAX:
+            cache.clear()
+
+        seen: dict[str, list] = {}  # this call's: each point read at most once, however many quiet mates it has
+
         def times(u):
-            return [t / 1000 for t, _v in history.samples_before(conn, u, ms, validity.N_GAPS + 1)]
+            if u in seen:
+                return seen[u]
+            end = ends.get(u)
+            keep = end is not None and end[0] < ms  # its last N_GAPS + 1 readings: the same at any later `now`
+            got = cache.get(u) if keep else None
+            if got and got[0] == end[:2] and mono - got[1] < QUIET_TTL:
+                seen[u] = got[2]
+                return got[2]
+            t = seen[u] = [x / 1000 for x, _v in history.samples_before(conn, u, ms, validity.N_GAPS + 1)]
+            if keep:
+                cache[u] = (end[:2], mono, t)
+            return t
+
         for p, u in quiet.items():
-            cov = _is_cov(recs.get(u))
-            pt = {"times": times(u), "cov": cov}
-            if cov and now - last[u] > validity.cov_allowance(floor_s):
-                e = (pm.get(u) or (None, None))[0]
-                if e is not None:
-                    pt["equip_times"] = [t for m in mates.get(e, []) if m != u for t in times(m)]
+            e = eq_of.get(u)
+            own = ends[u]
+            # a change-of-value point's verdict is its last reading's age (then its equipment's): that reading is
+            # points.last_ts where it is not null
+            pt = {"times": [own[0] / 1000] if cov[u] and own[2] else times(u), "cov": cov[u]}
+            if e in fresh and pt["times"]:
+                continue  # its equipment reports (validity: valid while it does)
+            if e is not None and e not in fresh:
+                pt["equip_times"] = [t for m in mates.get(e, []) if m != u for t in times(m)]
             ok, why = validity.validity(pt, now, factor=factor, floor_s=floor_s, source=vs["source"])
             if not ok:
-                out[p] = why + ("" if (cov or why == "no reading") else COV_HINT)
+                out[p] = why + ("" if (cov[u] or why == "no reading") else COV_HINT)
     return out
 
 
