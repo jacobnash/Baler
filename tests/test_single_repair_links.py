@@ -28,6 +28,7 @@ from test_single_findings_reading import (  # noqa: F401 - fixtures
     _no_mail_server,
     _two_sites,
     _wait,
+    charted_lately,
     reporting_to_now,
     sink,
 )
@@ -538,6 +539,7 @@ def test_the_link_shows_the_charted_points_readings_now_and_no_other_point(app, 
     now = time.time()  # the readings' age is the server's clock against this
     write(app, "alpha.ahu1.dat", now - 240, now - 239, value=lambda t: 61.456)
     write(app, "alpha.ahu1.datsp", now - 2 * 3600, now - 2 * 3600 + 1)  # stale
+    charted_lately(app)  # the page charts the week up to now: the flagged point has a reading in it
     for p in ("alpha.ahu2.dat", "zulu.ahu1.dat"):  # fresh, but not this finding's
         write(app, p, now - 60, now - 59, value=lambda t: 77.0)
     link = base + _send(base, h, alpha["id"])["path"]

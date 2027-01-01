@@ -111,6 +111,13 @@ def _two_sites(app):  # noqa: F811 - fixtures
     return only(app, subject=EQ["alpha.ahu1"]), only(app, subject=EQ["zulu.ahu1"])
 
 
+def charted_lately(app):  # noqa: F811 - fixtures
+    """A fault still on is charted over the week up to the server's real clock (#470), not the tests' fixed NOW:
+    its flagged point gets one reading in that week, taken from the clock when the test runs."""
+    t = time.time() - 3 * 3600
+    write(app, "alpha.ahu1.hv", t, t + 1)
+
+
 def reporting_to_now(app):  # noqa: F811 - fixtures
     """The served routes judge at the clock's time: keep the units reporting up to it, so a finding reads as
     judged (one whose data stopped reads "not judged since", tested in test_single_findings)."""
@@ -216,6 +223,7 @@ def test_the_link_token_is_random_and_only_its_hash_is_stored(app, served):  # n
 def test_the_link_shows_one_finding_and_its_only_write_is_the_fixed_form(app, served):  # noqa: F811 - fixtures
     base, h = served
     alpha, zulu = _two_sites(app)
+    charted_lately(app)
     fx.act(app, zulu["id"], "ack", {}, OPERATOR, now=NOW)
     out = requests.post(f"{base}/findings/{alpha['id']}/send", headers=h["operator"],
                         json={"name": "Tom Tech", "email": "tom@acme.example"}).json()
