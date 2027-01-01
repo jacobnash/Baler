@@ -376,6 +376,19 @@ def test_with_no_mail_server_the_finding_says_link_made_not_emailed(app):  # noq
         "to Ann A <ann@example.com>"
 
 
+def test_the_hand_off_line_says_when_its_link_was_withdrawn_or_the_finding_assigned_again(app):  # noqa: F811
+    """#626: the last send is no longer shown as if it still stood."""
+    from baler.single import findings_handoff as fh
+
+    out = _send(app, _open(app))
+    fid = out["finding"]["id"]
+    assert _said(app, fid)[0]["since"] is None
+    fh.revoke(app, fid, out["link"]["id"], OPERATOR, now=NOW + 10)
+    assert _said(app, fid)[0]["since"].startswith("its link was withdrawn (")
+    fx.act(app, fid, "assign", {"owner_name": "Bob", "owner_phone": "555-0100"}, OPERATOR, now=NOW + 20)
+    assert _said(app, fid)[0]["since"].startswith("assigned again (")
+
+
 def test_a_failed_delivery_says_so_with_the_mail_layers_reason(app, monkeypatch):  # noqa: F811 - fixtures
     from baler import mailer
 

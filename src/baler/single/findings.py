@@ -3443,6 +3443,20 @@ def _ref_of(app, fid: int, claims: dict | None = None) -> dict | None:
     return {"id": g["id"], "ref": f"F-{g['number']}", "site_ref": f"{site_short(app, g['site'])} F-{g['number']}".strip()}
 
 
+def _since_sent(hist: list[dict], sent: dict) -> str | None:
+    """#626: what became of the last hand-off after it: its link withdrawn, or the finding assigned again (the last
+    of these), in words with when; None while it stands."""
+    lid = (sent.get("detail") or {}).get("link")
+    said = None
+    for e in hist[hist.index(sent) + 1:]:
+        d = e.get("detail") if isinstance(e.get("detail"), dict) else {}
+        if e["action"] == "link withdrawn" and (d.get("links") or (lid and d.get("link") == lid)):
+            said = f"its link was withdrawn ({e['at_local']})"
+        elif e["action"] == "assigned":
+            said = f"assigned again ({e['at_local']})"
+    return said
+
+
 def _dup_seen(app, e: dict, claims: dict | None) -> dict:
     """#626: a won't-fix history line names the finding it duplicated only as _ref_of names it to the caller."""
     dup = (e.get("detail") or {}).get("duplicate_of") if isinstance(e.get("detail"), dict) else None
@@ -3587,7 +3601,8 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
         sent = [e for e in out["history"] if e["action"] == "sent"]
         # #479: what the last hand-off's email did, in one line with its person ("emailed to ..." only if accepted)
         out["handoff"] = {**delivery(sent[-1]["detail"]), "words": sent_words(sent[-1]["detail"]),
-                          "at_local": sent[-1]["at_local"], "by": sent[-1]["who"]} if sent else None
+                          "at_local": sent[-1]["at_local"], "by": sent[-1]["who"],
+                          "since": _since_sent(out["history"], sent[-1])} if sent else None
         out["duplicates"] = _duplicates(app, f, claims)  # #406: the other side of "duplicate of"
         out["wontfix_reasons"] = list(WONTFIX_REASONS)  # what the Won't fix dialog offers
         out["link_claims"] = link_claims(app, f, tz)  # #531: answers from a link awaiting confirmation

@@ -545,7 +545,7 @@
       f.owner_name ? h("p", { class: "small" }, `With ${f.owner_name}${f.owner_email ? ` <${f.owner_email}>` : ""}${f.due_local ? `, due ${f.due_local}` : ""}${f.overdue ? " (overdue)" : ""}`) : null,
       // #479: what the last hand-off's email did; "emailed" only when the mail server accepted it
       f.handoff ? h("p", { class: f.handoff.state === "emailed" ? "small" : "small warn", id: "finding-handoff" },
-        `${f.handoff.words}, by ${f.handoff.by} ${f.handoff.at_local}`) : null,
+        `${f.handoff.words}, by ${f.handoff.by} ${f.handoff.at_local}`, f.handoff.since ? ` · since then ${f.handoff.since}` : "") : null,
       canAct() ? actions(f) : h("p", { class: "muted small" }, "Read-only: an operator or admin can act on this finding."),
       // #572: where its rule is tuned for its site (the server sends it to an admin only)
       f.tune ? h("p", { class: "small", id: "finding-tune" }, h("a", { href: f.tune.href, id: "finding-tune-link" }, f.tune.words),
