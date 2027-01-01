@@ -335,9 +335,9 @@ def decide(app, fid: int, lid: int, verdict: str, req: dict, actor: dict, sc=Non
         raise fx.FindingError("no answer from this link awaits confirmation", 409)
     words, reason = fx.CLAIMS[c["kind"]]
     if verdict == "confirm":  # act() clears the answer as the finding closes
-        return fx.act(app, fid, "wontfix", {"reason": reason, "note": f"confirmed {row[0]}'s answer from the link: "
-                                                                     f"{words}. {c.get('note') or ''}".strip()},
-                      actor, now=now, sc=sc)
+        note = f"confirmed {row[0]}'s answer from the link: {words}. {c.get('note') or ''}".strip()
+        return fx.act(app, fid, "wontfix", {"reason": reason, "note": note}, actor, now=now, sc=sc,
+                      note_max=max(2000, len(note)))  # #636: the technician's note whole, never cut at its end
     why = _said(req, "note", "Why (a note for them)")
     done = {**c, "status": "rejected", "rejected_note": why, "rejected_by": actor["who"], "rejected_at": now}
     with app.pool.connection() as conn, conn.transaction():

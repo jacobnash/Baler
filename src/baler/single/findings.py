@@ -2205,9 +2205,11 @@ def _duplicated(app, f: dict, v, sc=None) -> dict:
     return other
 
 
-def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = None, sc=None) -> dict:
+def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = None, sc=None,
+        note_max: int = 2000) -> dict:
     """A person's step on a finding. Raises FindingError (409 for a step the state doesn't allow). `sc`: the caller's
-    scope, for a step that names another finding (won't fix: duplicate)."""
+    scope, for a step that names another finding (won't fix: duplicate). `note_max`: the note's length kept (a note
+    Baler writes around someone's full text is longer, #636)."""
     now = now or time.time()
     f = load(app, fid)
     if f is None:
@@ -2215,7 +2217,7 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
     st = f["state"]
     tz = site_tz(app, f["site"] or None)
     upd: dict = {}
-    note = _text(req, "note")
+    note = _text(req, "note", note_max)
     detail: dict = {}
     to = st
     if action == "ack":

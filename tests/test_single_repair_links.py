@@ -425,6 +425,18 @@ def test_the_link_answers_by_design_and_someone_at_the_site_confirms_it(app, ser
     assert requests.post(url, headers=h["operator"], json={}, timeout=30).status_code == 409
 
 
+def test_a_confirmed_answer_keeps_a_note_at_the_length_limit_whole(app):  # noqa: F811 - fixtures
+    """#636: the won't-fix line written on Confirm holds the technician's note to its last character."""
+    alpha, _z = _two_sites(app)
+    token, _l = fh.issue(app, alpha["id"], "Tom Tech", None, "admin@example.com")
+    link, _f = fh.by_token(app, token)
+    note = "x" * (fh.SAID_MAX - 3) + "END"
+    fh.claim(app, link, {"answer": "by_design", "note": note})
+    fh.decide(app, alpha["id"], link["id"], "confirm", {}, fx.actor_of(app, {"role": "admin", "sub": "admin@example.com"}))
+    ev = [e for e in fx.history(app, alpha["id"]) if e["action"] == "won't fix"][-1]
+    assert ev["note"].endswith(note) and ev["note"].startswith("confirmed Tom Tech's answer"), ev["note"][:80]
+
+
 def test_a_rejected_answer_goes_back_to_the_link_with_its_note_and_a_fixed_report_replaces_one(app, served):  # noqa: F811
     base, h = served
     alpha, zulu = _two_sites(app)
@@ -515,18 +527,21 @@ def test_the_link_shows_the_charted_points_readings_now_and_no_other_point(app, 
     assert "77" not in said.group(1) and "AHU-2" not in page and "Zulu" not in page
 
 
-def test_a_reading_dated_in_the_future_is_said_to_be_ahead_never_just_now(app, served):  # noqa: F811 - fixtures
-    base, h = served
+def test_a_reading_dated_in_the_future_is_said_to_be_ahead_never_just_now(app, monkeypatch):  # noqa: F811 - fixtures
+    """#636: a reading stamped ahead of the server's clock is said so, never "just now"."""
+    import datetime
+
+    from baler.single import history
+
     alpha, _z = _two_sites(app)
     now = time.time()
-    write(app, "alpha.ahu1.dat", now + 2 * 3600, now + 2 * 3600 + 1, value=lambda t: 61.0)  # #636: a clock ahead
-    write(app, "alpha.ahu1.datsp", now - 30, now - 29, value=lambda t: 60.0)
-    link = base + _send(base, h, alpha["id"])["path"]
-    said = re.search(r'id="readings"><b>Readings now</b><ul>(.*?)</ul>', html.unescape(_get(link, INSIDE).text))
-    rows = re.findall(r"<li>(.*?)</li>", said.group(1))
-    dat = next(r for r in rows if r.startswith("AHU-1 DAT:"))
-    assert "dated ahead of this server's clock" in dat and "just now" not in dat, rows
-    assert any(r.startswith("AHU-1 DAT SP: 60 °F, just now") for r in rows), rows
+    at = {"p/ahead": now + 2 * 3600, "p/fresh": now - 30}
+    monkeypatch.setattr(history, "read_latest_many", lambda conn, uris: {
+        u: (datetime.datetime.fromtimestamp(at[u], datetime.timezone.utc), 61.0) for u in uris})
+    snap = {"series": [{"point": "p/ahead", "dis": "Ahead", "unit": "°F"}, {"point": "p/fresh", "dis": "Fresh", "unit": "°F"}]}
+    got = dict(fh._readings(app, alpha, snap, "America/Toronto", now))
+    assert got["Ahead"].startswith("61 °F, dated ahead of this server's clock (") and "just now" not in got["Ahead"], got
+    assert got["Fresh"].startswith("61 °F, just now ("), got
 
 
 def test_a_note_is_added_after_reporting_until_it_closes_capped_and_text_only(app, served, monkeypatch):  # noqa: F811
