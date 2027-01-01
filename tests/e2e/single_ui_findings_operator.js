@@ -88,6 +88,10 @@ const W = 15000;  // waits for what may not be there
   await p.goto(BASE + "/ui/#findings");
   await p.waitForFunction(() => document.querySelector("#view-findings h1")?.textContent === "Findings", null, { timeout: T });
   await p.waitForSelector("#findings-table", { timeout: T });
+  if (await p.$("#findings-site")) {  // #635: the list opens on Today's site; these checks are across sites
+    await p.selectOption("#findings-site", "");
+    await p.waitForSelector("#findings-table", { timeout: T });
+  }
   await part("no stray null on the page", async () => {  // the operator re-check on 501a5fb (05-findings.png)
     const nulls = await p.evaluate(() => {
       const w = document.createTreeWalker(document.querySelector("#view-findings"), NodeFilter.SHOW_TEXT);
