@@ -124,7 +124,7 @@ def test_windrow_down_and_a_device_that_stopped_answering_open_alarms_on_its_equ
     assert _open(app) == []  # just went: within the grace
     connector_alarms.evaluate(app, now + connector_alarms.GRACE_S + 1)
     (a,) = _open(app)
-    assert a["point_dis"] == "BACnet/Modbus connector (Windrow)" and "4 restarts" in a["message"]
+    assert a["point_dis"] == "The BACnet driver" and "4 restarts" in a["message"]
 
     from baler import ingest
     from baler.single import access
@@ -157,7 +157,7 @@ def test_windrow_down_and_a_device_that_stopped_answering_open_alarms_on_its_equ
     connector_alarms.evaluate(app, now + 470 + connector_alarms.GRACE_S + 1)
     got = {x["point_dis"]: x for x in _open(app)}
     assert a["id"] in [x["id"] for x in got.values()], got
-    assert "device list can't be read" in got.get("BACnet/Modbus connector (Windrow)", {}).get("message", ""), got
+    assert "device list can't be read" in got.get("The BACnet driver", {}).get("message", ""), got
     # and it clears when the device answers again
     app.windrow = _FakeWindrow(conns=[{**c, "poll_status": {"state": "ok", "last_value_at": now + 500}} for c in conns])
     connector_alarms.evaluate(app, now + 900)

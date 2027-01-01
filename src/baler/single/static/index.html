@@ -70,7 +70,7 @@
           <label for="search" class="small">Search <span class="muted">by name, e.g. VAV-1-01, by words in one, e.g. hot water, or by tags joined with and, or, not</span></label>
           <div class="row">
             <input id="search" placeholder="e.g. point and temp and equipRef->ahu" class="mono"
-                   title="A Haystack filter: tag names joined by and, or, not; e.g. ahu and not airHandlingEquip, point and unit==&quot;°F&quot;">
+                   title="A tag search: tag names joined by and, or, not; e.g. ahu and not airHandlingEquip, point and unit==&quot;°F&quot;">
             <button type="submit">Search</button>
           </div>
         </form>
@@ -149,7 +149,7 @@
 
     <h2 class="sub">Fault history</h2>
     <div class="row wrap">
-      <label>Period <select id="faults-range"><option>today</option><option>yesterday</option>
+      <label>Period <select id="faults-range" data-periods><option>today</option><option>yesterday</option>
         <option value="pastWeek" selected>past 7 days</option><option value="pastMonth">past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option>
         <option value="pastYear">past year</option></select></label>
       <span id="faults-info" class="muted small"></span>
@@ -284,7 +284,7 @@
     <div id="dash-bar" class="row wrap card" hidden>
       <label>Sites <select id="dash-sites" multiple size="3" title="none selected = the dashboard's own scope"></select></label>
       <label>Equipment <select id="dash-equips" multiple size="3"></select></label>
-      <label>Period <select id="dash-range">
+      <label>Period <select id="dash-range" data-periods>
         <option value="">(saved)</option><option>today</option><option>yesterday</option>
         <option value="pastWeek">past 7 days</option><option value="pastMonth">past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option><option value="thisYear">this year so far</option><option value="lastYear">last calendar year</option><option value="pastYear">past 12 months</option><option value="dates">choose dates…</option></select></label>
       <button type="button" id="dash-apply" class="primary">Show</button>
@@ -301,7 +301,7 @@
       <input type="hidden" name="id">
       <div class="row wrap">
         <label class="grow">Name <input name="name" required maxlength="120" placeholder="a name, e.g. Plant room weekly"></label>
-        <label>Period <input name="range" value="pastWeek" placeholder="pastWeek"></label>
+        <label>Period <select name="range" data-periods><option value="today"></option><option value="yesterday"></option><option value="pastWeek" selected></option><option value="pastMonth"></option><option value="thisMonth"></option><option value="lastMonth"></option><option value="thisYear"></option><option value="lastYear"></option><option value="pastYear"></option></select></label>
         <label>Sites <select name="sites" multiple size="3" title="none = the whole portfolio"></select></label>
       </div>
       <div class="row wrap">
@@ -351,7 +351,7 @@
     <div class="row wrap">
       <h1 class="grow">Energy</h1>
       <label>Sites <select id="en-sites" multiple size="3" title="none selected = every site"></select></label>
-      <label>Period <select id="en-range"><option>yesterday</option><option value="pastWeek">past 7 days</option>
+      <label>Period <select id="en-range" data-periods><option>yesterday</option><option value="pastWeek">past 7 days</option>
         <option value="pastMonth" selected>past 30 days</option><option value="thisMonth">this month so far</option><option value="lastMonth">last calendar month</option><option value="thisYear">this year so far</option><option value="lastYear">last calendar year</option><option value="pastYear">past 12 months</option><option value="dates">choose dates…</option></select></label>
       <label>Area in <select id="en-area"><option value="">each site's own unit</option><option value="ft2">ft²</option><option value="m2">m²</option></select></label>
       <button type="button" id="en-show" class="primary">Show</button>

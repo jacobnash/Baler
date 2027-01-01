@@ -134,7 +134,7 @@
       el.onchange = () => { C[key] = el.value; kpiMarks(box); };
       return el;
     };
-    const range = sel("calc-kpi-range", ["pastWeek", "pastMonth", "thisMonth", "lastMonth", "pastYear"].map((r) => [r, r]), "kpiRange", "pastWeek");
+    const range = sel("calc-kpi-range", ["pastWeek", "pastMonth", "thisMonth", "lastMonth", "pastYear"].map((r) => [r, UI.rangeWords(r)]), "kpiRange", "pastWeek");
     const fData = sel("calc-kpi-data", [["", "any"], ...["failed", "uncertain", "good", "waiting"].map((x) => [x, x])], "kpiData", "");
     const fGoal = sel("calc-kpi-goal", [["", "any"], ["outside", "outside"], ["near", "near"], ["within", "within"], ["none", "no goal result"]], "kpiGoal", "");
     const sort = sel("calc-kpi-sort", [["site", "site"], ["data", "data status"], ["goal", "goal result"]], "kpiSort", "site");
@@ -257,8 +257,8 @@
     try { ({ data: rs } = await api("GET", "/rules")); } catch { return; }
     const left = (Array.isArray(rs) ? rs : []).filter((r) => !r.calc_id);
     put(box, h("p", { class: "small" }, "Alarms, fault history and muting are on the ", h("a", { href: "#alarms" }, "Alarms tab"), "."),
-      left.length ? [h("h2", { class: "sub" }, "Rules not yet on the engine"),
-        h("p", { class: "muted small" }, "Edited on the Alarms tab until they are moved to calcs (POST /rules/to-calcs)."),
+      left.length ? [h("h2", { class: "sub" }, "Rules not yet turned into calculations"),
+        h("p", { class: "muted small" }, "These are still edited on the Alarms tab. An admin who may save code can turn them into calculations there; their fault history is kept."),
         h("ul", { class: "small" }, left.map((r) => h("li", {}, r.name, r.enabled ? "" : " (disabled)")))] : null);
   }
 
