@@ -207,7 +207,7 @@ def previous_version(app, alarm_rows: list, rows: list) -> list:
 
     A period is the previous version's when it began before the change and is either a live one that ended before
     it (the rules loop judged it then), or a backfilled one with no backfill up to the present since the change
-    (replay_runs). A live one still on after the change is judged by the new version from then: not marked. A rule
+    that began judging at or before it (replay_runs; #622: a short backfill leaves the days before it marked). A live one still on after the change is judged by the new version from then: not marked. A rule
     moved to a calc is not marked: its edit is a new version computed over history before it is accepted
     (calc_versions). Nothing stored is changed: a mark, and Backfill (the row's Recalculate) re-judges it."""
     from baler import haystack_api as ha
@@ -225,14 +225,18 @@ def previous_version(app, alarm_rows: list, rows: list) -> list:
             ch = None if r in moved else fault_dates.changed_at(conn, r)
             if ch and ch[0]:
                 changed[r] = ch[0]
-        done = dict(conn.execute(f"SELECT rule_id, max(done) FROM replay_runs WHERE rule_id IN "
-                                 f"({','.join('?' * len(rids))}) GROUP BY rule_id", rids).fetchall())
+        runs: dict[str, list] = {}  # each rule's replays up to the present: (where it began judging, done)
+        for rid, start, done in conn.execute(f"SELECT rule_id, start, done FROM replay_runs WHERE rule_id IN "
+                                             f"({','.join('?' * len(rids))})", rids):
+            runs.setdefault(rid, []).append((start, done))
+    def judged_again(rid, a, ch):  # a backfill up to the present since the change that judged from `a` or before
+        return any(d > ch and (s is None or s <= a) for s, d in runs.get(rid, ()))
     prev: dict[str, set] = {}
     for rid, uri, a, b, bf, *_ in alarm_rows:
         ch = changed.get(rid)
         if ch is None or a >= ch:
             continue
-        if (bf and (done.get(rid) or 0) > ch) or (not bf and (b is None or b > ch)):
+        if (bf and judged_again(rid, a, ch)) or (not bf and (b is None or b > ch)):
             continue
         prev.setdefault(rid, set()).update((uri, ha.uri_to_ref(uri)))
     for r in rows:

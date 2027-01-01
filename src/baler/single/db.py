@@ -628,6 +628,7 @@ COLUMNS_ADDED = [
     # findings._recount sets a rule finding's counts from these. Filled for the rows already there: COUNTED_FILL
     ("finding_occurrences", "counted", "TEXT"),
     ("replay_runs", "took", "REAL"),  # #396: how long the replay took, from when its end was the present
+    ("replay_runs", "start", "REAL"),  # #622: where the replay began judging; NULL: not known (a switch-on's)
     ("rules", "form", "TEXT"),  # window (code on the last hour) or frame (one expression over any period)
     ("rules", "lookback_min", "INTEGER"),  # a frame rule's history before each moment (held, rolling windows)
     ("rules", "pack_rule", "TEXT"),  # the rule pack entry it was switched on from (baler.single.rule_packs)

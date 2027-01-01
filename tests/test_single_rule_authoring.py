@@ -502,6 +502,31 @@ def test_an_edit_marks_the_history_found_before_it_until_it_is_judged_again(live
         requests.delete(base + f"/rules/{rid}", headers=h)
 
 
+def test_a_short_backfill_leaves_the_days_before_it_marked(live):
+    """#622: a backfill through the API over the last day and a half judges again only what began in it; the faults
+    found before it stay "from the previous version". Before: any backfill up to now cleared every mark."""
+    import time
+
+    from baler.single import alarms
+
+    app, base, h = live
+    rule = {**MAT_RULE, "name": "short", "code": "held(sib('mixed and air and temp and sensor') > 70, 30)",
+            "lookback_min": 30}
+    rid = requests.post(base + "/rules", headers=h, json=rule).json()["id"]
+    try:
+        assert requests.post(base + f"/rules/{rid}/backfill", headers=h, json={"days": 3}).json()["ok"]
+        requests.post(base + "/rules", headers=h, json={**rule, "id": rid, "lookback_min": 60})
+        assert all(s for _e, s in _marks(base, h, "short"))
+        saved = next(r for r in alarms.rules(app) if r["id"] == rid)
+        now = time.time()
+        assert alarms.backfill(app, saved, now - 1.5 * 86400, now)["ok"]
+        assert all(s and s.startswith("from the previous version") for _e, s in _marks(base, h, "short"))
+        assert requests.post(base + f"/rules/{rid}/backfill", headers=h, json={"days": 3}).json()["ok"]
+        assert _marks(base, h, "short") == [("S1 AHU-1", None), ("S1 AHU-2", None)]
+    finally:
+        requests.delete(base + f"/rules/{rid}", headers=h)
+
+
 def test_only_an_admin_is_offered_recalculate_on_a_marked_fault(live):
     """tests/e2e/single_ui_recalculate.js: the previous-version mark shows to an operator too, its Recalculate
     button only to an admin (the backfill route answers an operator 403). Before: offered to everyone."""
