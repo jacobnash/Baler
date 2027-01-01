@@ -312,3 +312,10 @@ def test_no_page_formats_a_time_outside_the_shared_formatter():
             assert not re.findall(r"new Date\((?!\)|Date\.parse\(ymd\)|BalerChart\.unwall\().*", text), f.name
         assert text.count("Intl.DateTimeFormat") == (1 if f.name == "chart.js" else 0), f.name
     assert "BalerChart.setZone(user.tz)" in (STATIC / "app.js").read_text()
+
+
+def test_the_rules_screen_says_past_readings_not_stored_history():
+    """#629: a backfilled alarm's hover words match every other page's."""
+    js = (STATIC / "app.js").read_text()
+    assert "found in past readings, when the rule was replayed over them" in js
+    assert "from the rule replayed over stored history" not in js

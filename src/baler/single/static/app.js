@@ -3513,7 +3513,7 @@
           // one no finding holds: when it stopped, in the site's clock
           !r.open && r.finding && r.finding.not_now ? h("span", { class: "muted fault-not-now", "data-state": r.finding.not_now.state }, ` (${r.finding.state_word})`)
             : !r.open && r.ended_words ? h("span", { class: "muted fault-ended" }, ` (${r.ended_words})`) : null,
-          r.backfilled ? h("span", { class: "muted", title: "from the rule replayed over stored history" }, " (backfilled)") : null,
+          r.backfilled ? h("span", { class: "muted", title: "found in past readings, when the rule was replayed over them" }, " (backfilled)") : null,
           // QA B9: an override on it changed; until the next pass judges it again this is from the old value
           r.rejudging ? h("span", { class: "muted rejudging", title: r.rejudging }, " (being judged again)") : null,
           // #502: found by the rule before it was changed, and not judged again since: said, with a way to judge it
