@@ -825,37 +825,35 @@ def value_before(conn, point_uri: str, ms: int) -> tuple[int, object] | None:
 
 def values_before(conn, asks: list[tuple[str, int]]) -> dict[str, tuple[int, object]]:
     """value_before for many points at once: {uri: (ts ms, value)} of each (uri, ms) in `asks` that has a sample
-    before its `ms` (a uri asked twice: its last ask). Two queries a batch of points, not two a point (#616: the
-    held values of every open "Sensor flatlined" alarm)."""
-    out: dict[str, tuple[int, object]] = {}
+    before its `ms` (a uri asked twice: its last ask). Two queries in all, not two a point (#616: the held values
+    of every open "Sensor flatlined" alarm); the asks go in as one parameter (a JSON list of [point id, ms])."""
     want = dict(asks)
     ids = conn.point_ids(list(want))
-    pairs = [(ids[u], ms) for u, ms in want.items() if u in ids]
+    lim = {ids[u]: ms for u, ms in want.items() if u in ids}
+    if not lim:
+        return {}
     uri_of = {pid: u for u, pid in ids.items()}
+    arg = (json.dumps([[p, ms] for p, ms in lim.items()]),)
     best: dict[int, tuple[int, object]] = {}
-    for i in range(0, len(pairs), 400):
-        part = pairs[i:i + 400]
-        q = "WITH q(p, ms) AS (VALUES " + ",".join("(?, ?)" for _ in part) + ") "
-        args = [x for pm in part for x in pm]
-        for p, ts, kind, v, s in conn.execute(
-                q + "SELECT h.p, h.ts, h.kind, h.v, h.s FROM q JOIN hot h ON h.p = q.p AND h.ts = (SELECT max(ts) FROM "
-                "hot WHERE p = q.p AND ts < q.ms)", args):
-            best[p] = (int(ts), _value(kind, v, s))
-        lim = dict(part)
-        for p, c0, blob in conn.execute(
-                q + "SELECT c.p, c.c0, c.b FROM q JOIN chunks c ON c.p = q.p AND c.c0 IN (SELECT c0 FROM chunks WHERE "
-                "p = q.p AND c0 < q.ms ORDER BY c0 DESC LIMIT 2) ORDER BY c.p, c.c0 DESC", args):
-            if p in lim and lim[p] is None:
-                continue  # its newer chunk already held a sample before ms (value_before reads no further)
-            ts, vals = _decode(blob)
-            j = int(np.searchsorted(ts, lim[p], side="left")) - 1
-            if j >= 0:
-                if p not in best or int(ts[j]) > best[p][0]:
-                    best[p] = (int(ts[j]), _as_list(vals)[j])
-                lim[p] = None
-    for p, got in best.items():
-        out[uri_of[p]] = got
-    return out
+    for p, ts, kind, v, s in conn.execute(_ASKS + "SELECT h.p, h.ts, h.kind, h.v, h.s FROM q JOIN hot h ON h.p = q.p "
+                                          "AND h.ts = (SELECT max(ts) FROM hot WHERE p = q.p AND ts < q.ms)", arg):
+        best[p] = (int(ts), _value(kind, v, s))
+    found = set()
+    for p, _c0, blob in conn.execute(_ASKS + "SELECT c.p, c.c0, c.b FROM q JOIN chunks c ON c.p = q.p AND c.c0 IN ("
+                                     "SELECT c0 FROM chunks WHERE p = q.p AND c0 < q.ms ORDER BY c0 DESC LIMIT 2) "
+                                     "ORDER BY c.p, c.c0 DESC", arg):
+        if p in found:
+            continue  # its newer chunk held a sample before ms: value_before reads no further
+        ts, vals = _decode(blob)
+        j = int(np.searchsorted(ts, lim[p], side="left")) - 1
+        if j >= 0:
+            if p not in best or int(ts[j]) > best[p][0]:
+                best[p] = (int(ts[j]), _as_list(vals)[j])
+            found.add(p)
+    return {uri_of[p]: got for p, got in best.items()}
+
+
+_ASKS = "WITH q(p, ms) AS (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)) "
 
 
 def _null(v) -> bool:
