@@ -1,6 +1,7 @@
 """A finding's frozen chart, drawn from its snapshot alone (never from live data), as SVG for pages and as PNG for
 email and spreadsheets. Fault periods are shaded; gaps are gaps (a line never bridges missing data). Series in
-the flagged point's unit share its scale; others are drawn dashed on their own scale, said in the legend.
+the flagged point's unit share its scale; others are drawn dashed on their own scale, said in the legend. No two
+lines share both colour and style (#499): past six lines the colours come round again with another dash pattern.
 
 No dependencies: the PNG is written with zlib and struct, with no text in it; its legend is the caption beside it."""
 
@@ -12,6 +13,10 @@ import zlib
 from html import escape
 
 COLORS = [(11, 107, 203), (230, 81, 0), (46, 125, 50), (142, 36, 170), (0, 131, 143), (121, 85, 72)]
+# A line's dash pattern (on, off, ... in pixels or points) and its name in the legend: the first of each kind is the
+# one every chart drew before (solid on the main scale, dashed on its own); a colour used again takes the next.
+MAIN_STYLES = [([], "solid"), ([2, 2], "dotted"), ([8, 2, 2, 2], "dash-dot")]
+OWN_STYLES = [([4, 3], "dashed"), ([9, 3], "long dashes"), ([2, 5], "sparse dots")]
 SHADE = (255, 224, 178)
 GRID = (225, 228, 232)
 
@@ -30,7 +35,7 @@ def _scales(snap: dict) -> tuple[list[dict], str | None]:
         u = s.get("unit") if s.get("unit") == main_unit else ("own", s["point"])
         lo, hi = by_unit.get(u, (min(vals), max(vals)))
         by_unit[u] = (min(lo, min(vals)), max(hi, max(vals)))
-    out = []
+    out, used = [], {}
     for i, s in enumerate(series):
         u = s.get("unit") if s.get("unit") == main_unit else ("own", s["point"])
         lo, hi = by_unit[u]
@@ -39,7 +44,12 @@ def _scales(snap: dict) -> tuple[list[dict], str | None]:
         if hi - lo < 1e-9:
             lo, hi = lo - 1, hi + 1
         pad = (hi - lo) * 0.08
-        out.append({**s, "lo": lo - pad, "hi": hi + pad, "main": u == main_unit, "color": COLORS[i % len(COLORS)]})
+        main, c = u == main_unit, i % len(COLORS)
+        tier = used[main, c] = used.get((main, c), -1) + 1  # how many lines of this kind already wear this colour
+        styles = MAIN_STYLES if main else OWN_STYLES
+        dash, how = styles[tier % len(styles)]
+        out.append({**s, "lo": lo - pad, "hi": hi + pad, "main": main, "color": COLORS[c], "dash": dash, "how": how,
+                    "tier": tier})
     return out, main_unit
 
 
@@ -68,7 +78,10 @@ def legend(snap: dict) -> list[str]:
     out = []
     for s in series:
         unit = s.get("unit") or ""
-        scale = "" if s["main"] else f" (dashed, its own scale {s['lo']:.4g} to {s['hi']:.4g} {unit})"
+        if s["main"]:
+            scale = f" ({s['how']})" if s["tier"] else ""
+        else:
+            scale = f" ({s['how']}, its own scale {s['lo']:.4g} to {s['hi']:.4g} {unit})"
         out.append(f"{names[COLORS.index(s['color'])]}: {s['dis']} ({s['role']}), {unit}{scale}".replace(", )", ")"))
     w = snap.get("window") or {}
     out.append(f"shaded: in fault; window {w.get('start_local')} to {w.get('end_local')}")
@@ -108,7 +121,7 @@ def svg(snap: dict, width: int = 640, height: int = 220) -> str:
                      f'fill="{_hex(SHADE)}"/>')
     for s in series:
         y = lambda v, s=s: T + ph - (v - s["lo"]) / (s["hi"] - s["lo"]) * ph
-        dash = "" if s["main"] else ' stroke-dasharray="4 3"'
+        dash = f' stroke-dasharray="{" ".join(map(str, s["dash"]))}"' if s["dash"] else ""
         for run in _runs(s):
             pts = " ".join(f"{x(t):.1f},{y(v):.1f}" for t, v in run)
             if len(run) == 1:
@@ -137,12 +150,18 @@ def png(snap: dict, width: int = 560, height: int = 180) -> bytes:
             i = (y * width + x) * 3
             px[i:i + 3] = bytes(c)
 
-    def line(x0, y0, x1, y1, c, dashed=False):
+    def line(x0, y0, x1, y1, c, dash=()):
         dx, dy = abs(x1 - x0), -abs(y1 - y0)
         sx, sy = (1 if x0 < x1 else -1), (1 if y0 < y1 else -1)
-        err, n = dx + dy, 0
+        err, n, cycle = dx + dy, 0, sum(dash)
         while True:
-            if not dashed or (n // 4) % 2 == 0:
+            at, on = n % cycle if cycle else 0, True
+            for k, part in enumerate(dash):  # on for the first part, off for the next, and so on
+                if at < part:
+                    on = k % 2 == 0
+                    break
+                at -= part
+            if on:
                 put(x0, y0, c)
                 put(x0, y0 + 1, c)
             n += 1
@@ -178,7 +197,7 @@ def png(snap: dict, width: int = 560, height: int = 180) -> bytes:
                 for t, v in run:
                     p = (X(t), Y(v))
                     if prev:
-                        line(prev[0], prev[1], p[0], p[1], s["color"], dashed=not s["main"])
+                        line(prev[0], prev[1], p[0], p[1], s["color"], s["dash"])
                     else:
                         put(p[0], p[1], s["color"])
                     prev = p
@@ -216,7 +235,7 @@ def pdf_ops(snap: dict, x0: float, y0: float, width: float, height: float, text)
     out.append("1 J 1 j 1.1 w")
     for s in series:
         Y = lambda v, s=s: py + (v - s["lo"]) / (s["hi"] - s["lo"]) * ph
-        out.append(f"{rgb(s['color'])} RG {rgb(s['color'])} rg " + ("[] 0 d" if s["main"] else "[3 2] 0 d"))
+        out.append(f"{rgb(s['color'])} RG {rgb(s['color'])} rg " + f"[{' '.join(map(str, s['dash']))}] 0 d")
         for run in _runs(s):
             if len(run) == 1:
                 t, v = run[0]

@@ -535,7 +535,7 @@ def test_the_calculations_area_in_a_browser(tmp_path):
                                                        "SHOTS": os.environ.get("BALER_UI_SHOTS", "")},
                            capture_output=True, text=True, timeout=300, check=False)
         assert r.returncode == 0, r.stdout + r.stderr
-        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 48, r.stdout  # 47, and the no-unit refusal (review 4, H2)
+        assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 57, r.stdout  # 47, and the no-unit refusal (review 4, H2)
     finally:
         stop.set()
         srv.shutdown()

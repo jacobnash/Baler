@@ -26,6 +26,10 @@ previewed (with what it can't apply, and why), applied, undone and audited throu
                                     or text; a tag left out is removed, an empty cell removes them all. Tags
                                     the other columns carry, refs, tz (the site's), the connector's src*
                                     and those from links or live history (curVal, hisEnd...) aren't in it
+                          location, manufacturer, model, serialNumber
+                                    an equip's own facts as text (where it is, its make, model and serial
+                                    number; findings and repair links show them); empty: not recorded. On a
+                                    point: refused
                           *Ref      one column per ref tag (airRef, ahuRef...; add a column to set a new one): for
                                     an equip, the name of the equip it refers to on this site; empty: none
                       A cell starting with = + - @ ' or a tab is written with a ' in front (a spreadsheet
@@ -54,15 +58,19 @@ from baler.single import tagvocab as tv
 REF_TAG = re.compile(r"[a-z][A-Za-z0-9_]*Ref")
 STRUCTURAL_REFS = {"siteRef", "equipRef", "spaceRef"}
 MARKER = re.compile(r"[a-z][A-Za-z0-9_]{0,60}")
-COLS = ["type", "id", "name", "equip", "markers", "unit", "kind", "path", "values"]
+# a unit's own facts (#532): text tags on the equip, each its own column, shown on its findings and repair links
+UNIT_FACTS = {"location": "Location", "manufacturer": "Make", "model": "Model", "serialNumber": "Serial number"}
+COLS = ["type", "id", "name", "equip", "markers", "unit", "kind", "path", "values", *UNIT_FACTS]
 POINT_HIDDEN = {"point", "his", "cur", "writable"}
 KINDS = ("Number", "Bool", "Str")
 NOT_MARKERS = {"id", "dis", "kind", "unit", "tz", "navName", "curVal", "curStatus", "writeVal", "mod", "enum",
-               "hisStart", "hisEnd", "minVal", "maxVal", "precision", "limitLow", "limitHigh", "limitSource"}  # value tags, never markers
+               "hisStart", "hisEnd", "minVal", "maxVal", "precision", "limitLow", "limitHigh", "limitSource",
+               *UNIT_FACTS}  # value tags, never markers
 # not in the values cell: what the other columns carry, what comes from links or live history, the site's tz,
 # and the connector's own tags (src*: where it read the point)
 NOT_VALUES = {"id", "dis", "navName", "navId", "unit", "kind", "tz", "mod", "curVal", "curStatus", "curErr",
-              "writeVal", "writeLevel", "his", "hisStart", "hisEnd", "brickClass", "brickHasPart", "brickFeeds"}
+              "writeVal", "writeLevel", "his", "hisStart", "hisEnd", "brickClass", "brickHasPart", "brickFeeds",
+              *UNIT_FACTS}
 # what a record is: markers, never values, and never from a file's values cell
 STRUCTURE = {"site", "equip", "point", "space", "cur", "writable", "his"}
 MAX_VALUE = 1000  # characters in one text value from a file: longer text belongs in a document
@@ -305,6 +313,12 @@ def _values_cell(vals: dict) -> str:
     return json.dumps(dict(sorted(vals.items())), ensure_ascii=False, separators=(", ", ": ")) if vals else ""
 
 
+def _fact_cell(e, tag: str) -> str:
+    """#532: a unit fact as its column has it: text as it is, a number as written, nothing for none (or a marker)."""
+    v = (e or {"tags": {}})["tags"].get(tag)
+    return "" if v is None or v is True or isinstance(v, (dict, list)) else str(v)
+
+
 def export_csv(app, site: str | None) -> str:
     snap, _site_uri, sid, equips, names = _site_state(app, site)
     points = _site_points(snap, sid, equips)
@@ -317,12 +331,12 @@ def export_csv(app, site: str | None) -> str:
     w.writerow(COLS + refs)
     for k, e in sorted(equips.items(), key=lambda kv: (dis[kv[0]].lower(), kv[0])):
         w.writerow([_cell(x) for x in ["equip", k, dis[k], "", " ".join(_equip_markers(e)), "", "", "",
-                                          _values_cell(vals.get(k, {}))]
+                                          _values_cell(vals.get(k, {})), *(_fact_cell(e, t) for t in UNIT_FACTS)]
                     + [_ref_cell(e["tags"].get(t), ename) for t in refs]])
     for k, p in sorted(points.items(), key=lambda kv: (dis.get(kv[1].get("equip"), "").lower(), kv[1]["name"].lower(), kv[0])):
         w.writerow([_cell(x) for x in ["point", k, p["name"], ename.get(p.get("equip"), ""), " ".join(_point_markers(p)),
                                        p.get("unit") or "", p.get("kind") or "Number", p.get("path") or "",
-                                       _values_cell(vals.get(k, {}))]
+                                       _values_cell(vals.get(k, {})), *[""] * len(UNIT_FACTS)]
                     + [""] * len(refs)])
     return out.getvalue()
 
@@ -435,6 +449,23 @@ def import_csv(app, site: str | None, text: str, scope=None) -> tuple[list[dict]
             return None
         return words
 
+    def facts_of(row, r, rec):
+        """#532: the unit's facts columns given on this row, against the record's: (set, remove)."""
+        sets, gone = {}, []
+        for t in UNIT_FACTS:
+            if t not in r:  # not given on this row
+                continue
+            v = r[t].strip()
+            if v == _fact_cell(rec, t).strip():  # as exported (a cell is read without the spaces at its ends)
+                continue
+            if len(v) > MAX_VALUE:
+                bad(row, t, v[:40], f"{len(v):,} characters; a value from a file is at most {MAX_VALUE:,}")
+            elif v:
+                sets[t] = v
+            else:
+                gone.append(t)
+        return sets, gone
+
     rows = []
     try:
         for row in reader:
@@ -466,10 +497,11 @@ def import_csv(app, site: str | None, text: str, scope=None) -> tuple[list[dict]
             skip(line, r, "markers", r.get("markers", ""), "its markers can't be read (above): the equip isn't made")
             continue
         vs = values_of(line, r.get("values", ""), {}, ms) or ({}, [])
-        cells += 1 + bool(ms) + bool(vs[0])
+        fs = facts_of(line, r, None)[0]
+        cells += 1 + bool(ms) + bool(vs[0]) + len(fs)
         new_names[name.lower()] = {"id": None, "uri": uri, "dis": name}
         made.append({"op": "equip", "id": uri, "dis": name, "site": site_uri,
-                     "tags": {**dict.fromkeys(sorted(ms), True), **vs[0]}})
+                     "tags": {**dict.fromkeys(sorted(ms), True), **vs[0], **fs}})
 
     def target(line, col, value):
         if value.startswith("@") and value[1:] in equips:  # an equip by its id
@@ -548,6 +580,12 @@ def import_csv(app, site: str | None, text: str, scope=None) -> tuple[list[dict]
                 op["set"].update(dict.fromkeys(sorted(want - have), True))
                 op["remove"] += sorted(have - want)
         if kind == "equip":
+            fs, fgone = facts_of(line, r, rec)
+            if fs or fgone:
+                cells += len(fs) + len(fgone)
+                op = tags_op(rec["uri"])
+                op["set"].update(fs)
+                op["remove"] += fgone
             for c in refcols:
                 if c not in r:  # not given on this row
                     continue
@@ -574,6 +612,9 @@ def import_csv(app, site: str | None, text: str, scope=None) -> tuple[list[dict]
         for c in refcols:
             if r.get(c):
                 bad(line, c, r[c], "refs are set on equips here, not points")
+        for c, label in UNIT_FACTS.items():
+            if r.get(c):
+                bad(line, c, r[c], f"{label.lower()} is the unit's: set it on its equip's row")
         if "unit" in r and r["unit"] != (rec.get("unit") or ""):
             if r["unit"] and not ha._unit_known(r["unit"]):
                 bad(line, "unit", r["unit"], "not a Haystack unit")

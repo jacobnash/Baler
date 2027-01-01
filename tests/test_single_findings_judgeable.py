@@ -618,7 +618,8 @@ NO_ANSWER = {
         "/evidence", "/evidence/report", "/export/readings.csv", "/records/edits", "/records/search", "/schedules", "/writes")},
     **{k: "a calc's: the fixture has none (404)" for k in (
         "/calcs/{n}", "/calcs/{n}/versions", "/calcs/{n}/diff", "/calcs/{n}/params", "/calcs/{n}/params/audit",
-        "/calcs/{n}/explain", "/calcs/{n}/quality", "/calcs/{n}/audit", "/calcs/{n}/runs", "/calcs/{n}/versions/{n}")},
+        "/calcs/{n}/explain", "/calcs/{n}/quality", "/calcs/{n}/audit", "/calcs/{n}/runs", "/calcs/{n}/removal",
+        "/calcs/{n}/versions/{n}", "/calcs/{n}/versions/{n}/code")},
     **{k: "a dashboard's: the fixture has none (404)" for k in (
         "/dashboards/{id}", "/dashboards/{id}/data", "/dashboards/{id}/report")},
     "/sources/{id}/report": "a source's: the fixture has none (404)",

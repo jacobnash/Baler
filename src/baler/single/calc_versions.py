@@ -410,6 +410,40 @@ def diff(app, cid: int, v: int, chart_points: int = 500) -> dict:
             **_diff_series(app, cid, v, d_new, d_old, staged, chart_points)}
 
 
+def code_text(d: dict) -> str:
+    """A version's definition as lines of text, one a setting (a name's inputs and parameters one a line each), its
+    code last: two versions are compared line by line."""
+    out = []
+    for k in sorted(d):
+        if k == "expr":
+            continue
+        v = d[k]
+        if isinstance(v, dict) and v:
+            out += [f"{k}.{n}: {json.dumps(v[n], sort_keys=True, default=str, ensure_ascii=False)}" for n in sorted(v)]
+        else:
+            out.append(f"{k}: {json.dumps(v, sort_keys=True, default=str, ensure_ascii=False)}")
+    return "\n".join(out + ["expr:"] + str(d.get("expr") or "").splitlines()) + "\n"
+
+
+def version_code(app, cid: int, v: int, against: int | None = None) -> dict:
+    """What version `v` says, as text, and (with `against`) the lines that differ from that version's: "-" a line
+    only in `against`, "+" a line only in `v`. Any version that was ever saved, live or not."""
+    import difflib
+
+    with app.pool.connection() as conn:
+        d = _definition(conn, cid, v)
+        other = _definition(conn, cid, against) if against is not None else None
+        st = conn.execute("SELECT state, saved_by, saved_at, note FROM calc_versions WHERE calc_id = ? AND version = ?",
+                          (cid, v)).fetchone()
+    out = {"version": v, "state": st[0], "saved_by": st[1], "saved_at": st[2], "note": st[3], "text": code_text(d),
+           "against": against}
+    if other is not None:
+        a, b = code_text(other).splitlines(), out["text"].splitlines()
+        out["diff"] = [x for x in difflib.unified_diff(a, b, lineterm="", n=2) if not x.startswith(("---", "+++"))]
+        out["same"] = a == b
+    return out
+
+
 def not_judged(app, cid: int, v: int) -> dict:
     """What version `v`'s staging could not judge (calc_failed): steps that raised and steps with no data, with
     the spans, and what an accept needs because of them."""
@@ -471,7 +505,10 @@ def _diff_series(app, cid: int, v: int, d: dict, d_old: dict, staged: dict, char
                     kpi_days.append({"target": t, "dis": row["dis"], "day_ms": k, "day_utc": _iso(k / 1000),
                                      "old": old.get(k), "new": new.get(k)})
     gone = [t for t in live if t != "*" and t not in staged]
-    res = {"targets": len(rows), "targets_changed": sum(1 for r in rows if r["changed"]),
+    shown = calcs._dis_of(app, sorted(set(gone) | {r["target"] for r in rows if r["not_live"]}))
+    res = {"targets_added": [{"target": r["target"], "dis": r["dis"]} for r in rows if r["not_live"]],
+           "targets_dropped_dis": [{"target": t, "dis": shown.get(t) or t} for t in gone],
+           "targets": len(rows), "targets_changed": sum(1 for r in rows if r["changed"]),
            "samples_changed": sum(r["changed"] for r in rows), "tolerance": tol, "rows": rows,
            "targets_dropped": gone}
     if worst:
@@ -541,13 +578,14 @@ def _diff_periods(app, cid: int, v: int, d_new: dict, d_old: dict, staged: dict)
     from baler.single import fault_cost
 
     pricer = fault_cost.Pricer(app)  # one for the whole diff: its equips, points and tariffs read once
+    names = calcs._dis_of(app, sorted({p[0] for p in old + new}))  # the units' names: a list of ids says nothing
 
     def one(rule, u, s0, e0):
         """A period with its own hours and cost (QA A7): as the fault page costs it, alone."""
         e1 = e0 if e0 is not None else end
         r = (faults.summarize(app, [(rule["id"], u, s0, e1, 1)], s0, e1, {rule["id"]: rule},
                               pricer=pricer)["rows"] or [{}])[0]
-        return {"point": u, "point_id": ha.uri_to_ref(u), "start": s0, "end": e0, "start_utc": _iso(s0), "end_utc": _iso(e0) if e0 else None,
+        return {"point": u, "dis": names.get(u) or u, "point_id": ha.uri_to_ref(u), "start": s0, "end": e0, "start_utc": _iso(s0), "end_utc": _iso(e0) if e0 else None,
                 "open": e0 is None, "hours": r.get("hours", round((e1 - s0) / 3600, 3)), "cost": r.get("cost"),
                 "currency": r.get("currency"), "cost_basis": r.get("cost_basis")}
 

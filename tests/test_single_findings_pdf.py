@@ -269,3 +269,32 @@ def test_a_chart_whose_values_no_scale_can_hold_is_said_not_drawn_as_nonsense():
     assert "nan" not in ops.lower() and "inf" not in ops.lower()
     leg = fc.legend(snap)
     assert any("not drawn" in x and "Huge" in x for x in leg) and any(x.startswith("orange: Fine") for x in leg)
+
+
+def test_no_two_lines_of_an_evidence_chart_share_both_colour_and_style():
+    """#499: eighteen lines on one chart (three colours' worth over six colours): every line's colour and dash
+    pattern is its own, on the page, the PNG, the PDF and in the legend words."""
+    import re
+
+    from baler.single import findings_chart as fc
+
+    def snap(n, unit):
+        return {"window": {"start": 1000, "end": 4600, "start_local": "a", "end_local": "b"},
+                "series": [{"point": f"p{i}", "dis": f"Line {i}", "role": "flagged" if i == 0 else "related",
+                            "unit": unit(i), "interval_s": 1800, "t": [1000000, 2800000, 4600000], "v": [i, i + 2.0, i + 1.0]}
+                           for i in range(n)]}
+
+    for unit in (lambda i: "%", lambda i: f"u{i}", lambda i: "%" if i % 2 else f"u{i}"):
+        s = snap(18, unit)
+        drawn, _ = fc._scales(s)
+        assert len({(tuple(d["color"]), tuple(d["dash"])) for d in drawn}) == 18
+        svg = fc.svg(s)
+        pairs = re.findall(r'stroke="(#\w+)" stroke-width="1.5"(?: stroke-dasharray="([\d. ]+)")?', svg)
+        assert len(pairs) == 18 and len(set(pairs)) == 18
+        ops = fc.pdf_ops(s, 0, 0, 500, 150, lambda *a, **k: "")
+        assert len(set(re.findall(r"([\d. ]+ RG) [\d. ]+ rg (\[[\d ]*\] 0 d)", ops))) == 18
+        leg = [x for x in fc.legend(s) if x.startswith(("blue", "orange", "green", "purple", "teal", "brown"))]
+        assert len(leg) == 18
+        # a colour's second and third use says its pattern in words
+        assert sum(("dotted" in x or "dash" in x or "sparse" in x) for x in leg[6:]) == 12
+    assert fc.png(snap(18, lambda i: "%"))[:8] == b"\x89PNG\r\n\x1a\n"

@@ -530,6 +530,10 @@
       // #481: the point at fault by name, as the chart's flagged line and the repair link name it
       h("p", { id: "finding-at-fault" }, h("b", {}, "At fault: "), f.at_fault),
       h("p", { class: "muted" }, f.location || ""),
+      // #532: where the unit is and what it is, as its record holds them (the record editor, the tagging file)
+      f.unit_facts ? h("p", { id: "finding-unit-facts", class: "small" }, f.unit_facts.some((x) => x.value)
+        ? f.unit_facts.flatMap((x, i) => [i ? " · " : "", h("b", {}, `${x.label}: `), x.value || h("span", { class: "muted" }, "not recorded")])
+        : h("span", { class: "muted" }, "Location, make, model and serial number: not recorded (the unit's record editor, or the tagging file, holds them).")) : null,
       h("p", {}, h("b", {}, f.state_word), " · ", f.sentence, f.snoozed ? ` · snoozed until ${f.snooze_local}` : ""),
       // #469: a mute on its alarms (Alarms page): not notified until then; a mute is not the finding's snooze
       (f.alarm_mutes || []).length ? h("p", { class: "small muted", id: "finding-alarm-mutes" }, f.alarm_mutes.map((m) =>

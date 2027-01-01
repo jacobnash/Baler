@@ -85,8 +85,9 @@ CLASSIFIED: dict[tuple[str, str], tuple[str, ...]] = {
     ('GET', '/calcs/(untracked|storage|deleted|audit|capacity|hints)'): (),
     ('GET', '/calcs/library'): (),
     ('GET', '/calcs/{n}'): (),
-    ('GET', '/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs)'): BOTH,  # explain: recomputes a sample
+    ('GET', '/calcs/{n}/(versions|diff|params|params/audit|explain|quality|audit|runs|removal)'): BOTH,  # explain: recomputes a sample
     ('GET', '/calcs/{n}/versions/{n}'): (),
+    ('GET', '/calcs/{n}/versions/{n}/code'): (),
     ('GET', '/calendar'): (),
     ('GET', '/connectors'): (),
     ('GET', '/connectors/audit'): (),

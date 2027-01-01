@@ -80,6 +80,7 @@
     if (!ok()) return;
     C.calcs = all;
     showDraft();
+    put($("#calc-deleted-box"));
     if (C.view === "library") { put($("#calc-extra")); library($("#calc-list")); return; }
     const mine = all.filter((c) => c.shape === C.view);
     const problems = mine.filter((c) => !["ok", "slow"].includes(c.status.state) || c.not_trusted);
@@ -101,6 +102,7 @@
     if (C.view === "kpi") kpiMarks(extra);
     if (C.view === "series") untracked(extra);
     if (C.view === "periods") legacyRules(extra);
+    if (editor()) deletedList($("#calc-deleted-box"));
   }
   // an edit left unsaved (UI.draft): said on the page, not opened over what was asked for
   function showDraft() {
@@ -296,7 +298,9 @@
       h("button", { type: "button", onclick: () => { box.hidden = true; showDraft(); } }, "Close"));
     const status = c ? h("p", { class: "calc-status-line" }, trustMarks(c), stateBadge(c.status), " ", h("span", { class: "calc-says" }, c.status.says),
       c.lag ? h("span", { class: "small muted" }, ` · ${c.lag.says}`) : null,
-      admin() && c.status.state === "off" ? [" ", h("button", { type: "button", id: "calc-switch-on", onclick: () => switchOn(c) }, "Switch on")] : null) : null;
+      admin() && c.status.state === "off" ? [" ", h("button", { type: "button", id: "calc-switch-on", onclick: () => switchOn(c) }, "Switch on")] : null,
+      admin() && c.enabled ? [" ", h("button", { type: "button", id: "calc-switch-off", onclick: () => switchOff(c) }, "Switch off")] : null,
+      admin() ? [" ", h("button", { type: "button", id: "calc-delete", class: "danger", onclick: () => removeCalc(c) }, "Delete…")] : null) : null;
     if (!admin()) {
       // viewers and operators: outputs, state and versions; the expression and parameters only to whom may see them
       put(box, head, status,
@@ -496,6 +500,46 @@
       `fits ${plural(r.targets, "target")}${(r.left_out || []).length ? `, ${r.left_out.length} left out` : ""}. Nothing is stored.`), chart);
     window.BalerChart.draw(chart, [{ name: `${r.dis} (test)`, unit: r.unit || "", t: Float64Array.from(r.t), v: Float64Array.from(r.v, (x) => (x == null ? NaN : x)) }], { zone: r.tz });
   }
+  // switched off: it stops computing; its points and what they hold stay, and it can be switched on again
+  async function switchOff(c) {
+    const got = await uiDialog({ title: `Switch off ${c.name}`, body: h("p", {}, "It stops computing from now on. Its points and the values they already hold stay, and you can switch it on again at any time."),
+      fields: [{ name: "reason", label: "Why (the site may require a reason)" }], ok: "Switch off" });
+    if (!got) return;
+    try { await api("POST", `/calcs/${c.id}/switch`, { on: false, reason: got.reason }); } catch (e) { notify(e.message); return; }
+    await load();
+    openEditor((await api("GET", `/calcs/${c.id}`)).data);
+  }
+  // delete: the box says first what goes with it and what stays (the server words it), and what reads it
+  async function removeCalc(c) {
+    let r;
+    try { ({ data: r } = await api("GET", `/calcs/${c.id}/removal`)); } catch (e) { notify(e.message); return; }
+    const says = h("div", { id: "calc-delete-says" }, r.says.map((x) => h("p", {}, x)));
+    if (r.blocked) { await uiDialog({ title: `${c.name} cannot be deleted yet`, body: [says, h("p", { class: "error" }, r.blocked)], ok: "Close", cancel: null }); return; }
+    const got = await uiDialog({ title: `Delete ${c.name}?`, body: says, fields: [{ name: "reason", label: "Why (the site may require a reason)" }], ok: "Delete", danger: true });
+    if (!got) return;
+    try { await api("DELETE", `/calcs/${c.id}?force=${r.used_by.length ? "true" : "false"}${got.reason.trim() ? `&reason=${encodeURIComponent(got.reason.trim())}` : ""}`); } catch (e) { notify(e.message); return; }
+    notify(`${c.name} is deleted. It is kept for ${r.kept_days} days under Deleted calculations.`, "done");
+    $("#calc-editor").hidden = true;
+    await load();
+  }
+  // what was deleted and can still be brought back
+  async function deletedList(box) {
+    let rows;
+    try { ({ data: rows } = await api("GET", "/calcs/deleted")); } catch { return; }
+    if (!rows.length || C.view === "library") return;
+    put(box, h("h2", { class: "sub" }, "Deleted calculations"), h("table", { class: "grid small", id: "calc-deleted" },
+      h("thead", {}, h("tr", {}, ["Calc", "Deleted", "Kept until", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, rows.map((d) => h("tr", { "data-calc": d.id },
+        h("td", {}, d.name), h("td", {}, `${fmtEpoch(d.deleted_at)} by ${d.deleted_by || "?"}${d.reason ? `: ${d.reason}` : ""}`),
+        h("td", {}, fmtEpoch(d.restorable_until)),
+        h("td", {}, admin() ? h("button", { type: "button", class: "calc-restore", onclick: async () => {
+          const why = await reasonFor(`Restore ${d.name}`);
+          if (why === null) return;
+          try { await api("POST", `/calcs/deleted/${d.id}/restore`, { reason: why || undefined }); } catch (e) { notify(e.message); return; }
+          notify(`${d.name} is back.`, "done");
+          await load();
+        } }, "Restore") : null))))));
+  }
   async function switchOn(c) {
     const got = await uiDialog({ title: `Switch on ${c.name}`, fields: [{ name: "reason", label: "Why (the site may require a reason)" }], ok: "Switch on" });
     if (!got) return;
@@ -532,16 +576,35 @@
       await load();
       openEditor((await api("GET", `/calcs/${c.id}`)).data);
     } }, label);
-    const diffBox = h("div", { id: "calc-diff" });
-    put(el, h("h3", {}, "Versions"), h("table", { class: "grid small", id: "calc-versions-table" },
+    const diffBox = h("div", { id: "calc-diff" }), codeBox = h("div", { id: "calc-code" });
+    // which version is live, always: while a new one (or a rollback) is being computed beside it, the live one stays live
+    const wait = vs.find((x) => x.state === "pending");
+    const back = wait && /^rollback to version (\d+)/.exec(wait.note || "");
+    const live = h("p", { class: "small", id: "calc-live" }, h("b", {}, `Version ${c.version} is live.`),
+      wait ? ` ${back ? `The rollback to version ${back[1]} is being computed as version ${wait.version}` : `Version ${wait.version} is being computed`} beside it; version ${c.version} stays live until ${wait.version} is accepted.` : "");
+    put(el, h("h3", {}, "Versions"), live, h("table", { class: "grid small", id: "calc-versions-table" },
       h("thead", {}, h("tr", {}, ["Version", "State", "Saved", "Note", "Computed", ""].map((t) => h("th", {}, t)))),
       h("tbody", {}, vs.slice().reverse().map((ver) => h("tr", { "data-version": ver.version, "data-state": ver.state },
         h("td", {}, `v${ver.version}`), h("td", {}, ver.state), h("td", {}, `${fmtEpoch(ver.saved_at)} by ${ver.saved_by || "?"}`),
         h("td", {}, ver.note || ""), h("td", { class: "small" }, ver.progress ? ver.progress.says : ver.stage ? ver.stage.state : ""),
-        h("td", {}, ver.state === "pending" && editor() ? h("button", { type: "button", class: "v-diff", onclick: () => diff(c, ver.version, diffBox) }, "Diff") : null,
+        h("td", {}, editor() ? [h("button", { type: "button", class: "v-code", onclick: () => code(c, ver.version, vs, codeBox) }, "Code"), " "] : null,
+          ver.state === "pending" && editor() ? h("button", { type: "button", class: "v-diff", onclick: () => diff(c, ver.version, diffBox) }, "Diff") : null,
           ver.state === "pending" && admin() ? [" ", act(ver, "accept", "Accept"), " ", act(ver, "reject", "Reject")] : null,
           ver.state === "superseded" && admin() ? act(ver, "rollback", "Roll back to") : null))))),
-    diffBox);
+    diffBox, codeBox);
+  }
+  // one version's code as text, and against any other version of the calc: a line only in one is marked
+  async function code(c, ver, vs, el, against = "") {
+    let d;
+    try { ({ data: d } = await api("GET", `/calcs/${c.id}/versions/${ver}/code${against ? `?against=${against}` : ""}`)); } catch (e) { put(el, h("p", { class: "error" }, e.message)); return; }
+    const pick = h("select", { id: "calc-code-against" }, h("option", { value: "" }, "no other version"),
+      vs.filter((x) => x.version !== ver).map((x) => h("option", { value: x.version, selected: String(x.version) === String(against) }, `version ${x.version}${x.version === c.version ? " (live)" : ""}`)));
+    pick.onchange = () => code(c, ver, vs, el, pick.value);
+    put(el, h("div", { class: "card", id: "calc-code-card" },
+      h("p", { class: "small" }, h("b", {}, `Version ${d.version}`), ` (${d.state}), saved ${fmtEpoch(d.saved_at)} by ${d.saved_by || "?"}${d.note ? `: ${d.note}` : ""}. Compare with `, pick),
+      d.against == null ? h("pre", { class: "mono small", id: "calc-code-text" }, d.text)
+        : d.same ? h("p", { class: "small", id: "calc-code-same" }, `Version ${d.version} and version ${d.against} say the same.`)
+          : h("pre", { class: "mono small", id: "calc-code-diff" }, d.diff.map((l) => h("div", { class: l[0] === "+" ? "okc" : l[0] === "-" ? "error" : "muted" }, l)))));
   }
   async function diff(c, ver, el) {
     let d;
@@ -551,9 +614,19 @@
       ? [`Version ${d.version} against ${d.from_version}: adds ${d.added ?? "?"}, removes ${d.removed ?? "?"}, changes ${d.changed ?? "?"} periods.`]
       : [`Version ${d.version} against ${d.from_version}: ${d.targets_changed} of ${d.targets} targets change, ${d.samples_changed} values move by more than ${d.tolerance}.`];
     if (d.shape === "kpi" && d.totals) lines.push(`Days changed: ${d.days_changed}; total ${d.totals.old} → ${d.totals.new}.`);
+    // which units and periods it adds or removes, by name (not only how many)
+    const when = (p) => `${fmtEpoch(p.start)} to ${p.open ? "now" : fmtEpoch(p.end)}`;
+    const named = (title, rows, say) => rows && rows.length ? h("div", { class: `diff-list`, "data-list": title },
+      h("p", { class: "small" }, h("b", {}, `${title} (${rows.length}${rows.length >= 200 ? " or more" : ""})`)),
+      h("ul", { class: "small" }, rows.slice(0, 50).map((r) => h("li", {}, say(r))),
+        rows.length > 50 ? h("li", { class: "muted" }, `and ${rows.length - 50} more`) : null)) : null;
+    const lists = d.shape === "periods" ? [named("Periods it adds", d.added_periods, (p) => `${p.dis}: ${when(p)}`),
+      named("Periods it removes", d.removed_periods, (p) => `${p.dis}: ${when(p)}`),
+      named("Periods it changes", d.changed_periods, (p) => `${p.dis}: ${when(p)}`)]
+      : [named("Units it adds", d.targets_added, (t) => t.dis), named("Units it drops", d.targets_dropped_dis, (t) => t.dis)];
     if (nj.errors) lines.push(`${nj.errors} steps not computed: ${nj.message || ""}`);
     const chart = d.chart ? h("div", { class: "chart", style: "height:200px", id: "calc-diff-chart" }) : null;
-    put(el, h("div", { class: "card", id: "calc-diff-card" }, lines.map((l) => h("p", { class: "small" }, l)),
+    put(el, h("div", { class: "card", id: "calc-diff-card" }, lines.map((l) => h("p", { class: "small" }, l)), lists,
       (d.rows || []).length ? h("table", { class: "grid small" }, h("thead", {}, h("tr", {}, ["Target", "Changed", "Median change", "Largest"].map((t) => h("th", {}, t)))),
         h("tbody", {}, d.rows.slice(0, 50).map((r) => h("tr", {}, h("td", {}, r.dis), h("td", { class: "num" }, String(r.changed)),
           h("td", { class: "num" }, String(r.median_change)), h("td", { class: "num" }, String(r.largest_change)))))) : null,
