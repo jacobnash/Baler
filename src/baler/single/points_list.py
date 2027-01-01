@@ -88,7 +88,8 @@ def read_list(app, text, site_uri: str, site_rec: dict) -> tuple[list[dict], lis
             if unit is None and kind == "Number" and r["unit"].lower() != "none":
                 raise ValueError(f"no unit named {r['unit']!r}")
             tags = [t for t in re.split(r"[\s,;]+", r.get("tags", "")) if t]
-            wrong = [t for t in tags if t in _NOT_TAGS or not re.fullmatch(r"[a-z][A-Za-z0-9_]*", t)]
+            # #628: a tag made from the graph (siteRef, curVal) is refused with its row, before any row is made
+            wrong = [t for t in tags if t in _NOT_TAGS or t in record_edit.RESERVED_TAGS or not re.fullmatch(r"[a-z][A-Za-z0-9_]*", t)]
             if wrong:
                 raise ValueError(f"tags are markers like discharge air temp, not {', '.join(wrong)}")
             marks = edit.command_tags(tags)

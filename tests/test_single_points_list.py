@@ -42,6 +42,10 @@ def test_a_points_list_makes_points_that_wait_for_a_controller(node):  # noqa: F
     app.windrow.settings = settings
     assert post(csv, "viewer").status_code == 403 and post(csv, "hqop", "@urn:site:test~2Fpier").status_code == 404
     assert post(csv).json()["made"] == 3 and post(csv).json()["made"] == 0  # sent again: nothing twice
+    # #628: a tag the graph makes is refused in its own row, and nothing else is stopped by it
+    for tag in ("siteRef", "equipRef", "curVal"):
+        pv = post(HEAD + f"AHU-3,Return Temp,sensor,Number,degF,,{tag}\nAHU-3,Mixed Temp,sensor,Number,degF,,\n", dry_run=True).json()
+        assert [(x["row"], tag in x["why"]) for x in pv["not_imported"]] == [(2, True)], pv
 
     pts = {r["dis"]: r for r in app.backend.read_filter('point and equipRef->dis=="AHU-2"', None)}
     sat = pts["Supply Temp"]
