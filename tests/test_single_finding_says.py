@@ -349,7 +349,7 @@ def test_the_point_at_fault_and_a_rules_counts_in_a_browser(app, served):  # noq
                                                    "FID": str(got[EQ["alpha.ahu1"]])},
                        capture_output=True, text=True, timeout=240, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 7, r.stdout
+    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 8, r.stdout
 
 
 # ------------------------------------------------------------------ the review of batch/finding-says

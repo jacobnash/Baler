@@ -268,14 +268,14 @@
         .map(([u, n]) => h("option", { value: u, selected: u === SITE_ONLY }, n))) : null;
     EXPORT_SITE = SITE_ONLY;
     const snoozed = rows.filter((f) => f.snoozed).length;
-    if (HIDE_SNOOZED) rows = rows.filter((f) => !f.snoozed);
+    if (HIDE_SNOOZED && !of) rows = rows.filter((f) => !f.snoozed);  // #632: a rule's count is its own list
     // #482: the won't-fix ones by their reason, in the server's words
     // the choices: those on the list as last loaded with none chosen, so choosing one still offers the others
-    if (!reasonQ) REASONS_SEEN = rows.map((f) => f.wontfix_words).filter(Boolean);
+    if (!reasonQ && !of) REASONS_SEEN = rows.map((f) => f.wontfix_words).filter(Boolean);
     const reasons = [...new Set(REASONS_SEEN.concat(reasonQ ? [REASON] : []))].sort();
     if (REASON && !reasons.includes(REASON)) REASON = "";
-    if (REASON) rows = rows.filter((f) => f.wontfix_words === REASON);
-    const byReason = reasons.length ? h("select", { id: "findings-reason", onchange: (ev) => { REASON = ev.target.value; findings(arg); } },
+    if (REASON && !of) rows = rows.filter((f) => f.wontfix_words === REASON);
+    const byReason = reasons.length && !of ? h("select", { id: "findings-reason", onchange: (ev) => { REASON = ev.target.value; findings(arg); } },
       h("option", { value: "" }, "Any won't-fix reason"), reasons.map((r) => h("option", { value: r, selected: r === REASON }, r))) : null;
     const sites = new Set(rows.map((f) => f.site)).size > 1;  // more than one site: the number carries the site's short name
     // #398: an operator's list is the building; the data and connection items are one System line that opens in
@@ -286,9 +286,9 @@
     if (split) rows = rows.filter((f) => f.kind !== "data");
     const notNow = NOW_ONLY ? rows.filter((f) => !f.occurring).length : 0;  // (the System line counts its own)
     if (NOW_ONLY) rows = rows.filter((f) => f.occurring);
-    const pick = h("select", { id: "findings-state", onchange: (ev) => { STATE = ev.target.value; findings(arg); } },
+    const pick = of ? null : h("select", { id: "findings-state", onchange: (ev) => { STATE = ev.target.value; findings(arg); } },
       [["open", "Open"], ["closed", "Closed"], ["all", "All"]].map(([v, l]) => h("option", { value: v, selected: v === STATE }, l)));
-    const hide = h("label", { class: "small" }, h("input", { type: "checkbox", id: "findings-hide-snoozed", checked: HIDE_SNOOZED,
+    const hide = of ? null : h("label", { class: "small" }, h("input", { type: "checkbox", id: "findings-hide-snoozed", checked: HIDE_SNOOZED,
       onchange: (ev) => { HIDE_SNOOZED = ev.target.checked; findings(arg); } }), ` Hide snoozed (${snoozed})`);
     const nowPick = nowBox && STATE === "open" ? h("label", { class: "small", title: "findings whose fault is on now" }, h("input", { type: "checkbox", id: "findings-now", checked: NOW_ONLY,
       onchange: (ev) => { kept("now", ev.target.checked ? "1" : "0"); findings(arg); } }), " Happening now", NOW_ONLY && notNow ? ` (${notNow} not on now left out)` : "") : null;
