@@ -701,6 +701,26 @@ def test_what_an_api_key_did_since_the_last_shift_is_still_listed_now_it_is_a_ke
     assert m["marks"]["done_by_last_shift"][0]["words"] == 'acknowledged 09:00 EST by API key "Dispatch bot"'
 
 
+def test_a_hand_off_done_by_the_last_shift_and_in_a_shift_note_says_what_its_email_did(app):  # noqa: F811 - fixtures
+    """#626: never "sent": "emailed" when the mail layer took it, else "link made"."""
+    a = {"role": "operator", "sub": "op-a"}
+    b = {"role": "operator", "sub": "op-b"}
+    alarm(app, "r-hc", "alpha.ahu1.hv", NOW - 12 * H)
+    alarm(app, "r-hc", "alpha.ahu2.dat", NOW - 12 * H)
+    fx.sync(app, NOW - 11 * H)
+    fm.morning(app, a, SITE["alpha"], now=NOW - 10 * H)
+    f1, f2 = only(app, subject=EQ["alpha.ahu1"]), only(app, subject=EQ["alpha.ahu2"])
+    me = fx.actor_of(app, a)
+    with app.pool.connection() as conn:
+        fx.event(conn, f1["id"], me, "sent", "new", "new", detail={"emailed": True}, now=NOW - 3 * H)
+        fx.event(conn, f2["id"], me, "sent", "new", "new", detail={"emailed": False, "error": fx.NO_MAIL}, now=NOW - 3 * H)
+    done = {x["ref"]: x for x in fm.morning(app, b, SITE["alpha"], now=NOW)["marks"]["done_by_last_shift"]}
+    assert {r: (x["action"], x["words"].split(" ")[0]) for r, x in done.items()} == {
+        f1["ref"]: ("emailed", "emailed"), f2["ref"]: ("link made", "link")}, done
+    note = fm.add_note(app, a, SITE["alpha"], "handed over", now=NOW - 2 * H)
+    assert sorted(d["action"] for d in note["done"]) == ["emailed", "link made"], note
+
+
 def test_action_now_holds_safety_happening_now_and_the_rest_waits_in_the_list(app):  # noqa: F811 - fixtures
     from baler.single import site_settings
 
