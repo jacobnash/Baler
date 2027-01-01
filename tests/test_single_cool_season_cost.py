@@ -64,12 +64,12 @@ def app(tmp_path_factory):
     a.close()
 
 
-def _row(app, equip, pack_rule):
+def _row(app, equip, pack_rule, tariff=None):
     from baler.single import fault_cost, faults
 
     p = fault_cost.Pricer(app)
     site = app.backend.read_filter('dis=="G"', 1)[0]["id"].id
-    p._tariff[site] = {"currency": "USD", "energy_rate": 0.10}
+    p._tariff[site] = tariff or {"currency": "USD", "energy_rate": 0.10}
     rows = [("x", U + f"{equip}.dat", T, T + 6 * H, 1)]
     out = faults.summarize(app, rows, T - H, T + 8 * H, {"x": {"name": "x", "pack_rule": pack_rule}}, pricer=p)
     return out["rows"][0]
@@ -111,3 +111,38 @@ def test_the_finding_formula_shows_the_priced_hours(app):
     r = _row(app, "ahu_dat_sp", "ahu_dat_sp")
     c = findings._cost_of({}, r, T, T + 6 * H, T + 6 * H, "America/New_York", {})
     assert c["costed"] and "cooling (while its command reads on) 2.000 h x 1.0000 USD/h = 2.00 USD" in c["formula"], c
+
+
+def test_the_hours_beside_the_cost_are_the_hours_it_prices(app):
+    """#618 review: every place that shows hours beside the cost shows the 2 h it prices, not the 6 h in fault."""
+    from baler.single import dashboards, findings
+
+    r = _row(app, "ahu_dat_sp", "ahu_dat_sp")
+    assert r["cost"] == pytest.approx(2.00, abs=0.005) and r["hours"] == pytest.approx(6.0)
+    assert r["hours_priced"] == pytest.approx(2.0), r  # fault history's row (static/app.js) and the export's source
+    c = findings._cost_of({}, r, T, T + 6 * H, T + 6 * H, "America/New_York", {})
+    assert c["hours_priced"] == pytest.approx(2.0), c  # the finding page's "hours priced" and its cost line
+    assert c["formula"].startswith("2.000 h priced, of 6.000 h in fault "), c["formula"]
+    assert "(priced only while the unit's cooling command reads on): cooling" in c["formula"], c["formula"]
+    assert c["formula_no_rate"].startswith("2.000 h priced, of 6.000 h in fault "), c
+    assert dashboards._fault_hours(r, " h") == "2.00 h priced of 6.00 h in fault"  # the dashboard's report
+
+
+def test_with_the_cooling_off_all_along_nothing_an_hour_is_priced(app):
+    from baler.single import findings
+
+    r = _row(app, "dec", "ahu_dat_sp")
+    assert r["cost"] == 0.0 and r["hours_priced"] == 0.0 and r["cost_per_hour"] == 0.0, r  # as the fan models say
+    c = findings._cost_of({}, r, T, T + 6 * H, T + 6 * H, "America/New_York", {})
+    assert c["hours_priced"] == 0.0 and c["cost_per_hour"] == 0.0, c
+
+
+def test_on_a_time_of_use_tariff_the_basis_quotes_the_rate_of_the_hours_priced(app):
+    """The cooling is on 09:00-11:00 local, off-peak at 0.10; the rest of the fault, 11:00-15:00, is at the 0.30 peak.
+    The cost is 2 h at 0.10: the basis quotes 0.10, the mean over the hours priced, not 0.2333 over the fault's."""
+    tou = {"currency": "USD", "energy_rate": 0.10, "tou": [{"from": "11:00", "to": "17:00", "days": "all", "rate": 0.30}]}
+    r = _row(app, "ahu_dat_sp", "ahu_dat_sp", tou)
+    assert r["cost"] == pytest.approx(2.00, abs=0.005) and r["cost_per_hour"] == pytest.approx(1.00), r
+    assert "0.1 USD/kWh (time-of-use, the mean over the hours priced (while its cooling command reads on)" \
+        in r["cost_basis"], r["cost_basis"]
+    assert "0.2333" not in r["cost_basis"] and "the fault's hours" not in r["cost_basis"], r["cost_basis"]

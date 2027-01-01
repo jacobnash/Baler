@@ -826,7 +826,9 @@ def _cost_of(f: dict, row: dict | None, a: float, b: float, end: float | None, t
         arith += (f"; less {full - row['cost']:,.2f}{cu} of its energy counted under "
                   f"{', '.join(row['cost_shared_with'])} ({row['cost_shared_hours']:,.3f} h) = {row['cost']:,.2f}{cu}")
     hours = (f"{hp:,.3f} h priced, of {row['hours']:,.3f} h in fault {when['words']} ({row['hours_in_schedule']:,.3f} h "
-             f"inside the unit's schedule not priced; {row['schedule']})" if "hours_priced" in row
+             f"inside the unit's schedule not priced; {row['schedule']})" if "hours_in_schedule" in row
+             else f"{hp:,.3f} h priced, of {row['hours']:,.3f} h in fault {when['words']} (priced only while the "
+                  f"unit's cooling command reads on)" if "hours_priced" in row  # #618
              else f"{row['hours']:,.3f} h in fault {when['words']}")
     formula = f"{hours}: {arith}" + "".join(f" ({x})" for x in row.get("season_left") or [])
     open_days = base.get("open_days", days)

@@ -407,7 +407,7 @@ def _price(pricer, rule: dict, g: dict, intervals: list, hours: float, safety: b
                 "streams": {p["stream"]: (*price["coef"][p["stream"]], p["iv"]) for p in off["parts"]} or None}
     if rule.get("pack_rule") in fault_cost.COOL_SEASON:  # #618: its cooling only while the cooling command reads on
         sea = pricer.in_season(rule.get("pack_rule"), g["equip"], g["site"], intervals)
-        price = sea["price"]
+        price = sea["price"]  # its basis quotes the rate over the hours priced (in_season)
         if not price or price.get("cost_per_hour") is None:
             return {**out, "cph": None, "exact": None, "price": price}
         if not sea["read"]:  # no cooling command reading over the whole fault: no season known, so no figure
@@ -417,7 +417,7 @@ def _price(pricer, rule: dict, g: dict, intervals: list, hours: float, safety: b
                               "no cooling command reading over this fault"}}
         cost = sum(round(p["cost"], 2) for p in sea["parts"])  # part by part, each to the cent
         hp = sea["hours_priced"]
-        eff = cost / hp if hp else price["exact_per_hour"]  # no hour with the cooling on: 0.00, at its rate when on
+        eff = cost / hp if hp else 0.0  # no hour with the cooling on: 0.00 an hour, as the fan models say it
         out["iv"] = _merge([tuple(x) for p in sea["parts"] for x in p["iv"]])
         return {**out, "cph": round(eff, 2), "exact": eff, "price": price, "cost": cost, "season": sea,
                 "streams": {p["stream"]: (*price["coef"][p["stream"]], p["iv"]) for p in sea["parts"]} or None}
@@ -462,7 +462,8 @@ def _week_part(pricer, rule: dict, g: dict, intervals: list, got: dict, w0: floa
 
 def _season_fields(sea: dict) -> dict:
     """#618: a cooling fault's parts, priced only while its cooling command reads on, as every page shows them."""
-    return {"cost_parts": [{"what": p["what"], "hours": round(p["hours"], 3), "cost": p["cost"]} for p in sea["parts"]],
+    return {"hours_priced": round(sea["hours_priced"], 3),  # the hours the cost prices, beside it on every page
+            "cost_parts": [{"what": p["what"], "hours": round(p["hours"], 3), "cost": p["cost"]} for p in sea["parts"]],
             "season_measured": sea["measured"], **({"season_left": sea["cool_left"]} if sea["cool_left"] else {})}
 
 

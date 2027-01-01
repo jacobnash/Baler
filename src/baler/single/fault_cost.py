@@ -597,7 +597,8 @@ class Pricer:
             return None
         return secs + off
 
-    def elec_rate(self, t: dict, site: str | None, spans: list) -> tuple[float | None, str, str | None]:
+    def elec_rate(self, t: dict, site: str | None, spans: list,
+                  over: str = "the fault's hours") -> tuple[float | None, str, str | None]:
         """The electricity rate over a fault's spans: (rate, how it was read, what is left unpriced). With
         time-of-use periods (review M8: a TOU-only tariff costed nothing), each quarter hour of the fault at the
         rate in force then, in the site's local time (a site calendar's closed day or holiday is a weekend day, as the
@@ -617,7 +618,7 @@ class Pricer:
         left = None if share >= 1 - 1e-12 else (f"electricity: {1 - share:.0%} of the fault's hours fall outside "
                                                 f"every time-of-use period and the tariff has no energy_rate: not costed")
         # the hours with no rate add nothing, and are said so; the mean times the hours is the integral, exactly
-        return priced / total, f"time-of-use, the mean over the fault's hours in {self._zone(site)} time", left
+        return priced / total, f"time-of-use, the mean over {over} in {self._zone(site)} time", left
 
     def _zone(self, site: str | None):
         import openhay as oh
@@ -696,8 +697,10 @@ class Pricer:
             rate[np.asarray(dm & tm)] = float(p["rate"])
         return rate
 
-    def per_hour(self, rule_key: str | None, equip: str | None, site: str | None, spans: list) -> dict | None:
-        """{cost_per_hour, basis, currency} for a pack rule's fault on an equip, or None (no model)."""
+    def per_hour(self, rule_key: str | None, equip: str | None, site: str | None, spans: list,
+                 rate_spans: list | None = None, rate_over: str = "the fault's hours") -> dict | None:
+        """{cost_per_hour, basis, currency} for a pack rule's fault on an equip, or None (no model). rate_spans: the
+        hours the electricity rate is the mean over (default the fault's, spans), named in the basis by rate_over."""
         if rule_key not in MODELS or not spans:
             return None
         streams, what = MODELS[rule_key]
@@ -708,7 +711,7 @@ class Pricer:
         if not t:
             return {"cost_per_hour": None, "basis": what, "currency": None,
                     "not_costed": "no tariff for this site: give it one (Energy, tariffs) to cost its faults"}
-        elec, elec_how, elec_left = self.elec_rate(t, site, spans)
+        elec, elec_how, elec_left = self.elec_rate(t, site, spans if rate_spans is None else rate_spans, rate_over)
         gas = float(t.get("gas_rate") or 0) or None
         total, parts, sized, unpriced, by_stream, unrated = 0.0, [], 0, [], {}, 0
         left_out: list[str] = []  # #476: seasonal parts left out (no signal to show their season)
@@ -820,8 +823,15 @@ class Pricer:
                 iv, what = intervals, {"fan": "fan", "elec": "load", "pump": "pump"}.get(stream, stream)
             parts.append({"what": what, "stream": stream, "iv": iv, "hours": _hours(iv),
                           "cost": self.stream_cost(site, c, iv)})
-        out.update(parts=parts, hours_priced=_hours(_merged([x for p in parts for x in p["iv"]])), read=read_any,
-                   measured=measured, cool_left=left)
+        priced = _merged([x for p in parts for x in p["iv"]])
+        if priced and (self.tariff(site).get("tou") or []) and priced != _merged(list(intervals)):
+            # #618 review: on a time-of-use tariff the basis quotes the mean rate over the hours priced, the rate the
+            # cost is worked out at, not the mean over the whole fault (its figures are those worked out above)
+            again = self.per_hour(rule_key, equip, site, intervals, rate_spans=priced,
+                                  rate_over="the hours priced (while its cooling command reads on)")
+            if again and again.get("cost_per_hour") is not None:
+                out["price"] = {**price, "basis": again["basis"]}
+        out.update(parts=parts, hours_priced=_hours(priced), read=read_any, measured=measured, cool_left=left)
         return out
 
     def off_schedule(self, rule_key: str, equip: str | None, site: str | None, intervals: list) -> dict | None:
