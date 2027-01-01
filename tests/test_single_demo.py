@@ -54,7 +54,7 @@ def test_every_rule_runs_over_the_demo_year(year):
 
     _, res, _ = year
     assert [r for r in res["rules"] if r.get("ok") is False] == []
-    assert len(res["rules"]) == len(rule_packs.RULES) == 49
+    assert len(res["rules"]) == len(rule_packs.RULES) == 50
 
 
 def test_planted_faults_are_found_and_clean_equipment_is_quiet(year):

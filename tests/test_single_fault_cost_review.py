@@ -105,6 +105,7 @@ def _build(app):
     R.append(rec("sA", siteRef="@syd", dis="S-AHU-1", **AHU))
     R.append(point("sA.dat", "sA", "syd", "Sydney", "discharge", "air", "temp", "sensor", unit="°C", dis="S-AHU-1 DAT"))
     R.append(point("sA.oat", "sA", "syd", "Sydney", "outside", "air", "temp", "sensor", unit="°C", dis="S-AHU-1 OAT"))
+    R.append(point("sA.ccmd", "sA", "syd", "Sydney", "cool", "cmd", unit="%", dis="S-AHU-1 cooling"))  # #618
     import_records(app.store, [oh.from_hayson(r) for r in R], "rv")
     with app.pool.connection() as c:
         for rid, name, flt, pack in (("r-fan", "AHU fan running around the clock", "fan and run and sensor", "ahu_fan_24h"),
@@ -150,6 +151,7 @@ def _build(app):
     W += [(uri("u1.ccmd"), 100.0, int(wk[0] * 1000), None), (uri("u1.ccmd"), 0.0, int((wk[0] + H) * 1000), None),
           (uri("u2.ccmd"), 100.0, int(L(TOR, 2026, 12, 6, 12) * 1000), None)]
     series("sF.occ", L(SYD, 2026, 12, 12), L(SYD, 2026, 12, 16), lambda t: 0.0)  # never occupied
+    series("sA.ccmd", L(SYD, 2026, 11, 30), L(SYD, 2026, 12, 11), lambda t: 100.0)  # summer: cooling on (#618)
     with app.pool.connection() as c:
         hist.write_point_values(c, W)
     for k, (a, b) in windows.items():

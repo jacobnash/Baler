@@ -106,6 +106,10 @@ ACTIONS = {
     "ahu_dat_hunting": "Check the discharge air loop tuning and the valve or damper it drives for stiction.",
     "ahu_humidity": {"ahu": "Check the cooling coil leaves air cold enough to dehumidify, and the humidifier is off.",
                      "": "Check the cooling coil leaves air cold enough to dehumidify."},
+    "ahu_humidity_low": {"ahu": "Check the humidifier runs when called, has water and its valve opens, and the outside air "
+                                "is not above its minimum in cold weather.",
+                         "": "Check the humidity sensor against a handheld meter, and how much outside air the unit "
+                             "brings in during cold weather."},
     "vav_zone_sp": {"vav": "Check the zone sensor location and reading, the box airflow against its setpoint, and the "
                            "reheat.",
                     "": "Check the zone sensor location and reading, and that the unit heats and cools when called: "
@@ -850,7 +854,9 @@ def _cost_of(f: dict, row: dict | None, a: float, b: float, end: float | None, t
         arith += (f"; less {full - row['cost']:,.2f}{cu} of its energy counted under "
                   f"{', '.join(row['cost_shared_with'])} ({row['cost_shared_hours']:,.3f} h) = {row['cost']:,.2f}{cu}")
     hours = (f"{hp:,.3f} h priced, of {row['hours']:,.3f} h in fault {when['words']} ({row['hours_in_schedule']:,.3f} h "
-             f"inside the unit's schedule not priced; {row['schedule']})" if "hours_priced" in row
+             f"inside the unit's schedule not priced; {row['schedule']})" if "hours_in_schedule" in row
+             else f"{hp:,.3f} h priced, of {row['hours']:,.3f} h in fault {when['words']} (priced only while the "
+                  f"unit's cooling command reads on)" if "hours_priced" in row  # #618
              else f"{row['hours']:,.3f} h in fault {when['words']}")
     formula = f"{hours}: {arith}" + "".join(f" ({x})" for x in row.get("season_left") or [])
     open_days = base.get("open_days", days)
