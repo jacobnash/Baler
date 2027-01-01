@@ -1073,7 +1073,7 @@ def _svg(data: dict, tz: str, w: int = 640, h: int = 200) -> str:
     parts = [f'<svg viewBox="0 0 {w} {h + 20}" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">',
              f'<text x="0" y="12" font-size="10" fill="#555">{_fmt(hi)}</text>',
              f'<text x="0" y="{h}" font-size="10" fill="#555">{_fmt(lo)}</text>']
-    for i, s in enumerate(data["series"][:8]):
+    for i, s in enumerate(data["series"]):  # #628: every line, as the page draws them (not the first 8)
         pts, path = [], []
         for j, v in enumerate(s["values"]):
             if v is None:
@@ -1101,7 +1101,7 @@ def _svg(data: dict, tz: str, w: int = 640, h: int = 200) -> str:
                       + (" <b class=warn>(not trusted)</b>" if s.get("not_trusted") else "")
                       + (f' <b class=warn>({html.escape(s["retired"])})</b>' if s.get("retired") else "")
                       + (f' <b class=warn>({html.escape(s["switched_off"])})</b>' if s.get("switched_off") else "")
-                      for i, s in enumerate(data["series"][:8]))
+                      for i, s in enumerate(data["series"]))
     return "".join(parts) + f'<p class=legend>{legend}</p>'
 
 
