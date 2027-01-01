@@ -99,3 +99,16 @@ def test_one_sites_export_holds_the_default_tariff_it_is_priced_at(two):  # noqa
         with app.pool.connection() as conn:
             conn.execute("DELETE FROM tariffs WHERE id = ?", (house,))
     assert [c["target"] for c in two["app"].accounts.changes() if c["event"] == "data exported"][-1] == "every site"
+
+
+def test_an_excursion_note_on_a_deleted_point_is_said_to_be_left_out(two):  # noqa: F811
+    """#628: notes on a point deleted since were left out of the export without a word. (Notes are append-only: this
+    one stays in the module's install, so this test is the file's last.)"""
+    app = two["app"]
+    with app.pool.connection() as conn:
+        conn.execute("INSERT INTO excursion_notes (point_uri, at_ms, cause, action, who, noted_at) VALUES "
+                     "('urn:point:gone/ahu/sat', 0, 'door open', NULL, 'admin', 0)")
+    for q in ("", f"?site={quote(SITE['alpha'])}"):
+        z = zipfile.ZipFile(io.BytesIO(call(two, "admin", "GET", "/export/all.zip" + q).content))
+        assert "- 1 excursion note on points deleted since" in z.read("README.txt").decode(), q
+        assert "door open" not in z.read("excursion_notes.csv").decode()

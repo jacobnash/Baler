@@ -154,6 +154,12 @@ def write_all(app, out, site: str | None, who: str) -> None:
     z = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED)
     try:
         skipped = NOT_INCLUDED + (() if site is None else NOT_ONE_SITE)
+        # #628: an excursion note on a point deleted since has no site to be exported under: said, never silently dropped
+        here = {access.to_uri(_ref(r["id"])) for r in (recs if site is None else app.backend.read_filter("point", None))}
+        with app.pool.connection() as conn:
+            gone = sum(1 for (p,) in conn.execute("SELECT point_uri FROM excursion_notes") if p not in here)
+        if gone:
+            skipped += (f"{gone} excursion note{'s' if gone != 1 else ''} on points deleted since",)
         z.writestr("README.txt", "\n".join([
             f"Baler export of {dis.get(site, site) if site else 'every site'}, made {ranges.iso(time.time(), tz({'site': uris[0] if site else None}))} by {who}.",
             "", "CSV files are UTF-8, with a heading row. Every time is on its site's own clock with the offset from UTC, and",
