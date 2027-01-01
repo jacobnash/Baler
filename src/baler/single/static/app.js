@@ -54,7 +54,9 @@
         ev.target.textContent = on ? "Hide" : "Show";
         ev.target.setAttribute("aria-pressed", String(on));
       } }, "Show");
-      const form = h("form", { method: "dialog", class: "ui-dialog" },
+      // with `submit` the server's refusal says what is missing in the box, in the form's words (#626), never the
+      // browser's own popup for a blank required field
+      const form = h("form", { method: "dialog", class: "ui-dialog", novalidate: !!submit },
         title ? h("h3", {}, title) : null, text ? h("p", {}, text) : null, body,
         fields.map((f, i) => [h("label", {}, f.label, h("br"), inputs[i], f.hint ? h("span", { class: "small muted", "data-hint": f.name }, h("br"), f.hint) : null),
           f.type === "password" ? shows(inputs[i]) : null]).flat(),
