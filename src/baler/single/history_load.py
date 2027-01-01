@@ -32,6 +32,7 @@ _ZONE_NAMED = re.compile(r"(\S+(?:[+-]\d\d:\d\d|Z))\s+[A-Za-z][\w/+-]*")  # Hays
 # commas only between groups of three; what follows is a unit, never more of the number ("72,5", "1 234", "1.234,5")
 _NUMBER = re.compile(r"([+-]?(?:(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?!\s*[\d.,])\s*(.*)")
 _UNIT_AT_END = re.compile(r"\s*[(\[]([^()\[\]]+)[)\]]\s*$")
+LIST_MAX = 500  # GET /history/loads: the newest this many
 _ON, _OFF = ("true", "on", "active", "1"), ("false", "off", "inactive", "0")
 
 
@@ -194,10 +195,14 @@ def register(app) -> None:
         if not claims:
             return
         sc, point = access.scope(app, claims), _uri((query.get("point") or [None])[0])
-        with app.pool.connection() as conn:
-            rows = conn.execute("SELECT ts, who, file, point_uri, tz, rows, from_ts, to_ts FROM history_loads "
-                                "WHERE point_uri = COALESCE(?, point_uri) ORDER BY id DESC LIMIT 500", (point,)).fetchall()
-        rows = [r for r in rows if sc.allows(r[3])]
+        rows = []
+        with app.pool.connection() as conn:  # #628: the newest 500 the caller may see, not the newest 500 then narrowed
+            for r in conn.execute("SELECT ts, who, file, point_uri, tz, rows, from_ts, to_ts FROM history_loads "
+                                  "WHERE point_uri = COALESCE(?, point_uri) ORDER BY id DESC", (point,)):
+                if sc.allows(r[3]):
+                    rows.append(r)
+                    if len(rows) == LIST_MAX:
+                        break
         import openhay as oh
 
         recs = dict(zip([r[3] for r in rows], app.backend.read_ids([oh.Ref(ha.uri_to_ref(r[3])) for r in rows]))) if rows else {}
