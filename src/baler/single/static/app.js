@@ -2216,6 +2216,7 @@
 
   // ------------------------------------------------------------ record editing (baler.single.edit)
   // tags as text: `name` is a marker, name:72°F or name:72 °F a number, name:"text" (or name:text) a string
+  const UNIT_FACTS = [["location", "Location"], ["manufacturer", "Make"], ["model", "Model"], ["serialNumber", "Serial number"]];
   const RESERVED = new Set(["id", "equipRef", "siteRef", "navId", "curVal", "curStatus", "his", "hisStart", "hisEnd",
     "mod", "writeVal", "brickClass", "brickHasPart", "brickFeeds", "dis", "site", "equip", "point"]);
   // commas are taken out of a number only when the whole value is one, in thousands, and something says it is a
@@ -2710,7 +2711,11 @@
     const r = await fullRecord(r0);
     if (!shown()) return;
     const rows = [];
-    const keys = Object.keys(r).filter((k) => !RESERVED.has(k)).sort();
+    // #532: a unit's location, make, model and serial number as fields of their own (text tags; the tagging file's columns)
+    const facts = r.equip ? UNIT_FACTS.map(([tag, label]) => h("label", {}, `${label} `, h("input", { "data-fact": tag, value: typeof r[tag] === "string" ? r[tag] : "",
+      "data-orig": typeof r[tag] === "string" ? r[tag] : "", size: 40, maxlength: 1000 }))) : [];
+    const factTags = new Set(facts.length ? UNIT_FACTS.map(([t]) => t).filter((t) => r[t] == null || typeof r[t] === "string") : []);
+    const keys = Object.keys(r).filter((k) => !RESERVED.has(k) && !factTags.has(k)).sort();
     const name = h("input", { name: "dis", value: r.dis || "", size: 40 });
     const tbody = h("tbody", {}, keys.map((k) => {
       const inp = h("input", { value: valueText(r[k]), "data-tag": k, "data-orig": valueText(r[k]), "data-str": typeof r[k] === "string" ? "1" : "", "data-num": typeof r[k] === "number" || (r[k] && r[k]._kind === "number") ? "1" : "" });
@@ -2722,6 +2727,7 @@
     const add = h("input", { id: "rec-add-tags", placeholder: 'add tags: critical floor:"2" area:1200 ft²', size: 40 });
     const save = h("button", { type: "button", class: "primary", id: "rec-save" }, "Save");
     const msg = panel(`Edit ${recKind(r)}`, h("label", {}, "Name ", name),
+      facts.length ? h("div", { class: "unit-facts" }, ...facts) : null,
       h("table", { class: "grid small" }, tbody), h("div", { class: "row" }, add), h("div", { class: "row" }, save, " "));
     const edits = () => {
       const set = {}, remove = [];
@@ -2729,6 +2735,11 @@
         const inp = tr.querySelector("input");
         if (tr.classList.contains("removed")) remove.push(inp.dataset.tag);
         else if (inp.value !== inp.dataset.orig) set[inp.dataset.tag] = inp.dataset.str ? inp.value : parseValue(inp.value, !!inp.dataset.num);
+      }
+      for (const lab of facts) {
+        const inp = lab.querySelector("input"), v = inp.value.trim();
+        if (v === inp.dataset.orig) continue;
+        if (v) set[inp.dataset.fact] = v; else remove.push(inp.dataset.fact);
       }
       return { set: Object.assign(set, parseTags(add.value)), remove };
     };

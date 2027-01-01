@@ -499,6 +499,34 @@ def location_of(app, equip_rec: dict | None, site_dis: str) -> str:
     return ", ".join(parts)
 
 
+def unit_facts(app, f: dict) -> list[dict]:
+    """#532: the unit's location, make, model and serial number as its record holds them now (the tagging file's
+    columns, the record editor's fields): [{tag, label, value or None}]. Only the finding's own unit, and only
+    while it is on the finding's site: a unit moved to another site since says nothing of that site."""
+    import openhay as oh
+
+    from baler.single.tagtable import UNIT_FACTS
+
+    subject = f.get("subject") or ""
+    rec = _records(app, [subject]).get(subject) if subject.startswith("urn:equip") else None
+    if rec is not None and _ref_uri(rec.get("siteRef")) != (f.get("site") or None):
+        rec = None
+    out = []
+    for tag, label in UNIT_FACTS.items():
+        v = (rec or {}).get(tag)
+        v = v.strip() if isinstance(v, str) else f"{v.val:g}" if isinstance(v, oh.Number) else ""  # a marker: none
+        out.append({"tag": tag, "label": label, "value": v or None})
+    return out
+
+
+def unit_words(facts: list[dict]) -> str:
+    """#532: the facts in one line: "Location: roof, north end. Make: ... Serial number: not recorded."; none of
+    them: said once."""
+    if not any(x["value"] for x in facts):
+        return "Location, make, model and serial number: not recorded."
+    return " ".join(f"{x['label']}: {x['value'] or 'not recorded'}." for x in facts)
+
+
 # ------------------------------------------------------------------ frozen evidence
 
 def _bucket(ts, vals, n: int):
@@ -3613,6 +3641,7 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
         out["wontfix_reasons"] = list(WONTFIX_REASONS)  # what the Won't fix dialog offers
         out["link_claims"] = link_claims(app, f, tz)  # #531: answers from a link awaiting confirmation
         out["alarm_mutes"] = alarm_mutes(app, f["id"], now, tz)  # #469: a mute on its alarms, said on it
+        out["unit_facts"] = unit_facts(app, f)  # #532: where the unit is and what it is, or "not recorded"
         out["tune"] = tune_link(app, f, claims) if tune else None  # #572: where its rule is tuned for its site (an admin's)
         if with_duration:
             out["duration"] = duration(app, f, now)

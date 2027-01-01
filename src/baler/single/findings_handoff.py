@@ -4,8 +4,8 @@ Hand-off without a ticket system (research file 15 §3): the finding is sent, no
 "Send to..." names a person (a name and an email address; no account is made). The finding becomes Assigned
 with that owner and a due date, and the person gets:
 
-- an email that is complete on its own (H2): unit and location, what is wrong, since when, whether it is
-  happening now, what to check first, who sent it, the due date, a small chart, and the link. Forwarded into a
+- an email that is complete on its own (H2): unit and location (#532: its make, model and serial number too), what
+  is wrong, since when, whether it is happening now, what to check first, who sent it, the due date, a small chart, and the link. Forwarded into a
   work-order system, nothing is lost;
 - a link to that one finding (H3): a random token (256 bits) of which only the SHA-256 is stored, issued to the
   named person, expiring (setting findings.link_days, 14 days by default) and revocable. On the building network
@@ -404,6 +404,7 @@ def text(app, f: dict, link_url: str | None, sender: str, expires: float | None,
     tz = fx.site_tz(app, f["site"] or None)
     now_word = _now_words(f)  # a fault still on since the fix: its one PERSISTS sentence
     lines = [f"{f['equip_dis']} - {f['location'] or 'location not recorded'}",
+             fx.unit_words(fx.unit_facts(app, f)),  # #532
              f"At fault: {f['at_fault']}",  # #481
              _problem(app, f),
              (f"{f['start_words'][0].upper()}{f['start_words'][1:]}; {now_word}"
@@ -649,6 +650,7 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
     where = fx.location_of(app, fx._records(app, [f["subject"]]).get(f["subject"]), "")  # floor and room, not the site
     parts = [f"<h1>{escape(f['equip_dis'] or '')}</h1>",
              f"<p class=\"muted\">{escape(where)}</p>",
+             f"<p id=\"unit-facts\">{escape(fx.unit_words(fx.unit_facts(app, f)))}</p>",  # #532
              f"<p id=\"at-fault\"><b>At fault:</b> {escape(f['at_fault'])}</p>",  # #481: the chart's flagged line
              f"<p>{escape(_problem(app, f))}</p>",
              f"<p>{escape(f['start_words'][0].upper() + f['start_words'][1:])}. <span class=\"now\">{now_word}</span></p>"]
