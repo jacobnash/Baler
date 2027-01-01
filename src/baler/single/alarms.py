@@ -2589,6 +2589,10 @@ def register(app) -> None:
                     fx.act(app, fid, "ack", {"note": "acknowledged with its alarm"}, actor, now)
                 except fx.FindingError:  # changed meanwhile: it says its own state
                     pass
+                except Exception:  # #630: the alarm is acknowledged: said so, and why its finding is not, logged
+                    import logging
+
+                    logging.getLogger(__name__).exception("alarms: acknowledging finding %s with alarm %s", fid, parts[1])
         if n:
             send_json(h, 200, {"ok": True})
         else:  # said in words, as every other refusal is
