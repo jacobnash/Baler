@@ -80,6 +80,7 @@ MODELS: dict[str, tuple[list, str]] = {
     "ahu_fan_hunting": ([("fan", 0.05)], "speed swings: 5% of the fan, and drive wear"),
     "ahu_dat_hunting": ([("heat", 0.02), ("cool", 0.02)], "coils working against each other: a little of each"),
     "ahu_humidity": ([], "comfort and mould risk, no direct energy"),
+    "ahu_humidity_low": ([], "comfort risk: dry air, no direct energy"),
     "vav_zone_sp": ([], "comfort, not energy"),
     "vav_zone_cold": ([], "comfort, not energy"),
     "vav_zone_hot": ([], "comfort, not energy"),
@@ -126,6 +127,11 @@ MODELS: dict[str, tuple[list, str]] = {
 # hour, never one figure. (The rules themselves are unchanged: they still say whether the fault exists.)
 OFF_SCHEDULE = frozenset({"ahu_fan_24h", "rtu_fan_24h"})
 OCCUPANCY = "occupied and sensor"
+# #618: the faults that cost a share of the cooling alone. Their cooling is priced only in the cooling season as the
+# fan models above define it: the fault's time while the unit's own cooling command reads on (in_season()). Never a
+# tenth of the cooling in December: a fault while the cooling is off costs nothing, and time with no cooling command
+# reading is left out, and said so.
+COOL_SEASON = frozenset({"ahu_dat_sp", "ahu_econ_missed", "ahu_excess_oa", "ahu_cool_saturated", "rtu_dat_sp"})
 # In those models a seasonal stream (cooling, heating) is priced only for the share of the priced time the unit's own
 # signal shows it on; with no such signal it is left out, and said so. Never a tenth of the cooling in December.
 SEASON = {"cool": ("cool and cmd", "cooling"), "heat": ("heat and cmd", "heating")}
@@ -591,7 +597,8 @@ class Pricer:
             return None
         return secs + off
 
-    def elec_rate(self, t: dict, site: str | None, spans: list) -> tuple[float | None, str, str | None]:
+    def elec_rate(self, t: dict, site: str | None, spans: list,
+                  over: str = "the fault's hours") -> tuple[float | None, str, str | None]:
         """The electricity rate over a fault's spans: (rate, how it was read, what is left unpriced). With
         time-of-use periods (review M8: a TOU-only tariff costed nothing), each quarter hour of the fault at the
         rate in force then, in the site's local time (a site calendar's closed day or holiday is a weekend day, as the
@@ -611,7 +618,7 @@ class Pricer:
         left = None if share >= 1 - 1e-12 else (f"electricity: {1 - share:.0%} of the fault's hours fall outside "
                                                 f"every time-of-use period and the tariff has no energy_rate: not costed")
         # the hours with no rate add nothing, and are said so; the mean times the hours is the integral, exactly
-        return priced / total, f"time-of-use, the mean over the fault's hours in {self._zone(site)} time", left
+        return priced / total, f"time-of-use, the mean over {over} in {self._zone(site)} time", left
 
     def _zone(self, site: str | None):
         import openhay as oh
@@ -690,8 +697,10 @@ class Pricer:
             rate[np.asarray(dm & tm)] = float(p["rate"])
         return rate
 
-    def per_hour(self, rule_key: str | None, equip: str | None, site: str | None, spans: list) -> dict | None:
-        """{cost_per_hour, basis, currency} for a pack rule's fault on an equip, or None (no model)."""
+    def per_hour(self, rule_key: str | None, equip: str | None, site: str | None, spans: list,
+                 rate_spans: list | None = None, rate_over: str = "the fault's hours") -> dict | None:
+        """{cost_per_hour, basis, currency} for a pack rule's fault on an equip, or None (no model). rate_spans: the
+        hours the electricity rate is the mean over (default the fault's, spans), named in the basis by rate_over."""
         if rule_key not in MODELS or not spans:
             return None
         streams, what = MODELS[rule_key]
@@ -702,7 +711,7 @@ class Pricer:
         if not t:
             return {"cost_per_hour": None, "basis": what, "currency": None,
                     "not_costed": "no tariff for this site: give it one (Energy, tariffs) to cost its faults"}
-        elec, elec_how, elec_left = self.elec_rate(t, site, spans)
+        elec, elec_how, elec_left = self.elec_rate(t, site, spans if rate_spans is None else rate_spans, rate_over)
         gas = float(t.get("gas_rate") or 0) or None
         total, parts, sized, unpriced, by_stream, unrated = 0.0, [], 0, [], {}, 0
         left_out: list[str] = []  # #476: seasonal parts left out (no signal to show their season)
@@ -720,8 +729,8 @@ class Pricer:
                 continue
             note = f"{'gas ' if stream == 'heat' else ''}{rate:.4g} {cur or ''}/kWh".replace(" /", "/") + (
                 f" ({elec_how})" if stream != "heat" and elec_how else "")
-            if rule_key in OFF_SCHEDULE and stream in SEASON:  # #476: only in its season: the caller (off_schedule)
-                # prices it only over the time the unit's own command reads on
+            if (rule_key in OFF_SCHEDULE or rule_key in COOL_SEASON) and stream in SEASON:  # #476, #618: only in
+                # its season: the caller (off_schedule, in_season) prices it only over the time its command reads on
                 f, fnote = frac, f"{frac:.0%} while its {SEASON[stream][1]} command reads on"
                 seasonal[stream] = SEASON[stream]
             elif isinstance(frac, tuple):
@@ -780,6 +789,51 @@ class Pricer:
             return kw * float(self.tariff(site).get("gas_rate") or 0) * _hours(spans)
         return kw * self.rate_integral(site, spans)[0] / 3600
 
+    def _season(self, equip: str | None, price: dict, stream: str, spans: list) -> tuple[list, list, str]:
+        """A seasonal part's time inside spans: (on: its command reads on, read: it has any reading, its word)."""
+        flt, word = price["seasonal"][stream]
+        sig = self.signal(equip, flt, spans)
+        on = sig["on"] if sig else []
+        return on, _merged(on + (sig["off"] if sig else [])), word
+
+    @staticmethod
+    def _left(word: str, gap: list) -> str:
+        return (f"{word} left out for {_hours(gap):,.3f} h: no {word} command reading then "
+                f"(a seasonal part is priced only while its command reads on)")
+
+    def in_season(self, rule_key: str, equip: str | None, site: str | None, intervals: list) -> dict | None:
+        """#618: a fault that costs a share of the cooling (COOL_SEASON), priced only over its time while the unit's
+        cooling command reads on (the fan models' season check, off_schedule): per_hour's answer with "parts"
+        [{"what", "stream", "iv", "hours", "cost"}], "hours_priced", "read" (any seasonal reading at all),
+        "measured" (every hour had one) and "cool_left" (the time left out for want of a reading, said)."""
+        price = self.per_hour(rule_key, equip, site, intervals)
+        out = {"price": price}
+        if not price or price.get("cost_per_hour") is None:
+            return out
+        parts, left, measured, read_any = [], [], True, False
+        for stream, c in price["coef"].items():
+            if stream in price.get("seasonal", {}):
+                iv, read, word = self._season(equip, price, stream, intervals)
+                gap = _minus(intervals, read)
+                measured, read_any = measured and not gap, read_any or bool(read)
+                if gap:
+                    left.append(self._left(word, gap))
+                what = f"{word} (while its command reads on)"
+            else:
+                iv, what = intervals, {"fan": "fan", "elec": "load", "pump": "pump"}.get(stream, stream)
+            parts.append({"what": what, "stream": stream, "iv": iv, "hours": _hours(iv),
+                          "cost": self.stream_cost(site, c, iv)})
+        priced = _merged([x for p in parts for x in p["iv"]])
+        if priced and (self.tariff(site).get("tou") or []) and priced != _merged(list(intervals)):
+            # #618 review: on a time-of-use tariff the basis quotes the mean rate over the hours priced, the rate the
+            # cost is worked out at, not the mean over the whole fault (its figures are those worked out above)
+            again = self.per_hour(rule_key, equip, site, intervals, rate_spans=priced,
+                                  rate_over="the hours priced (while its cooling command reads on)")
+            if again and again.get("cost_per_hour") is not None:
+                out["price"] = {**price, "basis": again["basis"]}
+        out.update(parts=parts, hours_priced=_hours(priced), read=read_any, measured=measured, cool_left=left)
+        return out
+
     def off_schedule(self, rule_key: str, equip: str | None, site: str | None, intervals: list) -> dict | None:
         """#476: a fault of a unit running when it should be off, priced only over its time outside the unit's
         schedule (schedule()): each part, fan and the seasonal one, over its own time at the rate in force then
@@ -799,15 +853,11 @@ class Pricer:
         measured = True
         for stream, c in price["coef"].items():
             if stream in price.get("seasonal", {}):
-                flt, word = price["seasonal"][stream]
-                sig = self.signal(equip, flt, both)
-                on = sig["on"] if sig else []
-                read = _merged(on + (sig["off"] if sig else []))
+                on, read, word = self._season(equip, price, stream, both)
                 measured = measured and not _minus(priced, read)  # every priced hour had a command reading
                 gap = _minus(both, read)  # left out of the figure, or of either end of a range
                 if gap:
-                    left.append(f"{word} left out for {_hours(gap):,.3f} h: no {word} command reading then "
-                                f"(a seasonal part is priced only while its command reads on)")
+                    left.append(self._left(word, gap))
                 lo_iv, hi_iv = _clip(priced, on), _clip(both, on)
                 what = f"{word} (while its command reads on)"
             else:

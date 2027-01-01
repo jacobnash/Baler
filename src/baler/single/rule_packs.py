@@ -253,6 +253,11 @@ PACKS: list[dict] = [
            "Return air humidity above 60% for 2 hours.",
            ["return air humidity sensor"], "return and air and humidity and sensor", "held(his.gt(60), 120)",
            severity="info", cost=0.0, basis="comfort and mould risk", lookback=120),
+        # #413: the same check at the other end. 30% is Baler's own limit, as the 60% above is: edit the rule to move it
+        _r("ahu_humidity_low", "AHU return air dry",
+           "Return air humidity below 30% for 2 hours.",
+           ["return air humidity sensor"], "return and air and humidity and sensor", "held(his.lt(30), 120)",
+           severity="info", cost=0.0, basis="comfort risk: dry air", lookback=120),
     ]},
     {"key": "vav", "name": "VAV and terminal units", "kinds": ("vav",), "rules": [
         _r("vav_zone_sp", "Zone off setpoint",

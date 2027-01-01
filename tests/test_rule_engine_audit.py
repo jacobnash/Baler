@@ -260,10 +260,12 @@ def test_cost_is_over_the_hours_in_fault_and_a_stream_counts_once(app):
     cooling (a quarter of the cooling) and discharge air off setpoint (a tenth). No rating, so the stated 350 kW
     air handler; COP 3.5; 0.10 EUR/kWh: 2.50 and 1.00 an hour. Each is costed over its own hours only (not a
     year); in the overlap the cooling is the free-cooling fault's: 4 h x 2.50 = 10.00 and 2 h x 1.00 = 2.00
-    (before: 4.00, the same cooling twice)."""
+    (before: 4.00, the same cooling twice). Its cooling valve reads open throughout: cooling is priced only while
+    its command reads on (#618)."""
     from baler.single import faults
 
     t = T0.timestamp()
+    _write(app, [("s2.ahu1.ccv", 30.0, T0 + k * STEP) for k in range(-4, 30)])
     rows = [("econ", U + "s2.ahu1.ccv", t, t + 4 * 3600, 1), ("dat", U + "s2.ahu1.dat", t + 2 * 3600, t + 6 * 3600, 1)]
     rules = {"econ": {"name": "AHU not using free cooling", "pack_rule": "ahu_econ_missed"},
              "dat": {"name": "AHU discharge air off setpoint", "pack_rule": "ahu_dat_sp"}}
@@ -283,6 +285,7 @@ def test_equipment_identity_and_currency_per_site(app):
     from baler.single import faults
 
     t = T0.timestamp()
+    _write(app, [(f"{u}.ccv", 30.0, T0 + k * STEP) for u in ("s1.ahu1", "s2.ahu1") for k in range(-4, 8)])  # #618
     rows = [("x", U + "s1.ahu1.ccv", t, t + 3600, 1), ("x", U + "s2.ahu1.ccv", t, t + 3600, 1)]
     p = _pricer(app, {"currency": "EUR", "energy_rate": 0.1})
     p._tariff[_id(app, "s1")] = {"currency": "USD", "energy_rate": 0.1}
