@@ -186,7 +186,7 @@ def test_the_minimum_share_of_members_is_the_calcs_own(app):
     [(_t, cov, got, n)] = [r for r in quality(app, out(cid, "s1")) if r[0] == ms(day.astimezone(timezone.utc))]
     s = calc_quality.settings(calcs.get(app, cid)["definition"])
     assert (got, n, calc_quality.is_partial(cov, got, n, s)) == (18, 21, False)  # 86 % over its 80 %
-    with pytest.raises(calcs.CalcError, match="min_members is a share"):
+    with pytest.raises(calcs.CalcError, match=r"must report \(quality min_members\) is 0 to 1"):
         calcs.save(app, {**COMFORT, "name": "x", "quality": {"min_members": 2}}, WHO)
 
 
