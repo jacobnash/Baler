@@ -106,6 +106,10 @@ ACTIONS = {
     "ahu_dat_hunting": "Check the discharge air loop tuning and the valve or damper it drives for stiction.",
     "ahu_humidity": {"ahu": "Check the cooling coil leaves air cold enough to dehumidify, and the humidifier is off.",
                      "": "Check the cooling coil leaves air cold enough to dehumidify."},
+    "ahu_humidity_low": {"ahu": "Check the humidifier runs when called, has water and its valve opens, and the outside air "
+                                "is not above its minimum in cold weather.",
+                         "": "Check the humidity sensor against a handheld meter, and how much outside air the unit "
+                             "brings in during cold weather."},
     "vav_zone_sp": {"vav": "Check the zone sensor location and reading, the box airflow against its setpoint, and the "
                            "reheat.",
                     "": "Check the zone sensor location and reading, and that the unit heats and cools when called: "

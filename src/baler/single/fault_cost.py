@@ -80,6 +80,7 @@ MODELS: dict[str, tuple[list, str]] = {
     "ahu_fan_hunting": ([("fan", 0.05)], "speed swings: 5% of the fan, and drive wear"),
     "ahu_dat_hunting": ([("heat", 0.02), ("cool", 0.02)], "coils working against each other: a little of each"),
     "ahu_humidity": ([], "comfort and mould risk, no direct energy"),
+    "ahu_humidity_low": ([], "comfort risk: dry air, no direct energy"),
     "vav_zone_sp": ([], "comfort, not energy"),
     "vav_zone_cold": ([], "comfort, not energy"),
     "vav_zone_hot": ([], "comfort, not energy"),
