@@ -253,10 +253,11 @@
         text("url", "URL", s && s.url, { required: true, size: 34, type: "url", placeholder: "https://host/api/demo" }),
         text("username", "User", s && s.username, { required: true, size: 16 }), text("password", "Password", "", { type: "password", size: 16, required: !s, placeholder: s ? "(kept)" : "", autocomplete: "new-password" })),
       h("div", { class: "row wrap" }, text("since", "History from", s ? s.since : "", { type: "date", required: true }), text("schedule", "Schedule", s ? s.schedule : "every 15min", { size: 12 }),
-        text("point_filter", "Points", s ? s.point_filter : "point", { size: 14, title: "a Haystack filter" }), text("equip_filter", "Other records", s ? s.equip_filter : "site or equip", { size: 14, title: "a Haystack filter" }),
+        text("point_filter", "Points", s ? s.point_filter : "point", { size: 14, title: "which points to read: tag names joined by and, or, not" }), text("equip_filter", "Other records", s ? s.equip_filter : "site or equip", { size: 14, title: "which other records to read: tag names joined by and, or, not" }),
         h("label", { class: "row" }, h("input", { name: "enabled", type: "checkbox", checked: s ? s.enabled : true }), " Enabled")),
       h("div", { class: "row" }, h("button", { type: "submit", class: "primary" }, "Save"), h("button", { type: "button", id: "source-test" }, "Test connection"),
-        s ? h("button", { type: "button", onclick: () => sourceForm(null, reload) }, "New") : null, h("span", { id: "source-msg", class: "small", role: "status" })));
+        s ? h("button", { type: "button", onclick: () => sourceForm(null, reload) }, "New") : null, h("span", { id: "source-msg", class: "small", role: "status" })),
+      h("p", { class: "muted small", id: "source-filter-words" }, "Points and Other records say what to read from the other server: tag names joined by and, or, not (point, or site or equip, for everything)."));
     const say = (t, bad) => { const m = f.querySelector("#source-msg"); m.textContent = t; m.className = bad ? "small error" : "small"; };
     const body = () => ({ ...(s ? { id: s.id, overlap_s: s.overlap_s, recheck_days: s.recheck_days } : {}), ...Object.fromEntries(["name", "url", "username", "since", "schedule", "point_filter", "equip_filter"].map((k) => [k, f.elements[k].value.trim()])),
       enabled: f.enabled.checked, ...(f.password.value ? { password: f.password.value } : {}) });
