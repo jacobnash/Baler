@@ -112,3 +112,16 @@ def test_bad_requests(live):
         r = requests.post(base + "/rules/history-test", headers=h, json=body)
         assert r.status_code == 400 or not r.json()["ok"], (body, r.text)
     assert requests.post(base + "/rules/nope/backfill", headers=h, json={"days": 1}).status_code == 404
+
+
+@pytest.mark.parametrize("start", [datetime(2026, 12, 31, 12, 7, 30, tzinfo=UTC),  # over 1 January
+                                   datetime(2027, 2, 28, 0, 0, 1, tzinfo=UTC)])     # over 1 March
+def test_a_replay_over_the_turn_of_a_month_keeps_its_steps_from_its_start(live, start):
+    """Jan 1 2027: each month began its steps again at its midnight, so three days from a time off the
+    month's grid took 289 steps, not 288, and judged at a time the run's own steps never reach."""
+    from baler.single import alarms
+
+    app = live[0]
+    t0 = start.timestamp()
+    res = alarms.replay(app, {**RULE, "id": "t"}, t0, t0 + 86400, step_s=900)
+    assert res["ok"] and res["steps"] == 96, res

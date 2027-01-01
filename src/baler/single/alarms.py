@@ -161,11 +161,10 @@ def _absent(exc, his):
         if k not in his.columns or not his[k].notna().any():
             return f"no reading of {k} in the window"
     return None
-_m = _start
+_m = _t = _start  # the steps go on from START across each month's read: a month never restarts them (Jan 1 2027)
 while _m < _end:
     _m2 = min(_end, (_m.tz_convert("UTC").tz_localize(None).to_period("M") + 1).to_timestamp().tz_localize("UTC"))
     _CH.update(start=_m - _win, end=_m2, frames={})
-    _t = _m
     while _t < _m2:
         _steps += 1
         his = _slice(_ids, _t - _win, _t)
