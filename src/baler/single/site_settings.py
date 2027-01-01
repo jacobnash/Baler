@@ -194,7 +194,10 @@ def _check(key: str, value):
     if key == "syslog":
         if not isinstance(value, dict) or set(value) - set(DEFAULTS["syslog"]):
             raise SettingError("syslog is {host, port, protocol}")
-        if not re.fullmatch(r"[A-Za-z0-9._:-]{0,253}", str(value.get("host", ""))):
+        host = str(value.get("host", ""))
+        labels = host.removesuffix(".").split(".") if host and ":" not in host else []
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{0,253}", host) or any(not 0 < len(x) <= 63 for x in labels):
+            # #628: an empty or overlong part ("a..b") was kept, and then no entry could be sent
             raise SettingError("syslog.host is a name or an address, like logs.example.com or 10.0.0.5, or empty")
         port = value.get("port", 514)
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:

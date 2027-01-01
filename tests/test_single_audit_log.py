@@ -142,5 +142,8 @@ def test_new_entries_go_to_the_log_server_and_wait_while_it_is_away(srv):  # noq
     s.close()
     # where it goes is for admins: not in the settings a viewer reads
     assert "syslog" not in call(base, tok(base, "viewer@example.com"), "GET", "/settings").text
-    for bad in ({"host": "a b"}, {"port": 0}, {"protocol": "tls"}):
+    for bad in ({"host": "a b"}, {"host": "a..b"}, {"host": ".a"}, {"host": "x" * 64 + ".example"}, {"port": 0},
+                {"protocol": "tls"}):
         assert call(base, admin, "PATCH", "/settings", {"syslog": bad}).status_code == 400
+    for good in ("logs.example.com.", "::1", "10.0.0.5", ""):
+        assert call(base, admin, "PATCH", "/settings", {"syslog": {"host": good}}).status_code == 200, good
