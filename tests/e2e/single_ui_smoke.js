@@ -228,7 +228,7 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
     await p.click("a[data-tab=dash]");
     await p.click("#dash-new");
     await p.fill("#dash-form input[name=name]", "Smoke portfolio");
-    await p.fill("#dash-form input[name=range]", "pastWeek");
+    await p.selectOption("#dash-form select[name=range]", "pastWeek");
     await p.waitForSelector('#dash-form select[name=t_kpi] option', { state: "attached", timeout: T });
     await p.selectOption("#dash-form select[name=t_type]", "kpi");
     await p.selectOption("#dash-form select[name=t_kpi]", "Smoke energy");
