@@ -2203,12 +2203,16 @@ def _duplicated(app, f: dict, v, sc=None) -> dict:
         raise FindingError(f"Duplicate of: there is no finding F-{n} at this site", 404)
     if other["id"] == f["id"]:
         raise FindingError("Duplicate of names another finding, not this one")
+    if other["state"] in CLOSED:  # #626: never a closed one, so never a loop (A of B, B of A)
+        raise FindingError(f"Duplicate of: F-{n} is {WORDS[other['state']].lower()}; name a finding that is not closed")
     return other
 
 
-def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = None, sc=None) -> dict:
+def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = None, sc=None,
+        note_max: int = 2000) -> dict:
     """A person's step on a finding. Raises FindingError (409 for a step the state doesn't allow). `sc`: the caller's
-    scope, for a step that names another finding (won't fix: duplicate)."""
+    scope, for a step that names another finding (won't fix: duplicate). `note_max`: the note's length kept (a note
+    Baler writes around someone's full text is longer, #636)."""
     now = now or time.time()
     f = load(app, fid)
     if f is None:
@@ -2216,7 +2220,7 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
     st = f["state"]
     tz = site_tz(app, f["site"] or None)
     upd: dict = {}
-    note = _text(req, "note")
+    note = _text(req, "note", note_max)
     detail: dict = {}
     to = st
     if action == "ack":
@@ -2236,6 +2240,8 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
         to = "assigned"
         detail = {"owner": name, "due": upd["due_at"], "how": _text(req, "how", 60) or "recorded"}
     elif action == "fixed":
+        if st == "fixed":  # #625: said plainly, not "a fixed, awaiting verification finding can't be ..."
+            raise FindingError("it is already reported fixed and awaits verification", 409)
         if st not in OPEN:
             raise FindingError(f"a {WORDS[st].lower()} finding can't be reported fixed", 409)
         found, done = _text(req, "found", 2000), _text(req, "done", 2000, required=True, label="What was done")
@@ -2251,7 +2257,7 @@ def act(app, fid: int, action: str, req: dict, actor: dict, now: float | None = 
                                           "at the equipment"})}
         to = "fixed"
         note = note or done
-        detail = {"by": by, "found": found, "done": done}
+        detail = {"by": by, "found": found, "done": done, **({"link": actor["link"]} if actor.get("link") else {})}
     elif action == "verify":
         cs = f["check_state"] or {}
         j = None
@@ -3385,9 +3391,11 @@ def _data_of(app, f: dict, now: float) -> None:
 
 
 def public(app, f: dict, claims: dict | None, now: float | None = None, full: bool = False,
-           with_duration: bool = True, timeline: dict | None = None, not_now_facts: dict | None = None) -> dict:
+           with_duration: bool = True, timeline: dict | None = None, not_now_facts: dict | None = None,
+           tune: bool = True) -> dict:
     """`timeline`: fault_dates' answer for it, read for a whole list at once (listing); `not_now_facts`: what
-    fault_dates.not_now decides from, read for the same list (#472)."""
+    fault_dates.not_now decides from, read for the same list (#472). `tune` False: no tuning link (#636: an export
+    never shows one)."""
     from baler.single import fault_dates
 
     now = now or time.time()
@@ -3419,7 +3427,7 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
            # #483: the last repair reported, both its texts labelled
            "repair": {"by": f["correction"].get("by"), "at_local": local(f["correction"].get("at"), tz),
                       "says": repair_says(f["correction"])} if f.get("correction") else None}
-    return _public_rest(app, f, claims, now, full, with_duration, out, tl, tz)
+    return _public_rest(app, f, claims, now, full, with_duration, out, tl, tz, tune)
 
 
 HIDDEN_REF = "a finding you cannot open"  # #406: a duplicate's other finding, outside what the caller may see
@@ -3438,6 +3446,30 @@ def _ref_of(app, fid: int, claims: dict | None = None) -> dict | None:
     if claims and not visible(access.scope(app, claims), g):
         return {"id": None, "ref": HIDDEN_REF, "site_ref": HIDDEN_REF}
     return {"id": g["id"], "ref": f"F-{g['number']}", "site_ref": f"{site_short(app, g['site'])} F-{g['number']}".strip()}
+
+
+def _since_sent(hist: list[dict], sent: dict) -> str | None:
+    """#626: what became of the last hand-off after it: its link withdrawn, or the finding assigned again (the last
+    of these), in words with when; None while it stands."""
+    lid = (sent.get("detail") or {}).get("link")
+    said = None
+    for e in hist[hist.index(sent) + 1:]:
+        d = e.get("detail") if isinstance(e.get("detail"), dict) else {}
+        if e["action"] == "link withdrawn" and (d.get("links") or (lid and d.get("link") == lid)):
+            said = f"its link was withdrawn ({e['at_local']})"
+        elif e["action"] == "assigned":
+            said = f"assigned again ({e['at_local']})"
+    return said
+
+
+def _dup_seen(app, e: dict, claims: dict | None) -> dict:
+    """#626: a won't-fix history line names the finding it duplicated only as _ref_of names it to the caller."""
+    dup = (e.get("detail") or {}).get("duplicate_of") if isinstance(e.get("detail"), dict) else None
+    if not claims or not isinstance(dup, dict) or not dup.get("id"):
+        return e
+    seen = _ref_of(app, dup["id"], claims) or {"id": None, "ref": HIDDEN_REF}
+    det = {**e["detail"], "duplicate_of": {"id": seen["id"], "ref": seen["ref"]}}
+    return {**e, "detail": det, "says": _says(e["action"], e.get("note"), det)}
 
 
 def _duplicates(app, f: dict, claims: dict | None) -> list[dict]:
@@ -3537,7 +3569,7 @@ def states(app, fids: list[int], now: float | None = None) -> dict[int, dict]:
 
 
 def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with_duration: bool, out: dict,
-                 tl: dict, tz: str) -> dict:
+                 tl: dict, tz: str, tune: bool = True) -> dict:
     """public()'s cost, measure and, with `full`, its own page's snapshots, periods, chart and history."""
     from baler.single import fault_dates
 
@@ -3570,16 +3602,17 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
             s["covers_latest"] for s in ev) else None
         out["unlinked_evidence"] = [{k: x[k] for k in ("id", "kind", "at", "who", "checksum", "unlinked", "intact")}
                                     for x in snapshots(app, f["id"], with_series=False, unlinked=True)]
-        out["history"] = [{**e, "at_local": local(e["at"], tz)} for e in history(app, f["id"])]
+        out["history"] = [_dup_seen(app, {**e, "at_local": local(e["at"], tz)}, claims) for e in history(app, f["id"])]
         sent = [e for e in out["history"] if e["action"] == "sent"]
         # #479: what the last hand-off's email did, in one line with its person ("emailed to ..." only if accepted)
         out["handoff"] = {**delivery(sent[-1]["detail"]), "words": sent_words(sent[-1]["detail"]),
-                          "at_local": sent[-1]["at_local"], "by": sent[-1]["who"]} if sent else None
+                          "at_local": sent[-1]["at_local"], "by": sent[-1]["who"],
+                          "since": _since_sent(out["history"], sent[-1])} if sent else None
         out["duplicates"] = _duplicates(app, f, claims)  # #406: the other side of "duplicate of"
         out["wontfix_reasons"] = list(WONTFIX_REASONS)  # what the Won't fix dialog offers
         out["link_claims"] = link_claims(app, f, tz)  # #531: answers from a link awaiting confirmation
         out["alarm_mutes"] = alarm_mutes(app, f["id"], now, tz)  # #469: a mute on its alarms, said on it
-        out["tune"] = tune_link(app, f, claims)  # #572: where its rule is tuned for its site (an admin's)
+        out["tune"] = tune_link(app, f, claims) if tune else None  # #572: where its rule is tuned for its site (an admin's)
         if with_duration:
             out["duration"] = duration(app, f, now)
     return out
@@ -3653,11 +3686,12 @@ IDS_MAX = 2000  # GET /findings?ids=: as many as one page holds (limit's most)
 def listing(app, sc, site: str | None = None, state: str = "open", now: float | None = None, limit: int | None = None,
             offset: int = 0, closed_since: float | None = None, kind: str | None = None,
             costed: bool = True, rule_id: str | None = None, outcome: str | None = None,
-            raised: tuple | None = None, ids: list[int] | None = None) -> list[dict]:
+            raised: tuple | None = None, ids: list[int] | None = None, reason: str | None = None) -> list[dict]:
     """The findings a caller may see. ids: only these (#420: the ones Today held back), inside the same scope. closed_since: the open ones, and only the closed ones changed since then.
     kind: "data" (the System line's data and connection items) or "building" (every other). costed False: a
     reader that never shows a cost (a unit's state) is not given one (#478: "cost" is then the frozen one).
-    rule_id, outcome (OUTCOMES) and raised (from, to: when it was raised): the ones a rule's count is of (#534)."""
+    rule_id, outcome (OUTCOMES) and raised (from, to: when it was raised): the ones a rule's count is of (#534).
+    reason: only those closed as won't fix for it, as wontfix_words says it (#626: every one, not a page's)."""
     now = now or time.time()
     where, args = [], []
     if rule_id:
@@ -3671,6 +3705,9 @@ def listing(app, sc, site: str | None = None, state: str = "open", now: float | 
     if raised:
         where.append("created_at >= ? AND created_at < ?")
         args += [float(raised[0]), float(raised[1])]
+    if reason:
+        where.append("state = 'wontfix' AND (wontfix_reason = ? OR (? AND wontfix_reason IS NULL))")
+        args += [reason, int(reason == NO_REASON)]
     if ids is not None:
         where.append(f"id IN ({','.join('?' * len(ids))})" if ids else "0")
         args += [int(i) for i in ids]
@@ -3790,7 +3827,8 @@ def register(app) -> None:
             send_json(h, 200, listing(app, access.scope(app, claims), (query.get("site") or [None])[0],
                                       (query.get("state") or ["open"])[0], limit=limit, offset=offset,
                                       kind=(query.get("kind") or [None])[0], rule_id=one["rule"],
-                                      outcome=one["outcome"], raised=raised, ids=ids))
+                                      outcome=one["outcome"], raised=raised, ids=ids,
+                                      reason=((query.get("reason") or [""])[0] or "")[:200] or None))
         except FindingError as exc:
             send_json(h, exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
 

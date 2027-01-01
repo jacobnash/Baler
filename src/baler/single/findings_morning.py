@@ -595,7 +595,18 @@ def health(units: list[dict]) -> dict:
 
 
 PEOPLE = ("user", "key", "link")  # who_kind of a person's action (a key's and a repair link's too)
-DONE = ("acknowledged", "assigned", "sent", "snoozed", "won't fix", "verified", "changed")
+DONE = ("acknowledged", "assigned", "emailed", "link made", "snoozed", "won't fix", "verified", "changed")
+
+
+def _said(action: str, detail) -> str:
+    """#626: a hand-off ("sent") as what its email did: "emailed", else "link made"; any other action as it is."""
+    if action != "sent":
+        return action
+    try:
+        d = json.loads(detail) if isinstance(detail, str) else detail
+    except ValueError:
+        d = None
+    return "emailed" if fx.delivery(d if isinstance(d, dict) else None)["state"] == "emailed" else "link made"
 # "Since last shift"'s headings, the one that matters most first: a finding is under the first that fits (#415)
 SINCE_ORDER = ("came_back", "came_back_on", "reported_fixed", "cleared", "new", "found_in_history",
                "done_by_last_shift")
@@ -608,8 +619,9 @@ def _since(app, every: list[dict], units: list[dict], cutoff: float, me: str, tz
     if ids:
         with app.pool.connection() as conn:
             for part in (ids[i:i + 500] for i in range(0, len(ids), 500)):
-                events += conn.execute(f"SELECT finding_id, at, who, who_kind, action, note FROM finding_events WHERE at > ? "
-                                       f"AND finding_id IN ({','.join('?' * len(part))}) ORDER BY at", (cutoff, *part)).fetchall()
+                events += [(i, at, w, k, _said(a, d), n) for i, at, w, k, a, n, d in conn.execute(
+                    f"SELECT finding_id, at, who, who_kind, action, note, detail FROM finding_events WHERE at > ? "
+                    f"AND finding_id IN ({','.join('?' * len(part))}) ORDER BY at", (cutoff, *part))]
     by = {f["id"]: f for f in every}
 
     def row(fid, at, who, action, note):
@@ -699,11 +711,11 @@ NOTE_HOURS = 16  # how far back a note lists its writer's actions, and how long 
 
 def _done(conn, site: str, who: str, kind: str, a: float, b: float) -> list[tuple]:
     """(number, title, action, at) of what `who` did on this site's findings in (a, b]."""
-    return conn.execute(
-        "SELECT f.number, f.title, e.action, e.at FROM finding_events e JOIN findings f ON f.id = e.finding_id WHERE "
-        "e.at > ? AND e.at <= ? AND e.who = ? AND e.who_kind = ? AND f.site = ? AND e.action IN ('acknowledged', "
+    return [(n, t, _said(act, d), at) for n, t, act, at, d in conn.execute(
+        "SELECT f.number, f.title, e.action, e.at, e.detail FROM finding_events e JOIN findings f ON f.id = e.finding_id "
+        "WHERE e.at > ? AND e.at <= ? AND e.who = ? AND e.who_kind = ? AND f.site = ? AND e.action IN ('acknowledged', "
         "'assigned', 'sent', 'snoozed', 'reported fixed', 'verified', \"won't fix\") ORDER BY e.at",
-        (a, b, who, kind, site)).fetchall()
+        (a, b, who, kind, site))]
 
 
 def add_note(app, claims: dict, site: str, text: str, now: float | None = None) -> dict:

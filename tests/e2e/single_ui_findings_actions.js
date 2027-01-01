@@ -60,7 +60,7 @@ const INTERNAL = /owner_|_email|_phone|: note$|^(done|note|until|reason|name|ema
   } else if (DIALOG === "fixed") {
     await p.click('button[data-act="Report fixed"]');
     await p.waitForSelector("#ui-dialog[open]", { timeout: T });
-    const typed = { found: "fan switch left in Hand", done: "   ", by: "Tom Tech" };
+    const typed = { found: "fan switch left in Hand", done: "", by: "Tom Tech" };  // #626: blank, said in the box
     for (const [k, v] of Object.entries(typed)) await p.fill(`#ui-dialog [name=${k}]`, v);
     await p.click("#ui-dialog-ok");
     await kept("Report fixed with nothing done", typed);
@@ -78,10 +78,11 @@ const INTERNAL = /owner_|_email|_phone|: note$|^(done|note|until|reason|name|ema
   } else if (DIALOG === "send") {
     await p.click('button[data-act="Send to…"]');
     await p.waitForSelector("#ui-dialog[open]", { timeout: T });
-    const typed = { name: "Day shift", email: "not an address", note: "please look today" };
+    const typed = { name: "", email: "not an address", note: "please look today" };  // #626: a blank name too
     for (const [k, v] of Object.entries(typed)) await p.fill(`#ui-dialog [name=${k}]`, v);
     await p.click("#ui-dialog-ok");
-    await kept("Send to a bad address", typed);
+    await kept("Send with no name", typed);
+    await p.fill("#ui-dialog [name=name]", "Day shift");
     // #479: no mail server here: the finding and its history say the link was made and not emailed, and the link
     // and its text can be shown again from the finding
     await p.fill("#ui-dialog [name=email]", "day.shift@example.com");
@@ -160,9 +161,8 @@ const INTERNAL = /owner_|_email|_phone|: note$|^(done|note|until|reason|name|ema
   } else if (DIALOG === "reopen") {
     await p.click('button[data-act="Reopen"]');
     await p.waitForSelector("#ui-dialog[open]", { timeout: T });
-    await p.fill("#ui-dialog [name=note]", "   ");
-    await p.click("#ui-dialog-ok");
-    await kept("Reopen with no reason", { note: "   " });
+    await p.click("#ui-dialog-ok");  // #626: left blank, the box says so (never the browser's own popup)
+    await kept("Reopen with no reason", { note: "" });
   } else throw new Error("no such dialog: " + DIALOG);
   if (errs.length) throw new Error(errs.join("\n"));
   await b.close();

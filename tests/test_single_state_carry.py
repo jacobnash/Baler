@@ -129,6 +129,18 @@ def test_acknowledging_an_alarm_marks_its_finding_acknowledged_by_the_same_perso
     assert fx.load(four["app"], four["finding"]["alpha.ahu1"])["state"] == "new"  # no other finding
 
 
+def test_an_alarm_acknowledged_is_said_so_even_if_its_finding_step_fails_unexpectedly(four, monkeypatch):
+    """#630: the alarm is acknowledged; the request says so, not an error, and the finding keeps its state."""
+    fid, aid = four["finding"]["alpha.ahu2"], four["alarm"]["alpha.ahu2"]
+
+    def boom(*a, **k):
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(fx, "act", boom)
+    assert _post(four, f"/alarms/{aid}/ack") == {"ok": True}
+    assert _read(four)["alarms"][aid]["acked_by"] == "operator@example.com"
+    assert fx.load(four["app"], fid)["state"] == "new"
+
+
 def test_a_snooze_is_said_on_today_alarms_and_the_dashboard_row(four):
     fid, aid = four["finding"]["alpha.ahu2"], four["alarm"]["alpha.ahu2"]
     tz = fx.site_tz(four["app"], SITE["alpha"])

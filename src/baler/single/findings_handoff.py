@@ -61,6 +61,7 @@ log = logging.getLogger(__name__)
 
 TOKEN_BYTES = 32
 _EMAIL = re.compile(r"^[^@\s<>,;\"']{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
+_LABEL = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")  # one part of a host name (#625)
 _HOST = re.compile(r"^[A-Za-z0-9.\-]{1,253}(:[0-9]{1,5})?$|^\[[0-9A-Fa-f:.]{2,45}\](:[0-9]{1,5})?$")
 
 
@@ -189,6 +190,7 @@ def holder(link: dict) -> dict:
 SAID_MAX = 2000      # characters in an answer's note or a later note
 CLAIMS_PER_LINK = 5  # #531: answers one link may give (one awaiting confirmation at a time)
 NOTES_PER_LINK = 10  # #566: later notes one link may add
+AHEAD_S = 120        # #636: a reading dated further ahead than this is said to be ahead of the clock
 STALE_S = 3600       # #566: a point with no reading for this long is said to have none in the last hour
 
 
@@ -234,10 +236,22 @@ def claim(app, link: dict, req: dict, now: float | None = None) -> None:
                  {"link": link["id"], "answer": kind, "words": words, "reason": reason}, now)
 
 
-def _reported(state: str, claim_: str | dict | None) -> bool:
+def _reported(state: str, claim_: str | dict | None, other: bool = False) -> bool:
     """#566: a later note is taken once the finding is reported fixed or this link gave another answer, until it
-    closes (its links then stop working anyway)."""
-    return state not in fx.CLOSED and (state == "fixed" or bool(claim_))
+    closes (its links then stop working anyway). `other`: another link reported it fixed (#636: not this one's)."""
+    return state not in fx.CLOSED and ((state == "fixed" and not other) or bool(claim_))
+
+
+def _fixed_by_other(conn, fid: int, link: dict) -> bool:
+    """#636: the finding's last fixed report came from another repair link (by its id; a report stored before the
+    id was kept, by the name the link carries)."""
+    r = conn.execute("SELECT who, who_kind, detail FROM finding_events WHERE finding_id = ? AND action = 'reported "
+                     "fixed' ORDER BY id DESC LIMIT 1", (fid,)).fetchone()
+    if r is None or r[1] != "link":
+        return False
+    d = json.loads(r[2]) if r[2] else {}
+    lid = d.get("link") if isinstance(d, dict) else None
+    return lid != link["id"] if lid else r[0] != link["name"]
 
 
 def add_note(app, link: dict, req: dict, now: float | None = None) -> None:
@@ -251,7 +265,7 @@ def add_note(app, link: dict, req: dict, now: float | None = None) -> None:
     with app.pool.connection() as conn, conn.transaction():
         st = conn.execute("SELECT state FROM findings WHERE id = ?", (fid,)).fetchone()[0]
         held = conn.execute("SELECT claim FROM finding_links WHERE id = ?", (link["id"],)).fetchone()[0]
-        if not _reported(st, held):
+        if not _reported(st, held, _fixed_by_other(conn, fid, link)):
             raise fx.FindingError("a note is added once you have reported it fixed or given another answer", 409)
         conn.execute("UPDATE finding_links SET last_used_at = ? WHERE id = ?", (now, link["id"]))
         fx.event(conn, fid, holder(link), "note added", st, st, note, {"link": link["id"]}, now)
@@ -290,7 +304,8 @@ def _readings(app, f: dict, snap: dict | None, tz: str, now: float) -> list[tupl
             out.append((dis, "no reading in the last hour"))
             continue
         mins = int(max(0.0, now - at) // 60)
-        ago = "just now" if mins < 1 else f"{mins} min ago"
+        ago = ("dated ahead of this server's clock" if at > now + AHEAD_S  # #636: never "just now"
+               else "just now" if mins < 1 else f"{mins} min ago")
         out.append((dis, f"{_value_words(v, unit)}, {ago} ({fx.local(at, tz)})"))
     return out
 
@@ -305,7 +320,9 @@ def _bring(app, f: dict) -> str | None:
 
 def _notes_part(app, link: dict, f: dict, token: str, tz: str) -> str:
     """#566: once reported, the holder's own later notes and a box for another, until the finding closes."""
-    if not _reported(f["state"], link.get("claim")):
+    with app.pool.connection() as conn:
+        other = _fixed_by_other(conn, f["id"], link)
+    if not _reported(f["state"], link.get("claim"), other):
         return ""
     mine = [e for e in fx.history(app, f["id"]) if e["action"] == "note added" and e["who_kind"] == "link"
             and (e["detail"] or {}).get("link") == link["id"]]
@@ -332,9 +349,9 @@ def decide(app, fid: int, lid: int, verdict: str, req: dict, actor: dict, sc=Non
         raise fx.FindingError("no answer from this link awaits confirmation", 409)
     words, reason = fx.CLAIMS[c["kind"]]
     if verdict == "confirm":  # act() clears the answer as the finding closes
-        return fx.act(app, fid, "wontfix", {"reason": reason, "note": f"confirmed {row[0]}'s answer from the link: "
-                                                                     f"{words}. {c.get('note') or ''}".strip()},
-                      actor, now=now, sc=sc)
+        note = f"confirmed {row[0]}'s answer from the link: {words}. {c.get('note') or ''}".strip()
+        return fx.act(app, fid, "wontfix", {"reason": reason, "note": note}, actor, now=now, sc=sc,
+                      note_max=max(2000, len(note)))  # #636: the technician's note whole, never cut at its end
     why = _said(req, "note", "Why (a note for them)")
     done = {**c, "status": "rejected", "rejected_note": why, "rejected_by": actor["who"], "rejected_at": now}
     with app.pool.connection() as conn, conn.transaction():
@@ -443,7 +460,13 @@ def public_address() -> str | None:
     except ValueError:
         return None
     plain = url.lower() == f"https://{got.netloc}".lower() and _HOST.match(got.netloc)
-    return f"https://{got.netloc}" if plain else None
+    try:
+        port_ok = got.port is None or got.port > 0  # #625: no port 99999 or 0
+    except ValueError:
+        port_ok = False
+    name = got.hostname or ""
+    host_ok = name.startswith("[") or ":" in name or all(_LABEL.match(x) for x in name.rstrip(".").split("."))
+    return f"https://{got.netloc}" if plain and port_ok and host_ok else None
 
 
 def send(app, fid: int, req: dict, actor: dict, base: str | None, now: float | None = None) -> dict:

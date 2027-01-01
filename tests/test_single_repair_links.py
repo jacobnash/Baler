@@ -215,7 +215,10 @@ def test_the_emailed_address_is_the_configured_one_never_the_requests(app, serve
     ("", None), ("http://baler.example.org", None), ("https://me@baler.example.org", None), ("https://me:pw@baler.example.org", None),
     ("https://baler.example.org?x=1", None), ("https://baler.example.org/?", None), ("https://baler.example.org#a", None),
     ("https://baler.example.org/x", None), ("https://", None), ("baler.example.org", None), ("https://[::1", None),
-    ("javascript:alert(1)", None), ("https://a b", None)])
+    ("javascript:alert(1)", None), ("https://a b", None),
+    ("https://baler.example.org:99999", None), ("https://baler.example.org:0", None), ("https://-", None),
+    ("https://-baler.example.org", None), ("https://baler..example.org", None), ("https://baler-.example.org", None),
+    ("https://10.0.0.5:8443", "https://10.0.0.5:8443"), ("https://[::1]:8443", "https://[::1]:8443")])
 def test_what_counts_as_a_public_address(monkeypatch, url, want):
     monkeypatch.setenv("BALER_PUBLIC_URL", url)
     assert fh.public_address() == want
@@ -422,6 +425,43 @@ def test_the_link_answers_by_design_and_someone_at_the_site_confirms_it(app, ser
     assert requests.post(url, headers=h["operator"], json={}, timeout=30).status_code == 409
 
 
+def test_a_confirmed_answer_keeps_a_note_at_the_length_limit_whole(app):  # noqa: F811 - fixtures
+    """#636: the won't-fix line written on Confirm holds the technician's note to its last character."""
+    alpha, _z = _two_sites(app)
+    token, _l = fh.issue(app, alpha["id"], "Tom Tech", None, "admin@example.com")
+    link, _f = fh.by_token(app, token)
+    note = "x" * (fh.SAID_MAX - 3) + "END"
+    fh.claim(app, link, {"answer": "by_design", "note": note})
+    fh.decide(app, alpha["id"], link["id"], "confirm", {}, fx.actor_of(app, {"role": "admin", "sub": "admin@example.com"}))
+    ev = [e for e in fx.history(app, alpha["id"]) if e["action"] == "won't fix"][-1]
+    assert ev["note"].endswith(note) and ev["note"].startswith("confirmed Tom Tech's answer"), ev["note"][:80]
+
+
+def test_reporting_it_fixed_twice_says_so_plainly(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    alpha, _z = _two_sites(app)
+    link = base + _send(base, h, alpha["id"])["path"]
+    assert _post(link + "/fixed", INSIDE, data={"done": "Re-clamped the actuator"}).status_code == 200
+    r = _post(link + "/fixed", INSIDE, data={"done": "Re-clamped it again"})
+    said = html.unescape(r.text)
+    assert r.status_code == 409 and "Not recorded: it is already reported fixed and awaits verification" in said, said[-800:]
+    assert "awaiting verification finding" not in said
+
+
+def test_only_the_link_that_reported_it_fixed_adds_later_notes(app, served):  # noqa: F811 - fixtures
+    """#636: another link on the same finding has reported nothing, so takes no later note."""
+    base, _h = served
+    alpha, _z = _two_sites(app)
+    mine, _l = fh.issue(app, alpha["id"], "Tom Tech", None, "admin@example.com")
+    theirs, _l = fh.issue(app, alpha["id"], "Ann Other", None, "admin@example.com")
+    assert _post(f"{base}/f/{mine}/fixed", INSIDE, data={"done": "Re-clamped the actuator"}).status_code == 200
+    r = _post(f"{base}/f/{theirs}/note", INSIDE, data={"note": "not mine to say"})
+    assert r.status_code == 409 and "once you have reported it fixed" in html.unescape(r.text)
+    assert 'id="notes"' not in _get(f"{base}/f/{theirs}", INSIDE).text
+    assert _post(f"{base}/f/{mine}/note", INSIDE, data={"note": "also tightened it"}).status_code == 200
+    assert [e["who"] for e in fx.history(app, alpha["id"]) if e["action"] == "note added"] == ["Tom Tech"]
+
+
 def test_a_rejected_answer_goes_back_to_the_link_with_its_note_and_a_fixed_report_replaces_one(app, served):  # noqa: F811
     base, h = served
     alpha, zulu = _two_sites(app)
@@ -510,6 +550,23 @@ def test_the_link_shows_the_charted_points_readings_now_and_no_other_point(app, 
     assert any(re.fullmatch(r"AHU-1 DAT: 61\.46 °F, \d+ min ago \(\d{4}-\d\d-\d\d \d\d:\d\d E[SD]T\)", r) for r in rows), rows
     assert "AHU-1 DAT SP: no reading in the last hour" in rows
     assert "77" not in said.group(1) and "AHU-2" not in page and "Zulu" not in page
+
+
+def test_a_reading_dated_in_the_future_is_said_to_be_ahead_never_just_now(app, monkeypatch):  # noqa: F811 - fixtures
+    """#636: a reading stamped ahead of the server's clock is said so, never "just now"."""
+    import datetime
+
+    from baler.single import history
+
+    alpha, _z = _two_sites(app)
+    now = time.time()
+    at = {"p/ahead": now + 2 * 3600, "p/fresh": now - 30}
+    monkeypatch.setattr(history, "read_latest_many", lambda conn, uris: {
+        u: (datetime.datetime.fromtimestamp(at[u], datetime.timezone.utc), 61.0) for u in uris})
+    snap = {"series": [{"point": "p/ahead", "dis": "Ahead", "unit": "°F"}, {"point": "p/fresh", "dis": "Fresh", "unit": "°F"}]}
+    got = dict(fh._readings(app, alpha, snap, "America/Toronto", now))
+    assert got["Ahead"].startswith("61 °F, dated ahead of this server's clock (") and "just now" not in got["Ahead"], got
+    assert got["Fresh"].startswith("61 °F, just now ("), got
 
 
 def test_a_note_is_added_after_reporting_until_it_closes_capped_and_text_only(app, served, monkeypatch):  # noqa: F811

@@ -22,6 +22,7 @@ Each test names what it holds; each fails on an assertion before its fix."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -220,6 +221,23 @@ def test_the_wontfix_reason_shows_on_the_finding_its_history_the_closed_list_and
         _flat("Reason: required operation or by design") in _flat(" ".join(texts))
 
 
+def test_the_closed_list_by_reason_is_every_one_closed_for_it_not_a_page(app):  # noqa: F811 - fixtures
+    """#626: the reason is asked of the server, so one past the first page is still found."""
+    a1, a2, z = _two(app)
+    fx.act(app, a1["id"], "wontfix", {"reason": "needs vendor"}, OPERATOR, now=NOW)
+    fx.act(app, z["id"], "wontfix", {"reason": "needs vendor"}, OPERATOR, now=NOW)
+    fx.act(app, a2["id"], "wontfix", {"reason": "controller offline"}, OPERATOR, now=NOW)
+    page = fx.listing(app, _everything(), state="closed", now=NOW + 60, limit=1)
+    assert [f["wontfix_words"] for f in page] == ["needs vendor"]  # the first page holds no "controller offline"
+    got = fx.listing(app, _everything(), state="closed", now=NOW + 60, limit=1, reason="controller offline")
+    assert [f["id"] for f in got] == [a2["id"]]
+    assert {f["id"] for f in fx.listing(app, _everything(), state="all", now=NOW + 60, reason="needs vendor")} == \
+        {a1["id"], z["id"]}
+    with app.pool.connection() as conn:
+        conn.execute("UPDATE findings SET wontfix_reason = NULL WHERE id = ?", (a2["id"],))
+    assert [f["id"] for f in fx.listing(app, _everything(), state="closed", now=NOW + 60, reason=fx.NO_REASON)] == [a2["id"]]
+
+
 def test_a_finding_closed_without_its_reason_stored_says_reason_not_recorded(app):  # noqa: F811 - fixtures
     fid = _closed(app)
     with app.pool.connection() as conn:  # as a record closed by a release that kept no reason would be
@@ -264,6 +282,15 @@ def test_duplicate_names_the_other_finding_and_both_say_so(app):  # noqa: F811 -
     assert fx.public(app, fx.load(app, a1["id"]), None, NOW + 180, full=True)["duplicates"] == []
 
 
+def test_a_duplicate_names_no_closed_finding_so_no_loop(app):  # noqa: F811 - fixtures
+    """#626: B duplicating A, A is not then closed as a duplicate of B; nor is anything a duplicate of a closed one."""
+    a1, a2, _z = _two(app)
+    fx.act(app, a2["id"], "wontfix", {"reason": "duplicate", "duplicate_of": a1["ref"]}, OPERATOR, now=NOW)
+    with pytest.raises(fx.FindingError, match=f"^Duplicate of: {a2['ref']} is won't fix; name a finding that is not"):
+        fx.act(app, a1["id"], "wontfix", {"reason": "duplicate", "duplicate_of": a2["ref"]}, OPERATOR, now=NOW + 60)
+    assert fx.load(app, a1["id"])["state"] != "wontfix"
+
+
 @pytest.mark.parametrize("typed", [" f-1 ", "F-1", "f-1", " 1 ", 1])
 def test_duplicate_of_is_read_with_spaces_and_either_case(app, typed):  # noqa: F811 - fixtures
     """Spaces are trimmed before the "F-" is taken off: " f-1 " is F-1, never F--1."""
@@ -283,6 +310,10 @@ def test_a_duplicate_names_another_finding_only_to_who_may_open_it(app, monkeypa
     p = fx.public(app, fx.load(app, a2["id"]), {"sub": "limited"}, NOW + 60, full=True)
     assert p["duplicate_of"] == {"id": None, "ref": fx.HIDDEN_REF, "site_ref": fx.HIDDEN_REF}
     assert fx.wontfix_line(p) == "duplicate of a finding you cannot open"
+    ev = next(e for e in p["history"] if e["action"] == "won't fix")  # #626: nor its history line
+    assert ev["says"] == [["Reason", "duplicate"], ["Duplicate of", fx.HIDDEN_REF]], ev
+    assert ev["detail"]["duplicate_of"] == {"id": None, "ref": fx.HIDDEN_REF}
+    assert "F-1" not in json.dumps(p["history"]) and str(a1["id"]) not in json.dumps(ev["detail"])
     assert fx.public(app, fx.load(app, a2["id"]), None, NOW + 60)["duplicate_of"]["id"] == a1["id"]
 
 
@@ -360,6 +391,19 @@ def test_with_no_mail_server_the_finding_says_link_made_not_emailed(app):  # noq
     assert handoff["words"] == "link made, not emailed (email is not set up on this server), for Ann A <ann@example.com>"
     assert ev["what"] == "link made, not emailed (email is not set up on this server)" and ev["note"] == \
         "to Ann A <ann@example.com>"
+
+
+def test_the_hand_off_line_says_when_its_link_was_withdrawn_or_the_finding_assigned_again(app):  # noqa: F811
+    """#626: the last send is no longer shown as if it still stood."""
+    from baler.single import findings_handoff as fh
+
+    out = _send(app, _open(app))
+    fid = out["finding"]["id"]
+    assert _said(app, fid)[0]["since"] is None
+    fh.revoke(app, fid, out["link"]["id"], OPERATOR, now=NOW + 10)
+    assert _said(app, fid)[0]["since"].startswith("its link was withdrawn (")
+    fx.act(app, fid, "assign", {"owner_name": "Bob", "owner_phone": "555-0100"}, OPERATOR, now=NOW + 20)
+    assert _said(app, fid)[0]["since"].startswith("assigned again (")
 
 
 def test_a_failed_delivery_says_so_with_the_mail_layers_reason(app, monkeypatch):  # noqa: F811 - fixtures

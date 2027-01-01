@@ -128,8 +128,8 @@ ROUTES = {
     "POST /findings": "{rule_id, equip} to raise a finding from a fault, or {equip, title, ...} to raise one by hand. "
                       "Operators and admins.",
     "GET /findings/*": "One finding, with its evidence and history.",
-    "GET /findings": "?state, site, kind; rule, outcome, from, to (the ones a rule's count on Alarms is of): the findings at "
-                     "the sites you reach.",
+    "GET /findings": "?state, site, kind; rule, outcome, from, to (the ones a rule's count on Alarms is of); reason (only "
+                     "those closed as won't fix for it): the findings at the sites you reach.",
     "PATCH /findings/*": "Change any of class, owner_name, owner_email, owner_phone, due, action, measure and work_order. "
                          "Operators and admins.",
     "POST /findings/*/ack": "Acknowledge a new finding. Operators and admins.",

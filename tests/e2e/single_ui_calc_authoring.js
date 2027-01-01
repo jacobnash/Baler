@@ -22,6 +22,10 @@ const RULE = { name: "Mixed air hot (calc ui)", targets: "discharge and air and 
   await p.click("#login-submit");
   await p.waitForSelector("#view-today:not([hidden])", { timeout: T });
   const hints = await p.evaluate(async () => (await (await fetch("/calcs/hints", { headers: { Authorization: "Bearer " + localStorage.getItem("baler.token") } })).json()).hints);
+  // #636: a finding's tuning link to a calc deleted since says so
+  await p.goto(BASE + "/ui/#calcs/periods?calc=987654321&site=x");
+  await p.waitForFunction(() => [...document.querySelectorAll(".toast")].some((t) => /no longer exists/.test(t.textContent)), null, { timeout: T });
+  check(true, "a link to a calc that no longer exists says so");
   await p.goto(BASE + "/ui/#calcs/periods");
   await p.waitForSelector("#calc-new:not([hidden])", { timeout: T });
   await p.click("#calc-new");
