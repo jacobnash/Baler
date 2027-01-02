@@ -783,7 +783,7 @@ def shift_all(app, claims: dict, now: float | None = None) -> dict:
         notes = conn.execute(f"SELECT id, text, who, at, site FROM shift_notes WHERE dismissed_at IS NULL AND "
                              f"(site = ? OR site IN ({mark})) ORDER BY at DESC", (EVERY, *uris)).fetchall()
         acts = conn.execute(
-            f"SELECT f.site, f.number, f.title, e.action, e.detail, e.who, e.at FROM finding_events e JOIN findings f "
+            f"SELECT f.site, f.number, f.title, e.action, e.detail, e.who, e.at, f.subject FROM finding_events e JOIN findings f "
             f"ON f.id = e.finding_id WHERE e.at > ? AND e.who_kind IN ({','.join('?' * len(PEOPLE))}) AND e.action IN "
             f"({','.join('?' * len(SHIFT_DONE))}) AND f.site IN ({mark}) ORDER BY e.at DESC",
             (now - NOTE_HOURS * 3600, *PEOPLE, *SHIFT_DONE, *uris)).fetchall() if uris else []
@@ -793,7 +793,9 @@ def shift_all(app, claims: dict, now: float | None = None) -> dict:
     for i, t, w, at, st in notes:
         if st != EVERY:
             by[st]["notes"].append({"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tzs[st])})
-    for st, n, title, a, d, w, at in acts:
+    for st, n, title, a, d, w, at, subject in acts:
+        if not fx.visible(sc, {"site": st, "subject": subject or ""}):  # as the Findings list: a unit outside the
+            continue                                                   # reader's scope hides its finding here too
         by[st]["done"].append({"ref": f"F-{n}", "title": title, "action": _said(a, d), "who": w,
                                "at_local": fx.local(at, tzs[st])})
     for_all = [{"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tz0)} for i, t, w, at, st in notes
