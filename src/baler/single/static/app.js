@@ -3076,7 +3076,7 @@
     $("#rule-form").hidden = user.role !== "admin";
     $("#notify").hidden = user.role !== "admin";
     $("#rule-lib").hidden = user.role !== "admin";
-    if (user.role === "admin") loadLibrary();
+    if (user.role === "admin") { loadLibrary(); ruleFunctions($("#rule-functions"), () => $("#rule-form").code); }
     loadAlarms();
     const evq = (arg || "").startsWith("evidence?") ? new URLSearchParams(arg.slice(9)) : null;
     if (evq) openEvidence(evq); else loadFaults();
@@ -3998,23 +3998,42 @@
         if (e.status !== 401) list.replaceChildren(h("p", { class: "error small" }, e.message));
         return;
       }
-      $("#ref-find").addEventListener("input", drawReference);
     }
+    if (!$("#ref-find").dataset.bound) { $("#ref-find").dataset.bound = "1"; $("#ref-find").addEventListener("input", drawReference); }
     drawReference();
   }
-  function drawReference() {
-    const q = $("#ref-find").value.trim().toLowerCase();
-    const rows = reference.filter((e) => !q || [e.name, e.axon || "", e.summary].some((x) => x.toLowerCase().includes(q)));
-    $("#ref-list").replaceChildren(...rows.map((e) => h("details", { class: "ref", "data-name": e.name },
+  // one reference entry as a fold-out; `pick(code)` puts its example in an editor (none: the example is not offered)
+  function refEntry(e, code, pick) {
+    return h("details", { class: "ref", "data-name": e.name },
       h("summary", {}, h("code", {}, e.call), e.axon ? h("span", { class: "axon" }, ` ← Axon ${e.axon}`) : null),
       h("div", { class: "sum" }, e.summary),
       // #504: where it works, from the table the runtime is checked against (code_places)
       Array.isArray(e.where) && e.where.length ? h("div", { class: "small muted ref-where" }, `Works in: ${e.where.join("; ")}.`) : null,
       e.not_there ? h("div", { class: "small warn ref-not-there" }, e.not_there) : null,
-      h("pre", { class: "mono", title: "put this example in the editor", onclick: () => { $("#code").value = e.example; $("#code").focus(); } },
-        e.example),
-      e.writes ? h("div", { class: "warn small" }, "This example writes data (a point and its history).") : null)));
-    if (!rows.length) $("#ref-list").replaceChildren(h("p", { class: "muted small" }, "No function matches."));
+      h("pre", pick ? { class: "mono", title: "put this example in the editor", onclick: () => pick(code) } : { class: "mono" }, code),
+      e.writes ? h("div", { class: "warn small" }, "This example writes data (a point and its history).") : null);
+  }
+  function drawRef(list, q, entries, inRule, pick) {
+    q = q.trim().toLowerCase();
+    const rows = entries.filter((e) => !q || [e.name, e.axon || "", e.summary].some((x) => x.toLowerCase().includes(q)));
+    list.replaceChildren(...rows.map((e) => refEntry(e, inRule ? e.rule_example || e.example : e.example, inRule || !e.rule ? pick : null)));
+    if (!rows.length) list.replaceChildren(h("p", { class: "muted small" }, "No function matches."));
+  }
+  function drawReference() {
+    drawRef($("#ref-list"), $("#ref-find").value, reference, false, (code) => { $("#code").value = code; $("#code").focus(); });
+  }
+  // #571: the functions a rule's code has, beside where a rule is written (admins, as the reference is)
+  async function ruleFunctions(box, editor) {
+    if (!reference) { try { reference = (await api("GET", "/script/reference")).data; } catch { box.hidden = true; return; } }
+    box.hidden = false;
+    const mine = reference.filter((e) => e.rule || e.rule_example);
+    const list = h("div", { class: "ref-list" }), find = h("input", { type: "search", placeholder: "find: running, sib, occupied…", "aria-label": "find a function a rule can use" });
+    const draw = () => drawRef(list, find.value, mine, true, (code) => { editor().value = code; editor().focus(); });
+    find.addEventListener("input", draw);
+    draw();
+    box.replaceChildren(h("summary", {}, "Functions a rule can use"),
+      h("p", { class: "muted small" }, "A rule's limits are in °F, Δ°F, inH₂O and cfm: a site that reads another unit is converted as its points are read. Click an example to put it in the code box; help('name') in the Console says the same."),
+      find, list);
   }
   // what confines calc, rule, job and tile code on this node (admins): a missing layer is said, never silent
   async function showConfinement() {
@@ -4236,7 +4255,7 @@
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
-  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural, priced,
+  window.BalerUI = { ruleFunctions, esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural, priced,
     role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER,
     readAll, refVal, switchSites, switchHistory, switchChange, writeAuditLink, changing, latest, rangeWords, RANGE_WORDS };
   start();

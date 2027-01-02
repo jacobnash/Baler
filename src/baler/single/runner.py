@@ -335,7 +335,9 @@ class _Api:
             e = R.find(x)
             return R.entry_text(e) if e else f"{x!r} isn't a console function or its Axon name. help() lists them."
         e = None
-        if getattr(x, "__self__", None) is self and getattr(x, "__name__", None) in R.BY_NAME:
+        rule_fn = getattr(x, "__name__", None) in {r["name"] for r in R.RULE_REFERENCE} and callable(x) \
+            and not hasattr(x, "__self__")  # a rule's own function (help(sib) inside a rule's code)
+        if rule_fn or (getattr(x, "__self__", None) is self and getattr(x, "__name__", None) in R.BY_NAME):
             e = R.BY_NAME[x.__name__]
         elif x is self.pd or x is self.np or x is getattr(self, "fn", None):
             e = R.BY_NAME["pd" if x is self.pd else "np" if x is self.np else "fn"]
