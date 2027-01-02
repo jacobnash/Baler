@@ -209,6 +209,28 @@ def test_a_finding_raised_before_its_unit_was_marked_is_kept_but_no_longer_advic
     assert [x["id"] for x in listed("admin")] == [f["id"]]
 
 
+def test_a_repair_link_to_a_finding_on_a_unit_marked_later_gives_no_advice(app, served):
+    """The holder of a repair link sent before the unit was marked: its page no longer says "Check first" (the rule's
+    advice) nor what to bring, and tells them not to act on it, without saying why (the mark is the site's)."""
+    from baler.single import findings_handoff as fh
+
+    base, h = served
+    now = time.time()
+    with app.pool.connection() as conn:
+        conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, inputs_valid) VALUES "
+                     "('r-fan', ?, 'm', 'warning', ?, 1)", (_uri("point", "hosp.ahu2.sfs"), now - 30 * H))
+    fx.sync(app, now)
+    with app.pool.connection() as conn:
+        (fid,) = conn.execute("SELECT id FROM findings WHERE subject = ?", (_uri("equip", "hosp.ahu2"),)).fetchone()
+    token, _link = fh.issue(app, fid, "Tom Tech", None, "x")
+    before = requests.get(f"{base}/f/{token}", timeout=60).text
+    assert "Check first" in before and fh.NO_ADVICE not in before
+    assert _mark(base, h["admin"], "hosp.ahu2", "isolation room").status_code == 200
+    after = requests.get(f"{base}/f/{token}", timeout=60).text
+    assert "Check first" not in after and "What to bring" not in after and fh.NO_ADVICE in after
+    assert "clinical" not in after.lower() and "isolation" not in after.lower()
+
+
 def test_a_site_marked_by_its_building_type_needs_no_unit_marked():
     assert clinical.looks_like_hospital({"dis": "Harbour Offices"}) is None
     assert clinical.looks_like_hospital({"dis": "Northside Clinic"}) == "its name"
@@ -263,6 +285,21 @@ def test_every_place_the_engine_runs_rule_code_applies_the_gate():
         if runs and not calls & {"_hs_vars", "_hs_window"}:
             bad.append(fn.name)
     assert not bad, f"runs rule code without the clinical gate: {bad}"
+    # ... and the gate covers points that belong to no unit: what it withholds is health_safety.protected (units,
+    # marked sites and spaces, points whose site can't be found), never serving() alone (units only); the frame's
+    # check reads each point's own id, unit, site and space; the window form's goes through health_safety.covers
+    tree = ast.parse(src)
+    fns = {fn.name: fn for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)}
+    names = lambda fn: {getattr(n.func, "attr", getattr(n.func, "id", None))
+                        for n in ast.walk(fn) if isinstance(n, ast.Call)}
+    units_only = sorted(f for f, fn in fns.items() if "serving" in names(fn))
+    assert not units_only, f"withholds on units only (serving), not on points of no unit (protected): {units_only}"
+    assert "_protected" in names(fns["_hs_gate"]), "the gate's ids are not health_safety.protected"
+    assert "covers" in names(fns["_hs_window"]), "the window form's check doesn't read a point's site"
+    block = src[src.index('_hsg = set(globals().get("HS_EQUIPS")'):src.index("_fold(a, b, MODE")]
+    for tag in ('"id"', '"equipRef"', '"siteRef"', '"spaceRef"'):
+        assert tag in block, f"the frame's check doesn't read a point's {tag}"
+    assert '"equipRef" in points' not in block, "the frame's check is skipped where no point has a unit"
 
 
 def test_the_clinical_pages_in_a_browser(app, served):

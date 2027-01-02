@@ -635,6 +635,9 @@ def _page(title: str, body: str) -> str:
             f"</head><body>{body}</body></html>")
 
 
+NO_ADVICE = "This finding no longer carries advice: do not act on it. Ask whoever sent you this link."
+
+
 def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
     """§3.2 items 1, 3 and 6: the unit, the problem, since when and now; the frozen trend with the fault shaded;
     and the forms. Nothing else of the install, and nothing the email didn't say: no site name, no person."""
@@ -656,9 +659,11 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
              f"<p>{escape(f['start_words'][0].upper() + f['start_words'][1:])}. <span class=\"now\">{now_word}</span></p>"]
     if f.get("judged") and f["judged"] != "judged":
         parts.append(f"<p class=\"muted\">Data: {escape(f['judged'])} (the evidence this finding was raised on)</p>")
-    if f["action"]:
+    if f.get("withheld"):  # #408: its rule gives this unit no advice now: none here either (and not why: the mark
+        parts.append(f"<div class=\"card\" id=\"no-advice\"><b>{escape(NO_ADVICE)}</b></div>")  # is the site's)
+    elif f["action"]:
         parts.append(f"<div class=\"card\"><b>Check first:</b> {escape(f['action'])}</div>")
-    bring = _bring(app, f)
+    bring = None if f.get("withheld") else _bring(app, f)
     if bring:  # #566: only where its rule records it
         parts.append(f"<div class=\"card\" id=\"bring\"><b>What to bring:</b> {escape(bring)}</div>")
     if snap and snap.get("no_readings"):  # nothing stored left for the period: said, never an empty chart

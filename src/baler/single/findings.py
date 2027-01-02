@@ -711,7 +711,7 @@ def costs(app, fs: list[dict], now: float, period: tuple | None = None, pricer=N
         if f.get("class") in ("safety", "comfort", "data"):
             out.append({"costed": False, "why": f"{f['class']} findings carry no cost"})
             continue
-        if f.get("kind") != "manual" and gate(f.get("rule_id"), f.get("subject")):  # #408: no cost on it
+        if f.get("kind") != "manual" and gate(f.get("rule_id"), f.get("subject"), f.get("site")):  # #408: no cost on it
             out.append({"costed": False, "why": "withheld: its unit is marked as serving clinical rooms"})
             continue
         if f.get("kind") == "manual" or not f.get("rule_id"):
@@ -3486,7 +3486,7 @@ def _withheld(app, f: dict) -> str | None:
     """#408: the words a finding says when its rule is withheld on its unit (clinical.withheld_gate), else None."""
     from baler.single import clinical
 
-    why = clinical.withheld_gate(app)(f.get("rule_id"), f.get("subject"))
+    why = clinical.withheld_gate(app)(f.get("rule_id"), f.get("subject"), f.get("site"))
     return f"{WITHHELD}: {why}" if why else None
 
 
@@ -3804,7 +3804,7 @@ def listing(app, sc, site: str | None = None, state: str = "open", now: float | 
 
     gate = clinical.withheld_gate(app)  # #408: raised before its unit was marked clinical: kept, not listed
     fs = [f for f in (_row(r) for r in rows) if visible(sc, f) and (f.get("kind") == "manual"
-                                                                     or not gate(f.get("rule_id"), f.get("subject")))]
+                                                                     or not gate(f.get("rule_id"), f.get("subject"), f.get("site")))]
     with _batch(app, fs, now) as pre:  # what judgeable() and the state words read, for all of them (H4)
         tls = fault_dates.timelines(app, fs, now)  # every finding's start, count and hours in a few queries (#475)
         facts = fault_dates.not_now_facts(app, fs, now, tls)  # and what "not now" means for each (#472), likewise

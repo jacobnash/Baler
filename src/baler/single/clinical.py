@@ -14,6 +14,7 @@ On a unit that serves a clinical, lab or collection space (health_safety.serving
 or it supplies air to one that is), an energy-saving rule (health_safety.withheld) gives no finding, no advice and
 no cost. What is already stored is kept: a finding raised before the unit was marked is left out of the findings
 lists and Today, and costs nothing, while the unit stays marked (withheld_gate); taking the mark off shows it again.
+A point that belongs to no unit takes its site's standing (health_safety.protected and covers), here as in the engine.
 
 A site "looks like a hospital" when its name or its building type (primaryFunction) has one of HOSPITAL_WORDS in it.
 Such a site with no unit marked says so on Today: no marking is never "no clinical rooms".
@@ -131,18 +132,21 @@ def rule_units(app) -> dict[str, dict]:
 
 
 def withheld_gate(app):
-    """A function (rule id, unit URI) -> the not-judged reason the rule gives on that unit, or None where it judges
-    it: the one test every reader of stored findings uses for a finding raised before its unit was marked."""
+    """A function (rule id, subject URI, site URI) -> the not-judged reason the rule gives on that subject, or None
+    where it judges it: the one test every reader of stored findings uses for a finding raised before its unit was
+    marked. The subject is a unit, or a point of no unit, which takes its site's standing (health_safety.covers, as
+    the engine's own check: faults._protected)."""
     from baler.single import faults
     from baler.single import health_safety as hs
 
-    serving = _serving(app)
+    prot = faults._protected(app)
     memo: dict = {}
     rules: dict | None = None
 
-    def gate(rule_id, subject) -> str | None:
+    def gate(rule_id, subject, site=None) -> str | None:
         nonlocal rules
-        if not rule_id or not subject or ha.uri_to_ref(subject) not in serving:
+        if not rule_id or not subject or not hs.covers(prot, ha.uri_to_ref(subject), None,
+                                                       ha.uri_to_ref(site) if site else None):
             return None
         if rule_id not in memo:
             rules = rules if rules is not None else faults.rules_and_calcs(app)

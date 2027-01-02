@@ -59,12 +59,17 @@ def marked(rec: dict) -> bool:
     return bool(f) and any(w in f for w in FUNCTIONS)
 
 
-def serving(app) -> set[str]:
-    """The ids of every equip that serves a clinical, lab or collection space (see the module's docstring)."""
+def _places(app) -> dict:
     recs = {}
     for flt in ("site", "space", "equip"):  # (no space records in Baler's own store today: read where a source has them)
         for r in app.backend.read_filter(flt, None):
             recs[_id(r["id"])] = r
+    return recs
+
+
+def serving(app, recs: dict | None = None) -> set[str]:
+    """The ids of every equip that serves a clinical, lab or collection space (see the module's docstring)."""
+    recs = _places(app) if recs is None else recs
     hot = {i for i, r in recs.items() if marked(r)}
     equips = {i for i, r in recs.items() if r.get("equip") is not None}
     out = {e for e in equips if e in hot or _id(recs[e].get("siteRef")) in hot or _id(recs[e].get("spaceRef")) in hot}
@@ -83,6 +88,30 @@ def serving(app) -> set[str]:
                     out.add(u)
                     grew = True
     return out
+
+
+def protected(app) -> set[str]:
+    """What an energy-saving rule must not judge, as ids: every equip that serves a clinical, lab or collection space
+    (serving), every site and space marked as one, and every point whose site can't be found (no siteRef, and no unit,
+    or a unit that doesn't exist or has no site). A point is protected when its own id, its unit (equipRef), its site
+    (siteRef) or its space (spaceRef) is in it (covers): a point with no unit takes its site's standing. On an install
+    with nothing marked it is empty, so nothing changes there; where something is, a point whose site is unknown is
+    taken to be one that serves such a space (the safe side)."""
+    recs = _places(app)
+    out = serving(app, recs)
+    out |= {i for i, r in recs.items() if (r.get("site") is not None or r.get("space") is not None) and marked(r)}
+    if not out:
+        return out
+    sited = {i for i, r in recs.items() if r.get("equip") is not None and _id(r.get("siteRef"))}
+    for p in app.backend.read_filter("point and not siteRef", None):
+        if _id(p.get("equipRef")) not in sited:
+            out.add(_id(p["id"]))
+    return out
+
+
+def covers(prot: set[str], point=None, equip=None, site=None, space=None) -> bool:
+    """Whether a point (or what it raised) with these refs is protected (protected(): `prot`)."""
+    return bool(prot) and any(_id(x) in prot for x in (point, equip, site, space) if x is not None)
 
 
 def text(reason: str) -> str:
