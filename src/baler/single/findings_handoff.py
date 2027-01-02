@@ -411,6 +411,7 @@ def text(app, f: dict, link_url: str | None, sender: str, expires: float | None,
              f" ({f['timeline']['count']} time{'s' if f['timeline']['count'] != 1 else ''})."),
              *([f"Data: {f['judged']} (the evidence this finding was raised on)"]
                if f.get("judged") and f["judged"] != "judged" else []),
+             f"What to check first: {NO_ADVICE}" if f.get("withheld") else
              f"What to check first: {f['action'] or 'no first check recorded yet: ask the sender'}",
              f"Sent by {sender} on {fx.local(now, tz)}. Due: {fx.local(f['due_at'], tz) or 'no due date'}.",
              f"Finding F-{f['number']} at {f['location'].split(',')[0] if f['location'] else 'the site'}."]
@@ -484,6 +485,8 @@ def send(app, fid: int, req: dict, actor: dict, base: str | None, now: float | N
     f = fx.load(app, fid)
     if f["state"] not in fx.OPEN:
         raise fx.FindingError(f"a {fx.WORDS[f['state']].lower()} finding isn't sent", 409)
+    if fx.withheld_gate(app)(f):  # #408: nothing of it is advice now; sending it would hand it on as a job
+        raise fx.FindingError(NOT_SENT, 409)
     snap, frozen = fx.chart_for(app, f, now or time.time())  # #470: the most recent fault period
     png = findings_chart.png(snap) if snap and snap.get("series") else None  # before any change: it can't fail after
     f = fx.act(app, fid, "assign", {"owner_name": name, "owner_email": email, "due": req.get("due"),
@@ -530,6 +533,8 @@ def send(app, fid: int, req: dict, actor: dict, base: str | None, now: float | N
             "link_error": None if url else NO_ADDRESS, "delivery": fx.delivery(detail)}
 
 
+NOT_SHOWN = ("This link's message can't be shown again: it was written before the unit was marked as serving clinical "
+             "rooms, and carries advice its rule no longer gives there")
 HELD_MAX = 2000  # links whose address and text this server holds to show again; the oldest go first
 _HELD_LOCK = threading.RLock()
 
@@ -557,6 +562,8 @@ def message(app, fid: int, lid: int, now: float | None = None) -> dict:
         raise fx.FindingError("this link was withdrawn: send the finding again for a new one", 410)
     if row[1] <= now:
         raise fx.FindingError("this link has expired: send the finding again for a new one", 410)
+    if fx.withheld_gate(app)(fx.load(app, fid)):  # #408: the text held was written before its unit was marked
+        raise fx.FindingError(NOT_SHOWN, 410)
     got = _held(app).get(lid)
     if got is None:
         raise fx.FindingError("this link can't be shown again: only its fingerprint is stored, and Baler has "
@@ -635,6 +642,13 @@ def _page(title: str, body: str) -> str:
             f"</head><body>{body}</body></html>")
 
 
+NO_ADVICE = "This finding no longer carries advice: do not act on it. Ask whoever sent you this link."
+NOT_WATCHED = ("Baler no longer checks this unit for this problem, so it won't confirm the repair from the data: "
+               "whoever sent you this link confirms it.")
+NOT_SENT = ("This finding isn't sent: its unit is now marked as serving clinical rooms, so its rule gives it no advice "
+            "to hand on")
+
+
 def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
     """§3.2 items 1, 3 and 6: the unit, the problem, since when and now; the frozen trend with the fault shaded;
     and the forms. Nothing else of the install, and nothing the email didn't say: no site name, no person."""
@@ -656,9 +670,11 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
              f"<p>{escape(f['start_words'][0].upper() + f['start_words'][1:])}. <span class=\"now\">{now_word}</span></p>"]
     if f.get("judged") and f["judged"] != "judged":
         parts.append(f"<p class=\"muted\">Data: {escape(f['judged'])} (the evidence this finding was raised on)</p>")
-    if f["action"]:
+    if f.get("withheld"):  # #408: its rule gives this unit no advice now: none here either (and not why: the mark
+        parts.append(f"<div class=\"card\" id=\"no-advice\"><b>{escape(NO_ADVICE)}</b></div>")  # is the site's)
+    elif f["action"]:
         parts.append(f"<div class=\"card\"><b>Check first:</b> {escape(f['action'])}</div>")
-    bring = _bring(app, f)
+    bring = None if f.get("withheld") else _bring(app, f)
     if bring:  # #566: only where its rule records it
         parts.append(f"<div class=\"card\" id=\"bring\"><b>What to bring:</b> {escape(bring)}</div>")
     if snap and snap.get("no_readings"):  # nothing stored left for the period: said, never an empty chart
@@ -688,11 +704,12 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
         said = "".join(f"<br><b>{escape(label)}:</b> {escape(str(text))}" for label, text in fx.repair_says(c))  # #483
         parts.append(f"<div class=\"card\">Reported fixed on "
                      f"{escape(fx.local(c.get('at'), tz) or '')}.{said}<br>" + (
+                         escape(NOT_WATCHED) if f.get("withheld") else  # #408: its rule no longer checks it
                          escape(_persists(j) + ".") if j.get("persists") else
                          "Baler is watching the data to confirm it stays fixed." if j["ok"] else
                          escape(_not_judged(j)[:1].upper() + _not_judged(j)[1:] + ": " + j["clock"]) + (  # #632: "EST"
                              "" if j["restarts"] else " until its data comes back, then it restarts") + ".") + "</div>")
-        parts.append(_after_repair(app, f, j))
+        parts.append("" if f.get("withheld") else _after_repair(app, f, j))
     else:
         parts.append(f"<div class=\"card\">{escape(fx.WORDS[f['state']])}.</div>")
     parts.append(_notes_part(app, link, f, token, tz))
@@ -809,7 +826,7 @@ def register(app) -> None:
             tz = fx.site_tz(app, f["site"] or None)
             # #479: what each one's email did, from its "sent" event; and whether it can be shown again
             sent = {(e["detail"] or {}).get("link"): e["detail"] for e in fx.history(app, f["id"]) if e["action"] == "sent"}
-            kept = _held(app)
+            kept = {} if fx.withheld_gate(app)(f) else _held(app)  # #408: its text carries advice withheld since
             send_json(h, 200, [{**x, **{f"{k}_local": fx.local(x[k], tz) for k in ("created_at", "expires_at", "revoked_at",
                                                                                  "last_used_at")},
                                 "delivery": fx.delivery(sent.get(x["id"])), "can_show": x["id"] in kept}
@@ -894,7 +911,9 @@ def register(app) -> None:
             fx.act(app, f["id"], "fixed", {**req, "by": link["name"]}, holder(link))
             with app.pool.connection() as conn:
                 used(conn, link, time.time())
-            done = "Thank you: recorded as fixed. Baler will watch the data to confirm it stays fixed."
+            # #408: a withheld finding's rule no longer checks its unit: Baler watches nothing for it
+            done = f"Thank you: recorded as fixed. {NOT_WATCHED}" if fx.withheld_gate(app)(f) else \
+                "Thank you: recorded as fixed. Baler will watch the data to confirm it stays fixed."
             status = 200
         except fx.FindingError as exc:
             done, status = f"Not recorded: {exc}", exc.status if exc.status in (400, 409) else 400

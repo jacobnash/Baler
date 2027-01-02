@@ -323,6 +323,7 @@ ROUTES = {
     ("POST", "/points/list/match"): SCOPED,
     ("GET", "/records/edits"): SCOPED,
     ("GET", "/records/search"): SCOPED,
+    ("GET", "/records/clinical"): SCOPED,  # #408: a unit or site the caller may see, counted over theirs only
     ("GET", "/records/units"): GLOBAL,
     ("GET", "/records/templates"): GLOBAL,
     ("POST", "/records/templates"): GLOBAL,

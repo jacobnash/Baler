@@ -1213,7 +1213,8 @@
         h("td", { class: "num" }, !r.money ? "" : r.money.value == null ? "no tariff" : `about ${fmt2(r.money.value)} ${r.money.currency}`),
         h("td", {}, (r.running || []).map((u) => h("div", {}, `${u.dis}: on ${fmt1(u.hours_on)} of ${fmt1(u.hours)} h`)),
           (r.findings || []).map((f) => h("div", {}, h("a", { href: `#findings/${f.id}` }, `F-${f.number}`), ` ${f.title}: happening through the closure`)),
-          r.running && !r.running.length && !r.findings.length ? "no unit's run status or finding shows it" : ""),
+          r.running && !r.running.length && !r.findings.length ? "no unit's run status or finding shows it" : "",
+          r.left_out ? h("div", { class: "small muted", "data-left-out": r.left_out.units }, r.left_out.says) : ""),
         h("td", { class: "small", style: "white-space:normal;min-width:16em" }, r.why || `On ${plural(r.days, "closed weekday")} it used ${fmt1(r.actual_day_kwh)} kWh a day, against ${fmt1(r.working_day_kwh)} on a working day and ${fmt1(r.shut_day_kwh)} on ${r.compared_with} (${plural(r.compared_days, "day")}).`,
           r.caution ? h("div", { class: "warn" }, `${r.caution}.`) : "")))))), h("p", { class: "small muted" }, says, " Extra cost is at the energy rate, without demand or fixed charges."));
   });
@@ -2165,6 +2166,8 @@
     if (r.site) siteWeather(r);
     $("#unit-past").replaceChildren();
     if (r.equip) unitPast(r);
+    $("#unit-clinical").replaceChildren();
+    if (r.equip || r.site) clinicalCard(r);
     recTools(r);
     controls(r);
   }
@@ -2191,6 +2194,7 @@
     const facts = d.unit_facts.filter((x) => x.value);
     box.replaceChildren(h("div", { class: "card", id: "unit-past-card" }, h("h3", {}, "Past faults and repairs"),
       facts.length ? h("p", { class: "small", id: "unit-past-facts" }, facts.flatMap((x, i) => [i ? " · " : "", h("b", {}, `${x.label}: `), x.value])) : null,
+      d.withheld ? h("p", { class: "small muted", id: "unit-past-withheld" }, `${d.withheld.says}.`) : null, // #408
       d.faults.length ? h("table", { class: "grid small wrap-cells", id: "unit-past-faults" },
         h("thead", {}, h("tr", {}, ["Fault", "How often", "Now"].map((x) => h("th", {}, x)))),
         h("tbody", {}, d.faults.map((f) => h("tr", { class: f.repeat ? "repeat" : "" }, h("td", {}, ref(f), ` ${f.title}`),
@@ -2198,6 +2202,25 @@
         : h("p", { class: "muted small" }, "No faults or repairs recorded for this unit."),
       d.entries.length ? h("table", { class: "grid small wrap-cells", id: "unit-past-list" }, h("tbody", {}, d.entries.map((e) =>
         h("tr", { "data-kind": e.kind }, h("td", {}, e.at_local), h("td", {}, what(e)))))) : null));
+  }
+
+  // #408: the room a unit serves and the energy and setback rules withheld on it; a site's units marked, or a site that
+  // looks like a hospital with none marked (GET /records/clinical)
+  async function clinicalCard(r) {
+    const box = $("#unit-clinical"), ok = latest("unit-clinical");
+    let c;
+    try { ({ data: c } = await api("GET", `/records/clinical?${new URLSearchParams({ id: "@" + refVal(r.id) })}`)); } catch (e) {
+      if (ok() && P.shown === r) box.replaceChildren(h("p", { class: "error" }, `Clinical rooms: ${e.message}`));
+      return;
+    }
+    if (!ok() || P.shown !== r) return;
+    if (c.kind === "site" && !c.says) return;
+    const warn = c.kind === "site" ? c.unmarked_hospital : c.serves_clinical;
+    box.replaceChildren(h("div", { class: "card", id: "unit-clinical-card" }, h("h3", {}, "Clinical rooms"),
+      c.kind === "unit" ? h("p", { id: "unit-room" }, h("b", {}, "Room served: "), c.room_type) : null,
+      h("p", { class: warn ? "warn" : "small muted", id: "unit-clinical-says" }, c.says),
+      (c.withheld || []).length ? h("ul", { class: "small", id: "unit-withheld" }, c.withheld.map((x) => h("li", { "data-rule": x.rule_id }, x.rule))) : null,
+      c.can_mark ? h("p", { class: "small muted" }, "Change it with Edit tags, Room served. Each change is kept with who made it and when (Tag edits).") : null));
   }
 
   // a site's weather (#536): where it comes from, what goes missing without it, and the site's own outdoor air sensors
@@ -2749,6 +2772,16 @@
     const facts = r.equip ? UNIT_FACTS.map(([tag, label]) => h("label", {}, `${label} `, h("input", { "data-fact": tag, value: typeof r[tag] === "string" ? r[tag] : "",
       "data-orig": typeof r[tag] === "string" ? r[tag] : "", size: 40, maxlength: 1000 }))) : [];
     const factTags = new Set(facts.length ? UNIT_FACTS.map(([t]) => t).filter((t) => r[t] == null || typeof r[t] === "string") : []);
+    // #408: the room a unit serves, from a fixed list (GET /records/clinical), stored as its clinical tag
+    let rooms = null;
+    if (r.equip) {
+      try { rooms = (await api("GET", `/records/clinical?${new URLSearchParams({ id: "@" + refVal(r.id) })}`)).data; } catch { rooms = null; }
+      if (!shown()) return;
+    }
+    const room = rooms ? h("select", { id: "rec-room", "data-orig": rooms.room_type },
+      (rooms.room_types.includes(rooms.room_type) ? rooms.room_types : [rooms.room_type, ...rooms.room_types]).map((x) =>
+        h("option", { value: x, selected: x === rooms.room_type }, x))) : null;
+    if (room) factTags.add("clinical");
     const keys = Object.keys(r).filter((k) => !RESERVED.has(k) && !factTags.has(k)).sort();
     const name = h("input", { name: "dis", value: r.dis || "", size: 40 });
     const tbody = h("tbody", {}, keys.map((k) => {
@@ -2762,6 +2795,7 @@
     const save = h("button", { type: "button", class: "primary", id: "rec-save" }, "Save");
     const msg = panel(`Edit ${recKind(r)}`, h("label", {}, "Name ", name),
       facts.length ? h("div", { class: "unit-facts" }, ...facts) : null,
+      room ? h("label", {}, "Room served ", room, h("span", { class: "small muted" }, " energy and setback advice is withheld on a unit that serves a clinical room")) : null,
       h("table", { class: "grid small" }, tbody), h("div", { class: "row" }, add), h("div", { class: "row" }, save, " "));
     const edits = () => {
       const set = {}, remove = [];
@@ -2774,6 +2808,9 @@
         const inp = lab.querySelector("input"), v = inp.value.trim();
         if (v === inp.dataset.orig) continue;
         if (v) set[inp.dataset.fact] = v; else remove.push(inp.dataset.fact);
+      }
+      if (room && room.value !== room.dataset.orig) {
+        if (room.value === rooms.room_types[0]) remove.push("clinical"); else set.clinical = room.value;
       }
       return { set: Object.assign(set, parseTags(add.value)), remove };
     };
@@ -3349,6 +3386,8 @@
         // its health and safety check couldn't decide: not judged on clinical, lab and collection equipment
         r.health_safety && r.health_safety.says ? h("div", { class: "warn small hs-undecided" }, r.health_safety.says) : null,
         r.description ? h("div", { class: "small rule-desc" }, r.description) : null, ruleCountsOf(r),
+        // #408: held back from units that serve clinical rooms: on how many of the reader's units, and why
+        ruleCounts && (ruleCounts.withheld || {})[r.id] ? h("div", { class: "warn small rule-withheld" }, ruleCounts.withheld[r.id].says) : null,
         // the Haystack filter is for whoever maintains the rule: there, not in the way
         r.filter ? h("details", { class: "small muted rule-filter" }, h("summary", {}, "which points"),
           h("span", { class: "mono" }, r.filter)) : null, runOut),

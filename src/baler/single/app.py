@@ -115,6 +115,7 @@ class App:
             audit_log,
             calc_library,
             calcs,
+            clinical,
             committee,
             compare,
             connectors,
@@ -156,7 +157,7 @@ class App:
             writes,
         )
 
-        for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, jobs, notify, weather, sources, history_load, site_calendar,
+        for mod in (script, site_settings, alarms, calcs, calc_library, analysis, faults, findings, findings_handoff, findings_morning, findings_export, findings_pdf, rule_library, rule_packs, edit, clinical, jobs, notify, weather, sources, history_load, site_calendar,
                     energy, occupancy, savings, compare, shutdown, measured, committee, evidence, exports, kpis, mutes, dashboards,
                     writes, connectors, points_list, fieldconn, audit_log, person_access, system_page, security_page, tagwork, tagsuggest, ui, api_docs):
             mod.register(self)

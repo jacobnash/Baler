@@ -78,13 +78,22 @@ def data(app, rng: str, sites: list | None) -> dict:
     ids = {access.to_uri(s) for s in (sites or per)}
     fixed, still = {}, {}
     with app.pool.connection() as conn:
-        found = conn.execute("SELECT site, class, state, fixed_at, CASE WHEN json_valid(measure) THEN json_extract(measure, '$.annual_cost') END FROM findings").fetchall()
+        found = conn.execute("SELECT site, class, state, fixed_at, CASE WHEN json_valid(measure) THEN json_extract(measure, '$.annual_cost') END, "
+                             "kind, rule_id, subject FROM findings").fetchall()
     by_site: dict[str, list] = {}
-    for site, cls, state, at, annual in found:
+    gate, withheld = fx.withheld_gate(app), 0
+    for site, cls, state, at, annual, kind, rule_id, subject in found:
         if site not in ids:
             continue
+        in_fixed = state in ("fixed", "verified") and at and \
+            a.isoformat() <= (ranges.iso(at, fx.site_tz(app, site)) or "")[:10] <= b.isoformat()
+        if not in_fixed and state not in fx.OPEN:  # in no count here, withheld or not
+            continue
+        if gate({"site": site, "kind": kind, "rule_id": rule_id, "subject": subject}):  # #408: as the findings list;
+            withheld += 1  # "left out" counts only one a count here would otherwise hold
+            continue
         n = by_site.setdefault(site, [0, 0])
-        if state in ("fixed", "verified") and at and a.isoformat() <= (ranges.iso(at, fx.site_tz(app, site)) or "")[:10] <= b.isoformat():
+        if in_fixed:
             fixed[cls] = fixed.get(cls, 0) + 1
             n[0] += 1
             _add(saved, cur.get(site), annual)
@@ -106,7 +115,7 @@ def data(app, rng: str, sites: list | None) -> dict:
     return {"not_measured": measured.says(app, [r["site"] for r in rows]), "budget": budget, "first": a.isoformat(), "last": b.isoformat(), "days": days, "rows": rows, "area_unit": unit, "cost": cost,
             "kwh": sum(r["kwh"] or 0 for r in rows), "compared": len(both),
             "change_pct": 100 * (sum(r["day"] for r in both) / sum(r["day_before"] for r in both) - 1) if both else None,
-            "fixed": fixed, "open": still, "part_cost": part, "saved": saved, "could": could, "zones": sorted({p["tz"] for p in per.values()})}
+            "fixed": fixed, "open": still, "withheld": withheld, "part_cost": part, "saved": saved, "could": could, "zones": sorted({p["tz"] for p in per.values()})}
 
 
 def _change(day, before) -> str:
@@ -154,7 +163,9 @@ def render(d: dict) -> str:
             + (f"<p class=note>* Doubtful meter readings, or readings for only part of the period: {e(', '.join(dict.fromkeys(odd + short)))}. A total with these in it is a low or uncertain one.</p>" if odd or short else "")
             + "<h2>Problems</h2>"
             f"<p>Fixed in the period: {_count(d['fixed'])}. Still open: {_count(d['open'])}. <a href=\"/ui/#findings\">See each one</a>.</p>"
-            "<h2>Savings</h2>"
+            + (f"<p class=note>Left out: {d['withheld']} problem{'s' if d['withheld'] != 1 else ''} raised before its unit was marked as serving "
+               "clinical rooms. Its rule gives such a unit no advice and no cost, so it is in no count or saving here.</p>" if d.get("withheld") else "")
+            + "<h2>Savings</h2>"
             f"<p><b>Estimated</b>, not measured: {yearly(d['saved'])} from what was fixed; {yearly(d['could'])} still to be had from what is open. "
             "These are the yearly figures people entered on each problem. <b>Measured</b>: none on this page. <a href=\"/ui/#energy\">Compare a building with its own baseline</a> to measure one.</p>"
             f"<p class=note>{e(' '.join(d['not_measured']))}</p>"
