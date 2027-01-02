@@ -9,6 +9,7 @@ AREAS = {
     "audit_log": "The audit: who did what, in one place, as a download, and sent to a log server.",
     "app": "Signing in, users, API keys, sessions, the server's health, and readings sent in or read back.",
     "calc_library": "Ready-made calculations to add and then change like any other.",
+    "clinical": "Which units serve clinical rooms, and the energy and setback advice held back from them.",
     "calcs": "Calculations: points and KPIs worked out from other points, kept up to date, with every change recorded.",
     "connectors": "BACnet and Modbus devices, reached through the BACnet driver this server runs.",
     "dashboards": "Dashboards, and the reports made from them.",
@@ -155,7 +156,9 @@ ROUTES = {
                            "each as its own action takes it (not a duplicate, nor a repair report). Answers which were "
                            "done and which refused, with why. Operators and admins.",
     "GET /findings/by-rule": "?days=90: per rule and site, the findings it raised over the past days and how they ended "
-                             "(confirmed fixed, false finding, by design or accepted, open), for the sites you reach.",
+                             "(confirmed fixed, false finding, by design or accepted, open), for the sites you reach; "
+                             "and, under withheld, each energy or setback rule held back from units that serve "
+                             "clinical rooms: on how many of your units, and why.",
     "GET /findings/by-unit": "?equip=: one unit's past faults and repairs, newest first: when each fault came and "
                              "ended, what was found and done and whether the repair held, the notes left on them, and "
                              "how often each fault came and the most days in a row it was on. Only the findings you "
@@ -290,6 +293,10 @@ ROUTES = {
     **{f"{m} /connectors/bacnet/api/write": "Always refused. Send commands with POST /writes, which checks and records them."
        for m in ("POST", "PATCH", "DELETE")},
     # records, tagging, pages, commands
+    "GET /records/clinical": "?id=: for a unit, the room it serves (set with PATCH /records, tag clinical: one of the "
+                             "room types listed, or no tag for not clinical), why it counts as clinical and the energy "
+                             "and setback rules held back from it; for a site, how many of its units are marked and "
+                             "whether it looks like a hospital with none marked. Only records you may see.",
     "GET /records/search": "?q=: the records you may see whose name holds every word, in any order and case; when there are none, "
                            "points and equipment tagged as that kind. The first 8 different words are read. "
                            "{rows, more, by: name or kind, none: what was searched, when nothing was found}.",

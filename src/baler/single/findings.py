@@ -698,17 +698,21 @@ def costs(app, fs: list[dict], now: float, period: tuple | None = None, pricer=N
     for the whole list). Not costed only for a true reason, said: its class carries no cost, it was raised by hand,
     its rule has no cost model, its site has no tariff (or no rate, or no size), or no fault period of it is stored."""
     from baler import haystack_api as ha
-    from baler.single import fault_cost, faults
+    from baler.single import clinical, fault_cost, faults
 
     pricer = pricer or fault_cost.Pricer(app)
     out: list[dict | None] = []
     keys, todo = [], []
+    gate = clinical.withheld_gate(app)
     for i, f in enumerate(fs):
         site = f.get("site") or None
         tariff = pricer.tariff(ha.uri_to_ref(site)) if site else {}
         base = {"tariff": _tariff_text(tariff)}
         if f.get("class") in ("safety", "comfort", "data"):
             out.append({"costed": False, "why": f"{f['class']} findings carry no cost"})
+            continue
+        if f.get("kind") != "manual" and gate(f.get("rule_id"), f.get("subject")):  # #408: no cost on it
+            out.append({"costed": False, "why": "withheld: its unit is marked as serving clinical rooms"})
             continue
         if f.get("kind") == "manual" or not f.get("rule_id"):
             out.append({**base, "costed": False, "why": "raised by hand: no rule, so no cost model to cost it"})
@@ -3470,12 +3474,23 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
            "at_fault": at_fault(app, f),  # #481: the point at fault by name
            "wontfix_words": wontfix_words(f),  # #482: why it was closed as won't fix
            "duplicate_of": _ref_of(app, f["duplicate_of"], claims) if f.get("duplicate_of") else None,  # #406
+           # #408: its rule is withheld on its unit, marked clinical since: no advice, no cost (the lists leave it out)
+           "withheld": None if f.get("kind") == "manual" else _withheld(app, f),
            # #483: the last repair reported, both its texts labelled
            "repair": {"by": f["correction"].get("by"), "at_local": local(f["correction"].get("at"), tz),
                       "says": repair_says(f["correction"])} if f.get("correction") else None}
     return _public_rest(app, f, claims, now, full, with_duration, out, tl, tz, tune)
 
 
+def _withheld(app, f: dict) -> str | None:
+    """#408: the words a finding says when its rule is withheld on its unit (clinical.withheld_gate), else None."""
+    from baler.single import clinical
+
+    why = clinical.withheld_gate(app)(f.get("rule_id"), f.get("subject"))
+    return f"{WITHHELD}: {why}" if why else None
+
+
+WITHHELD = "Withheld: its unit is now marked as serving clinical rooms, so this rule gives it no advice and no cost"
 HIDDEN_REF = "a finding you cannot open"  # #406: a duplicate's other finding, outside what the caller may see
 
 
@@ -3785,9 +3800,11 @@ def listing(app, sc, site: str | None = None, state: str = "open", now: float | 
     with app.pool.connection() as conn:
         rows = conn.execute(f"SELECT {', '.join(COLS)} FROM findings {'WHERE ' + ' AND '.join(where) if where else ''} "
                             "ORDER BY site, number LIMIT ? OFFSET ?", args).fetchall()
-    from baler.single import fault_dates
+    from baler.single import clinical, fault_dates
 
-    fs = [f for f in (_row(r) for r in rows) if visible(sc, f)]
+    gate = clinical.withheld_gate(app)  # #408: raised before its unit was marked clinical: kept, not listed
+    fs = [f for f in (_row(r) for r in rows) if visible(sc, f) and (f.get("kind") == "manual"
+                                                                     or not gate(f.get("rule_id"), f.get("subject")))]
     with _batch(app, fs, now) as pre:  # what judgeable() and the state words read, for all of them (H4)
         tls = fault_dates.timelines(app, fs, now)  # every finding's start, count and hours in a few queries (#475)
         facts = fault_dates.not_now_facts(app, fs, now, tls)  # and what "not now" means for each (#472), likewise
@@ -3995,8 +4012,12 @@ def register(app) -> None:
             return
         until = time.time()
         since = until - days * 86400
+        from baler.single import clinical
+
+        sc = access.scope(app, claims)
         send_json(h, 200, {"from": since, "to": until, "days": days, "outcomes": OUTCOMES,
-                           "rules": by_rule(app, access.scope(app, claims), since, until)})
+                           "rules": by_rule(app, sc, since, until),
+                           "withheld": clinical.withheld_by_rule(app, sc)})  # #408: on how many clinical units
 
     @app.route("GET", "/findings/by-unit")
     def get_by_unit(h, app, path, query, body):

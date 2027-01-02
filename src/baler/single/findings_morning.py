@@ -427,7 +427,7 @@ def _connection_notices(app, site: str, tz: str) -> list[dict]:
 
 
 def morning(app, claims: dict, site: str | None = None, now: float | None = None, record: bool = True) -> dict:
-    from baler.single import access, unit_health
+    from baler.single import access, clinical, unit_health
 
     now = now or time.time()
     sc = access.scope(app, claims)
@@ -566,6 +566,8 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
                    "notices": told,
                    "connectors_link": "#connectors" if told and can_act and not access.limited(sc) else None},
         "marks": marks, "can_act": can_act,
+        # #408: units marked as serving clinical rooms here, or a site that looks like a hospital with none marked
+        "clinical": clinical.for_today(app, uri),
         "who_can_act": None if can_act else "read-only: an operator or admin can acknowledge, send, snooze or close these",
     }
 

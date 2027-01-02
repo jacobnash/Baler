@@ -174,6 +174,12 @@ def _command_guard(h, claims: dict, tags, removes=None) -> list[str] | None:
     if removes and not isinstance(removes, list):
         send_json(h, 400, {"error": "remove is [tag, ...]; nothing was changed"})
         return None
+    from baler.single import clinical
+
+    bad = clinical.check_value(tags)  # #408: the room a unit serves is one of the room types, or no tag
+    if bad:
+        send_json(h, 400, {"error": bad + "; nothing was changed"})
+        return None
     got, gone = command_tags(tags or {}), command_removals(removes or [])
     if (got or gone) and claims.get("role") != "admin":
         send_json(h, 403, {"error": command_refusal(", ".join(got)) if got else

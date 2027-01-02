@@ -627,6 +627,7 @@ NO_ANSWER = {
     "/sources/{id}/report": "a source's: the fixture has none (404)",
     "/findings/logo": "the PDF's logo: none uploaded (404)",
     "/findings/by-unit": "a unit's past faults and repairs: needs its equip id (400)",
+    "/records/clinical": "the clinical rooms a unit or site serves: needs its id (400)",
     "/findings/{n}/links/{n}/message": "a hand-off link's message: the filled-in id is no link of this finding (404)",
     "/auth/users/{id}/access": "a person's: the fixture's ids are none (404). It gives a finding's number and title, no state",
     **{k: "the tagging workbench needs an equip or point id (404)" for k in (

@@ -265,6 +265,7 @@ ACCESS = {
     ("POST", "/records/bulk"): "operator",
     ("GET", "/records/edits"): "viewer",
     ("GET", "/records/search"): "viewer",
+    ("GET", "/records/clinical"): "viewer",
     ("GET", "/records/units"): "viewer",
     ("GET", "/records/templates"): "viewer",
     ("POST", "/records/templates"): "operator",

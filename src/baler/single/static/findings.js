@@ -67,6 +67,8 @@
         m.since.who ? ` (last shift: ${m.since.who})` : ` (${m.since.why})`, " · ",
         h("b", {}, `${hd.units} units`), `: ${hd.words}`),
       m.who_can_act ? h("p", { class: "muted small" }, m.who_can_act) : null,
+      // #408: the units here marked as serving clinical rooms, or a site that looks like a hospital with none marked
+      m.clinical ? h("p", { class: m.clinical.unmarked_hospital ? "warn" : "small", id: "mv-clinical" }, m.clinical.says) : null,
       systemLine(m), notesBlock(m), actionNow(m), zonesBlock(m), overridesBlock(m), topBlock(m), cameBack(m), cantVouch(m), totalsBlock(m),
       sinceBlock(m)];
     box.replaceChildren(...parts.filter(Boolean));
@@ -534,6 +536,8 @@
       f.unit_facts ? h("p", { id: "finding-unit-facts", class: "small" }, f.unit_facts.some((x) => x.value)
         ? f.unit_facts.flatMap((x, i) => [i ? " · " : "", h("b", {}, `${x.label}: `), x.value || h("span", { class: "muted" }, "not recorded")])
         : h("span", { class: "muted" }, "Location, make, model and serial number: not recorded (the unit's record editor, or the tagging file, holds them).")) : null,
+      // #408: its unit is marked as serving clinical rooms since: this rule gives it no advice and no cost
+      f.withheld ? h("p", { class: "warn", id: "finding-withheld" }, f.withheld) : null,
       h("p", {}, h("b", {}, f.state_word), " · ", f.sentence, f.snoozed ? ` · snoozed until ${f.snooze_local}` : ""),
       // #469: a mute on its alarms (Alarms page): not notified until then; a mute is not the finding's snooze
       (f.alarm_mutes || []).length ? h("p", { class: "small muted", id: "finding-alarm-mutes" }, f.alarm_mutes.map((m) =>
