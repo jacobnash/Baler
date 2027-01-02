@@ -22,6 +22,9 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   check((await p.textContent("#finding-at-fault")) === "At fault: AHU-1 heating valve", "the finding names its point at fault");
   await p.waitForSelector("#finding-chart + .chart-legend", { timeout: T });
   check((await p.textContent("#finding-chart + .chart-legend")).includes("AHU-1 heating valve (flagged)"), "its chart names the flagged line");
+  // #456: the evidence says what it checked of the rule's inputs (this rule's code reads none beside its target)
+  await p.waitForSelector("#finding-inputs", { timeout: T });
+  check((await p.textContent("#finding-inputs")) === "The rule reads no input beside the flagged point.", "the evidence says which inputs it checked");
 
   // #632: filters chosen on the list before (Closed, one won't-fix reason) are not carried into a rule's count
   await p.goto(`${BASE}/ui/#findings`);
