@@ -69,7 +69,7 @@
       m.who_can_act ? h("p", { class: "muted small" }, m.who_can_act) : null,
       // #408: the units here marked as serving clinical rooms, or a site that looks like a hospital with none marked
       m.clinical ? h("p", { class: m.clinical.unmarked_hospital ? "warn" : "small", id: "mv-clinical" }, m.clinical.says) : null,
-      systemLine(m), notesBlock(m), actionNow(m), zonesBlock(m), overridesBlock(m), topBlock(m), cameBack(m), cantVouch(m), totalsBlock(m),
+      systemLine(m), causesBlock(m), notesBlock(m), actionNow(m), zonesBlock(m), overridesBlock(m), topBlock(m), cameBack(m), cantVouch(m), totalsBlock(m),
       sinceBlock(m)];
     box.replaceChildren(...parts.filter(Boolean));
   }
@@ -114,6 +114,25 @@
       s.words || "", s.count ? [" · ", h("a", { href: s.link || "#findings/system" }, "details")] : null,
       s.connectors_link ? [" · ", h("a", { href: s.connectors_link, id: "mv-system-connectors" }, "Connectors")] : null);
   }
+
+  // #397: a data feed that stopped, said once: how many findings and units wait on it, each listed under it
+  const plural = (n, one) => `${n} ${one}${n !== 1 ? "s" : ""}`;
+  function causesBlock(m) {
+    const cs = m.causes || [];
+    if (!cs.length) return null;
+    return h("section", { class: "card mv-block", id: "mv-causes" }, h("h2", { class: "sub" }, "Stopped data feeds"),
+      cs.map((c) => {
+        const n = c.findings.length, u = c.units.length;
+        const waits = [n ? `${plural(n, "finding")} waiting on it` : "", u ? `${plural(u, "unit")} not reporting on it` : ""].filter(Boolean).join(", ");
+        return h("details", { class: "mv-cause", "data-cause": c.key },
+          h("summary", {}, h("a", { href: `#findings/${c.finding.id}` }, h("b", {}, c.title)), `: ${c.words} · `, h("span", { class: "mv-cause-count" }, waits)),
+          n ? h("ol", { class: "mv-list" }, c.findings.map((x) => findingRow(x))) : null,
+          u ? h("ul", { class: "small mv-cause-units" }, c.units.map((x) => h("li", { "data-unit": x.equip }, h("b", {}, x.dis), `: ${x.words}`))) : null);
+      }));
+  }
+  // the units of a list that are on a stopped feed, one line a feed, said where the list is: "12 units on <feed>"
+  const onFeeds = (m, us, words) => (m.causes || []).map((c) => [c, us.filter((u) => u.waiting_on === c.key).length])
+    .filter(([, k]) => k).map(([c, k]) => h("li", { class: "mv-on-feed", "data-cause": c.key }, h("b", {}, c.title), `: ${plural(k, "unit")} ${words} (listed under it in Stopped data feeds)`));
 
   function notesBlock(m) {
     const list = m.notes.map((n) => h("div", { class: "mv-note", "data-note": n.id },
@@ -168,7 +187,8 @@
     // #472: a fault not on now is one of four things, each said by its own short word (fault_dates.not_now)
     const notNow = { stopped: "stopped", unit_off: "unit off", cannot_check: "can't check", rule_changed: "rule changed" };
     const byState = t.left_out_not_now;
-    const parts = Object.keys(words).filter((k) => left[k] > 0).map((k) => `${left[k]} ${words[k]}`)
+    const parts = (t.waiting > 0 ? [`${t.waiting} waiting on a stopped data feed (listed under it)`] : [])
+      .concat(Object.keys(words).filter((k) => left[k] > 0).map((k) => `${left[k]} ${words[k]}`))
       .concat(byState ? Object.keys(notNow).filter((k) => byState[k] > 0).map((k) => `${byState[k]} ${notNow[k]}`)
         : left["not_now"] > 0 ? [`${left["not_now"]} not on now`] : []);  // a reply without the split: never dropped
     return parts.length ? `Not shown: ${parts.join(", ")}. ` : "";
@@ -177,12 +197,12 @@
   function topBlock(m) {
     const t = m.top_of;
     const head = `Top findings (${t.shown} of ${t.of})`;
-    if (!m.top.length) return card(head, h("p", { class: "muted small" }, "No open findings to show."));
     const left = notShown(t);
+    if (!m.top.length && !left) return card(head, h("p", { class: "muted small" }, "No open findings to show."));
     // #420: what the cap held back cannot be missed when it is on now or raised by hand, and its link opens exactly
     // those findings, at this site
     const lo = t.left_out || {}, n = (t.left_out_ids || []).length;
-    return card(head, h("ol", { class: "mv-list", id: "mv-top" }, m.top.map((x) => findingRow(x))),
+    return card(head, m.top.length ? h("ol", { class: "mv-list", id: "mv-top" }, m.top.map((x) => findingRow(x))) : null,
       left ? h("p", { class: lo.now || lo.by_hand ? "warn mv-left-out" : "small mv-left-out", id: "mv-left-out" }, h("b", {}, left),
         h("a", { href: t.link || "#findings" }, n ? `Show ${n === 1 ? "it" : `these ${n}`} in Findings` : "See them in Findings")) : null,
       h("p", { class: "small muted" }, `Ranked: ${t.rule}. `, h("a", { href: "#findings" }, "All findings")));
@@ -199,7 +219,8 @@
     // #389: in plain words, and what it means: never healthy, never a fault
     return h("section", { class: "card mv-block", id: "mv-not-checked" }, h("h2", { class: "sub" }, "Not checked"),
       h("p", { class: "small muted" }, "Baler cannot say these units are working: they are not reporting, or their checks cannot run now. They are not counted as healthy or as faults."),
-      h("ul", { class: "mv-list small" }, m.cant_vouch.map((u) => h("li", {}, h("b", {}, u.dis), `: ${u.words}`))));
+      h("ul", { class: "mv-list small" }, onFeeds(m, m.cant_vouch, "not reporting"),
+        m.cant_vouch.filter((u) => !u.waiting_on).map((u) => h("li", {}, h("b", {}, u.dis), `: ${u.words}`))));
   }
 
   function totalsBlock(m) {
@@ -228,7 +249,11 @@
     const lines = [["Came back", k.came_back], ["Came back on", k.came_back_on || []], ["Reported fixed", k.reported_fixed],
       ["Cleared", k.cleared], ["New", k.new], ["Found in past readings, not new", k.found_in_history || []],
       ["Done by the last shift", k.done_by_last_shift]].filter(([, xs]) => xs && xs.length);
-    const quiet = k.went_quiet.length ? h("li", {}, h("b", {}, "Went quiet: "), k.went_quiet.map((u) => `${u.dis} (${u.last_local})`).join(", ")) : null;
+    // #397: the units on a stopped feed, one line a feed
+    const alone = k.went_quiet.filter((u) => !u.waiting_on);
+    const fed = onFeeds(m, k.went_quiet, "went quiet");
+    const quiet = k.went_quiet.length ? h("li", {}, h("b", {}, "Went quiet: "), alone.map((u) => `${u.dis} (${u.last_local})`).join(", "),
+      fed.length ? h("ul", {}, fed) : null) : null;
     if (!lines.length && !quiet) return card("Since last shift", h("p", { class: "muted small" }, "Nothing changed."));
     return card("Since last shift", h("ul", { class: "small", id: "mv-since-list" }, lines.map(([label, xs]) => h("li", {}, h("b", {}, `${label} (${xs.length}): `),
       xs.flatMap((x, i) => [i ? "; " : "", h("a", { href: `#findings/${x.id}` }, x.ref),

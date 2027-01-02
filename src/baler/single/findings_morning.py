@@ -4,6 +4,9 @@ with no chart. In order:
 
     0 header        site, time, "since" (the last shift: the previous operator or admin to open this site's
                     morning view, or 24 hours, whichever is shorter), and how many units are reporting and judged
+    0b stopped      a data feed that stopped at the site, one line each, with how many findings and units wait on
+                    it and each listed under it (#397, causes.today); those findings leave the ranked places of Top
+                    findings (top_of.waiting counts them; they are in left_out_ids) and are still counted in its "of"
     1 note          what the last shift left (§4.2); dismissed, it stays in the site's history
     2 action now    safety findings, critical faults, and equipment stopped that should be running, happening now
     3 zones         zones more than findings.comfort_off_by_f (2 °F) from setpoint for comfort_minutes (30) while
@@ -427,7 +430,7 @@ def _connection_notices(app, site: str, tz: str) -> list[dict]:
 
 
 def morning(app, claims: dict, site: str | None = None, now: float | None = None, record: bool = True) -> dict:
-    from baler.single import access, clinical, unit_health
+    from baler.single import access, causes, clinical, unit_health
 
     now = now or time.time()
     sc = access.scope(app, claims)
@@ -476,11 +479,23 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
             continue
         top_pool.append(f)
     ranked = sorted(((rank(f, comfort_equips), f) for f in top_pool), key=lambda x: x[0][0])
+    # #397: a feed that stopped is one line, with what waits on it under it: those findings leave the ranked
+    # places (counted in top_of.waiting, and in left_out_ids and its link); a safety finding keeps its place too
+    lines = causes.today(app, uri, every, top_pool, units, rep, tz)
+    waits = {fid for c in lines for fid in c["finding_ids"]}
     safety = [x for x in ranked if x[1]["class"] == "safety"]
-    rest = [x for x in ranked if x[1]["class"] != "safety"]
+    rest = [x for x in ranked if x[1]["class"] != "safety" and x[1]["id"] not in waits]
+    waited = [x for x in ranked if x[1]["class"] != "safety" and x[1]["id"] in waits]
     shown = _places(rest)
     held = [x for x in rest if x[1]["id"] not in {f["id"] for _kc, f in shown}]
     top = [_item(f, chip, now, cutoff, can_act) for (_k, chip), f in safety + shown]
+    by_unit = {u["equip"]: u for u in units}
+    for c in lines:
+        c["findings"] = [_item(f, chip, now, cutoff, can_act) for (_k, chip), f in ranked if f["id"] in c["finding_ids"]]
+        c["units"] = [{"equip": e, "dis": by_unit[e]["dis"], "words": by_unit[e]["words"]} for e in c.pop("unit_ids")]
+        del c["finding_ids"]
+        for e in (u["equip"] for u in c["units"]):
+            by_unit[e]["waiting_on"] = c["key"]
     left_out = dict.fromkeys(GROUP, 0)  # what the cap holds back, by attention(): never silently missing
     not_now_out: dict[str, int] = {}  # #472: the "not now" ones held back, by which of the four they are
     for _kc, f in held:
@@ -552,11 +567,12 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
         "top_of": {"shown": len(top), "of": pool_n, "safety": len(safety), "cap": CAP, "left_out": left_out,
                    "left_out_not_now": not_now_out,
                    # #420: exactly the findings held back, and the Findings list showing only those, at this site
-                   "left_out_ids": [f["id"] for _kc, f in held],
-                   "link": (f"#findings/?site={quote(uri, safe='')}&ids={','.join(str(f['id']) for _kc, f in held)}"
-                            if held else None),
+                   "left_out_ids": [f["id"] for _kc, f in held + waited],
+                   "link": (f"#findings/?site={quote(uri, safe='')}&ids="
+                            f"{','.join(str(f['id']) for _kc, f in held + waited)}" if held or waited else None),
+                   "waiting": len(waited),  # #397: held back because they wait on a feed that stopped (causes)
                    "rule": RANKED},
-        "came_back": came_back, "cant_vouch": cant, "not_judged_by": not_judged_by,
+        "came_back": came_back, "cant_vouch": cant, "causes": lines, "not_judged_by": not_judged_by,
         "not_checked_by": not_checked_by, "data_items": data_items, "totals": totals, "units": units,
         # Today is the BUILDING: the data and connection items are one System line at the top, never building
         # faults or units (they are the findings of kind data: the list's "system" filter)
@@ -696,7 +712,8 @@ def _since(app, every: list[dict], units: list[dict], cutoff: float, me: str, tz
         out[head].append({**row(f["id"], at, who, action, f.get("from_history") if head == "found_in_history" else None),
                           "words": " · ".join(w for _at, w in sorted(said, key=lambda x: x[0])),
                           "cleared_local": fx.local(end, tz) if clr else None})
-    out["went_quiet"] = [{"dis": u["dis"], "last_local": fx.local(u["last"], tz)} for u in units
+    out["went_quiet"] = [{"dis": u["dis"], "last_local": fx.local(u["last"], tz), "waiting_on": u.get("waiting_on")}
+                         for u in units
                          if u["state"] == "not_reporting" and u["last"] and u["last"] > cutoff]
     return out
 

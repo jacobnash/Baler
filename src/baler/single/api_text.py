@@ -99,7 +99,8 @@ ROUTES = {
     "DELETE /ingest/history": "Delete one stored reading: ?point=&ts=&reason=. Admins only. Who deleted it, its value and the "
                               "reason are recorded (GET /auth/changes).",
     # rules and alarms
-    "GET /alarms": "The alarms: open ones, or all of them.",
+    "GET /alarms": "The alarms: open ones, or all of them. An open alarm on a data feed that has stopped says which feed, "
+                   "so the page can show them as one entry.",
     "POST /alarms/*/ack": "Acknowledge an alarm. Operators and admins.",
     "GET /rules": "Every rule.",
     "POST /rules": "{name, filter, code, severity, enabled, cost_per_hour, id?}: create a rule, or change the one with that "
@@ -186,7 +187,8 @@ ROUTES = {
     "POST /findings/*/links/*/revoke": "Stop a link working. Operators and admins.",
     "POST /findings/*/send": "{name, email, due?, note?}: assign the finding and email its link to that person. Operators and admins. "
                              "A finding withheld since its unit was marked as serving clinical rooms is not sent.",
-    "GET /morning": "A site's Today page as data. With site=all: the last shift across every site you may see, site by site.",
+    "GET /morning": "A site's Today page as data, with each data feed that has stopped there and what waits on it. With "
+                    "site=all: the last shift across every site you may see, site by site.",
     "GET /morning/notes": "A site's shift notes, dismissed ones too.",
     "POST /morning/notes": "{site, text}: leave a note for the next shift. site can be all: a note every site shows, for an operator or admin who may see every site.",
     "POST /morning/notes/*/dismiss": "Take a shift note off the Today page. Operators and admins.",

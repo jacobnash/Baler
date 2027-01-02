@@ -510,6 +510,7 @@ REVIEWED = {
     ("shutdown", "check"): _WORDS + " (_faults_through and left_out are gated)",
     ("shutdown", "left_out"): _WORDS + " (it counts protected units, health_safety.protected)",
     ("unit_health", "site_units"): _LISTED + " (estate()'s findings, from listing())",
+    ("causes", "alarms"): "reads only the open \"Not reporting\" data items of feeds (id, number, title): no rule advice, no cost",
     ("alarms", "held_states"): _STATE + ": which finding holds an alarm, as findings.states says it",
     ("alarms", "register.ack"): _STATE + ": acknowledged through act()",
     ("evidence", "register.add_note"): _EVENT, ("evidence", "render"): _EVENT,

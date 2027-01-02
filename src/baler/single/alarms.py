@@ -2373,6 +2373,10 @@ def list_alarms(app, state: str = "open", scope=None, now: float | None = None) 
     held = held_states(app, [r[0] for r in rows if r[7] is not None], now)
     # #469: what a person decided on the finding holding each (won't fix, with its reason; snoozed until when)
     decided = fx.decided_by_alarm(app, [r[0] for r in rows], now)
+    # #397: an open alarm on a point of a data feed that stopped names it, so the page says them as one entry
+    from baler.single import causes
+
+    waits = causes.alarms(app, [(r[0], r[3]) for r in rows if r[7] is None], now or time.time())
     for r in rows:  # set aside as a false finding, its alarm still open: the rule flags it now, said so
         d = decided.get(r[0])
         if d and d["set_aside"] and r[7] is None:
@@ -2406,7 +2410,7 @@ def list_alarms(app, state: str = "open", scope=None, now: float | None = None) 
              "acked_by": r[9], "continues": r[10], "cleared_why": r[11], "began": r[12] or r[6],
              "inputs_valid": r[13], **_start(r[0], r[3]), **_ended(r[0], r[7], r[3]),
              "decided": decided.get(r[0]), "accepted": bool((decided.get(r[0]) or {}).get("accepted")),
-             "set_aside": bool((decided.get(r[0]) or {}).get("set_aside"))}
+             "set_aside": bool((decided.get(r[0]) or {}).get("set_aside")), "waiting_on": waits.get(r[0])}
             for r, ref in zip(rows, refs)]
 
 
