@@ -111,13 +111,18 @@ NOT_INCLUDED = ("accounts, passwords, API keys and signing keys", "connections t
 NOT_ONE_SITE = ("rules, calculations, dashboards and settings: they are shared by every site (export every site for them)",)
 
 
-def _table(conn, sql: str, args=(), tz=None, times=()) -> str:
-    """A query's rows as CSV, `times` (columns of epoch seconds) on the clock tz(row) gives."""
+def _table(conn, sql: str, args=(), tz=None, times=(), each=None) -> str:
+    """A query's rows as CSV, `times` (columns of epoch seconds) on the clock tz(row) gives. `each`: a function that
+    takes each row (a dict) and returns it as written, with the same columns first (it may add some at the end)."""
     cur = conn.execute(sql, args)
     cols = [c[0] for c in cur.description]
     out = [cols]
     for r in cur.fetchall():
         d = dict(zip(cols, r))
+        if each:
+            d = each(d)
+            if len(d) > len(out[0]):
+                out[0] = list(d)
         out.append([ranges.iso(v, tz(d)) if k in times and v is not None else v if isinstance(v, (int, float)) else text(v)
                     for k, v in d.items()])
     return lines(out)
@@ -178,6 +183,11 @@ def write_all(app, out, site: str | None, who: str) -> None:
             z.writestr(f"model/{name}.csv", _model_csv(some, dis))
         opened = occupancy.records(app, site)
         made = {}  # read whole, then written: a slow client never holds the connection
+        gate = fx.withheld_gate(app)
+
+        def withheld(d):  # #408: an export is a record: the row kept, said withheld, with no advice and no cost
+            d = fx.withhold(app, [d], gate)[0]
+            return {**d, "withheld": d["withheld"] or ""}
         with app.pool.connection() as conn:
             cal = conn.execute("SELECT site_ref, start_date, end_date, kind, label FROM site_calendar ORDER BY 1, 2").fetchall()
             made["calendar.csv"] = (lines([("Site", "From", "To", "Kind", "Label"), *(
@@ -189,7 +199,7 @@ def write_all(app, out, site: str | None, who: str) -> None:
                     "SELECT site_ref, year, kwh, cost, currency FROM site_budgets ORDER BY 1, 2") if site in (None, s))])
             made["findings.csv"] = (_table(conn, "SELECT " + ", ".join(fx.COLS) + " FROM findings WHERE (? IS NULL OR site = ?) ORDER BY site, number",
                                               args, tz, ("snooze_until", "due_at", "first_seen", "last_seen", "fixed_at",
-                                                         "verified_at", "created_at", "updated_at")))
+                                                         "verified_at", "created_at", "updated_at"), withheld))
             made["finding_history.csv"] = (_table(
                 conn, "SELECT f.site, f.number, e.at, e.who, e.action, e.from_state, e.to_state, e.note FROM finding_events e JOIN findings f "
                 "ON f.id = e.finding_id WHERE (? IS NULL OR f.site = ?) ORDER BY f.site, f.number, e.at, e.id", args, tz, ("at",)))

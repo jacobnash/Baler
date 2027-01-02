@@ -16,7 +16,9 @@ The extra energy is (actual - shut) x those days, and its cost is at the site's 
 an estimate: nothing is adjusted for the weather.
 
 For a building that didn't fully shut down, the units whose run status was on for at least half of the closure's hours
-with readings are named, and the findings that were happening for at least half of it.
+with readings are named, and the findings that were happening for at least half of it. A unit that serves clinical
+rooms, lab or collection spaces (health_safety.protected, #408) is never named, nor any finding on it: naming it
+beside "did not shut down" and a cost is setback advice. How many were left out is said ("left_out").
 """
 
 from __future__ import annotations
@@ -84,6 +86,8 @@ def _kept_running(app, site: str, start: float, end: float) -> list[dict]:
     where, uri = fx._point_map(app), access.to_uri(site)
     # its own status point only: one that reads its air handler's fan would name every box the fan serves
     mine = {p: e for e, p in fault_dates.run_status(app).items() if where.get(p) == (e, uri)}
+    prot = _protected(app)
+    mine = {p: e for p, e in mine.items() if ha.uri_to_ref(e) not in prot}  # #408: never a clinical unit
     if not mine:
         return []
     recs = app.backend.read_ids([oh.Ref(ha.uri_to_ref(p)) for p in mine])
@@ -104,12 +108,44 @@ def _kept_running(app, site: str, start: float, end: float) -> list[dict]:
     return sorted(out, key=lambda x: (-x["hours_on"], x["dis"]))
 
 
+def _protected(app) -> set[str]:
+    """#408: the ids a closure never names (health_safety.protected, as the engine's check reads it)."""
+    from baler.single import faults
+
+    return faults._protected(app)
+
+
+def left_out(app, site: str) -> dict | None:
+    """#408: how many of a site's units a closure leaves out as serving clinical rooms, in words; None for none."""
+    from baler.single import health_safety as hs
+
+    prot = _protected(app)
+    if not prot:
+        return None
+    ref = ha.uri_to_ref(access.to_uri(site))
+    units = [r for r in app.backend.read_filter("equip", None) if str(getattr(r.get("siteRef"), "id", "")).lstrip("@") == ref]
+    n = sum(1 for r in units if hs.covers(prot, None, r["id"], r.get("siteRef"), r.get("spaceRef")))
+    if not n:
+        return None
+    return {"units": n, "says": f"{n} unit{'s' if n != 1 else ''} serving clinical rooms (or a lab or collection space) "
+                                f"{'are' if n != 1 else 'is'} left out: never named here, nor {'their' if n != 1 else 'its'} "
+                                "findings, as they are not to be shut down. The building's energy and cost include them."}
+
+
 def _faults_through(app, site: str, start: float, end: float) -> list[dict]:
-    """The findings that were happening for at least half of the closure."""
+    """The findings that were happening for at least half of the closure; none on a unit serving clinical rooms, and
+    none withheld (findings.withheld_gate, #408)."""
+    from baler.single import findings as fx
+    from baler.single import health_safety as hs
+
     with app.pool.connection() as conn:
-        rows = conn.execute("SELECT f.id, f.number, f.title, f.equip_dis, a.opened_at, a.cleared_at FROM findings f JOIN finding_occurrences o "
+        rows = conn.execute("SELECT f.id, f.number, f.title, f.equip_dis, a.opened_at, a.cleared_at, f.kind, f.rule_id, f.subject, "
+                            "f.site FROM findings f JOIN finding_occurrences o "
                             "ON o.finding_id = f.id JOIN alarms a ON a.id = o.alarm_id WHERE f.site = ? AND a.opened_at < ? AND "
                             "(a.cleared_at IS NULL OR a.cleared_at > ?) ORDER BY f.number, a.opened_at", (access.to_uri(site), end, start)).fetchall()
+    gate, prot = fx.withheld_gate(app), _protected(app)
+    rows = [r[:6] for r in rows if not gate(dict(zip(("kind", "rule_id", "subject", "site"), r[6:])))
+            and not hs.covers(prot, ha.uri_to_ref(r[8]) if r[8] else None, None, ha.uri_to_ref(r[9]) if r[9] else None)]
     by: dict[int, dict] = {}
     for i, n, title, equip, opened, cleared in rows:
         f = by.setdefault(i, {"id": i, "number": n, "title": title, "equip_dis": equip, "seconds": 0.0, "to": start})
@@ -141,6 +177,7 @@ def check(app, sites: list[str], first: dt.date, last: dt.date) -> list[dict]:
             days = sorted(d for d in cals[s] if first.isoformat() <= d <= last.isoformat())
             own = ranges.resolve(app, f"{days[0]}..{days[-1]}", [s])
             r["running"], r["findings"] = _kept_running(app, s, own["start"], own["end"]), _faults_through(app, s, own["start"], own["end"])
+            r["left_out"] = left_out(app, s)  # #408: said, never silently
         out.append(r)
     order = ("did not", "partly", "can't tell", "shut down", "not closed then", "no calendar")
     return sorted(out, key=lambda r: (order.index(r["result"]), -r.get("extra_kwh", 0), r["dis"]))

@@ -550,21 +550,27 @@ def _covered(span, spans) -> bool:
     return False
 
 
-_SERVING: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # app -> (graph generation, health_safety.serving)
+_SERVING: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # app -> {what: (graph generation, its ids)}
 
 
-def _serving(app) -> set[str]:
-    """health_safety.serving, read again only when the graph changes (#478: the findings list prices on each read)."""
+def _serving(app, what: str = "serving") -> set[str]:
+    """health_safety.serving (or, `what` "protected", health_safety.protected), read again only when the graph
+    changes (#478: the findings list prices on each read)."""
     from baler.single import health_safety as hs
 
     gen = getattr(app.store, "generation", None)
-    got = _SERVING.get(app)
-    if gen is not None and got and got[0] == gen:
-        return got[1]
-    out = hs.serving(app)
+    got = _SERVING.get(app) or {}
+    if gen is not None and what in got and got[what][0] == gen:
+        return got[what][1]
+    out = getattr(hs, what)(app)
     if gen is not None:
-        _SERVING[app] = (gen, out)
+        _SERVING[app] = {**got, what: (gen, out)}
     return out
+
+
+def _protected(app) -> set[str]:
+    """health_safety.protected, cached as _serving: what an energy-saving rule must not judge (covers)."""
+    return _serving(app, "protected")
 
 
 def _accepted(got: dict | None, included: bool) -> dict:
@@ -646,7 +652,7 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
 
     pricer = pricer or fault_cost.Pricer(app)
     out = []
-    serving = _serving(app) if groups else set()
+    serving = _protected(app) if groups else set()  # a unit, or a point with no unit under a clinical site
     withheld = undecided = 0
     gate: dict = {}  # rule_id: the not-judged reason it gives on such equipment, or None (the stored decision)
     dq: dict = {}  # rule_id: the flatlines found only in a rule's replay over stored history (one note each)
@@ -672,7 +678,8 @@ def summarize(app, rows: list, start: float, end: float, rules: dict, sites: lis
             n["equips"].add(g["equip"] or key)
             n["sites"].add(g["site"])
             continue
-        safety = g["equip"] in serving  # equipment serving a clinical, lab or collection space
+        # equipment serving a clinical, lab or collection space, or a point of no unit whose site is one
+        safety = hs.covers(serving, None, g["equip"], g["site"]) or any(hs.covers(serving, p) for p in g["points"])
         if safety and rule_id not in gate:
             gate[rule_id] = hs.withheld(app, rule)  # read only: no candidate code runs here (round 7 review, H-D)
         if safety and gate[rule_id] is not None:  # a pack rule, a copy of its code, a starter template, or undecided

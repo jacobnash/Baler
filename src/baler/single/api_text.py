@@ -9,6 +9,7 @@ AREAS = {
     "audit_log": "The audit: who did what, in one place, as a download, and sent to a log server.",
     "app": "Signing in, users, API keys, sessions, the server's health, and readings sent in or read back.",
     "calc_library": "Ready-made calculations to add and then change like any other.",
+    "clinical": "Which units serve clinical rooms, and the energy and setback advice held back from them.",
     "calcs": "Calculations: points and KPIs worked out from other points, kept up to date, with every change recorded.",
     "connectors": "BACnet and Modbus devices, reached through the BACnet driver this server runs.",
     "dashboards": "Dashboards, and the reports made from them.",
@@ -155,11 +156,14 @@ ROUTES = {
                            "each as its own action takes it (not a duplicate, nor a repair report). Answers which were "
                            "done and which refused, with why. Operators and admins.",
     "GET /findings/by-rule": "?days=90: per rule and site, the findings it raised over the past days and how they ended "
-                             "(confirmed fixed, false finding, by design or accepted, open), for the sites you reach.",
+                             "(confirmed fixed, false finding, by design or accepted, open), for the sites you reach; "
+                             "and, under withheld, each energy or setback rule held back from units that serve "
+                             "clinical rooms: on how many of your units, and why.",
     "GET /findings/by-unit": "?equip=: one unit's past faults and repairs, newest first: when each fault came and "
                              "ended, what was found and done and whether the repair held, the notes left on them, and "
                              "how often each fault came and the most days in a row it was on. Only the findings you "
-                             "may open.",
+                             "may open; those from rules withheld on the unit since it was marked as serving clinical "
+                             "rooms are left out, and how many is said (withheld).",
     "GET /findings/export.xlsx": "The findings log as a spreadsheet, for the sites you reach.",
     "GET /findings/export.pdf": "The findings log as a PDF, for the sites you reach.",
     "GET /findings/logo": "The logo printed on the PDF.",
@@ -177,9 +181,11 @@ ROUTES = {
     "GET /findings/*/links": "The links made for a finding: to whom, when and what each one's email did, never the links "
                              "themselves. Operators and admins.",
     "GET /findings/*/links/*/message": "One working link's address and the text sent with it, to copy again. Operators and "
-                                       "admins of its site.",
+                                       "admins of its site. Not for a finding withheld since its unit was marked as "
+                                       "serving clinical rooms: its text carries advice no longer given.",
     "POST /findings/*/links/*/revoke": "Stop a link working. Operators and admins.",
-    "POST /findings/*/send": "{name, email, due?, note?}: assign the finding and email its link to that person. Operators and admins.",
+    "POST /findings/*/send": "{name, email, due?, note?}: assign the finding and email its link to that person. Operators and admins. "
+                             "A finding withheld since its unit was marked as serving clinical rooms is not sent.",
     "GET /morning": "A site's Today page as data. With site=all: the last shift across every site you may see, site by site.",
     "GET /morning/notes": "A site's shift notes, dismissed ones too.",
     "POST /morning/notes": "{site, text}: leave a note for the next shift. site can be all: a note every site shows, for an operator or admin who may see every site.",
@@ -212,7 +218,8 @@ ROUTES = {
     "POST /energy/budget": "{site, year, kwh, cost}: a site's energy budget for a calendar year, in kWh, money or both; both null removes "
                            "it. Admins only.",
     "GET /energy/shutdown": "Whether each chosen site shut down on its calendar's closed days between two dates (?from=, ?to=), what the "
-                            "difference cost, and the units and findings that kept on.",
+                            "difference cost, and the units and findings that kept on. Units serving clinical rooms are "
+                            "never named, nor their findings; how many were left out is said (left_out).",
     "GET /energy/measured": "The common measurements one site (?site=) lacks for its building type, and which energy its figures leave out.",
     "GET /calendar": "The calendar entries, for one site (?site=) or all you reach.",
     "POST /calendar": "{site, from, to?, kind: closed or holiday, label?}, or a list of them: add entries. Dates are "
@@ -290,6 +297,10 @@ ROUTES = {
     **{f"{m} /connectors/bacnet/api/write": "Always refused. Send commands with POST /writes, which checks and records them."
        for m in ("POST", "PATCH", "DELETE")},
     # records, tagging, pages, commands
+    "GET /records/clinical": "?id=: for a unit, the room it serves (set with PATCH /records, tag clinical: one of the "
+                             "room types listed, or no tag for not clinical), why it counts as clinical and the energy "
+                             "and setback rules held back from it; for a site, how many of its units are marked and "
+                             "whether it looks like a hospital with none marked. Only records you may see.",
     "GET /records/search": "?q=: the records you may see whose name holds every word, in any order and case; when there are none, "
                            "points and equipment tagged as that kind. The first 8 different words are read. "
                            "{rows, more, by: name or kind, none: what was searched, when nothing was found}.",

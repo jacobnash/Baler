@@ -67,6 +67,8 @@
         m.since.who ? ` (last shift: ${m.since.who})` : ` (${m.since.why})`, " · ",
         h("b", {}, `${hd.units} units`), `: ${hd.words}`),
       m.who_can_act ? h("p", { class: "muted small" }, m.who_can_act) : null,
+      // #408: the units here marked as serving clinical rooms, or a site that looks like a hospital with none marked
+      m.clinical ? h("p", { class: m.clinical.unmarked_hospital ? "warn" : "small", id: "mv-clinical" }, m.clinical.says) : null,
       systemLine(m), notesBlock(m), actionNow(m), zonesBlock(m), overridesBlock(m), topBlock(m), cameBack(m), cantVouch(m), totalsBlock(m),
       sinceBlock(m)];
     box.replaceChildren(...parts.filter(Boolean));
@@ -508,7 +510,9 @@
             : h("p", { class: "muted small", id: "finding-inputs" }, "The rule reads no input beside the flagged point."))
           : r.pack_rule && !("inputs" in (s.sufficiency || {})) && "not_checked" in (s.sufficiency || {}) ? h("p", { class: "muted small", id: "finding-inputs" }, "When this evidence was taken, only the points the rule reads directly beside the flagged point were checked, not its other inputs (such as fan status or occupancy). Add fresh evidence to check them all.") : null,
         // #478: the cost kept with this evidence, as worked out when it was taken (never rewritten); the cost now is above
-        h("p", { class: "snap-cost" }, `Cost as worked out when this evidence was taken (${s.captured_at_local}): `,
+        // #408: a withheld finding's evidence shows no cost: said so, never the figure
+        s.withheld ? h("p", { class: "snap-cost" }, "Cost worked out when this evidence was taken: withheld, as its unit is now marked as serving clinical rooms.")
+        : h("p", { class: "snap-cost" }, `Cost as worked out when this evidence was taken (${s.captured_at_local}): `,
           c.costed ? (c.text || `${UI.priced(c.per_day, c.currency)} a day${c.window ? ` over ${c.window[0]} to ${c.window[1]}` : ""}`) : `not costed (${c.why || "no cost basis"})`,
           c.formula ? `; ${c.formula}` : "", `; tariff: ${c.tariff || "no tariff"}`),
         h("details", {}, h("summary", {}, "Assumptions"), h("ul", {}, (s.assumptions || []).map((a) => h("li", {}, `${a.what}: ${a.value} (source: ${a.source})`)))),
@@ -574,6 +578,8 @@
       f.unit_facts ? h("p", { id: "finding-unit-facts", class: "small" }, f.unit_facts.some((x) => x.value)
         ? f.unit_facts.flatMap((x, i) => [i ? " · " : "", h("b", {}, `${x.label}: `), x.value || h("span", { class: "muted" }, "not recorded")])
         : h("span", { class: "muted" }, "Location, make, model and serial number: not recorded (the unit's record editor, or the tagging file, holds them).")) : null,
+      // #408: its unit is marked as serving clinical rooms since: this rule gives it no advice and no cost
+      f.withheld ? h("p", { class: "warn", id: "finding-withheld" }, f.withheld) : null,
       h("p", {}, h("b", {}, f.state_word), " · ", f.sentence, f.snoozed ? ` · snoozed until ${f.snooze_local}` : ""),
       // #469: a mute on its alarms (Alarms page): not notified until then; a mute is not the finding's snooze
       (f.alarm_mutes || []).length ? h("p", { class: "small muted", id: "finding-alarm-mutes" }, f.alarm_mutes.map((m) =>
@@ -667,7 +673,7 @@
     const b = (label, fn, cls) => h("button", { type: "button", class: cls || "", "data-act": label, onclick: fn }, label);
     return h("div", { class: "row wrap finding-actions" },
       f.state === "new" ? b("Acknowledge", () => step(f, "ack")) : null,
-      open ? b("Send to…", () => sendDialog(f), "primary") : null,
+      open && !f.withheld ? b("Send to…", () => sendDialog(f), "primary") : null, // #408: nothing of it to hand on
       open ? b("Assign", () => uiDialog({ title: "Assign", text: "Who it is with, and how to reach them: an email or a phone number is needed.",
         fields: [{ name: "owner_name", label: "Who (needed)", required: true },
           { name: "owner_email", label: "Email", hint: "this or a phone number is needed" },

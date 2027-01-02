@@ -959,10 +959,14 @@ def _compute(a, b):
     if isinstance(r, pd.Series):
         r = r.to_frame()
     _hsg = set(globals().get("HS_EQUIPS") or ())
-    if _hsg and isinstance(r, pd.DataFrame) and len(points) and "equipRef" in points:
-        # an energy-saving rule on equipment serving a clinical, lab or collection space: no finding, said so
-        # (health_safety: health and safety takes precedence)
-        _hc = [p for p, e in zip(points["id"], points["equipRef"]) if str(e).lstrip("@") in _hsg and p in r.columns]
+    if _hsg and isinstance(r, pd.DataFrame) and len(points):
+        # an energy-saving rule on equipment serving a clinical, lab or collection space, or on a point of no unit
+        # whose site or space is one (or whose site can't be found): no finding, said so (health_safety.protected
+        # and covers: the point, its unit, its site or its space; health and safety takes precedence)
+        _hr = lambda t: [str(v).lstrip("@") if isinstance(v, str) and v else None for v in points[t]] \
+            if t in points else [None] * len(points)
+        _hc = [p for p, *refs in zip(points["id"], _hr("id"), _hr("equipRef"), _hr("siteRef"), _hr("spaceRef"))
+               if p in r.columns and any(x in _hsg for x in refs if x)]
         if _hc:
             r = r.copy()
             r[_hc] = False
@@ -1283,14 +1287,17 @@ def _working_units(rule: dict) -> dict | None:
 
 
 def _hs_gate(app, rule: dict) -> tuple[list[str], str]:
-    """The equips `rule` must not judge, as they serve a clinical, lab or collection space, and the not-judged reason
+    """What `rule` must not judge (health_safety.protected: the equips that serve a clinical, lab or collection space,
+    the sites and spaces marked as one, and points whose site can't be found), and the not-judged reason
     it gives there: an energy-saving rule (health_safety.REASON), or one whose health and safety check is undecided
     (health_safety.undecided_text); any other rule: none. Reads the stored decision only (health_safety.decision):
     no candidate code runs here (round 7 review, H-D)."""
+    from baler.single import faults
+
     why = _hs.withheld(app, rule)
     if why is None:
         return [], _hs.REASON
-    return sorted(_hs.serving(app)), why
+    return sorted(faults._protected(app)), why  # units, marked sites and spaces, points with no site found
 
 
 def _hs_equips(app, rule: dict) -> list[str]:
@@ -1315,7 +1322,8 @@ def _hs_window(app, rule: dict, res: dict, key: str) -> dict:
         return res
     pids = list(res.get("matches") or {}) if key == "matches" else list({x[0] for x in res.get("intervals") or []})
     recs = app.backend.read_ids([oh.Ref(str(p).lstrip("@")) for p in pids]) if pids else []
-    hit = {str(p) for p, r in zip(pids, recs) if r and getattr(r.get("equipRef"), "id", None) in serving}
+    hit = {str(p) for p, r in zip(pids, recs)
+           if r and _hs.covers(serving, r.get("id"), r.get("equipRef"), r.get("siteRef"), r.get("spaceRef"))}
     if not hit:
         return res
     res = dict(res)
@@ -2135,6 +2143,23 @@ def judgement(app) -> list[dict]:
     return [dict(zip(("rule_id", "rule", "point_uri", "judged", "reason", "detail", "at"), r)) for r in rows]
 
 
+CLINICAL_CLEAR = "withheld: its unit is marked as serving clinical rooms (not a clear)"  # cleared_why (#408)
+
+
+def _withheld_now(app, rule: dict, judged: dict | None) -> set[str]:
+    """#408: the point URIs a run did not judge because `rule` is withheld where they are (health_safety.withheld's
+    reason, as the run's not-judged points say it)."""
+    from baler import haystack_api as ha
+
+    src = (judged or {}).get("not_judged")
+    if not isinstance(src, dict):
+        src = (judged or {}).get("not_judged_points") or {}
+    if not src:
+        return set()
+    why = _hs.withheld(app, rule)
+    return {ha.ref_to_uri(str(p)) for p, x in src.items() if why and isinstance(x, dict) and x.get("reason") == why}
+
+
 def apply(app, rule: dict, matches: dict, now: float | None = None, judged: dict | None = None) -> dict:
     """Open an alarm for each newly matching point, clear those that stopped. `judged`: the run's result, whose
     points not judged are recorded as such (record_judgement)."""
@@ -2159,9 +2184,13 @@ def apply(app, rule: dict, matches: dict, now: float | None = None, judged: dict
                         "RETURNING id", (rule["id"], uri, msg if isinstance(msg, str) else rule["name"],
                                          rule["severity"], now)).fetchone()[0])
                     opened += 1
+            held = _withheld_now(app, rule, judged) if set(open_rows) - set(want) else set()
             for uri, aid in open_rows.items():
                 if uri not in want:
-                    conn.execute("UPDATE alarms SET cleared_at = ? WHERE id = ?", (now, aid))
+                    # #408: one that stopped as its unit was marked clinical is not a fault put right: said, and
+                    # never notified as cleared (notify.owed)
+                    conn.execute("UPDATE alarms SET cleared_at = ?, cleared_why = ? WHERE id = ?",
+                                 (now, CLINICAL_CLEAR if uri in held else None, aid))
                     cleared += 1
             fault_validity.stamp_ids(app, ids)  # judged now: whether its inputs were valid, written once
             # when each began: "since" only after clean runs of the rule as it is now (#475), written once

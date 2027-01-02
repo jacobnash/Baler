@@ -200,6 +200,12 @@ class _Plan:
 def _check_value(uri: str, tag: str, v) -> None:
     from rdflib import URIRef
 
+    from baler.single import clinical
+
+    bad = clinical.check_tag(tag, v)  # #408: the room a unit serves is one of the room types; "Clinical" is refused
+    if bad:
+        raise ChangeError(bad)
+
     if isinstance(v, dict) and "ref" in v:
         if set(v) != {"ref"} or (v["ref"] and not record_edit.is_iri(v["ref"])):
             raise ChangeError(f"{tag}: a ref is {{\"ref\": record id}}")

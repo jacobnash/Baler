@@ -88,6 +88,12 @@ def read_list(app, text, site_uri: str, site_rec: dict) -> tuple[list[dict], lis
             if unit is None and kind == "Number" and r["unit"].lower() != "none":
                 raise ValueError(f"no unit named {r['unit']!r}")
             tags = [t for t in re.split(r"[\s,;]+", r.get("tags", "")) if t]
+            from baler.single import health_safety as hs
+
+            marks_hs = [t for t in tags if t.lower() in hs.MARKERS]
+            if marks_hs:  # #408: a point's mark protects nothing: the engine reads the unit's, or the site's
+                raise ValueError(f"{', '.join(marks_hs)} on a point protects nothing: mark the unit it belongs to "
+                                 "with the room it serves, where the unit's record is edited")
             # #628: a tag made from the graph (siteRef, curVal) is refused with its row, before any row is made
             wrong = [t for t in tags if t in _NOT_TAGS or t in record_edit.RESERVED_TAGS or not re.fullmatch(r"[a-z][A-Za-z0-9_]*", t)]
             if wrong:

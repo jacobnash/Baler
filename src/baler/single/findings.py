@@ -749,12 +749,18 @@ def costs(app, fs: list[dict], now: float, period: tuple | None = None, pricer=N
     pricer = pricer or fault_cost.Pricer(app)
     out: list[dict | None] = []
     keys, todo = [], []
+    gate = None
     for i, f in enumerate(fs):
         site = f.get("site") or None
         tariff = pricer.tariff(ha.uri_to_ref(site)) if site else {}
         base = {"tariff": _tariff_text(tariff)}
         if f.get("class") in ("safety", "comfort", "data"):
             out.append({"costed": False, "why": f"{f['class']} findings carry no cost"})
+            continue
+        if "withheld" not in f:  # #408: one not through public() or withhold(): the gate, once for the list
+            gate = gate or withheld_gate(app)
+        if f["withheld"] if "withheld" in f else gate(f):  # #408: no cost on it
+            out.append({"costed": False, "why": COST_WITHHELD})
             continue
         if f.get("kind") == "manual" or not f.get("rule_id"):
             out.append({**base, "costed": False, "why": "raised by hand: no rule, so no cost model to cost it"})
@@ -2727,13 +2733,25 @@ def _links(conn, fid: int, rows: list[dict]) -> dict[int, str | None]:
     return why
 
 
-def snapshots(app, fid: int, with_series: bool = True, unlinked: bool = False) -> list[dict]:
+_ASK = object()  # snapshots(): whether its finding is withheld, not given: decided there (withheld_gate)
+# #408: what a snapshot's assumptions say about money (costs(), evidence()): left out when it is shown withheld
+COST_ASSUMPTIONS = ("cost per hour", "hours priced", "a year", "site calendar", "tariff")
+COST_WITHHELD = "withheld: its unit is marked as serving clinical rooms"
+
+
+def snapshots(app, fid: int, with_series: bool = True, unlinked: bool = False, withheld=_ASK) -> list[dict]:
     """A finding's frozen snapshots, oldest first; each says whether it still matches its checksum (intact). Only
     the snapshots an event of this finding produced (_links) are its evidence; unlinked=True gives the others
-    instead, each with why (UNLINKED: shown as such, never as the finding's chart)."""
+    instead, each with why (UNLINKED: shown as such, never as the finding's chart). #408: `withheld`, its finding's
+    words from withheld_gate (None: not withheld), else decided here; a withheld one's snapshots are shown through
+    withhold_snapshot (no cost, no money assumptions, no rule description), the stored ones never rewritten."""
     with app.pool.connection() as conn:
         rows = frozen.list_by_owner(conn, "finding_snapshots", fid)
         why = _links(conn, fid, rows)
+        if withheld is _ASK:
+            got = conn.execute("SELECT kind, rule_id, subject, site FROM findings WHERE id = ?", (fid,)).fetchone()
+    if withheld is _ASK:
+        withheld = withheld_gate(app)(dict(zip(("kind", "rule_id", "subject", "site"), got))) if got else None
     out = []
     for r in rows:
         if (why[r["id"]] is not None) != unlinked:
@@ -2742,9 +2760,21 @@ def snapshots(app, fid: int, with_series: bool = True, unlinked: bool = False) -
         if not with_series:
             e["series"] = [{k: v for k, v in s.items() if k not in ("t", "v")} for s in e.get("series") or []]
         extra = {"unlinked": f"{UNLINKED}: {why[r['id']]}"} if unlinked else {}
-        out.append({**e, "id": r["id"], "kind": r["kind"], "at": r["at"], "who": r["who"], "checksum": r["checksum"],
-                    "intact": r["intact"], **extra})  # the record's own fields last: a body can't speak for them
+        s = {**e, "id": r["id"], "kind": r["kind"], "at": r["at"], "who": r["who"], "checksum": r["checksum"],
+             "intact": r["intact"], **extra}  # the record's own fields last: a body can't speak for them
+        out.append(withhold_snapshot(s, withheld) if withheld else s)
     return out
+
+
+def withhold_snapshot(s: dict, words: str) -> dict:
+    """#408: a snapshot of a withheld finding as shown (its stored body is never rewritten): no cost (the one worked
+    out when it was taken), no assumption about money, and not its rule's description, which is the advice of a rule
+    that no longer judges the unit (a setback, fewer hours); "withheld" says so. Its window, readings, data and
+    checksum stay: they are what was recorded."""
+    return {**s, "withheld": words, "cost": {"costed": False, "withheld": True, "why": COST_WITHHELD},
+            "assumptions": [a for a in s.get("assumptions") or [] if a.get("what") not in COST_ASSUMPTIONS],
+            "rule": {**{k: v for k, v in (s.get("rule") or {}).items() if k not in ("description", "thresholds")},
+                     "withheld": words}}
 
 
 FOUND, DONE = "What was found", "What was done"  # #483: a repair's two texts, as every surface labels them
@@ -3497,6 +3527,8 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
     from baler.single import fault_dates
 
     now = now or time.time()
+    if "withheld" not in f:  # #408: a row not already through withhold() (a list's are): this one, here
+        f = withhold(app, [dict(f)])[0]
     tz = site_tz(app, f["site"] or None)
     j = judgeable(app, f, now)
     # #475: its start, periods, count and hours, as every page says them (the earlier periods: its own page)
@@ -3522,12 +3554,53 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
            "at_fault": at_fault(app, f),  # #481: the point at fault by name
            "wontfix_words": wontfix_words(f),  # #482: why it was closed as won't fix
            "duplicate_of": _ref_of(app, f["duplicate_of"], claims) if f.get("duplicate_of") else None,  # #406
+           # #408: its rule is withheld on its unit, marked clinical since: no advice, no cost (the lists leave it out)
+           "withheld": f["withheld"],
            # #483: the last repair reported, both its texts labelled
            "repair": {"by": f["correction"].get("by"), "at_local": local(f["correction"].get("at"), tz),
                       "says": repair_says(f["correction"])} if f.get("correction") else None}
     return _public_rest(app, f, claims, now, full, with_duration, out, tl, tz, tune)
 
 
+def withheld_gate(app):
+    """#408: THE one decision on "is this stored finding withheld": a function (a finding, or any dict with its
+    kind, rule_id, subject and site) -> the words it says (WITHHELD and the reason), or None. One per list or request
+    (clinical.Gate: every rule read once). Every reader of stored findings goes through it, here or by withhold()
+    (tests/test_single_clinical_readers.py finds every reader and fails on one that doesn't); it carries the gate
+    itself as .gate, for the clinical advice (withhold)."""
+    from baler.single import clinical
+
+    g = clinical.withheld_gate(app)
+
+    def words(f: dict) -> str | None:
+        if f.get("kind") == "manual":  # raised by hand: no rule to withhold
+            return None
+        why = g(f.get("rule_id"), f.get("subject"), f.get("site"))
+        return f"{WITHHELD}: {why}" if why else None
+    words.gate = g
+    return words
+
+
+def withhold(app, fs: list[dict], gate=None) -> list[dict]:
+    """#408: each stored finding in `fs` (rows as _row gives them), in place, through withheld_gate (one for all of
+    them, or `gate`): "withheld" its words or None. A withheld one keeps its record and history, and loses its
+    advice and its cost: no action, no measure (the yearly figures people entered). One whose rule still judges a
+    unit serving clinical rooms, but whose ordinary advice touches air, hours, setpoints or tuning, says the
+    clinical wording instead (clinical.CLINICAL_ACTIONS). Returns fs."""
+    gate = gate or withheld_gate(app)
+    for f in fs:
+        w = gate(f)
+        f["withheld"] = w
+        if w:
+            f["action"], f["measure"] = None, None
+        elif f.get("kind") != "manual":
+            said = gate.gate.advice(f.get("rule_id"), f.get("subject"), f.get("site"))
+            if said:
+                f["action"] = said
+    return fs
+
+
+WITHHELD = "Withheld: its unit is now marked as serving clinical rooms, so this rule gives it no advice and no cost"
 HIDDEN_REF = "a finding you cannot open"  # #406: a duplicate's other finding, outside what the caller may see
 
 
@@ -3682,11 +3755,13 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
     if first:
         out["cost"] = json.loads(first[0]) if first[0] else None
         out["judged"] = first[1]
+    if f.get("withheld"):  # #408: no cost presented, not even the one it was raised with
+        out["cost"] = None
     m = f.get("measure") or {}
     if m.get("annual_cost") and m.get("implementation_cost") is not None:
         out["payback_years"] = round(m["implementation_cost"] / m["annual_cost"], 2) if m["annual_cost"] else None
     if full:
-        snaps = snapshots(app, f["id"])
+        snaps = snapshots(app, f["id"], withheld=f.get("withheld"))
         if (claims or {}).get("role") == "viewer":  # QA A4: a viewer sees what a rule looks for, not its code
             for s in snaps:
                 s["rule"] = {k: v for k, v in (s.get("rule") or {}).items() if k not in ("code", "definition")}
@@ -3699,7 +3774,8 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
         out["live_chart"] = live_chart(app, f, tl["latest"], now) if tl["latest"] and not any(
             s["covers_latest"] for s in ev) else None
         out["unlinked_evidence"] = [{k: x[k] for k in ("id", "kind", "at", "who", "checksum", "unlinked", "intact")}
-                                    for x in snapshots(app, f["id"], with_series=False, unlinked=True)]
+                                    for x in snapshots(app, f["id"], with_series=False, unlinked=True,
+                                                      withheld=f.get("withheld"))]
         out["history"] = [_dup_seen(app, {**e, "at_local": local(e["at"], tz)}, claims) for e in history(app, f["id"])]
         sent = [e for e in out["history"] if e["action"] == "sent"]
         # #479: what the last hand-off's email did, in one line with its person ("emailed to ..." only if accepted)
@@ -3711,7 +3787,7 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
         out["link_claims"] = link_claims(app, f, tz)  # #531: answers from a link awaiting confirmation
         out["alarm_mutes"] = alarm_mutes(app, f["id"], now, tz)  # #469: a mute on its alarms, said on it
         out["unit_facts"] = unit_facts(app, f)  # #532: where the unit is and what it is, or "not recorded"
-        out["tune"] = tune_link(app, f, claims) if tune else None  # #572: where its rule is tuned for its site (an admin's)
+        out["tune"] = tune_link(app, f, claims) if tune and not f.get("withheld") else None  # #572: where its rule is tuned for its site (an admin's)
         if with_duration:
             out["duration"] = duration(app, f, now)
     return out
@@ -3743,7 +3819,7 @@ def chart_for(app, f: dict, now: float) -> tuple[dict | None, bool]:
     said so). (None, True): nothing to draw."""
     from baler.single import fault_dates
 
-    snaps = snapshots(app, f["id"])
+    snaps = snapshots(app, f["id"], withheld=f.get("withheld", _ASK))
     snap = next((s for s in reversed(snaps) if s["kind"] in ("creation", "recurrence")), snaps[0] if snaps else None)
     latest = latest_period(app, f, now)
     if latest is None or (snap and fault_dates.covers(snap.get("window"), latest, now)):
@@ -3785,12 +3861,15 @@ IDS_MAX = 2000  # GET /findings?ids=: as many as one page holds (limit's most)
 def listing(app, sc, site: str | None = None, state: str = "open", now: float | None = None, limit: int | None = None,
             offset: int = 0, closed_since: float | None = None, kind: str | None = None,
             costed: bool = True, rule_id: str | None = None, outcome: str | None = None,
-            raised: tuple | None = None, ids: list[int] | None = None, reason: str | None = None) -> list[dict]:
+            raised: tuple | None = None, ids: list[int] | None = None, reason: str | None = None,
+            withheld: bool = False) -> list[dict]:
     """The findings a caller may see. ids: only these (#420: the ones Today held back), inside the same scope. closed_since: the open ones, and only the closed ones changed since then.
     kind: "data" (the System line's data and connection items) or "building" (every other). costed False: a
     reader that never shows a cost (a unit's state) is not given one (#478: "cost" is then the frozen one).
     rule_id, outcome (OUTCOMES) and raised (from, to: when it was raised): the ones a rule's count is of (#534).
-    reason: only those closed as won't fix for it, as wontfix_words says it (#626: every one, not a page's)."""
+    reason: only those closed as won't fix for it, as wontfix_words says it (#626: every one, not a page's).
+    withheld: also the findings withheld on clinical units (withhold: no advice, no cost, "withheld" says so), for an
+    export, which is a record; every other list leaves them out."""
     now = now or time.time()
     where, args = [], []
     if rule_id:
@@ -3839,7 +3918,8 @@ def listing(app, sc, site: str | None = None, state: str = "open", now: float | 
                             "ORDER BY site, number LIMIT ? OFFSET ?", args).fetchall()
     from baler.single import fault_dates
 
-    fs = [f for f in (_row(r) for r in rows) if visible(sc, f)]
+    # #408: raised before its unit was marked clinical: kept, not listed (an export, `withheld`: listed, said so)
+    fs = [f for f in withhold(app, [f for f in (_row(r) for r in rows) if visible(sc, f)]) if withheld or not f["withheld"]]
     with _batch(app, fs, now) as pre:  # what judgeable() and the state words read, for all of them (H4)
         tls = fault_dates.timelines(app, fs, now)  # every finding's start, count and hours in a few queries (#475)
         facts = fault_dates.not_now_facts(app, fs, now, tls)  # and what "not now" means for each (#472), likewise
@@ -3860,15 +3940,19 @@ def by_rule(app, sc, since: float, until: float) -> dict:
         where.append(f"site IN ({','.join('?' * len(sc.sites))})" if sc.sites else "0")
         args += list(sc.sites)
     with app.pool.connection() as conn:
-        rows = conn.execute(f"SELECT rule_id, site, subject, {_OUTCOME} FROM findings WHERE {' AND '.join(where)}",
+        rows = conn.execute(f"SELECT rule_id, site, subject, kind, {_OUTCOME} FROM findings WHERE {' AND '.join(where)}",
                             args).fetchall()
     names = {x["uri"]: x["dis"] for x in access.all_sites(app)}
     out: dict = {}
-    for rid, site, subject, end in rows:
+    gate = withheld_gate(app)
+    for rid, site, subject, kind, end in rows:
         if not visible(sc, {"site": site, "subject": subject}):
             continue
         n = out.setdefault(rid, {}).setdefault(site, {"site": site, "site_dis": names.get(site) or site or "no site",
-                                                      "raised": 0, **dict.fromkeys(OUTCOMES, 0)})
+                                                      "raised": 0, **dict.fromkeys(OUTCOMES, 0), "withheld": 0})
+        if gate({"rule_id": rid, "site": site, "subject": subject, "kind": kind}):  # #408: as the list, left out;
+            n["withheld"] += 1                                                       # counted here, never silently
+            continue
         n["raised"] += 1
         n[end] += 1
     return {rid: sorted(by.values(), key=lambda x: x["site_dis"]) for rid, by in out.items()}
@@ -3927,9 +4011,11 @@ def unit_past(app, sc, equip: str, now: float | None = None) -> dict:
     rec = _records(app, [uri]).get(uri)
     with app.pool.connection() as conn:
         rows = conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE subject = ? ORDER BY id", (uri,)).fetchall()
-    fs = [f for f in (_row(r) for r in rows) if visible(sc, f)]
+    fs = withhold(app, [f for f in (_row(r) for r in rows) if visible(sc, f)])
     if rec is None and not fs:
         raise FindingError(f"no such equipment: {equip}", 404)
+    left_out = [f for f in fs if f["withheld"]]  # #408: as the list, left out; how many is said
+    fs = [f for f in fs if not f["withheld"]]
     site = _ref_uri((rec or {}).get("siteRef")) or (fs[-1]["site"] if fs else None)
     tz = site_tz(app, site)
     tls = fault_dates.timelines(app, fs, now, hours=True)
@@ -3971,7 +4057,10 @@ def unit_past(app, sc, equip: str, now: float | None = None) -> dict:
     entries.sort(key=lambda e: (-e["at"], e["kind"]))
     faults.sort(key=lambda x: -x["last"])
     return {"equip": uri, "dis": _dis(rec, fs[-1]["equip_dis"] if fs else uri), "site": site, "tz": tz,
-            "unit_facts": unit_facts(app, {"subject": uri, "site": site}), "faults": faults, "entries": entries}
+            "unit_facts": unit_facts(app, {"subject": uri, "site": site}), "faults": faults, "entries": entries,
+            "withheld": {"count": len(left_out), "says": f"{len(left_out)} finding{'s' if len(left_out) != 1 else ''} "
+                         "from rules withheld on this unit, as it serves clinical rooms, left out: they give it no "
+                         "advice and no cost"} if left_out else None}
 
 
 # ------------------------------------------------------------------ routes
@@ -4047,8 +4136,12 @@ def register(app) -> None:
             return
         until = time.time()
         since = until - days * 86400
+        from baler.single import clinical
+
+        sc = access.scope(app, claims)
         send_json(h, 200, {"from": since, "to": until, "days": days, "outcomes": OUTCOMES,
-                           "rules": by_rule(app, access.scope(app, claims), since, until)})
+                           "rules": by_rule(app, sc, since, until),
+                           "withheld": clinical.withheld_by_rule(app, sc)})  # #408: on how many clinical units
 
     @app.route("GET", "/findings/by-unit")
     def get_by_unit(h, app, path, query, body):

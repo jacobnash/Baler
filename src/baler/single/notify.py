@@ -242,7 +242,8 @@ def owed(app, now: float | None = None) -> list[tuple[dict, str, dict]]:
             if (a["id"], t["id"], "open") not in sent:
                 out.append((t, "open", a))
             elif t["on_clear"] and a["cleared_at"] is not None and (a["id"], t["id"], "clear") not in sent \
-                    and not (a["cleared_why"] or "").startswith(fault_validity.SPLIT):
+                    and not (a["cleared_why"] or "").startswith(fault_validity.SPLIT) \
+                    and a["cleared_why"] != al.CLINICAL_CLEAR:  # #408: withheld on its unit, not put right
                 out.append((t, "clear", a))
     out.sort(key=lambda x: (x[2]["cleared_at"] if x[1] == "clear" else x[2]["opened_at"]))
     return out[:BATCH]

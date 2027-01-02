@@ -384,6 +384,8 @@ def _finding(doc: Doc, r: dict, draw: bool) -> int:
     col = {n: cells[i] for i, (n, _w) in enumerate(findings_export.COLUMNS)}
     doc.para(f"{full['ref']}  {full['title']}", 13, True, gap=1)
     doc.para(f"{full['equip_dis']} · {col['Location']} · {full['class']} · {full['state_word']}", 9, gap=6)
+    if full.get("withheld"):  # #408: kept in the log as a record, with no advice and no cost
+        doc.para(full["withheld"], 8.5, color="0.8 0.1 0.1 rg", bold=True)
     drawn = 0
     for label, snap in (("Evidence", first), ("After the fix", after)):
         if not snap:
