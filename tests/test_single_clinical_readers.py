@@ -535,7 +535,7 @@ REVIEWED = {
     ("findings", "accepted_units"): _STATE, ("findings", "decided_by_alarm"): _STATE,
     ("findings", "decided_by_fault"): _STATE, ("findings", "mark_held"): _STATE + " (fault history's link words)",
     ("findings", "states"): _STATE, ("findings", "connection_title"): _WORDS, ("findings", "judgeable"): _WORDS,
-    ("findings", "needs_on"): _WORDS, ("findings", "settings"): _WORDS, ("findings", "site_short"): _WORDS,
+    ("findings", "settings"): _WORDS, ("findings", "site_short"): _WORDS,
     ("findings_handoff", "_notes_part"): _EVENT, ("findings_handoff", "_sent"): _EVENT,
     ("findings_handoff", "add_note"): _STATE, ("findings_handoff", "claim"): _STATE,
     ("findings_handoff", "by_token"): "the link's finding, for page(), which shows it through public()",
