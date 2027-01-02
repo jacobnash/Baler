@@ -26,6 +26,31 @@ function check(cond, what) { if (!cond) throw new Error("check failed: " + what)
   await p.waitForSelector("#finding-inputs", { timeout: T });
   check((await p.textContent("#finding-inputs")) === "The rule reads no input beside the flagged point.", "the evidence says which inputs it checked");
 
+  // the note about evidence that checked only some inputs shows on that evidence alone: never on fresh evidence
+  // where nothing was checked (a finding on a point: "inputs" null), never on evidence older still
+  const NOTE = "When this evidence was taken, only the points";
+  const shown = async (suff) => {
+    await p.unroute("**/findings/" + FID);
+    await p.route("**/findings/" + FID, async (route) => {
+      const r = await route.fetch(), body = await r.json();
+      for (const s of body.snapshots) {
+        (s.rule = s.rule || {}).pack_rule = "ahu_heat_cool";
+        const keep = { ...s.sufficiency };
+        delete keep.inputs; delete keep.not_checked;
+        s.sufficiency = { ...keep, ...suff };
+      }
+      await route.fulfill({ response: r, json: body });
+    });
+    await p.reload();
+    await p.waitForSelector("#finding-at-fault", { timeout: T });
+    await p.waitForSelector(".snap-cost", { timeout: T });
+    return (await p.$("#finding-inputs")) ? await p.textContent("#finding-inputs") : null;
+  };
+  check((await shown({ inputs: null, not_checked: [] })) === null, "fresh evidence that checked no input says nothing of older evidence");
+  check((await shown({})) === null, "evidence older than the check of inputs says nothing of it");
+  check(((await shown({ not_checked: [] })) || "").startsWith(NOTE), "evidence that checked only the points read beside the target says so");
+  await p.unroute("**/findings/" + FID);
+
   // #632: filters chosen on the list before (Closed, one won't-fix reason) are not carried into a rule's count
   await p.goto(`${BASE}/ui/#findings`);
   await p.waitForSelector("#findings-state", { timeout: T });

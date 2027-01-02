@@ -1058,7 +1058,7 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
                                "samples": x["n"], "coverage": x["coverage"],
                                "first": local(x["t"][0] / 1000, tz) if x["t"] else None,
                                "last": local(x["t"][-1] / 1000, tz) if x["t"] else None} for x in judged_on],
-                   "missing": missing, "not_checked": unchecked, **({"inputs": inputs} if checked is not None else {}), "coverage": cov, "outcome": outcome,
+                   "missing": missing, "not_checked": unchecked, "inputs": checked, "coverage": cov, "outcome": outcome,
                    **({"over": {"start_local": local(ca, tz), "end_local": local(cb, tz)}} if (ca, cb) != (a, b) else {})}
     # #478: the whole fault's cost so far (or over the window given), worked out now and frozen as worked out now
     tariff_cost = costs(app, [whole], now, period=cost_period)[0]
