@@ -2911,17 +2911,28 @@ def says_text(e: dict) -> str:
 
 
 def history(app, fid: int) -> list[dict]:
+    return histories(app, [fid]).get(fid, [])
+
+
+def histories(app, fids: list[int]) -> dict[int, list[dict]]:
+    """{finding id: its history, oldest first} for many findings in one query per 500 (#533: a unit's page)."""
+    fids = sorted(set(fids))
+    rows = []
     with app.pool.connection() as conn:
-        rows = conn.execute("SELECT id, at, who, who_kind, action, from_state, to_state, note, detail FROM finding_events "
-                            "WHERE finding_id = ? ORDER BY id", (fid,)).fetchall()
-    out = []
-    for i, at, w, k, a, fr, to, n, d in rows:
+        for x in range(0, len(fids), 500):
+            part = fids[x:x + 500]
+            rows += conn.execute("SELECT id, at, who, who_kind, action, from_state, to_state, note, detail, finding_id "
+                                 f"FROM finding_events WHERE finding_id IN ({','.join('?' * len(part))}) ORDER BY id",
+                                 part).fetchall()
+    out: dict[int, list[dict]] = {}
+    for i, at, w, k, a, fr, to, n, d, fid in rows:
         det = json.loads(d) if d else None
         det_d = det if isinstance(det, dict) else None
-        out.append({"id": i, "at": at, "who": w, "who_kind": k, "action": a, "from": fr, "to": to, "note": n,
-                    "detail": det, "says": _says(a, n, det_d),
-                    # what the line says it did: a hand-off by what its email did (#479), never "sent" alone
-                    "what": delivery(det_d)["words"] if a == "sent" else a})
+        out.setdefault(fid, []).append({
+            "id": i, "at": at, "who": w, "who_kind": k, "action": a, "from": fr, "to": to, "note": n,
+            "detail": det, "says": _says(a, n, det_d),
+            # what the line says it did: a hand-off by what its email did (#479), never "sent" alone
+            "what": delivery(det_d)["words"] if a == "sent" else a})
     return out
 
 
@@ -3811,6 +3822,106 @@ def by_rule(app, sc, since: float, until: float) -> dict:
     return {rid: sorted(by.values(), key=lambda x: x["site_dis"]) for rid, by in out.items()}
 
 
+# ------------------------------------------------------------------ a unit's past faults and repairs (#533)
+
+UNIT_NOTES = ("note added", "proposed", "won't fix")  # besides its repairs, the lines of a finding a unit's page lists
+
+
+def _fault_days(periods: list[dict], tz: str, now: float) -> tuple[int, int]:
+    """(the days a fault was on, the most of them in a row), each a calendar day at the site it touched."""
+    zone, days = ZoneInfo(tz), set()
+    for p in periods:
+        a = p["start"]
+        b = max(a, (p["end"] if p["end"] is not None else now) - 1)
+        d0, d1 = datetime.fromtimestamp(a, zone).date(), datetime.fromtimestamp(b, zone).date()
+        d0 = max(d0, d1 - timedelta(days=3660))  # ten years at most of one period
+        days.update(d0 + timedelta(days=i) for i in range((d1 - d0).days + 1))
+    best = run = 0
+    prev = None
+    for d in sorted(days):
+        run = run + 1 if prev is not None and (d - prev).days == 1 else 1
+        best, prev = max(best, run), d
+    return len(days), best
+
+
+def _repair_held(f: dict, later: list[dict], tz: str) -> tuple[bool | None, str]:
+    """Whether a repair held, from its finding's history after it: (True, False or None, in words)."""
+    confirmed = None
+    for e in later:
+        what = e["action"]
+        if what == "recurred":
+            return False, f"Came back {local(e['at'], tz)}" + (f", after it was confirmed {local(confirmed, tz)}"
+                                                                 if confirmed else "")
+        if what == "verified":
+            confirmed = confirmed or e["at"]
+        if what == "reported fixed":  # a later repair: this one's story ends there
+            break
+    if confirmed:
+        return True, f"Held: confirmed {local(confirmed, tz)}"
+    return None, "Not confirmed yet" if f["state"] == "fixed" else "Not known"
+
+
+def unit_past(app, sc, equip: str, now: float | None = None) -> dict:
+    """#533: a unit's past faults and repairs, newest first, from what its findings store: each fault period, each
+    repair with what was found and done and whether it held, the notes left on them; and per fault, how often it
+    came and the most days in a row it was on. Only the findings the caller may see (visible), the unit only if
+    the caller may see it (another site's reads as missing). A fixed number of queries, whatever the count."""
+    from baler.single import access, fault_dates
+
+    now = now or time.time()
+    uri = access.to_uri(equip)
+    if access.limited(sc) and not sc.allows(uri):
+        raise FindingError(f"no such equipment: {equip}", 404)
+    rec = _records(app, [uri]).get(uri)
+    with app.pool.connection() as conn:
+        rows = conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE subject = ? ORDER BY id", (uri,)).fetchall()
+    fs = [f for f in (_row(r) for r in rows) if visible(sc, f)]
+    if rec is None and not fs:
+        raise FindingError(f"no such equipment: {equip}", 404)
+    site = _ref_uri((rec or {}).get("siteRef")) or (fs[-1]["site"] if fs else None)
+    tz = site_tz(app, site)
+    tls = fault_dates.timelines(app, fs, now, hours=True)
+    said = states(app, [f["id"] for f in fs], now)
+    hist = histories(app, [f["id"] for f in fs])
+    faults, entries = [], []
+    for f in fs:
+        tl, ref = tls.get(f["id"]) or {}, f"F-{f['number']}"
+        mine = {"finding": f["id"], "ref": ref, "title": f["title"]}
+        periods = tl.get("periods") or []
+        for p in periods:
+            entries.append({**mine, "kind": "fault", "at": p["start"], "end": p["end"], "on": p["on"],
+                            "words": p["words"], "end_local": p["end_local"], "hours": p.get("hours")})
+        if not periods:  # raised by hand, or from before its periods were kept: when it was first seen
+            entries.append({**mine, "kind": "fault", "at": f["first_seen"], "on": f["occurring"],
+                            "end": None if f["occurring"] else f["last_seen"], "words": tl.get("words"),
+                            "end_local": None if f["occurring"] else local(f["last_seen"], tz), "hours": None})
+        count = tl.get("count") or max(f["occurrences"], 1)
+        days, run = _fault_days(periods, tz, now) if periods else (None, None)
+        words = fault_dates.times(count) + (f", {fault_dates.hours_text(tl['hours'])}" if tl.get("hours") else "")
+        if days:
+            words += f"; on {days} day{'' if days == 1 else 's'}, at most {run} in a row"
+        last = max([e["end"] if e["end"] is not None else now for e in entries if e["finding"] == f["id"]])
+        faults.append({**mine, "state_word": said[f["id"]]["state_word"], "count": count, "hours": tl.get("hours"),
+                       "days": days, "days_in_a_row": run, "repeat": count > 1, "words": words, "last": last,
+                       "last_local": local(last, tz)})
+        ev = hist.get(f["id"], [])
+        for x, e in enumerate(ev):
+            what = e["action"]
+            if what == "reported fixed":
+                held, held_words = _repair_held(f, ev[x + 1:], tz)
+                entries.append({**mine, "kind": "repair", "at": e["at"], "by": (e["detail"] or {}).get("by") or e["who"],
+                                "says": e["says"], "held": held, "held_words": held_words})
+            elif what in UNIT_NOTES:
+                entries.append({**mine, "kind": "note", "at": e["at"], "by": e["who"], "what": e["what"],
+                                "note": e["note"], "says": e["says"]})
+    for e in entries:
+        e["at_local"] = local(e["at"], tz)
+    entries.sort(key=lambda e: (-e["at"], e["kind"]))
+    faults.sort(key=lambda x: -x["last"])
+    return {"equip": uri, "dis": _dis(rec, fs[-1]["equip_dis"] if fs else uri), "site": site, "tz": tz,
+            "unit_facts": unit_facts(app, {"subject": uri, "site": site}), "faults": faults, "entries": entries}
+
+
 # ------------------------------------------------------------------ routes
 
 _LAST_TICK: dict = {}
@@ -3886,6 +3997,21 @@ def register(app) -> None:
         since = until - days * 86400
         send_json(h, 200, {"from": since, "to": until, "days": days, "outcomes": OUTCOMES,
                            "rules": by_rule(app, access.scope(app, claims), since, until)})
+
+    @app.route("GET", "/findings/by-unit")
+    def get_by_unit(h, app, path, query, body):
+        """#533: one unit's past faults and repairs (unit_past)."""
+        claims = require(h, app)
+        if not claims:
+            return
+        equip = ((query.get("equip") or [""])[0] or "").strip()[:500]
+        if not equip:
+            send_json(h, 400, {"error": "equip is the unit's id"})
+            return
+        try:
+            send_json(h, 200, unit_past(app, access.scope(app, claims), equip))
+        except FindingError as exc:
+            send_json(h, exc.status, {"error": str(exc)})
 
     @app.route("POST", "/findings")
     def post_new(h, app, path, query, body):

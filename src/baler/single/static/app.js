@@ -1929,7 +1929,7 @@
     P.seq++;
     Object.assign(P, { loaded: false, current: null, shown: null });
     for (const m of [P.checked, P.his, P.recs]) m.clear();
-    for (const id of ["tree", "chart", "chart-legend", "chart-msg", "chart-limits", "point-title", "point-calc", "ctl-panel", "tags", "overrides-list"]) $(`#${id}`).replaceChildren();
+    for (const id of ["tree", "chart", "chart-legend", "chart-msg", "chart-limits", "point-title", "point-calc", "unit-past", "ctl-panel", "tags", "overrides-list"]) $(`#${id}`).replaceChildren();
     $("#chart")._chart = null;  // its canvases went: the chart's resize observer draws nothing until the next draw
     $("#overrides").hidden = true;
   }
@@ -2163,8 +2163,41 @@
     if (r.calcId != null) window.BalerCalcs.pointStatus(r, $("#point-calc"));
     else if (r.point) window.BalerConnect.pointNotes($("#point-calc"), refVal(r.id), latest("record"));
     if (r.site) siteWeather(r);
+    $("#unit-past").replaceChildren();
+    if (r.equip) unitPast(r);
     recTools(r);
     controls(r);
+  }
+
+  // #533: the unit's past faults and repairs, newest first, with what was found and done and whether it held; each
+  // fault says how often it came and the most days in a row it was on (GET /findings/by-unit)
+  async function unitPast(r) {
+    const box = $("#unit-past"), ok = latest("unit-past");
+    let d;
+    try { ({ data: d } = await api("GET", `/findings/by-unit?${new URLSearchParams({ equip: "@" + refVal(r.id) })}`)); } catch (e) {
+      if (ok() && P.shown === r) box.replaceChildren(h("p", { class: "error" }, `Past faults and repairs: ${e.message}`));
+      return;
+    }
+    if (!ok() || P.shown !== r) return;
+    const ref = (e) => h("a", { href: `#findings/${e.finding}` }, e.ref);
+    const what = (e) => (e.kind === "fault" ? [h("b", {}, "Fault "), ref(e), ` ${e.title} `,
+      h("span", { class: "muted" }, `${e.words || ""}${e.on ? ", still on" : e.end_local ? `, ended ${e.end_local}` : ""}`)]
+      : e.kind === "repair" ? [h("b", {}, "Repair "), ref(e), ` by ${e.by}`,
+        ...e.says.map(([label, text]) => h("div", {}, h("b", {}, `${label}: `), text)),
+        h("div", { class: e.held === false ? "warn held" : e.held ? "held" : "muted held" }, e.held_words)]
+      : [h("b", {}, `${e.what[0].toUpperCase()}${e.what.slice(1)} `), ref(e), ` by ${e.by}`,
+        ...(e.says.length ? e.says.map(([label, text]) => h("div", {}, h("b", {}, `${label}: `), text)) : []),
+        e.note && !e.says.some(([, text]) => text === e.note) ? h("div", {}, e.note) : null]);
+    const facts = d.unit_facts.filter((x) => x.value);
+    box.replaceChildren(h("div", { class: "card", id: "unit-past-card" }, h("h3", {}, "Past faults and repairs"),
+      facts.length ? h("p", { class: "small", id: "unit-past-facts" }, facts.flatMap((x, i) => [i ? " · " : "", h("b", {}, `${x.label}: `), x.value])) : null,
+      d.faults.length ? h("table", { class: "grid small wrap-cells", id: "unit-past-faults" },
+        h("thead", {}, h("tr", {}, ["Fault", "How often", "Now"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, d.faults.map((f) => h("tr", { class: f.repeat ? "repeat" : "" }, h("td", {}, ref(f), ` ${f.title}`),
+          h("td", { class: f.repeat ? "warn" : "" }, f.repeat ? `Repeat: ${f.words}` : f.words), h("td", {}, f.state_word)))))
+        : h("p", { class: "muted small" }, "No faults or repairs recorded for this unit."),
+      d.entries.length ? h("table", { class: "grid small wrap-cells", id: "unit-past-list" }, h("tbody", {}, d.entries.map((e) =>
+        h("tr", { "data-kind": e.kind }, h("td", {}, e.at_local), h("td", {}, what(e)))))) : null));
   }
 
   // a site's weather (#536): where it comes from, what goes missing without it, and the site's own outdoor air sensors
@@ -2288,7 +2321,8 @@
       k === "equip" ? h("button", { type: "button", id: "rec-save-tpl", onclick: () => saveTemplate(r) }, "Save as template") : null,
       k === "equip" && user.role === "admin" ? h("button", { type: "button", id: "rec-computed", title: "a point computed from this equip's points by a one-line expression",
         onclick: () => window.BalerCalcs.simple(r, $("#rec-panel")) }, "New computed point") : null,
-      h("button", { type: "button", id: "rec-history", onclick: () => recHistory(r) }, "History"),
+      // #533: the record's edits, never its past faults (those are listed above, under "Past faults and repairs")
+      h("button", { type: "button", id: "rec-history", title: "who changed this record's tags, and when", onclick: () => recHistory(r) }, "Tag edits"),
       user.role === "admin" ? h("button", { type: "button", class: "danger", onclick: () => deleteRecord(r) }, "Delete")
         : h("span", { class: "small muted" }, `An admin deletes ${k === "equip" ? "equipment and adds computed points" : `a ${k || "record"}`}.`)].filter(Boolean));
   }
@@ -2829,7 +2863,7 @@
     const shown = latest("record");
     const { data } = await api("GET", `/records/edits?id=${encodeURIComponent("@" + refVal(r.id))}`);
     if (!shown()) return;
-    panel(`History of ${dis(r)}`, data.length ? h("table", { class: "grid small", id: "rec-history-table" }, h("tbody", {}, data.map((e) =>
+    panel(`Tag edits to ${dis(r)}`, data.length ? h("table", { class: "grid small", id: "rec-history-table" }, h("tbody", {}, data.map((e) =>
       h("tr", {}, h("td", {}, fmtEpoch(e.ts, e.tz)), h("td", {}, e.action), h("td", {}, e.by || ""),
         h("td", { class: "mono" }, JSON.stringify(e.detail)))))) : h("p", { class: "muted small" }, "No edits yet."));
   }

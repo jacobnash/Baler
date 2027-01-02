@@ -156,6 +156,10 @@ ROUTES = {
                            "done and which refused, with why. Operators and admins.",
     "GET /findings/by-rule": "?days=90: per rule and site, the findings it raised over the past days and how they ended "
                              "(confirmed fixed, false finding, by design or accepted, open), for the sites you reach.",
+    "GET /findings/by-unit": "?equip=: one unit's past faults and repairs, newest first: when each fault came and "
+                             "ended, what was found and done and whether the repair held, the notes left on them, and "
+                             "how often each fault came and the most days in a row it was on. Only the findings you "
+                             "may open.",
     "GET /findings/export.xlsx": "The findings log as a spreadsheet, for the sites you reach.",
     "GET /findings/export.pdf": "The findings log as a PDF, for the sites you reach.",
     "GET /findings/logo": "The logo printed on the PDF.",

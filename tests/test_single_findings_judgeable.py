@@ -414,6 +414,8 @@ NAMES_FINDINGS = {
     ("findings", "register.get_list"): "a route", ("findings", "register.get_one"): "a route",
     ("findings", "by_rule"): "reads: how each rule's findings ended, counted (#534)",
     ("findings", "register.get_by_rule"): "a route: by_rule()",
+    ("findings", "unit_past"): "reads: a unit's findings, those the caller may see (visible), state words by states() (#533)",
+    ("findings", "register.get_by_unit"): "a route: unit_past()",
     ("findings", "register.patch_one"): "a route: edit()", ("findings", "register.post_act"): "a route: act()",
     ("findings", "register.post_new"): "a route: raise_finding()",
     ("findings", "bulk"): "words only (\"findings at once\"); each finding's step is act()'s (#572)",
@@ -624,6 +626,7 @@ NO_ANSWER = {
         "/dashboards/{id}", "/dashboards/{id}/data", "/dashboards/{id}/report")},
     "/sources/{id}/report": "a source's: the fixture has none (404)",
     "/findings/logo": "the PDF's logo: none uploaded (404)",
+    "/findings/by-unit": "a unit's past faults and repairs: needs its equip id (400)",
     "/findings/{n}/links/{n}/message": "a hand-off link's message: the filled-in id is no link of this finding (404)",
     "/auth/users/{id}/access": "a person's: the fixture's ids are none (404). It gives a finding's number and title, no state",
     **{k: "the tagging workbench needs an equip or point id (404)" for k in (
