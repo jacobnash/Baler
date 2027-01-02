@@ -3275,10 +3275,11 @@
       if (done.has(k)) continue;
       done.add(k);
       const xs = groups.get(k), c = a.waiting_on;
+      const openN = xs.filter((x) => !x.accepted && !x.set_aside).length;  // as the header counts "open": not accepted, not set aside
       const units = [...new Set(xs.map((x) => x.waiting_on.unit || x.point_dis || x.point_ref))];
       out.push(h("details", { class: "alarm-group", "data-cause": k },
         h("summary", {}, a.site_dis ? h("b", {}, `${a.site_dis}: `) : null, h("a", { href: `#findings/${c.finding.id}` }, c.title), `: ${c.words} · `,
-          h("span", { class: "alarm-group-count" }, `${plural(xs.length, "open alarm")} on its points, on ${plural(units.length, "unit")}`)),
+          h("span", { class: "alarm-group-count" }, `${openN === xs.length ? plural(xs.length, "open alarm") : `${plural(xs.length, "alarm")} (${openN} open, as counted above)`} on its points, on ${plural(units.length, "unit")}`)),
         h("p", { class: "small alarm-group-units" }, `Units: ${units.join(", ")}`),
         xs.map(alarmRow)));
     }

@@ -158,3 +158,14 @@ def test_today_and_alarms_say_one_stopped_feed_once_in_a_browser(app):  # noqa: 
         srv.shutdown()
     assert r.returncode == 0, r.stdout + r.stderr
     assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 13, r.stdout
+
+
+def test_a_groups_count_of_alarms_says_how_many_the_header_counts_open():
+    """The header's "N open" leaves out accepted and set-aside alarms; a group that holds one says both numbers."""
+    from pathlib import Path
+
+    import baler.single
+
+    js = (Path(baler.single.__file__).parent / "static" / "app.js").read_text()
+    assert "const openN = xs.filter((x) => !x.accepted && !x.set_aside).length" in js
+    assert "open, as counted above" in js
