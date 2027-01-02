@@ -284,20 +284,19 @@ def test_todays_sentence_says_one_unit_gets(app, served):  # noqa: F811 - fixtur
     assert got and got["serving"] == 1 and "1 gets no energy or setback advice" in got["says"], got
 
 
-def test_a_clinical_mark_in_other_case_is_refused_by_the_importer(app):  # noqa: F811 - fixtures
+def test_a_tag_in_other_case_never_stops_an_import_and_marks_nothing(app):  # noqa: F811 - fixtures
+    """A source's own "Lab" or "Clinical" tag (not the mark, which is lower case) must not stop its pull: the
+    records import as before, and the unit is not protected by it."""
     from baler import haystack_import
 
     rows = [{"id": oh.Ref("s1"), "site": oh.MARKER, "dis": "Hospital"},
-            {"id": oh.Ref("a1"), "equip": oh.MARKER, "ahu": oh.MARKER, "siteRef": oh.Ref("s1"), "Clinical": oh.MARKER}]
-    why = clinical.check_records(rows)
-    assert why and why.startswith("record a1: Clinical: the tag is clinical"), why
+            {"id": oh.Ref("a1"), "equip": oh.MARKER, "ahu": oh.MARKER, "siteRef": oh.Ref("s1"), "Clinical": oh.MARKER,
+             "Lab": "Lab 3.12"}]
     before = len(app.backend.read_filter("equip", None))
-    with pytest.raises(ValueError, match="not imported: record a1: Clinical"):
-        haystack_import.import_records(app.store, rows, "src")
-    assert len(app.backend.read_filter("equip", None)) == before  # nothing written
-    ok = [{**rows[1], "clinical": oh.MARKER}]
-    del ok[0]["Clinical"]
-    assert clinical.check_records([rows[0], *ok]) is None  # lower case, and a marker with no room type, pass
+    got = haystack_import.import_records(app.store, rows, "src")
+    assert got["equip"] >= 1 and len(app.backend.read_filter("equip", None)) > before
+    assert not app.backend.read_filter("equip and (clinical or lab)", None)
+
 
 
 # ------------------------------------------------------------------ one gate per list or request

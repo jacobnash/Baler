@@ -97,20 +97,6 @@ def check_value(tags: dict | None) -> str | None:
     return None
 
 
-def check_records(rows) -> str | None:
-    """Why records read from a file or a source can't be imported (#408): a mark the engine reads spelled in other
-    case ("Clinical", "Lab"), which would protect nothing (check_tag, by the tag's name: an imported `clinical`
-    marker with no room type still counts), naming the record; None when they can. Every record is checked before
-    any is written (haystack_import.import_records)."""
-    for r in rows or ():
-        for t in r if isinstance(r, dict) else ():
-            bad = check_tag(t)
-            if bad:
-                rid = getattr(r.get("id"), "id", r.get("id"))
-                return f"record {rid}: {bad}"
-    return None
-
-
 def looks_like_hospital(site: dict | None) -> str | None:
     """What makes a site look like a hospital: "its name" or "its building type"; None when nothing does."""
     def has(v):
@@ -375,7 +361,7 @@ def register(app) -> None:
             return
         got = about(app, access.scope(app, claims), ident)
         if got is None:  # another site's record reads as one that doesn't exist, in the same words
-            send_json(h, 404, {"error": f"no such unit or site: {ident}"})
+            send_json(h, 404, {"error": "no such unit or site"})
             return
         got["can_mark"] = claims.get("role") in ("operator", "admin") and got["kind"] == "unit"
         send_json(h, 200, got)

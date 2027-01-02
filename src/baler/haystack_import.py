@@ -129,13 +129,8 @@ def is_history(grid: oh.Grid) -> bool:
 
 def import_records(store, rows: list[dict], source_id: str) -> dict[str, int]:
     """Equips/sites, then points - points' equipRef must resolve to an
-    equip URI that already exists. Refused whole (ValueError), before anything is written, when a record carries
-    a clinical, lab or collection mark in other case (single.clinical.check_records): it would protect nothing."""
-    from baler.single import clinical
-
-    bad = clinical.check_records(rows)
-    if bad:
-        raise ValueError(f"not imported: {bad}")
+    equip URI that already exists. A source's own tag in other case ("Lab", "Clinical") is imported as any other
+    tag and marks nothing (single.clinical reads the lower-case tags only): one such tag never stops a source's pull."""
     counts = {"equip": 0, "point": 0, "skipped": 0}
     equip_rules = mapping.load_rules(str(EQUIP_RULES_PATH))
     with tracer.start_as_current_span("haystack_import.records") as span:
