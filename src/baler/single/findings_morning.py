@@ -431,6 +431,8 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
 
     now = now or time.time()
     sc = access.scope(app, claims)
+    if site == "all":
+        return shift_all(app, claims, now)
     sites = access.all_sites(app)
     if access.limited(sc):
         sites = [s for s in sites if s["uri"] in sc.sites]
@@ -527,11 +529,11 @@ def morning(app, claims: dict, site: str | None = None, now: float | None = None
             not_checked_by[code] = not_checked_by.get(code, 0) + 1
     marks = _since(app, every, units, cutoff, me["who"], tz, now)
     with app.pool.connection() as conn:
-        rows = conn.execute("SELECT id, text, who, at, done FROM shift_notes WHERE site = ? AND dismissed_at IS NULL "
-                            "ORDER BY at DESC", (uri,)).fetchall()
-        after = _after(conn, uri, [(r[0], r[2], r[3]) for r in rows], tz, now)  # #592: and what was done after it
+        rows = conn.execute("SELECT id, text, who, at, done, site FROM shift_notes WHERE site IN (?, ?) AND "
+                            "dismissed_at IS NULL ORDER BY at DESC", (uri, EVERY)).fetchall()
+        after = _after(conn, uri, [(r[0], r[2], r[3]) for r in rows if r[5] != EVERY], tz, now)  # #592: and after it
         notes = [{"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tz), "done": json.loads(d) if d else [],
-                  "after": after[i]} for i, t, w, at, d in rows]
+                  "after": after.get(i, []), "for_all": st == EVERY} for i, t, w, at, d, st in rows]
         # a shift is a person's: an API key or another machine reading the view never moves the boundary
         if record and claims.get("role") in ("operator", "admin") and claims.get("kind") in (None, "user"):
             conn.execute("INSERT INTO morning_visits (site, who, role, at) VALUES (?,?,?,?) ON CONFLICT (site, who) "
@@ -708,6 +710,7 @@ def _hm(at: float, tz: str, now: float) -> str:
 
 # ------------------------------------------------------------------ the shift note (§4.2)
 
+EVERY = "*"  # shift_notes.site of a note left for every site
 NOTE_HOURS = 16  # how far back a note lists its writer's actions, and how long after it it goes on listing them
 
 
@@ -724,6 +727,11 @@ def add_note(app, claims: dict, site: str, text: str, now: float | None = None) 
     """A note to the next shift, with the list of what this person did on the findings since their last note."""
     now = now or time.time()
     me = fx.actor_of(app, claims)
+    if site == EVERY:  # a note for every site lists no actions: they are on findings at sites a reader may not see
+        with app.pool.connection() as conn:
+            nid = conn.execute("INSERT INTO shift_notes (site, text, who, at, done) VALUES (?,?,?,?,?) RETURNING id",
+                               (EVERY, text, me["who"], now, "[]")).fetchone()[0]
+        return {"id": nid, "site": EVERY, "text": text, "who": me["who"], "at": now, "done": [], "after": []}
     with app.pool.connection() as conn:
         prev = conn.execute("SELECT max(at) FROM shift_notes WHERE site = ? AND who = ?", (site, me["who"])).fetchone()[0]
         since = max(prev or 0, now - NOTE_HOURS * 3600)
@@ -751,11 +759,53 @@ def _after(conn, site: str, rows: list[tuple], tz: str, now: float) -> dict[int,
 def notes(app, site: str, tz: str, now: float | None = None) -> list[dict]:
     now = now or time.time()
     with app.pool.connection() as conn:
-        rows = conn.execute("SELECT id, text, who, at, done, dismissed_at, dismissed_by FROM shift_notes WHERE site = ? "
-                            "ORDER BY at DESC LIMIT 500", (site,)).fetchall()
-        after = _after(conn, site, [(r[0], r[2], r[3]) for r in rows], tz, now)
+        rows = conn.execute("SELECT id, text, who, at, done, dismissed_at, dismissed_by, site FROM shift_notes WHERE "
+                            "site IN (?, ?) ORDER BY at DESC LIMIT 500", (site, EVERY)).fetchall()
+        after = _after(conn, site, [(r[0], r[2], r[3]) for r in rows if r[7] != EVERY], tz, now)
     return [{"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tz), "done": json.loads(d) if d else [],
-             "after": after[i], "dismissed_at": da, "dismissed_by": db} for i, t, w, at, d, da, db in rows]
+             "after": after.get(i, []), "dismissed_at": da, "dismissed_by": db, "for_all": st == EVERY}
+            for i, t, w, at, d, da, db, st in rows]
+
+
+SHIFT_DONE = ("acknowledged", "assigned", "sent", "snoozed", "reported fixed", "verified", "won't fix")
+
+
+def shift_all(app, claims: dict, now: float | None = None) -> dict:
+    """#564: the last shift across every site the reader may see, one site after another: the notes left for a site,
+    and what people did on its findings in the last NOTE_HOURS. A note left for every site is only a note: it names
+    no site. Two queries, whatever the number of sites; a site with nothing to say is left out."""
+    from baler.single import access
+
+    now = now or time.time()
+    sc = access.scope(app, claims)
+    sites = [s for s in access.all_sites(app) if not access.limited(sc) or s["uri"] in sc.sites]
+    uris = [s["uri"] for s in sites]
+    mark = ",".join("?" * len(uris))
+    with app.pool.connection() as conn:
+        notes = conn.execute(f"SELECT id, text, who, at, site FROM shift_notes WHERE dismissed_at IS NULL AND "
+                             f"(site = ? OR site IN ({mark})) ORDER BY at DESC", (EVERY, *uris)).fetchall()
+        acts = conn.execute(
+            f"SELECT f.site, f.number, f.title, e.action, e.detail, e.who, e.at, f.subject FROM finding_events e JOIN findings f "
+            f"ON f.id = e.finding_id WHERE e.at > ? AND e.who_kind IN ({','.join('?' * len(PEOPLE))}) AND e.action IN "
+            f"({','.join('?' * len(SHIFT_DONE))}) AND f.site IN ({mark}) ORDER BY e.at DESC",
+            (now - NOTE_HOURS * 3600, *PEOPLE, *SHIFT_DONE, *uris)).fetchall() if uris else []
+    tzs = {u: fx.site_tz(app, u) for u in uris}
+    tz0 = tzs[uris[0]] if uris else "UTC"
+    by = {s["uri"]: {"uri": s["uri"], "dis": s["dis"], "notes": [], "done": []} for s in sites}
+    for i, t, w, at, st in notes:
+        if st != EVERY:
+            by[st]["notes"].append({"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tzs[st])})
+    for st, n, title, a, d, w, at, subject in acts:
+        if not fx.visible(sc, {"site": st, "subject": subject or ""}):  # as the Findings list: a unit outside the
+            continue                                                   # reader's scope hides its finding here too
+        by[st]["done"].append({"ref": f"F-{n}", "title": title, "action": _said(a, d), "who": w,
+                               "at_local": fx.local(at, tzs[st])})
+    for_all = [{"id": i, "text": t, "who": w, "at": at, "at_local": fx.local(at, tz0)} for i, t, w, at, st in notes
+               if st == EVERY]
+    can_act = claims.get("role") in ("operator", "admin")
+    return {"every": True, "sites": sites, "now": now, "hours": NOTE_HOURS, "notes_for_all": for_all,
+            "by_site": [b for b in by.values() if b["notes"] or b["done"]], "can_act": can_act,
+            "can_leave_for_all": can_act and not access.limited(sc)}
 
 
 def register(app) -> None:
@@ -797,7 +847,13 @@ def register(app) -> None:
         if not claims:
             return
         req = json_body(h)
-        uri = site_of(claims, req.get("site"))
+        if req.get("site") == "all":
+            if access.limited(access.scope(app, claims)):
+                send_json(h, 403, {"error": "a note for every site needs access to every site"})
+                return
+            uri = EVERY
+        else:
+            uri = site_of(claims, req.get("site"))
         if uri is None:
             send_json(h, 404, {"error": "no such site"})
             return

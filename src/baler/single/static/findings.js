@@ -56,10 +56,10 @@
     try { ({ data: m } = await api("GET", "/morning" + (SITE ? `?site=${encodeURIComponent(SITE)}` : ""))); }
     catch (e) { if (ok()) box.replaceChildren(h("p", { class: "error" }, e.message)); return; }
     if (!ok()) return;
+    if (m.every) { box.replaceChildren(...everySite(m)); return; }
     if (!m.site) { box.replaceChildren(h("h1", {}, "Today"), h("p", { class: "muted" }, m.empty || "No sites yet.")); return; }
     SITE = m.site;
-    const pick = m.sites.length > 1 ? h("select", { id: "mv-site", onchange: (ev) => { location.hash = `today/${encodeURIComponent(ev.target.value)}`; } },
-      m.sites.map((s) => h("option", { value: s.uri, selected: s.uri === m.site }, s.dis))) : null;
+    const pick = sitePick(m);
     const hd = m.health;
     const parts = [
       h("div", { class: "row wrap mv-head" }, h("h1", {}, m.site_dis), pick, h("span", { class: "muted small" }, m.now_local)),
@@ -74,6 +74,38 @@
     box.replaceChildren(...parts.filter(Boolean));
   }
 
+  function sitePick(m) {
+    return m.sites.length > 1 ? h("select", { id: "mv-site", onchange: (ev) => { location.hash = `today/${encodeURIComponent(ev.target.value)}`; } },
+      h("option", { value: "all", selected: !!m.every }, "Every site"),
+      m.sites.map((s) => h("option", { value: s.uri, selected: s.uri === m.site }, s.dis))) : null;
+  }
+
+  // #564: the last shift at every site the reader may see, site by site, and the note for all of them
+  function everySite(m) {
+    const note = (n) => h("div", { class: "mv-note", "data-note": n.id }, h("p", {}, n.text),
+      h("p", { class: "small muted" }, `${n.who}, ${n.at_local}`),
+      canAct() ? h("button", { type: "button", class: "link small", onclick: async () => {
+        try { await api("POST", `/morning/notes/${n.id}/dismiss`, {}); today(); } catch (e) { notify(e.message); }
+      } }, "Dismiss") : null);
+    const form = m.can_leave_for_all ? h("form", { class: "mv-note-form", id: "mv-all-form", onsubmit: async (ev) => {
+      ev.preventDefault();
+      const t = ev.target.text.value.trim();
+      if (!t) return;
+      try { await api("POST", "/morning/notes", { site: "all", text: t }); ev.target.reset(); notify("Note left for every site", "done"); today(); }
+      catch (e) { notify(e.message); }
+    } }, h("textarea", { name: "text", rows: 2, maxlength: 4000, placeholder: "A note for the next shift at every site" }),
+      h("button", { type: "submit" }, "Leave note for every site")) : null;
+    const forAll = m.notes_for_all.length || form
+      ? card("For every site", m.notes_for_all.length ? m.notes_for_all.map(note) : h("p", { class: "muted small" }, "No note."), form) : null;
+    const sites = m.by_site.map((b) => card(b.dis,
+      b.notes.map(note),
+      b.done.length ? h("ul", { class: "small" }, b.done.map((d) => h("li", {}, `${d.ref} ${d.title}: ${d.action} by ${d.who} (${d.at_local})`))) : null,
+      h("a", { href: `#today/${encodeURIComponent(b.uri)}` }, "Open this site's Today page")));
+    return [h("div", { class: "row wrap mv-head" }, h("h1", {}, "Every site"), sitePick(m)),
+      h("p", { class: "small muted" }, `Notes left for the next shift, and what people did on findings in the last ${m.hours} hours, at each site you can see.`),
+      forAll, ...(sites.length ? sites : [h("p", { class: "muted" }, "Nothing from the last shift.")])].filter(Boolean);
+  }
+
   // the software's own items (data feeds, connections): one line at the top, never among the building's units
   function systemLine(m) {
     const s = m.system || { count: 0 };
@@ -85,7 +117,7 @@
 
   function notesBlock(m) {
     const list = m.notes.map((n) => h("div", { class: "mv-note", "data-note": n.id },
-      h("p", {}, n.text), h("p", { class: "small muted" }, `${n.who}, ${n.at_local}`),
+      h("p", {}, n.text), h("p", { class: "small muted" }, `${n.who}, ${n.at_local}${n.for_all ? ", for every site" : ""}`),
       n.done.length ? h("ul", { class: "small" }, n.done.map((d) => h("li", {}, `${d.ref} ${d.title}: ${d.action}`))) : null,
       // #592: what its writer did after leaving it, until the next note here
       (n.after || []).length ? h("div", { class: "small mv-note-after" }, h("b", {}, "After this note:"),

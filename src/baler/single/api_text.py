@@ -183,9 +183,9 @@ ROUTES = {
                                        "admins of its site.",
     "POST /findings/*/links/*/revoke": "Stop a link working. Operators and admins.",
     "POST /findings/*/send": "{name, email, due?, note?}: assign the finding and email its link to that person. Operators and admins.",
-    "GET /morning": "A site's Today page as data.",
+    "GET /morning": "A site's Today page as data. With site=all: the last shift across every site you may see, site by site.",
     "GET /morning/notes": "A site's shift notes, dismissed ones too.",
-    "POST /morning/notes": "{site, text}: leave a note for the next shift. Operators and admins.",
+    "POST /morning/notes": "{site, text}: leave a note for the next shift. site can be all: a note every site shows, for an operator or admin who may see every site.",
     "POST /morning/notes/*/dismiss": "Take a shift note off the Today page. Operators and admins.",
     "POST /periods/*/mute": "{reason, until}: mute a fault until a time (ISO, or epoch milliseconds). Operators and admins.",
     # dashboards, energy, calendar, weather

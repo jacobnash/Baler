@@ -433,6 +433,7 @@ NAMES_FINDINGS = {
     ("findings_handoff", "claim"): "reads its state (#531: an open finding takes a link's answer); never writes it",
     ("findings_handoff", "add_note"): "reads its state (#566: a later note once reported); never writes it",
     ("findings_morning", "_zones_now"): "reads", ("findings_morning", "morning"): "a link (#findings/system)",
+    ("findings_morning", "shift_all"): "reads (#564: the last shift across the reader's sites; never writes a finding)",
     ("findings_morning", "_done"): "reads (#592: what a note's writer did, for add_note and the notes as read)",
     ("findings", "_rename_connections"): "title and equip_dis only (#398: a data item named after its thing); "
     "never state or check_state", ("findings", "connection_title"): "a log line (#398)",

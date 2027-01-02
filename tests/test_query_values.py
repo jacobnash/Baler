@@ -139,6 +139,8 @@ REVIEWED = {
         ("timeseries.py", "direction"), ("single/calc_periods.py", "q"),
         # #474: `q` is ",".join("?" * n), the placeholders for an IN list whose values are parameters
         ("single/point_status.py", "q"),
+        # #564: `mark` is ",".join("?" * n), the placeholders for the reader's sites; the sites are parameters
+        ("single/findings_morning.py", "mark"),
         # #472: the same, in fault_dates.not_now_facts (a list's rules and calcs)
         ("single/fault_dates.py", "q"),
         # review M5 (after sn-duefix): calc_periods' `stray` is a WHERE built from fixed fragments and `?`
