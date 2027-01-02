@@ -236,7 +236,10 @@ def test_windrow_runs_only_what_baler_signed(live):
                                     write(50, "other-1"))
         obs.publish(topic, json.dumps(foreign), qos=1).wait_for_publish(10)
         assert outcome("other-1", "the answer to another site's key").get("refused") == "bad_mac", results
-        time.sleep(2)
+        time.sleep(2)  # time for a refused command to have acted, had it been run
+        end = time.time() + 30  # the controller's own state arrives with a poll: wait for it, not for a fixed time
+        while not app.writes.controller(SP) and time.time() < end:
+            time.sleep(0.2)
         assert _cur(app) == 65.0 and (app.writes.controller(SP) or {}).get("active") == 8
         assert not [x for x in results if x.get("ok") and x.get("request_id") != signed["request_id"]], results
         log = (tmp / "windrow.log").read_text()
