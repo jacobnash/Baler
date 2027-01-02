@@ -34,6 +34,33 @@ HOSPITAL_WORDS = ("hospital", "clinic", "infirmary", "surgical", "medical centre
 BAD_VALUE = (f"{TAG} is the room a unit serves: one of {', '.join(ROOM_TYPES)}. For a unit that serves no clinical "
              f"room, take the {TAG} tag away")
 
+# The pack rules that carry a cost but are NOT withheld on a clinical unit (health_safety.ENERGY_SAVING are), each with
+# why: its fix brings the unit back to what it is set to do and never cuts air, hours or a setback. Every pack rule
+# of the energy class is one or the other (tests/test_single_clinical.py walks the packs: a new one fails there until
+# it is put in one of the two).
+_SETPOINT = "the unit is not doing what it is set to do: the fix brings it back to its setpoint, not less air or hours"
+_MISMATCH = "commanded and running disagree: an equipment or wiring fault"
+_HUNTING = "a control loop swinging: retuning steadies it at its setpoint"
+_PLANT = "central plant water temperatures: no change to the air or hours a room gets"
+_METER = "an electrical reading: no change to any room"
+KEPT_ON_CLINICAL = {
+    "ahu_dat_sp": _SETPOINT, "rtu_dat_sp": _SETPOINT, "vav_flow_sp": _SETPOINT, "chw_supply_sp": _SETPOINT,
+    "hw_supply_low": _SETPOINT, "ahu_cool_saturated": _SETPOINT, "ahu_mat_bounds": "a sensor reading that cannot be "
+    "right: fixing it cuts nothing", "ahu_fan_mismatch": _MISMATCH, "chiller_mismatch": _MISMATCH,
+    "ahu_filter": "a loaded filter: changing it brings the airflow back", "ahu_valve_hunting": _HUNTING,
+    "ahu_static_hunting": _HUNTING, "ahu_fan_hunting": _HUNTING, "ahu_dat_hunting": _HUNTING,
+    "vav_damper_hunting": _HUNTING, "ahu_humidity": "room air too humid: a condition to put right, not a saving",
+    "ahu_humidity_low": "room air too dry: a condition to put right, not a saving", "chw_low_dt": _PLANT,
+    "chw_cond_warm": _PLANT, "hw_low_dt": _PLANT, "pump_cycling": "a pump starting and stopping too often: an "
+    "equipment fault", "meter_demand_spike": _METER, "meter_pf": _METER, "meter_voltage": _METER,
+    "meter_register_back": _METER,
+}
+# words in a pack rule's name or description that mean it advises less running, less air or a setback: such a rule
+# is always health_safety.ENERGY_SAVING, whatever its class
+SETBACK_WORDS = ("setback", "around the clock", "overnight", "unoccupied", "schedul", "free cooling", "outside air",
+                 "warm weather", "mild weather", "pinned open", "already warm", "at once")
+
+
 def room_type(rec: dict | None) -> str | None:
     """The room a record says it serves: one of ROOM_TYPES, ROOM_UNSAID for the tag with no room type, None without."""
     v = (rec or {}).get(TAG)

@@ -1,9 +1,11 @@
 """#408: an engineer marks the room a unit serves (operating theatre, isolation room, ...) where its record is edited;
 on a marked unit the energy and setback rules are withheld (no finding, no advice, no cost), and the unit, the rule's
-page and Today say so. A site that looks like a hospital with no unit marked says that plainly."""
+page and Today say so. A site that looks like a hospital with no unit marked says that plainly. Every energy or setback
+rule in the packs goes through the one withholding check (health_safety.withheld), found by walking the packs."""
 
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import threading
@@ -212,6 +214,55 @@ def test_a_site_marked_by_its_building_type_needs_no_unit_marked():
     assert clinical.looks_like_hospital({"dis": "Northside Clinic"}) == "its name"
     assert clinical.looks_like_hospital({"dis": "B1", "primaryFunction": "Hospital (General Medical & Surgical)"}) == \
         "its building type"
+
+
+# ------------------------------------------------------------------ discovery: no energy or setback rule skips it
+
+def test_every_energy_or_setback_pack_rule_is_withheld_or_kept_with_a_reason(app):
+    """Walk the real packs: every rule of the energy class, and every rule whose words advise less running, less air
+    or a setback, is either an energy-saving rule (health_safety.ENERGY_SAVING: withheld on clinical units) or kept
+    on them with a written reason (clinical.KEPT_ON_CLINICAL). A pack rule added later fails here by name until it
+    is put in one of the two."""
+    energy = {k for k, r in rule_packs.RULES.items() if fx.classify(app, {**r, "pack_rule": k}, k) == "energy"}
+    assert energy, "no energy rule found in the packs"
+    unplaced = sorted(energy - hs.ENERGY_SAVING - set(clinical.KEPT_ON_CLINICAL))
+    assert not unplaced, f"energy rules neither withheld on clinical units nor kept there with a reason: {unplaced}"
+    assert not hs.ENERGY_SAVING & set(clinical.KEPT_ON_CLINICAL)
+    assert set(clinical.KEPT_ON_CLINICAL) <= set(rule_packs.RULES) and hs.ENERGY_SAVING <= set(rule_packs.RULES)
+    worded = {k for k, r in rule_packs.RULES.items()
+              if any(w in f"{r['name']} {r['description']}".lower() for w in clinical.SETBACK_WORDS)}
+    assert not sorted(worded - hs.ENERGY_SAVING), f"setback rules not withheld: {sorted(worded - hs.ENERGY_SAVING)}"
+
+
+def test_every_energy_saving_pack_rule_as_installed_goes_through_the_one_check(app):
+    """Each ENERGY_SAVING pack rule, as the packs install it and as a copy of its text under another name, gives the
+    withheld reason on a clinical unit (health_safety.withheld, the engine's gate), and reaches the marked unit where
+    its filter does (clinical.rule_units: the same decision the rule's page counts from)."""
+    for k in sorted(hs.ENERGY_SAVING):
+        r = rule_packs.RULES[k]
+        rule = {"id": k, "filter": r["filter"], "code": r["code"], "form": "frame", "lookback_min": r["lookback_min"]}
+        assert hs.withheld(app, {**rule, "pack_rule": k}) == hs.REASON, k
+        assert hs.withheld(app, rule) == hs.REASON, f"{k}: a copy of its text is judged on clinical units"
+    record_rules = clinical.rule_units(app)
+    assert record_rules["r-fan"]["why"] == hs.REASON
+    assert record_rules["r-fan"]["units"] == {ha.uri_to_ref(_uri("equip", e)) for e in ("hosp.ahu1", "hosp.ahu2",
+                                                                                         "office.ahu1")}
+
+
+def test_every_place_the_engine_runs_rule_code_applies_the_gate():
+    """Every function in alarms.py that runs code in the worker (console.run) passes the gate's equipment to it
+    (_hs_vars) or filters its result through it (_hs_window): a new way to run a rule can't skip the check."""
+    src = Path(alarms.__file__).read_text(encoding="utf-8")
+    bad = []
+    for fn in ast.walk(ast.parse(src)):
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        calls = {getattr(n.func, "attr", getattr(n.func, "id", None)) for n in ast.walk(fn) if isinstance(n, ast.Call)}
+        runs = any(isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "run"
+                   and getattr(getattr(n.func, "value", None), "attr", None) == "console" for n in ast.walk(fn))
+        if runs and not calls & {"_hs_vars", "_hs_window"}:
+            bad.append(fn.name)
+    assert not bad, f"runs rule code without the clinical gate: {bad}"
 
 
 def test_the_clinical_pages_in_a_browser(app, served):
