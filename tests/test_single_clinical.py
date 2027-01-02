@@ -148,7 +148,7 @@ def test_an_unmarked_hospital_air_handler_gets_the_setback_rule_and_a_marked_one
     today = requests.get(base + "/morning", params={"site": _uri("equip", "hosp")}, headers=h["admin"],
                          timeout=60).json()["clinical"]
     assert not today["unmarked_hospital"] and today["marked"] == 1 and today["says"].startswith(
-        "Units marked as serving clinical rooms here: 1."), today
+        "1 of 2 units here is marked as serving clinical rooms"), today
     edits = requests.get(base + "/records/edits", params={"id": _ref("hosp.ahu2")}, headers=h["admin"],
                          timeout=30).json()
     assert "operator@example.com" in str(edits) and "operating theatre" in str(edits), edits
@@ -271,20 +271,44 @@ def test_every_energy_saving_pack_rule_as_installed_goes_through_the_one_check(a
                                                                                          "office.ahu1")}
 
 
-def test_every_place_the_engine_runs_rule_code_applies_the_gate():
-    """Every function in alarms.py that runs code in the worker (console.run) passes the gate's equipment to it
-    (_hs_vars) or filters its result through it (_hs_window): a new way to run a rule can't skip the check."""
-    src = Path(alarms.__file__).read_text(encoding="utf-8")
+def _console_users(src: str) -> list[str]:
+    """The functions (and lambdas, and the module's own top level) of `src` that touch the worker that runs code in
+    any way: an attribute, a name or a string "console" (app.console.run, con = app.console; con.run(...),
+    getattr(app, "console"), a run= passed on), without passing the gate's equipment (_hs_vars) or filtering the
+    result through it (_hs_window) in the same function."""
+    def touches(node) -> bool:
+        return any(isinstance(n, ast.Attribute) and n.attr == "console" or isinstance(n, ast.Name) and n.id == "console"
+                   or isinstance(n, ast.Constant) and isinstance(n.value, str) and "console" in n.value.split(".")
+                   for n in ast.walk(node))
+
+    tree = ast.parse(src)
     bad = []
-    for fn in ast.walk(ast.parse(src)):
-        if not isinstance(fn, ast.FunctionDef):
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             continue
         calls = {getattr(n.func, "attr", getattr(n.func, "id", None)) for n in ast.walk(fn) if isinstance(n, ast.Call)}
-        runs = any(isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "run"
-                   and getattr(getattr(n.func, "value", None), "attr", None) == "console" for n in ast.walk(fn))
-        if runs and not calls & {"_hs_vars", "_hs_window"}:
-            bad.append(fn.name)
+        if touches(fn) and not calls & {"_hs_vars", "_hs_window"}:
+            bad.append(getattr(fn, "name", f"lambda at line {fn.lineno}"))
+    top = [n for n in tree.body if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import,
+                                                          ast.ImportFrom))
+           and not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
+    if any(touches(n) for n in top):
+        bad.append("<module>")
+    return bad
+
+
+def test_every_place_the_engine_runs_rule_code_applies_the_gate():
+    """Every function in alarms.py that touches the worker that runs code (console, however it is reached) passes the
+    gate's equipment to it (_hs_vars) or filters its result through it (_hs_window): a new way to run a rule can't
+    skip the check. The discovery is itself tested on the ways the review slipped past it."""
+    src = Path(alarms.__file__).read_text(encoding="utf-8")
+    bad = _console_users(src)
     assert not bad, f"runs rule code without the clinical gate: {bad}"
+    for sneak in ("def f(app, code):\n    con = app.console\n    return con.run(code, None)\n",
+                  "def f(app, code):\n    return getattr(app, 'console').run(code, None)\n",
+                  "def f(app):\n    return lambda c: app.console.run(c, None)\n",
+                  "RUN = App.console\n"):
+        assert _console_users(src + "\n\n" + sneak), f"not caught: {sneak!r}"
     # ... and the gate covers points that belong to no unit: what it withholds is health_safety.protected (units,
     # marked sites and spaces, points whose site can't be found), never serving() alone (units only); the frame's
     # check reads each point's own id, unit, site and space; the window form's goes through health_safety.covers

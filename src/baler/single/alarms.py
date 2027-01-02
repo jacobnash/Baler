@@ -2143,6 +2143,23 @@ def judgement(app) -> list[dict]:
     return [dict(zip(("rule_id", "rule", "point_uri", "judged", "reason", "detail", "at"), r)) for r in rows]
 
 
+CLINICAL_CLEAR = "withheld: its unit is marked as serving clinical rooms (not a clear)"  # cleared_why (#408)
+
+
+def _withheld_now(app, rule: dict, judged: dict | None) -> set[str]:
+    """#408: the point URIs a run did not judge because `rule` is withheld where they are (health_safety.withheld's
+    reason, as the run's not-judged points say it)."""
+    from baler import haystack_api as ha
+
+    src = (judged or {}).get("not_judged")
+    if not isinstance(src, dict):
+        src = (judged or {}).get("not_judged_points") or {}
+    if not src:
+        return set()
+    why = _hs.withheld(app, rule)
+    return {ha.ref_to_uri(str(p)) for p, x in src.items() if why and isinstance(x, dict) and x.get("reason") == why}
+
+
 def apply(app, rule: dict, matches: dict, now: float | None = None, judged: dict | None = None) -> dict:
     """Open an alarm for each newly matching point, clear those that stopped. `judged`: the run's result, whose
     points not judged are recorded as such (record_judgement)."""
@@ -2167,9 +2184,13 @@ def apply(app, rule: dict, matches: dict, now: float | None = None, judged: dict
                         "RETURNING id", (rule["id"], uri, msg if isinstance(msg, str) else rule["name"],
                                          rule["severity"], now)).fetchone()[0])
                     opened += 1
+            held = _withheld_now(app, rule, judged) if set(open_rows) - set(want) else set()
             for uri, aid in open_rows.items():
                 if uri not in want:
-                    conn.execute("UPDATE alarms SET cleared_at = ? WHERE id = ?", (now, aid))
+                    # #408: one that stopped as its unit was marked clinical is not a fault put right: said, and
+                    # never notified as cleared (notify.owed)
+                    conn.execute("UPDATE alarms SET cleared_at = ?, cleared_why = ? WHERE id = ?",
+                                 (now, CLINICAL_CLEAR if uri in held else None, aid))
                     cleared += 1
             fault_validity.stamp_ids(app, ids)  # judged now: whether its inputs were valid, written once
             # when each began: "since" only after clean runs of the rule as it is now (#475), written once

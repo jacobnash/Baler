@@ -432,7 +432,13 @@ def import_csv(app, site: str | None, text: str, scope=None) -> tuple[list[dict]
                 bad(row, col, value, edit.command_refusal(w) + ", never from a file")
                 return None
         words = typed - hidden
+        from baler.single import clinical
+
         for w in sorted(words):
+            why = clinical.check_tag(w)  # #408: "Clinical" would protect nothing: said so, before anything else
+            if why:
+                bad(row, col, value, why)
+                return None
             if not MARKER.fullmatch(w):
                 bad(row, col, value, f"{w!r} isn't a tag name (a letter, then letters, digits or _)")
                 return None

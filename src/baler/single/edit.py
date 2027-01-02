@@ -548,6 +548,12 @@ def register(app) -> None:
         if not isinstance(edit.get("remove", []), list):
             send_json(h, 400, {"error": "remove is [tag, ...]; nothing was changed"})
             return
+        from baler.single import clinical
+
+        bad = clinical.check_value(edit.get("set"))  # #408: as PATCH /records: a room type, or no tag
+        if bad:
+            send_json(h, 400, {"error": bad + "; nothing was changed"})
+            return
         marks, gone = command_tags(edit.get("set", {})), command_removals(edit.get("remove", []))
         if marks or gone:  # never many points at once, whoever asks (taking a marker or a route away is allowed)
             why = command_refusal(", ".join(marks)) if marks else command_refusal(", ".join(gone), removing=True)

@@ -95,16 +95,18 @@ def protected(app) -> set[str]:
     (serving), every site and space marked as one, and every point whose site can't be found (no siteRef, and no unit,
     or a unit that doesn't exist or has no site). A point is protected when its own id, its unit (equipRef), its site
     (siteRef) or its space (spaceRef) is in it (covers): a point with no unit takes its site's standing. On an install
-    with nothing marked it is empty, so nothing changes there; where something is, a point whose site is unknown is
-    taken to be one that serves such a space (the safe side)."""
+    with nothing marked it is empty, so nothing changes there; where something is, a point whose site is unknown (no
+    siteRef, or one naming a site that doesn't exist, and no unit on a site that does) is taken to be one that serves
+    such a space (the safe side)."""
     recs = _places(app)
     out = serving(app, recs)
     out |= {i for i, r in recs.items() if (r.get("site") is not None or r.get("space") is not None) and marked(r)}
     if not out:
         return out
-    sited = {i for i, r in recs.items() if r.get("equip") is not None and _id(r.get("siteRef"))}
-    for p in app.backend.read_filter("point and not siteRef", None):
-        if _id(p.get("equipRef")) not in sited:
+    sites = {i for i, r in recs.items() if r.get("site") is not None}
+    sited = {i for i, r in recs.items() if r.get("equip") is not None and _id(r.get("siteRef")) in sites}
+    for p in app.backend.read_filter("point", None):  # no siteRef, or one that names no site there is (#408)
+        if _id(p.get("siteRef")) not in sites and _id(p.get("equipRef")) not in sited:
             out.add(_id(p["id"]))
     return out
 
