@@ -911,6 +911,156 @@ def sibs_read(code: str | None) -> list[str]:
     return sorted(set(_SIB_ANY.findall(code or "")))
 
 
+# #456: what each frame helper (alarms.FRAME_HELPERS) reads beside the rule's target, for a finding's evidence. Every
+# public helper is listed (a test walks the real list, so a new one fails until it is here). None: it reads no other
+# point (the target's own readings, or tags: ventilation_required's criticalVentilation and primaryFunction, whose
+# absence is an answer, not a gap). Otherwise where the point it reads is: "own" (the same unit), "supplier" (the
+# unit's air handler: airRef, else ahuRef), "site" (the unit's site), "status" (a run status: the unit's own, or with
+# air=True its air handler's where it has one), and for the helpers that read fixed filters of their own, the kind.
+HELPER_READS = {
+    "sib": "own", "upstream": "supplier", "site_oat": "site", "running": "status", "occupied": "occupancy",
+    "hunting_frame": "loop", "short_cycles": "run status",
+    "held": None, "stale": None, "silent": None, "reversals": None, "changes": None, "covered": None,
+    "local_hour": None, "ventilation_required": None,
+}
+
+
+@functools.cache
+def _fixed_reads(helper: str) -> tuple:
+    """The filters a frame helper reads of its own accord (the string, or the FAN_STATUS / RUN_STATUS name, it passes
+    to _read, _sib, sib or _status), read from alarms.FRAME_HELPERS itself, in the order it reads them."""
+    import ast
+
+    from baler.single import alarms
+
+    for node in ast.parse(alarms.FRAME_HELPERS).body:
+        if isinstance(node, ast.FunctionDef) and node.name == helper:
+            return tuple(c.args[0].value if isinstance(c.args[0], ast.Constant) else c.args[0].id
+                         for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+                         and c.func.id in ("_read", "_sib", "sib", "_status") and c.args
+                         and isinstance(c.args[0], (ast.Constant, ast.Name)))
+    return ()
+
+
+def _filters_of(node) -> tuple[str, ...] | None:
+    """A helper's filter argument as written: a string, a tuple or list of them, or FAN_STATUS / RUN_STATUS."""
+    import ast
+
+    from baler.single.fault_dates import _helper_filters
+
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return (node.value,)
+    if isinstance(node, ast.Name) and node.id in ("FAN_STATUS", "RUN_STATUS"):
+        return _helper_filters(node.id)
+    if isinstance(node, (ast.Tuple, ast.List)) and node.elts and all(
+            isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts):
+        return tuple(e.value for e in node.elts)
+    return None
+
+
+def _status_words(flts: tuple[str, ...]) -> str:
+    from baler.single.fault_dates import _helper_filters
+
+    return ("supply fan status" if flts == _helper_filters("FAN_STATUS") else
+            "run status" if flts == _helper_filters("RUN_STATUS") else _says_points(flts[0]))
+
+
+def inputs(code: str | None) -> list[dict]:
+    """#456: every input a frame rule's code reads beside its target, from the code itself (parsed, so any quoting or
+    spacing reads the same): each {"input": words, "filters", "on": own | air | supplier | site, "blocks": whether the
+    rule can't judge without it, "alone": read on its own somewhere (else only as one of "alt": groups of sources that
+    stand in for one another: sib(...).fillna(site_oat()), occupied()'s sensor else fan status), "if_missing": what its absence means when it doesn't block, "optional": the
+    optional component's name (OPTIONAL_COMPONENTS), "unread": why it can't be checked (a filter not written out)}."""
+    import ast
+
+    try:
+        tree = ast.parse(code or "")
+    except SyntaxError:
+        return [{"input": "the rule's inputs", "filters": [], "on": "own", "blocks": True, "alt": None,
+                 "if_missing": None, "optional": None, "unread": "the rule's code could not be read"}]
+    parent = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+
+    def alt_of(call):
+        """The fillna() call this helper call stands in or falls back in, when the other side is a helper too."""
+        p = parent.get(call)
+        if isinstance(p, ast.Attribute) and p.attr == "fillna" and isinstance(parent.get(p), ast.Call):
+            other = parent[p].args[0] if parent[p].args else None
+        elif isinstance(p, ast.Call) and isinstance(p.func, ast.Attribute) and p.func.attr == "fillna" and call in p.args:
+            other = p.func.value
+        else:
+            return None, None
+        if isinstance(other, ast.Call) and isinstance(other.func, ast.Name) and HELPER_READS.get(other.func.id):
+            return id(parent[p] if isinstance(p, ast.Attribute) else p), None
+        if isinstance(other, ast.Constant):
+            return None, f"the rule reads none as {other.value!r}"
+        return None, None
+
+    out: dict[tuple, dict] = {}
+
+    def add(flts, on, blocks, words=None, alt=None, if_missing=None, unread=None):
+        flts = tuple(flts or ())
+        k = (on, flts) if flts else (on, unread, len(out))
+        row = out.setdefault(k, {"input": words or (_says_points(flts[0]) if flts else "an input"), "filters": list(flts),
+                                 "on": on, "blocks": False, "alone": False, "alt": [], "if_missing": None,
+                                 "unread": unread, "optional": _optional(flts[0]) if len(flts) == 1 and on == "own" else None})
+        row["blocks"] |= blocks
+        if alt is None:
+            row["alone"] = True
+            row["if_missing"] = row["if_missing"] or if_missing
+        else:
+            row["alt"].append(alt)
+
+    calls = sorted((n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                    and HELPER_READS.get(n.func.id)), key=lambda n: (n.lineno, n.col_offset))
+    for node in calls:
+        name, kw = node.func.id, {k.arg: k.value for k in node.keywords if k.arg}
+
+        def arg(i, k, node=node, kw=kw):
+            return node.args[i] if len(node.args) > i else kw.get(k)
+        alt, default = alt_of(node)
+        say = f"{name}()'s filter is not written out in the rule's code"
+        if name in ("sib", "upstream"):
+            flts = _filters_of(arg(0, "flt"))
+            on = HELPER_READS[name]
+            words = f"{_says_points(flts[0])} on its air handler" if flts and on == "supplier" else None
+            add(flts, on, True, words or (None if flts else f"an input read with {name}()"), alt, default,
+                None if flts else say)
+        elif name == "site_oat":
+            add(_fixed_reads(name)[:1], "site", True, "the site's outside air temp (a sensor or weather)", alt, default)
+        elif name == "running":
+            flts = _filters_of(arg(0, "flt"))
+            air = arg(1, "air")
+            air = isinstance(air, ast.Constant) and bool(air.value)
+            words = (_status_words(flts) + (" (its air handler's, where it has one)" if air else "")) if flts else \
+                "a run status read with running()"
+            add(flts, "air" if air else "own", True, words, alt, default, None if flts else say)
+        elif name == "occupied":
+            occ, fan = _fixed_reads(name)[:2]
+            group = ("occupied", id(node))
+            add((occ,), "own", True, _says_points(occ), group)
+            add(_filters_of(ast.Name(fan)), "air", True, _status_words(_filters_of(ast.Name(fan))) +
+                " (its air handler's, where it has one)", group)
+        elif name == "hunting_frame":
+            sp, outs = arg(1, "setpoint"), arg(2, "outputs")
+            if sp is not None and not (isinstance(sp, ast.Constant) and sp.value is None):
+                flts = _filters_of(sp)
+                add(flts, "own", False, None, None, "judged without it: a swing the setpoint drives is not named",
+                    None if flts else say)
+            if outs is not None:
+                flts = _filters_of(outs)
+                for f in flts or ():
+                    add((f,), "own", False, None, None, "judged without it: a swing this output doesn't share is "
+                                                        "not left out as a disturbance")
+                if flts is None:
+                    add((), "own", False, "the loop outputs", unread=say)
+        elif name == "short_cycles":
+            analog = arg(3, "analog")
+            if isinstance(analog, ast.Constant) and analog.value:
+                add(_fixed_reads(name)[:1], "own", False, None, None, "none: judged on this reading (with one, the run "
+                                                                     "status is judged instead)")
+    return list(out.values())
+
+
 def as_shipped(key: str | None, code: str | None) -> bool:
     """Whether a rule's code is still the pack rule `key`'s own test: the pack's code now, or one of its earlier
     forms (`was`). A person's edit to the code makes it another test; a setting changed through the pack's own
