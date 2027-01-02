@@ -449,32 +449,78 @@ def classify(app, rule: dict | None, rule_id: str | None) -> str:
     return "equipment"
 
 
-def needs_on(app, rule: dict | None, subject: str) -> tuple[list[str], list[str]]:
-    """#452: (missing, not checked) of the points a rule pack's rule reads beside its target on unit `subject`: the
-    filters its code reads with sib() (rule_packs.needs) and has no alternative for, in words. A pack's "needs" are plain words for people,
-    never run as a filter. A filter the graph can't read is "not checked", never "missing"."""
-    import re
-
+def inputs_on(app, rule: dict | None, subject: str) -> list[dict] | None:
+    """#456: every input a rule pack's rule reads beside its target (rule_packs.inputs: its sib() reads and every
+    frame helper that reads another point), checked on unit `subject`: each {"input" (words), "filters", "status":
+    present | missing | not applicable | not checked, "reason", "blocks": its absence means the rule can't judge
+    (an optional component's: the rule doesn't apply)}.
+    Missing only when checked and not found; an optional component the unit lacks is "not applicable"; one the graph
+    can't read, or the code doesn't write out, "not checked"; a source another stands in for (the site's outside air,
+    the fan status for occupancy) is missing without blocking, the other named. A pack's "needs" are words for
+    people (#452), never run as a filter. None: not a pack rule's finding on a unit, nothing checked."""
     from baler import haystack_api as ha
     from baler.single import rule_packs
 
     key = (rule or {}).get("pack_rule")
     if key not in rule_packs.RULES or not subject.startswith("urn:equip"):
-        return [], []
+        return None
     code = (rule or {}).get("code") or rule_packs.RULES[key]["code"]
-    missing, unchecked = [], []
-    # one with an alternative (sib(...).fillna(...): the site's outside air) is never missing
-    for flt in dict.fromkeys(m[1] for m in re.finditer(r"sib\('([^']+)'\)(\.fillna\()?", code) if not m[2]):
-        words = rule_packs._says_points(flt)
-        try:
-            found = app.backend.read_filter(f"point and equipRef=={_hq.ref(ha.uri_to_ref(subject))} and ({flt})", 1)
-        except Exception as exc:  # noqa: BLE001 - said on the evidence: not checked
-            log.info("findings: %s on %s not checked: %s", words, subject, exc)
-            unchecked.append(words)
-            continue
-        if not found:
-            missing.append(words)
-    return missing, unchecked
+    wanted = rule_packs.inputs(code)
+    ref = _hq.ref(ha.uri_to_ref(subject))
+    unit: list = []
+
+    def where(on):
+        """(the tag and ref a point of this input is found by), or None: nothing it could be on."""
+        if on == "own":
+            return "equipRef", ref
+        if not unit:
+            unit.append((app.backend.read_filter(f"id=={ref}", 1) or [{}])[0])
+        rec = unit[0]
+        sup = rec.get("airRef") or rec.get("ahuRef")  # airRef wins where both are set (alarms._air_of)
+        if on == "site":
+            return ("siteRef", _hq.ref(rec["siteRef"].id)) if getattr(rec.get("siteRef"), "id", None) else None
+        own_air = any(rec.get(m) is not None for m in ("ahu", "rtu", "airHandlingEquip"))
+        if on == "air" and (own_air or not getattr(sup, "id", None)):
+            return "equipRef", ref  # its own, where it has no air handler or is one itself (alarms._status_key)
+        return ("equipRef", _hq.ref(sup.id)) if getattr(sup, "id", None) else None
+
+    rows = []
+    for w in wanted:
+        row = {"input": w["input"], "filters": w["filters"], "status": "present", "reason": None, "blocks": False}
+        if w["unread"]:
+            row.update(status="not checked", reason=w["unread"], blocks=w["blocks"])
+        else:
+            try:
+                at = where(w["on"])
+                found = at is not None and any(
+                    app.backend.read_filter(f"point and {at[0]}=={at[1]} and ({flt})", 1) for flt in w["filters"])
+            except Exception as exc:  # noqa: BLE001 - said on the evidence: not checked
+                log.info("rule inputs: %s on %s not checked: %s", w["input"], subject, exc)
+                row.update(status="not checked", reason="the points could not be read", blocks=w["blocks"])
+                rows.append((w, row))
+                continue
+            if not found:
+                row.update(status="missing", blocks=w["blocks"], reason=w["if_missing"] or (
+                    "no air handler is linked to it (airRef or ahuRef)" if at is None and w["on"] == "supplier" else
+                    "no site is set on it" if at is None else None))
+                if w["optional"]:
+                    row.update(status="not applicable", reason=rule_packs.not_applicable_reason(w["optional"]))
+        rows.append((w, row))
+    # a source another stands in for: missing without blocking where some other source of it is there
+    for w, row in rows:
+        if row["status"] == "missing" and not w["alone"] and w["alt"]:
+            there = [r["input"] for x, r in rows if r is not row and set(x["alt"]) & set(w["alt"]) and r["status"] == "present"]
+            if there:
+                row.update(blocks=False, reason=f"{' and '.join(there)} read instead")
+    return [r for _, r in rows]
+
+
+def needs_on(app, rule: dict | None, subject: str) -> tuple[list[str], list[str]]:
+    """#452, #456: (missing, not checked), in words, of the inputs a rule pack's rule can't judge without on unit
+    `subject` (inputs_on). A filter the graph can't read is "not checked", never "missing"."""
+    got = inputs_on(app, rule, subject) or []
+    return ([r["input"] for r in got if r["status"] == "missing" and r["blocks"]],
+            [r["input"] for r in got if r["status"] == "not checked"])
 
 
 def _pack_rule(key: str | None) -> dict:
@@ -991,7 +1037,11 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
     judged_on = series if (ca, cb) == (a, b) else chart_series(app, f, flagged, ca, cb)[0]
     main = [x for x in judged_on if x["role"] == "flagged"]
     cov = min((x["coverage"] for x in main), default=0.0)
-    missing, unchecked = needs_on(app, rule, f["subject"])
+    checked = inputs_on(app, rule, f["subject"])
+    inputs = checked or []
+    missing = [r["input"] for r in inputs if r["status"] == "missing" and r["blocks"]]
+    unchecked = [r["input"] for r in inputs if r["status"] == "not checked"]
+    not_applicable = [r["reason"] for r in inputs if r["status"] == "not applicable" and r["blocks"]]
     if not main or all(x["n"] == 0 for x in main):
         outcome = "not judged: no readings from the flagged point in the window"
     elif cov < s["clear_coverage"]:
@@ -1000,13 +1050,15 @@ def evidence(app, f: dict, kind: str, now: float, window: tuple | None = None,
         outcome = "not judged: " + ", ".join(missing) + " missing"
     elif unchecked:
         outcome = "not judged: " + ", ".join(unchecked) + " not checked"
+    elif not_applicable:
+        outcome = "; ".join(dict.fromkeys(not_applicable))
     else:
         outcome = "judged"
     sufficiency = {"points": [{"dis": x["dis"], "present": x["n"] > 0, "interval_s": x["interval_s"],
                                "samples": x["n"], "coverage": x["coverage"],
                                "first": local(x["t"][0] / 1000, tz) if x["t"] else None,
                                "last": local(x["t"][-1] / 1000, tz) if x["t"] else None} for x in judged_on],
-                   "missing": missing, "not_checked": unchecked, "coverage": cov, "outcome": outcome,
+                   "missing": missing, "not_checked": unchecked, **({"inputs": inputs} if checked is not None else {}), "coverage": cov, "outcome": outcome,
                    **({"over": {"start_local": local(ca, tz), "end_local": local(cb, tz)}} if (ca, cb) != (a, b) else {})}
     # #478: the whole fault's cost so far (or over the window given), worked out now and frozen as worked out now
     tariff_cost = costs(app, [whole], now, period=cost_period)[0]
