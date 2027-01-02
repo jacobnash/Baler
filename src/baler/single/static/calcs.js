@@ -442,6 +442,7 @@
       field(isRule ? "Points it reads (filter) " : "Targets: one output per match (a filter; one equip: id==@its-id) ", f.targets),
       isRule ? null : field("Inputs, one a line: name = filter relative to the target, @ref, or calc:<id> ", f.inputs),
       field(isRule ? "Code (Python; true opens a fault) " : "Expression (pandas; several lines end with result = …) ", f.expr),
+      isRule && admin() && UI.ruleFunctions ? (() => { const d = h("details", { id: "calc-rule-functions" }); UI.ruleFunctions(d, () => f.expr); return d; })() : null,
       h("div", { class: "row wrap" }, isRule ? null : [h("label", {}, "Interval ", f.interval), h("label", {}, "Fold ", f.fold)],
         h("label", {}, "Unit ", f.unit), isRule ? null : h("label", {}, "Decimals ", f.precision)),
       isKpi ? h("div", { class: "row wrap" }, h("label", {}, "Roll-up ", f.rollup), weightLabel, h("label", {}, "Better ", f.better), boundedLabel,

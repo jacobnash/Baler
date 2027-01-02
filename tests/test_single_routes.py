@@ -184,6 +184,7 @@ ACCESS = {
     ("POST", "/findings/{n}/links/{n}/revoke"): "operator",
     ("POST", "/findings/{n}/claims/{n}/(confirm|reject)"): "operator",
     ("GET", "/findings/by-rule"): "viewer",
+    ("GET", "/findings/by-unit"): "viewer",
     ("GET", "/findings/export.xlsx"): "viewer",
     ("GET", "/findings/export.pdf"): "viewer",
     ("GET", "/findings/logo"): "viewer",

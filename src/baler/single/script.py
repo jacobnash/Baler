@@ -852,12 +852,13 @@ def register(app) -> None:
         (baler.single.console_ref)."""
         if require(h, app, "admin"):
             from baler.single import code_places
-            from baler.single.console_ref import REFERENCE
+            from baler.single.console_ref import REFERENCE, RULE_REFERENCE
 
-            # #504: where each name works, from the table the runtime is checked against (code_places)
+            # #504: where each name works, from the table the runtime is checked against (code_places); the
+            # functions only a rule's code has come after the console's (#571)
             send_json(h, 200, [{**e, "where": code_places.where(e["name"]),
                                 **({"not_there": code_places.NOT_THERE[e["name"]]} if e["name"] in code_places.NOT_THERE
-                                   else {})} for e in REFERENCE])
+                                   else {})} for e in [*REFERENCE, *RULE_REFERENCE]])
 
     @app.route("GET", "/script/confinement")
     def confinement(h, app, path, query, body):

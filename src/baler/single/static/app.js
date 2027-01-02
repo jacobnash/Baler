@@ -1929,7 +1929,7 @@
     P.seq++;
     Object.assign(P, { loaded: false, current: null, shown: null });
     for (const m of [P.checked, P.his, P.recs]) m.clear();
-    for (const id of ["tree", "chart", "chart-legend", "chart-msg", "chart-limits", "point-title", "point-calc", "ctl-panel", "tags", "overrides-list"]) $(`#${id}`).replaceChildren();
+    for (const id of ["tree", "chart", "chart-legend", "chart-msg", "chart-limits", "point-title", "point-calc", "unit-past", "ctl-panel", "tags", "overrides-list"]) $(`#${id}`).replaceChildren();
     $("#chart")._chart = null;  // its canvases went: the chart's resize observer draws nothing until the next draw
     $("#overrides").hidden = true;
   }
@@ -2163,8 +2163,41 @@
     if (r.calcId != null) window.BalerCalcs.pointStatus(r, $("#point-calc"));
     else if (r.point) window.BalerConnect.pointNotes($("#point-calc"), refVal(r.id), latest("record"));
     if (r.site) siteWeather(r);
+    $("#unit-past").replaceChildren();
+    if (r.equip) unitPast(r);
     recTools(r);
     controls(r);
+  }
+
+  // #533: the unit's past faults and repairs, newest first, with what was found and done and whether it held; each
+  // fault says how often it came and the most days in a row it was on (GET /findings/by-unit)
+  async function unitPast(r) {
+    const box = $("#unit-past"), ok = latest("unit-past");
+    let d;
+    try { ({ data: d } = await api("GET", `/findings/by-unit?${new URLSearchParams({ equip: "@" + refVal(r.id) })}`)); } catch (e) {
+      if (ok() && P.shown === r) box.replaceChildren(h("p", { class: "error" }, `Past faults and repairs: ${e.message}`));
+      return;
+    }
+    if (!ok() || P.shown !== r) return;
+    const ref = (e) => h("a", { href: `#findings/${e.finding}` }, e.ref);
+    const what = (e) => (e.kind === "fault" ? [h("b", {}, "Fault "), ref(e), ` ${e.title} `,
+      h("span", { class: "muted" }, `${e.words || ""}${e.on ? ", still on" : e.end_local ? `, ended ${e.end_local}` : ""}`)]
+      : e.kind === "repair" ? [h("b", {}, "Repair "), ref(e), ` by ${e.by}`,
+        ...e.says.map(([label, text]) => h("div", {}, h("b", {}, `${label}: `), text)),
+        h("div", { class: e.held === false ? "warn held" : e.held ? "held" : "muted held" }, e.held_words)]
+      : [h("b", {}, `${e.what[0].toUpperCase()}${e.what.slice(1)} `), ref(e), ` by ${e.by}`,
+        ...(e.says.length ? e.says.map(([label, text]) => h("div", {}, h("b", {}, `${label}: `), text)) : []),
+        e.note && !e.says.some(([, text]) => text === e.note) ? h("div", {}, e.note) : null]);
+    const facts = d.unit_facts.filter((x) => x.value);
+    box.replaceChildren(h("div", { class: "card", id: "unit-past-card" }, h("h3", {}, "Past faults and repairs"),
+      facts.length ? h("p", { class: "small", id: "unit-past-facts" }, facts.flatMap((x, i) => [i ? " · " : "", h("b", {}, `${x.label}: `), x.value])) : null,
+      d.faults.length ? h("table", { class: "grid small wrap-cells", id: "unit-past-faults" },
+        h("thead", {}, h("tr", {}, ["Fault", "How often", "Now"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, d.faults.map((f) => h("tr", { class: f.repeat ? "repeat" : "" }, h("td", {}, ref(f), ` ${f.title}`),
+          h("td", { class: f.repeat ? "warn" : "" }, f.repeat ? `Repeat: ${f.words}` : f.words), h("td", {}, f.state_word)))))
+        : h("p", { class: "muted small" }, "No faults or repairs recorded for this unit."),
+      d.entries.length ? h("table", { class: "grid small wrap-cells", id: "unit-past-list" }, h("tbody", {}, d.entries.map((e) =>
+        h("tr", { "data-kind": e.kind }, h("td", {}, e.at_local), h("td", {}, what(e)))))) : null));
   }
 
   // a site's weather (#536): where it comes from, what goes missing without it, and the site's own outdoor air sensors
@@ -2288,7 +2321,8 @@
       k === "equip" ? h("button", { type: "button", id: "rec-save-tpl", onclick: () => saveTemplate(r) }, "Save as template") : null,
       k === "equip" && user.role === "admin" ? h("button", { type: "button", id: "rec-computed", title: "a point computed from this equip's points by a one-line expression",
         onclick: () => window.BalerCalcs.simple(r, $("#rec-panel")) }, "New computed point") : null,
-      h("button", { type: "button", id: "rec-history", onclick: () => recHistory(r) }, "History"),
+      // #533: the record's edits, never its past faults (those are listed above, under "Past faults and repairs")
+      h("button", { type: "button", id: "rec-history", title: "who changed this record's tags, and when", onclick: () => recHistory(r) }, "Tag edits"),
       user.role === "admin" ? h("button", { type: "button", class: "danger", onclick: () => deleteRecord(r) }, "Delete")
         : h("span", { class: "small muted" }, `An admin deletes ${k === "equip" ? "equipment and adds computed points" : `a ${k || "record"}`}.`)].filter(Boolean));
   }
@@ -2829,7 +2863,7 @@
     const shown = latest("record");
     const { data } = await api("GET", `/records/edits?id=${encodeURIComponent("@" + refVal(r.id))}`);
     if (!shown()) return;
-    panel(`History of ${dis(r)}`, data.length ? h("table", { class: "grid small", id: "rec-history-table" }, h("tbody", {}, data.map((e) =>
+    panel(`Tag edits to ${dis(r)}`, data.length ? h("table", { class: "grid small", id: "rec-history-table" }, h("tbody", {}, data.map((e) =>
       h("tr", {}, h("td", {}, fmtEpoch(e.ts, e.tz)), h("td", {}, e.action), h("td", {}, e.by || ""),
         h("td", { class: "mono" }, JSON.stringify(e.detail)))))) : h("p", { class: "muted small" }, "No edits yet."));
   }
@@ -3076,7 +3110,7 @@
     $("#rule-form").hidden = user.role !== "admin";
     $("#notify").hidden = user.role !== "admin";
     $("#rule-lib").hidden = user.role !== "admin";
-    if (user.role === "admin") loadLibrary();
+    if (user.role === "admin") { loadLibrary(); ruleFunctions($("#rule-functions"), () => $("#rule-form").code); }
     loadAlarms();
     const evq = (arg || "").startsWith("evidence?") ? new URLSearchParams(arg.slice(9)) : null;
     if (evq) openEvidence(evq); else loadFaults();
@@ -3998,23 +4032,42 @@
         if (e.status !== 401) list.replaceChildren(h("p", { class: "error small" }, e.message));
         return;
       }
-      $("#ref-find").addEventListener("input", drawReference);
     }
+    if (!$("#ref-find").dataset.bound) { $("#ref-find").dataset.bound = "1"; $("#ref-find").addEventListener("input", drawReference); }
     drawReference();
   }
-  function drawReference() {
-    const q = $("#ref-find").value.trim().toLowerCase();
-    const rows = reference.filter((e) => !q || [e.name, e.axon || "", e.summary].some((x) => x.toLowerCase().includes(q)));
-    $("#ref-list").replaceChildren(...rows.map((e) => h("details", { class: "ref", "data-name": e.name },
+  // one reference entry as a fold-out; `pick(code)` puts its example in an editor (none: the example is not offered)
+  function refEntry(e, code, pick) {
+    return h("details", { class: "ref", "data-name": e.name },
       h("summary", {}, h("code", {}, e.call), e.axon ? h("span", { class: "axon" }, ` ← Axon ${e.axon}`) : null),
       h("div", { class: "sum" }, e.summary),
       // #504: where it works, from the table the runtime is checked against (code_places)
       Array.isArray(e.where) && e.where.length ? h("div", { class: "small muted ref-where" }, `Works in: ${e.where.join("; ")}.`) : null,
       e.not_there ? h("div", { class: "small warn ref-not-there" }, e.not_there) : null,
-      h("pre", { class: "mono", title: "put this example in the editor", onclick: () => { $("#code").value = e.example; $("#code").focus(); } },
-        e.example),
-      e.writes ? h("div", { class: "warn small" }, "This example writes data (a point and its history).") : null)));
-    if (!rows.length) $("#ref-list").replaceChildren(h("p", { class: "muted small" }, "No function matches."));
+      h("pre", pick ? { class: "mono", title: "put this example in the editor", onclick: () => pick(code) } : { class: "mono" }, code),
+      e.writes ? h("div", { class: "warn small" }, "This example writes data (a point and its history).") : null);
+  }
+  function drawRef(list, q, entries, inRule, pick) {
+    q = q.trim().toLowerCase();
+    const rows = entries.filter((e) => !q || [e.name, e.axon || "", e.summary].some((x) => x.toLowerCase().includes(q)));
+    list.replaceChildren(...rows.map((e) => refEntry(e, inRule ? e.rule_example || e.example : e.example, inRule || !e.rule ? pick : null)));
+    if (!rows.length) list.replaceChildren(h("p", { class: "muted small" }, "No function matches."));
+  }
+  function drawReference() {
+    drawRef($("#ref-list"), $("#ref-find").value, reference, false, (code) => { $("#code").value = code; $("#code").focus(); });
+  }
+  // #571: the functions a rule's code has, beside where a rule is written (admins, as the reference is)
+  async function ruleFunctions(box, editor) {
+    if (!reference) { try { reference = (await api("GET", "/script/reference")).data; } catch { box.hidden = true; return; } }
+    box.hidden = false;
+    const mine = reference.filter((e) => e.rule || e.rule_example);
+    const list = h("div", { class: "ref-list" }), find = h("input", { type: "search", placeholder: "find: running, sib, occupied…", "aria-label": "find a function a rule can use" });
+    const draw = () => drawRef(list, find.value, mine, true, (code) => { editor().value = code; editor().focus(); });
+    find.addEventListener("input", draw);
+    draw();
+    box.replaceChildren(h("summary", {}, "Functions a rule can use"),
+      h("p", { class: "muted small" }, "A rule's limits are in °F, Δ°F, inH₂O and cfm: a site that reads another unit is converted as its points are read. Click an example to put it in the code box; help('name') in the Console says the same."),
+      find, list);
   }
   // what confines calc, rule, job and tile code on this node (admins): a missing layer is said, never silent
   async function showConfinement() {
@@ -4236,7 +4289,7 @@
   // the build this server runs (BALER_VERSION), in the header on every screen; /health needs no login
   fetch("/health").then((r) => r.json()).then((j) => { $("#build-version").textContent = j.version || ""; })
     .catch(() => {});
-  window.BalerUI = { esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural, priced,
+  window.BalerUI = { ruleFunctions, esc, show, rangeSpec, hisArrays, sevClass, h, api, notify, askConfirm, uiDialog, download, isEditor, fmtEpoch, fmtIso, plural, priced,
     role: () => (user || {}).role, me: () => user, codeNote, draft, drafts, typed, retype, dataMark, siteGoal, DATA_ORDER, GOAL_ORDER,
     readAll, refVal, switchSites, switchHistory, switchChange, writeAuditLink, changing, latest, rangeWords, RANGE_WORDS };
   start();

@@ -267,6 +267,7 @@ ROUTES = {
     # findings: each belongs to its site; another site's reads as missing
     ("GET", "/findings"): SCOPED,
     ("GET", "/findings/by-rule"): SCOPED,  # #534: counts of the caller's sites' findings only
+    ("GET", "/findings/by-unit"): SCOPED,  # #533: a unit the caller may see, and only its findings they may see
     ("POST", "/findings"): SCOPED,
     ("GET", "/findings/{n}"): SCOPED,
     ("PATCH", "/findings/{n}"): SCOPED,

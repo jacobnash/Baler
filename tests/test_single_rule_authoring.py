@@ -778,3 +778,34 @@ def test_a_test_of_a_rule_writes_no_history(live):
         assert said.count("a test writes nothing") >= len(answers), said
     finally:
         requests.delete(base + f"/rules/{rid}", headers=h)
+
+
+# ------------------------------------------------------------------------------------------------ #571
+
+def test_every_example_of_a_function_a_rule_can_use_runs_as_a_rule(live):
+    """The rule form's function list is GET /script/reference's rule entries: each example is rule code that tests
+    in the whole-period form, and searching the list for "running" finds the function."""
+    _app, base, h = live
+    ref = requests.get(base + "/script/reference", headers=h).json()
+    mine = [e for e in ref if e.get("rule") or e.get("rule_example")]
+    names = {e["name"] for e in mine}
+    assert {"sib", "running", "occupied", "held", "upstream", "site_oat"} <= names
+    bad = []
+    for e in mine:
+        code = e.get("rule_example") or e["example"]
+        r = requests.post(base + "/rules/history-test", headers=h, json={
+            **MAT_RULE, "filter": "discharge and air and temp and sensor and equipRef->ahu", "code": code,
+            "form": "frame", "days": 1}).json()
+        if not r.get("ok"):
+            bad.append((e["name"], str(r.get("error"))[:200]))
+    assert not bad, bad
+    assert [e["name"] for e in mine if "running" in e["name"]] == ["running"]
+    # help(sib) inside a rule's code describes sib (a fault where it does not)
+    r = requests.post(base + "/rules/history-test", headers=h, json={
+        **MAT_RULE, "code": "his > (1e9 if 'sib(filter)' in help(sib) else -1e9)", "form": "frame", "days": 1}).json()
+    assert r.get("ok") and r["verdict"]["in_fault"] == 0, r
+
+
+def test_the_rule_form_lists_the_functions_a_rule_can_use_in_a_browser(live):
+    """tests/e2e/single_ui_rule_functions.js: the Alarms rule form lists them, finds running, and takes an example."""
+    _ui("single_ui_rule_functions.js", live[1], 4)

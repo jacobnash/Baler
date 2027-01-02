@@ -101,6 +101,7 @@
         <h2 id="point-title" class="sub"></h2>
       <p id="point-status" class="small" hidden></p>
         <div id="point-calc" class="small"></div>
+        <div id="unit-past"></div>
         <div id="rec-tools" class="row wrap editor-only" hidden></div>
         <div id="rec-panel" class="editor-only"></div>
         <div id="ctl-panel"></div>
@@ -197,6 +198,7 @@
       </div>
       <label>Filter (which points) <input name="filter" placeholder="point and temp and his" class="mono"></label>
       <label>Code (Python) <textarea name="code" rows="8" class="mono code" spellcheck="false"></textarea></label>
+      <details id="rule-functions"><summary>Functions a rule can use</summary></details>
       <div class="row wrap">
         <button type="submit" class="primary">Save rule</button>
         <button type="button" id="rule-test">Test</button>
