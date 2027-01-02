@@ -70,14 +70,31 @@ def room_type(rec: dict | None) -> str | None:
     return v if isinstance(v, str) and v in ROOM_TYPES else ROOM_UNSAID
 
 
-def check_value(tags: dict | None) -> str | None:
-    """Why `tags` (a record edit's set) can't be saved: a `clinical` value that is no room type; None when it can."""
-    if not tags or TAG not in tags:
+def check_tag(tag, v=True) -> str | None:
+    """Why the tag `tag` with value `v` can't be saved (#408): a `clinical` value that is no room type, or one of the
+    marks the engine reads (health_safety.MARKERS) spelled in other case ("Clinical"), which would protect nothing;
+    None when it can. Every way a tag is written asks it: the record editor, a bulk edit, a change set, the tagging
+    file and the points list."""
+    from baler.single import health_safety as hs
+
+    if not isinstance(tag, str):
         return None
-    v = tags[TAG]
-    if v is True or (isinstance(v, dict) and v.get("_kind") == "marker") or (isinstance(v, str) and v in ROOM_TYPES):
+    if tag != tag.lower() and tag.lower() in hs.MARKERS:
+        return (f"{tag}: the tag is {tag.lower()}, in lower case ({tag} would protect nothing: energy and setback "
+                "rules read only the lower-case tag)")
+    if tag != TAG or v is True or (isinstance(v, dict) and v.get("_kind") == "marker") or \
+            (isinstance(v, str) and v in ROOM_TYPES):
         return None
     return BAD_VALUE
+
+
+def check_value(tags: dict | None) -> str | None:
+    """Why `tags` (a record edit's set, {tag: value}) can't be saved (check_tag), naming the tag; None when it can."""
+    for t, v in (tags or {}).items() if isinstance(tags, dict) else ():
+        bad = check_tag(t, v)
+        if bad:
+            return bad
+    return None
 
 
 def looks_like_hospital(site: dict | None) -> str | None:
@@ -131,29 +148,81 @@ def rule_units(app) -> dict[str, dict]:
     return out
 
 
-def withheld_gate(app):
-    """A function (rule id, subject URI, site URI) -> the not-judged reason the rule gives on that subject, or None
-    where it judges it: the one test every reader of stored findings uses for a finding raised before its unit was
-    marked. The subject is a unit, or a point of no unit, which takes its site's standing (health_safety.covers, as
-    the engine's own check: faults._protected)."""
-    from baler.single import faults
-    from baler.single import health_safety as hs
+# What a pack rule's "Check first" says on a unit that serves clinical rooms, where the rule still reports there (a dry
+# or cold clinical room matters) but its ordinary advice (findings.ACTIONS) touches the air a room gets, the hours a
+# unit runs, a setpoint or how a control loop is tuned. Shown in place of the ordinary advice wherever advice is shown
+# (Gate.advice, through findings.withhold). Never says less outside air, lower airflow, fewer hours or relaxed control
+# (tests/test_single_clinical_readers.py reads every rule's advice and these words).
+_AGREED = ("Do not change the room's airflow, outside air, run hours or setpoints without the agreement of whoever is "
+           "responsible for the clinical rooms it serves.")
+_LOOP = ("Check the actuator for sticking and the sensor it follows. A loop on a unit serving clinical rooms is "
+         "retuned only to hold its setpoint as it is, and only with the agreement of whoever is responsible for "
+         "those rooms.")
+CLINICAL_ACTIONS = {
+    "ahu_humidity_low": "Check the humidifier runs when called, has water and its valve opens, and the humidity sensor "
+                        "against a handheld meter. " + _AGREED,
+    "vav_zone_cold": "Check the reheat valve opens on demand and the zone sensor's location and reading. " + _AGREED,
+    "vav_occupied_no_flow": "Check the box damper actuator moves and the box gets air when the room is in use. "
+                            + _AGREED,
+    "vav_zone_oscillation": _LOOP, "ahu_valve_hunting": _LOOP, "ahu_static_hunting": _LOOP, "ahu_fan_hunting": _LOOP,
+    "ahu_dat_hunting": _LOOP, "vav_damper_hunting": _LOOP,
+    "chw_supply_sp": "Check the chillers are running and loaded. " + _AGREED,
+    "hw_supply_low": "Check the boilers fire. " + _AGREED,
+    "pump_cycling": "Check what enables the pump and what stops it. " + _AGREED,
+    "meter_demand_spike": "Look at what started at the time of the peak. Equipment serving clinical rooms keeps its own "
+                          "start times, whatever the peak.",
+}
 
-    prot = faults._protected(app)
-    memo: dict = {}
-    rules: dict | None = None
 
-    def gate(rule_id, subject, site=None) -> str | None:
-        nonlocal rules
-        if not rule_id or not subject or not hs.covers(prot, ha.uri_to_ref(subject), None,
-                                                       ha.uri_to_ref(site) if site else None):
+class Gate:
+    """The one decision on a stored finding where a unit serves clinical rooms, made for one list or one request
+    (every rule and the protected ids read at most once, whatever the number of rows):
+
+        gate(rule id, subject URI, site URI)   the not-judged reason its rule gives on that subject (withheld: no
+                                               advice, no cost), or None where the rule judges it
+        gate.advice(rule id, subject, site)    where the rule judges it but its ordinary advice touches air, hours,
+                                               setpoints or tuning: the clinical wording to show instead, else None
+
+    The subject is a unit, or a point of no unit, which takes its site's standing (health_safety.covers, as the
+    engine's own check: faults._protected). Readers use it through findings.withhold."""
+
+    def __init__(self, app):
+        from baler.single import faults
+
+        self.app, self.prot, self._rules, self._memo = app, faults._protected(app), None, {}
+
+    def _covered(self, subject, site) -> bool:
+        from baler.single import health_safety as hs
+
+        return bool(subject) and hs.covers(self.prot, ha.uri_to_ref(subject), None,
+                                           ha.uri_to_ref(site) if site else None)
+
+    def _rule(self, rule_id) -> dict | None:
+        from baler.single import faults
+
+        if self._rules is None:
+            self._rules = faults.rules_and_calcs(self.app)
+        return self._rules.get(rule_id)
+
+    def __call__(self, rule_id, subject, site=None) -> str | None:
+        from baler.single import health_safety as hs
+
+        if not rule_id or not self._covered(subject, site):
             return None
-        if rule_id not in memo:
-            rules = rules if rules is not None else faults.rules_and_calcs(app)
-            r = rules.get(rule_id)
-            memo[rule_id] = hs.withheld(app, r) if r else None
-        return memo[rule_id]
-    return gate
+        if rule_id not in self._memo:
+            r = self._rule(rule_id)
+            self._memo[rule_id] = hs.withheld(self.app, r) if r else None
+        return self._memo[rule_id]
+
+    def advice(self, rule_id, subject, site=None) -> str | None:
+        if not rule_id or not self._covered(subject, site) or self(rule_id, subject, site):
+            return None
+        return CLINICAL_ACTIONS.get((self._rule(rule_id) or {}).get("pack_rule") or "")
+
+
+def withheld_gate(app) -> Gate:
+    """A Gate for one list or one request: the one test every reader of stored findings uses (findings.withhold)."""
+    return Gate(app)
 
 
 def withheld_by_rule(app, sc) -> dict[str, dict]:
@@ -224,16 +293,18 @@ def site(app, sc, rec: dict) -> dict:
     ref = _ref(rec["id"])
     units = [r for r in app.backend.read_filter("equip", None) if _ref(r.get("siteRef")) == ref]
     serving = _serving(app)
-    marked = [r for r in units if room_type(r)]
-    reached = [r for r in units if _ref(r["id"]) in serving]
+    marked = [r for r in units if hs.marked(r)]  # a room type, or a lab or collection mark, on the unit itself
+    reached = [r for r in units if _ref(r["id"]) in serving]  # those, and the units up their air chain
     looks = looks_like_hospital(rec)
     whole = hs.marked(rec)
     if whole:
         says = (f"Every unit here ({len(units)}) counts as serving clinical rooms, from the site's own record: "
                 "energy and setback rules are withheld on all of them.")
     elif marked:
-        says = (f"Units marked as serving clinical rooms here: {len(marked)}. With the units that supply them air, "
-                f"{len(reached)} get no energy or setback advice.")
+        says = (f"{len(marked)} of {len(units)} unit{'s' if len(units) != 1 else ''} here "
+                f"{'is' if len(marked) == 1 else 'are'} marked as serving clinical rooms (or a lab or collection "
+                f"space). With the units that supply them air, {len(reached)} get no energy or setback advice; the "
+                "others get it like any unit, so mark each one that serves a clinical room.")
     elif looks:
         says = (f"This site looks like a hospital ({looks}), but no unit here is marked as serving a clinical room. "
                 "That does not mean there are none: until the units that serve clinical rooms are marked, they get "

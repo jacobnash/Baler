@@ -1213,7 +1213,8 @@
         h("td", { class: "num" }, !r.money ? "" : r.money.value == null ? "no tariff" : `about ${fmt2(r.money.value)} ${r.money.currency}`),
         h("td", {}, (r.running || []).map((u) => h("div", {}, `${u.dis}: on ${fmt1(u.hours_on)} of ${fmt1(u.hours)} h`)),
           (r.findings || []).map((f) => h("div", {}, h("a", { href: `#findings/${f.id}` }, `F-${f.number}`), ` ${f.title}: happening through the closure`)),
-          r.running && !r.running.length && !r.findings.length ? "no unit's run status or finding shows it" : ""),
+          r.running && !r.running.length && !r.findings.length ? "no unit's run status or finding shows it" : "",
+          r.left_out ? h("div", { class: "small muted", "data-left-out": r.left_out.units }, r.left_out.says) : ""),
         h("td", { class: "small", style: "white-space:normal;min-width:16em" }, r.why || `On ${plural(r.days, "closed weekday")} it used ${fmt1(r.actual_day_kwh)} kWh a day, against ${fmt1(r.working_day_kwh)} on a working day and ${fmt1(r.shut_day_kwh)} on ${r.compared_with} (${plural(r.compared_days, "day")}).`,
           r.caution ? h("div", { class: "warn" }, `${r.caution}.`) : "")))))), h("p", { class: "small muted" }, says, " Extra cost is at the energy rate, without demand or fixed charges."));
   });
@@ -2193,6 +2194,7 @@
     const facts = d.unit_facts.filter((x) => x.value);
     box.replaceChildren(h("div", { class: "card", id: "unit-past-card" }, h("h3", {}, "Past faults and repairs"),
       facts.length ? h("p", { class: "small", id: "unit-past-facts" }, facts.flatMap((x, i) => [i ? " · " : "", h("b", {}, `${x.label}: `), x.value])) : null,
+      d.withheld ? h("p", { class: "small muted", id: "unit-past-withheld" }, `${d.withheld.says}.`) : null, // #408
       d.faults.length ? h("table", { class: "grid small wrap-cells", id: "unit-past-faults" },
         h("thead", {}, h("tr", {}, ["Fault", "How often", "Now"].map((x) => h("th", {}, x)))),
         h("tbody", {}, d.faults.map((f) => h("tr", { class: f.repeat ? "repeat" : "" }, h("td", {}, ref(f), ` ${f.title}`),

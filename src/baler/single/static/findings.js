@@ -663,7 +663,7 @@
     const b = (label, fn, cls) => h("button", { type: "button", class: cls || "", "data-act": label, onclick: fn }, label);
     return h("div", { class: "row wrap finding-actions" },
       f.state === "new" ? b("Acknowledge", () => step(f, "ack")) : null,
-      open ? b("Send to…", () => sendDialog(f), "primary") : null,
+      open && !f.withheld ? b("Send to…", () => sendDialog(f), "primary") : null, // #408: nothing of it to hand on
       open ? b("Assign", () => uiDialog({ title: "Assign", text: "Who it is with, and how to reach them: an email or a phone number is needed.",
         fields: [{ name: "owner_name", label: "Who (needed)", required: true },
           { name: "owner_email", label: "Email", hint: "this or a phone number is needed" },

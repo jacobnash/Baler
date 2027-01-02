@@ -298,9 +298,9 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
     else:
         chosen = sites
     if site or access.limited(sc):
-        listed = [f for s in chosen for f in fx.listing(app, sc, s["uri"], state, now)]
-    else:  # every site, and the findings that have none
-        listed = fx.listing(app, sc, None, state, now)
+        listed = [f for s in chosen for f in fx.listing(app, sc, s["uri"], state, now, withheld=True)]
+    else:  # every site, and the findings that have none (#408: and those withheld: a log is a record, said so)
+        listed = fx.listing(app, sc, None, state, now, withheld=True)
     cut = len(listed) > MAX_FINDINGS
     listed = listed[:MAX_FINDINGS]
     multi = len({f["site"] for f in listed}) > 1  # more than one site: each number carries its site's short name
@@ -390,7 +390,8 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
             suff.get("outcome") or NONE, full["action"] or NONE, mz.get("benefits") or NONE,
             f"{mz['annual_energy']} {mz.get('energy_unit') or ''}".strip() if mz.get("annual_energy") is not None else NONE,
             _num(mz.get("annual_cost")), cost.get("tariff") or "no tariff", _num(mz.get("implementation_cost")),
-            _num(full.get("payback_years")), full["owner_name"] or NONE, full["state_word"],
+            _num(full.get("payback_years")), full["owner_name"] or NONE,
+            f"{full['state_word']}; {full['withheld']}" if full.get("withheld") else full["state_word"],  # #408
             fx.wontfix_line(full, multi) or "not closed as won't fix", full["due_local"] or "no due date", round((now - full["start"]) / 86400, 1),
             fx.local(full["fixed_at"], ftz) or "not corrected", full["fixed_by"] or "not corrected",
             "; ".join(f"{label}: {text}" for label, text in fx.repair_says(corr)) or "not corrected",

@@ -698,12 +698,12 @@ def costs(app, fs: list[dict], now: float, period: tuple | None = None, pricer=N
     for the whole list). Not costed only for a true reason, said: its class carries no cost, it was raised by hand,
     its rule has no cost model, its site has no tariff (or no rate, or no size), or no fault period of it is stored."""
     from baler import haystack_api as ha
-    from baler.single import clinical, fault_cost, faults
+    from baler.single import fault_cost, faults
 
     pricer = pricer or fault_cost.Pricer(app)
     out: list[dict | None] = []
     keys, todo = [], []
-    gate = clinical.withheld_gate(app)
+    gate = None
     for i, f in enumerate(fs):
         site = f.get("site") or None
         tariff = pricer.tariff(ha.uri_to_ref(site)) if site else {}
@@ -711,7 +711,9 @@ def costs(app, fs: list[dict], now: float, period: tuple | None = None, pricer=N
         if f.get("class") in ("safety", "comfort", "data"):
             out.append({"costed": False, "why": f"{f['class']} findings carry no cost"})
             continue
-        if f.get("kind") != "manual" and gate(f.get("rule_id"), f.get("subject"), f.get("site")):  # #408: no cost on it
+        if "withheld" not in f:  # #408: one not through public() or withhold(): the gate, once for the list
+            gate = gate or withheld_gate(app)
+        if f["withheld"] if "withheld" in f else gate(f):  # #408: no cost on it
             out.append({"costed": False, "why": "withheld: its unit is marked as serving clinical rooms"})
             continue
         if f.get("kind") == "manual" or not f.get("rule_id"):
@@ -3449,6 +3451,8 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
     from baler.single import fault_dates
 
     now = now or time.time()
+    if "withheld" not in f:  # #408: a row not already through withhold() (a list's are): this one, here
+        f = withhold(app, [dict(f)])[0]
     tz = site_tz(app, f["site"] or None)
     j = judgeable(app, f, now)
     # #475: its start, periods, count and hours, as every page says them (the earlier periods: its own page)
@@ -3475,19 +3479,49 @@ def public(app, f: dict, claims: dict | None, now: float | None = None, full: bo
            "wontfix_words": wontfix_words(f),  # #482: why it was closed as won't fix
            "duplicate_of": _ref_of(app, f["duplicate_of"], claims) if f.get("duplicate_of") else None,  # #406
            # #408: its rule is withheld on its unit, marked clinical since: no advice, no cost (the lists leave it out)
-           "withheld": None if f.get("kind") == "manual" else _withheld(app, f),
+           "withheld": f["withheld"],
            # #483: the last repair reported, both its texts labelled
            "repair": {"by": f["correction"].get("by"), "at_local": local(f["correction"].get("at"), tz),
                       "says": repair_says(f["correction"])} if f.get("correction") else None}
     return _public_rest(app, f, claims, now, full, with_duration, out, tl, tz, tune)
 
 
-def _withheld(app, f: dict) -> str | None:
-    """#408: the words a finding says when its rule is withheld on its unit (clinical.withheld_gate), else None."""
+def withheld_gate(app):
+    """#408: THE one decision on "is this stored finding withheld": a function (a finding, or any dict with its
+    kind, rule_id, subject and site) -> the words it says (WITHHELD and the reason), or None. One per list or request
+    (clinical.Gate: every rule read once). Every reader of stored findings goes through it, here or by withhold()
+    (tests/test_single_clinical_readers.py finds every reader and fails on one that doesn't); it carries the gate
+    itself as .gate, for the clinical advice (withhold)."""
     from baler.single import clinical
 
-    why = clinical.withheld_gate(app)(f.get("rule_id"), f.get("subject"), f.get("site"))
-    return f"{WITHHELD}: {why}" if why else None
+    g = clinical.withheld_gate(app)
+
+    def words(f: dict) -> str | None:
+        if f.get("kind") == "manual":  # raised by hand: no rule to withhold
+            return None
+        why = g(f.get("rule_id"), f.get("subject"), f.get("site"))
+        return f"{WITHHELD}: {why}" if why else None
+    words.gate = g
+    return words
+
+
+def withhold(app, fs: list[dict], gate=None) -> list[dict]:
+    """#408: each stored finding in `fs` (rows as _row gives them), in place, through withheld_gate (one for all of
+    them, or `gate`): "withheld" its words or None. A withheld one keeps its record and history, and loses its
+    advice and its cost: no action, no measure (the yearly figures people entered). One whose rule still judges a
+    unit serving clinical rooms, but whose ordinary advice touches air, hours, setpoints or tuning, says the
+    clinical wording instead (clinical.CLINICAL_ACTIONS). Returns fs."""
+    gate = gate or withheld_gate(app)
+    for f in fs:
+        w = gate(f)
+        f["withheld"] = w
+        if w:
+            f["action"], f["measure"] = None, None
+        elif f.get("kind") != "manual":
+            said = gate.gate.advice(f.get("rule_id"), f.get("subject"), f.get("site"))
+            if said:
+                f["action"] = said
+    return fs
 
 
 WITHHELD = "Withheld: its unit is now marked as serving clinical rooms, so this rule gives it no advice and no cost"
@@ -3645,6 +3679,8 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
     if first:
         out["cost"] = json.loads(first[0]) if first[0] else None
         out["judged"] = first[1]
+    if f.get("withheld"):  # #408: no cost presented, not even the one it was raised with
+        out["cost"] = None
     m = f.get("measure") or {}
     if m.get("annual_cost") and m.get("implementation_cost") is not None:
         out["payback_years"] = round(m["implementation_cost"] / m["annual_cost"], 2) if m["annual_cost"] else None
@@ -3674,7 +3710,7 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
         out["link_claims"] = link_claims(app, f, tz)  # #531: answers from a link awaiting confirmation
         out["alarm_mutes"] = alarm_mutes(app, f["id"], now, tz)  # #469: a mute on its alarms, said on it
         out["unit_facts"] = unit_facts(app, f)  # #532: where the unit is and what it is, or "not recorded"
-        out["tune"] = tune_link(app, f, claims) if tune else None  # #572: where its rule is tuned for its site (an admin's)
+        out["tune"] = tune_link(app, f, claims) if tune and not f.get("withheld") else None  # #572: where its rule is tuned for its site (an admin's)
         if with_duration:
             out["duration"] = duration(app, f, now)
     return out
@@ -3748,12 +3784,15 @@ IDS_MAX = 2000  # GET /findings?ids=: as many as one page holds (limit's most)
 def listing(app, sc, site: str | None = None, state: str = "open", now: float | None = None, limit: int | None = None,
             offset: int = 0, closed_since: float | None = None, kind: str | None = None,
             costed: bool = True, rule_id: str | None = None, outcome: str | None = None,
-            raised: tuple | None = None, ids: list[int] | None = None, reason: str | None = None) -> list[dict]:
+            raised: tuple | None = None, ids: list[int] | None = None, reason: str | None = None,
+            withheld: bool = False) -> list[dict]:
     """The findings a caller may see. ids: only these (#420: the ones Today held back), inside the same scope. closed_since: the open ones, and only the closed ones changed since then.
     kind: "data" (the System line's data and connection items) or "building" (every other). costed False: a
     reader that never shows a cost (a unit's state) is not given one (#478: "cost" is then the frozen one).
     rule_id, outcome (OUTCOMES) and raised (from, to: when it was raised): the ones a rule's count is of (#534).
-    reason: only those closed as won't fix for it, as wontfix_words says it (#626: every one, not a page's)."""
+    reason: only those closed as won't fix for it, as wontfix_words says it (#626: every one, not a page's).
+    withheld: also the findings withheld on clinical units (withhold: no advice, no cost, "withheld" says so), for an
+    export, which is a record; every other list leaves them out."""
     now = now or time.time()
     where, args = [], []
     if rule_id:
@@ -3800,11 +3839,10 @@ def listing(app, sc, site: str | None = None, state: str = "open", now: float | 
     with app.pool.connection() as conn:
         rows = conn.execute(f"SELECT {', '.join(COLS)} FROM findings {'WHERE ' + ' AND '.join(where) if where else ''} "
                             "ORDER BY site, number LIMIT ? OFFSET ?", args).fetchall()
-    from baler.single import clinical, fault_dates
+    from baler.single import fault_dates
 
-    gate = clinical.withheld_gate(app)  # #408: raised before its unit was marked clinical: kept, not listed
-    fs = [f for f in (_row(r) for r in rows) if visible(sc, f) and (f.get("kind") == "manual"
-                                                                     or not gate(f.get("rule_id"), f.get("subject"), f.get("site")))]
+    # #408: raised before its unit was marked clinical: kept, not listed (an export, `withheld`: listed, said so)
+    fs = [f for f in withhold(app, [f for f in (_row(r) for r in rows) if visible(sc, f)]) if withheld or not f["withheld"]]
     with _batch(app, fs, now) as pre:  # what judgeable() and the state words read, for all of them (H4)
         tls = fault_dates.timelines(app, fs, now)  # every finding's start, count and hours in a few queries (#475)
         facts = fault_dates.not_now_facts(app, fs, now, tls)  # and what "not now" means for each (#472), likewise
@@ -3825,15 +3863,19 @@ def by_rule(app, sc, since: float, until: float) -> dict:
         where.append(f"site IN ({','.join('?' * len(sc.sites))})" if sc.sites else "0")
         args += list(sc.sites)
     with app.pool.connection() as conn:
-        rows = conn.execute(f"SELECT rule_id, site, subject, {_OUTCOME} FROM findings WHERE {' AND '.join(where)}",
+        rows = conn.execute(f"SELECT rule_id, site, subject, kind, {_OUTCOME} FROM findings WHERE {' AND '.join(where)}",
                             args).fetchall()
     names = {x["uri"]: x["dis"] for x in access.all_sites(app)}
     out: dict = {}
-    for rid, site, subject, end in rows:
+    gate = withheld_gate(app)
+    for rid, site, subject, kind, end in rows:
         if not visible(sc, {"site": site, "subject": subject}):
             continue
         n = out.setdefault(rid, {}).setdefault(site, {"site": site, "site_dis": names.get(site) or site or "no site",
-                                                      "raised": 0, **dict.fromkeys(OUTCOMES, 0)})
+                                                      "raised": 0, **dict.fromkeys(OUTCOMES, 0), "withheld": 0})
+        if gate({"rule_id": rid, "site": site, "subject": subject, "kind": kind}):  # #408: as the list, left out;
+            n["withheld"] += 1                                                       # counted here, never silently
+            continue
         n["raised"] += 1
         n[end] += 1
     return {rid: sorted(by.values(), key=lambda x: x["site_dis"]) for rid, by in out.items()}
@@ -3892,9 +3934,11 @@ def unit_past(app, sc, equip: str, now: float | None = None) -> dict:
     rec = _records(app, [uri]).get(uri)
     with app.pool.connection() as conn:
         rows = conn.execute(f"SELECT {', '.join(COLS)} FROM findings WHERE subject = ? ORDER BY id", (uri,)).fetchall()
-    fs = [f for f in (_row(r) for r in rows) if visible(sc, f)]
+    fs = withhold(app, [f for f in (_row(r) for r in rows) if visible(sc, f)])
     if rec is None and not fs:
         raise FindingError(f"no such equipment: {equip}", 404)
+    left_out = [f for f in fs if f["withheld"]]  # #408: as the list, left out; how many is said
+    fs = [f for f in fs if not f["withheld"]]
     site = _ref_uri((rec or {}).get("siteRef")) or (fs[-1]["site"] if fs else None)
     tz = site_tz(app, site)
     tls = fault_dates.timelines(app, fs, now, hours=True)
@@ -3936,7 +3980,10 @@ def unit_past(app, sc, equip: str, now: float | None = None) -> dict:
     entries.sort(key=lambda e: (-e["at"], e["kind"]))
     faults.sort(key=lambda x: -x["last"])
     return {"equip": uri, "dis": _dis(rec, fs[-1]["equip_dis"] if fs else uri), "site": site, "tz": tz,
-            "unit_facts": unit_facts(app, {"subject": uri, "site": site}), "faults": faults, "entries": entries}
+            "unit_facts": unit_facts(app, {"subject": uri, "site": site}), "faults": faults, "entries": entries,
+            "withheld": {"count": len(left_out), "says": f"{len(left_out)} finding{'s' if len(left_out) != 1 else ''} "
+                         "from rules withheld on this unit, as it serves clinical rooms, left out: they give it no "
+                         "advice and no cost"} if left_out else None}
 
 
 # ------------------------------------------------------------------ routes

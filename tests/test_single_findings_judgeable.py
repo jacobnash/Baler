@@ -422,6 +422,7 @@ NAMES_FINDINGS = {
     ("findings", "register.post_bulk"): "a route: bulk(), which calls act() for each (#572)",
     ("committee", "data"): "reads: counts of what was fixed and is open", ("committee", "render"): "a link (/ui/#findings)",
     ("shutdown", "_faults_through"): "reads: which findings were happening through a closure (#561)", ("shutdown", "check"): "calls it",
+    ("shutdown", "left_out"): "words (#408: a closure's units serving clinical rooms, left out): no statement",
     ("exports", "<module>"): "words in the export's README", ("exports", "write_all"): "reads: the whole log as CSV",
     ("findings_export", "file_name"): "a file name", ("findings_export", "model"): "reads",
     ("findings_export", "one_at_a_time"): "a message", ("findings_export", "provisional"): "words",
