@@ -127,3 +127,19 @@ def test_a_reader_limited_to_some_sites_sees_only_their_units_and_the_findings_t
     assert get("viewer", _ref("alpha.ahu1")).status_code == 200
     assert requests.get(f"{base}/findings/by-unit", headers=h["admin"], timeout=30).status_code == 400
 
+
+def test_a_units_past_faults_and_repairs_in_a_browser(app, served):  # noqa: F811 - fixtures
+    """tests/e2e/single_ui_unit_past.js"""
+    import os
+    import subprocess
+    from pathlib import Path
+
+    if subprocess.run(["node", "-e", "require('playwright')"], capture_output=True, check=False).returncode:
+        pytest.skip("Playwright isn't available to node")
+    base, _h = served
+    _fixed_then_back(app)
+    script = Path(__file__).resolve().parent / "e2e" / "single_ui_unit_past.js"
+    r = subprocess.run(["node", str(script)], env={**os.environ, "BASE": base, "PASS": PW},
+                       capture_output=True, text=True, timeout=240, check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sum(line.startswith("ok ") for line in r.stdout.splitlines()) == 6, r.stdout
