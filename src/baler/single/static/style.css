@@ -321,6 +321,10 @@ button.choice { background: var(--bg); }
 #view-today { max-width: 860px; }
 .mv-head h1 { margin: .2rem .6rem .2rem 0; }
 .mv-block h2.sub { margin-top: 0; }
+/* #397: a data feed that stopped, said once, with what waits on it inside */
+.mv-cause summary, .alarm-group summary { cursor: pointer; }
+.alarm-group { border: 1px solid var(--border); border-left: 6px solid var(--muted); border-radius: 6px; padding: .5rem .75rem; margin: .4rem 0; }
+.alarm-group > .alarm { margin-left: .5rem; }
 .mv-urgent { border-color: var(--fault); border-width: 2px; }
 .mv-list { list-style: none; padding: 0; margin: 0; }
 .mv-list > li { padding: .35rem 0; border-bottom: 1px solid var(--border); }

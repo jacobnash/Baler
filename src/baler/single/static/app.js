@@ -3230,7 +3230,7 @@
       if (isEditor()) loadMuteAudit();
       const empty = { open: "Nothing is in alarm right now. Past faults are in Fault history below.",
                       unacked: "Nothing waiting to be acknowledged.", all: "No alarms yet." }[state];
-      $("#alarm-list").replaceChildren(...(list.length ? list.map(alarmRow) : [h("p", { class: "muted", id: "alarms-empty" }, empty)]));
+      $("#alarm-list").replaceChildren(...(list.length ? alarmEntries(list) : [h("p", { class: "muted", id: "alarms-empty" }, empty)]));
     } catch (e) {
       if (e.status === 401 || !ok()) return;
       info.replaceChildren(h("span", { class: "error" }, e.status === 404 ? "The alarm service isn't available on this server yet." : e.message));
@@ -3262,6 +3262,28 @@
     loadAlarms();
     loadFaults();
   }
+  // #397: the open alarms on the points of a data feed that stopped (alarms.list_alarms waiting_on), one entry a feed
+  // where it holds more than one: how many, on which units, and each alarm inside it; the counts above are unchanged
+  function alarmEntries(list) {
+    const on = (a) => (a.waiting_on && !a.cleared_at ? a.waiting_on.key : null);
+    const groups = new Map();
+    for (const a of list) if (on(a)) groups.set(on(a), [...(groups.get(on(a)) || []), a]);
+    const out = [], done = new Set();
+    for (const a of list) {
+      const k = on(a);
+      if (!k || groups.get(k).length < 2) { out.push(alarmRow(a)); continue; }
+      if (done.has(k)) continue;
+      done.add(k);
+      const xs = groups.get(k), c = a.waiting_on;
+      const units = [...new Set(xs.map((x) => x.waiting_on.unit || x.point_dis || x.point_ref))];
+      out.push(h("details", { class: "alarm-group", "data-cause": k },
+        h("summary", {}, a.site_dis ? h("b", {}, `${a.site_dis}: `) : null, h("a", { href: `#findings/${c.finding.id}` }, c.title), `: ${c.words} · `,
+          h("span", { class: "alarm-group-count" }, `${plural(xs.length, "open alarm")} on its points, on ${plural(units.length, "unit")}`)),
+        h("p", { class: "small alarm-group-units" }, `Units: ${units.join(", ")}`),
+        xs.map(alarmRow)));
+    }
+    return out;
+  }
   function alarmRow(a) {
     const sev = sevClass(a.severity);
     const canAck = user.role === "admin" || user.role === "operator";
@@ -3289,6 +3311,7 @@
           // #472: what the finding holding it says of it now (alarms.held_states); one no finding holds: when it
           // stopped, in the site's clock
           a.cleared_at ? ` · ${a.ended_words || `stopped ${fmtEpoch(a.cleared_at, a.tz)}`}` : " · open"),
+        a.waiting_on && !a.cleared_at ? h("div", { class: "small alarm-feed" }, "On a data feed that stopped: ", h("a", { href: `#findings/${a.waiting_on.finding.id}` }, a.waiting_on.title)) : null,
         a.muted ? h("div", { class: "small muted-note mute-note" }, `muted by ${a.muted.who} until ${fmtEpoch(a.muted.until, a.tz)}: ${a.muted.reason}`) : null),
       ack,  // first: the alarm's own action; mute after it
       !a.cleared_at && canAck ? h("button", { type: "button", class: "mute", onclick: () => muteAlarm(a) }, a.muted ? "Renew mute" : "Mute") : null);

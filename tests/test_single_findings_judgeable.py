@@ -458,6 +458,8 @@ NAMES_FINDINGS = {
     "when on, and is not judged (never Healthy) when it can't be judged",
     ("alarms", "register.ack"): "a route (#469): which new findings hold the acknowledged alarm; acknowledged "
     "through act() (ack is ungated: a person saw it)",
+    ("causes", "alarms"): "reads (#397): which data items are open and occurring, to name the stopped feed an open "
+    "alarm is on; no claim about a finding's fault",
     ("dashboards", "_alarm_count"): "words (#469: \"set aside as false findings\"): no statement",
     ("faults", "_accepted"): "words (#469: \"set aside as false findings\"): no statement",
 }

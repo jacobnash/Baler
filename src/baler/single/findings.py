@@ -3028,6 +3028,9 @@ def data_gap(app, f: dict, now: float) -> dict | None:
             "last": {u: last.get(u) for u in stale}}
 
 
+GAP_REASON = "of the finding's points not reporting"  # judgeable()'s reason for data that stopped (causes reads it)
+
+
 def gap_words(gap: dict) -> str:
     """'not judged since …' for a finding whose data stopped (data_gap)."""
     if not gap["of"]:
@@ -3230,7 +3233,7 @@ def judgeable(app, f: dict, now: float, checking: bool = False) -> Judgeable:
         return Judgeable(True, on=on, persists=persists)
     reason = ("no points were recorded with it" if not gap["of"] else
               f"{gap['gone']} of the finding's points no longer in the model" if gap.get("gone") else
-              f"{gap['points']} of the finding's points not reporting")
+              f"{gap['points']} {GAP_REASON}")
     return Judgeable(False, gap["since"], gap["since_local"], reason, gap_words(gap), on=on, partial=partial,
                      persists=persists)
 
