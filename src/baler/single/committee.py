@@ -85,11 +85,15 @@ def data(app, rng: str, sites: list | None) -> dict:
     for site, cls, state, at, annual, kind, rule_id, subject in found:
         if site not in ids:
             continue
-        if gate({"site": site, "kind": kind, "rule_id": rule_id, "subject": subject}):  # #408: as the findings list
-            withheld += 1
+        in_fixed = state in ("fixed", "verified") and at and \
+            a.isoformat() <= (ranges.iso(at, fx.site_tz(app, site)) or "")[:10] <= b.isoformat()
+        if not in_fixed and state not in fx.OPEN:  # in no count here, withheld or not
+            continue
+        if gate({"site": site, "kind": kind, "rule_id": rule_id, "subject": subject}):  # #408: as the findings list;
+            withheld += 1  # "left out" counts only one a count here would otherwise hold
             continue
         n = by_site.setdefault(site, [0, 0])
-        if state in ("fixed", "verified") and at and a.isoformat() <= (ranges.iso(at, fx.site_tz(app, site)) or "")[:10] <= b.isoformat():
+        if in_fixed:
             fixed[cls] = fixed.get(cls, 0) + 1
             n[0] += 1
             _add(saved, cur.get(site), annual)

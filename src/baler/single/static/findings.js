@@ -502,7 +502,9 @@
         h("p", {}, `Rule: ${r.name || ""}, version ${r.version || ""}`, r.description ? ` — ${r.description}` : ""),
         h("p", {}, `Data: ${(s.sufficiency || {}).outcome || ""}`),
         // #478: the cost kept with this evidence, as worked out when it was taken (never rewritten); the cost now is above
-        h("p", { class: "snap-cost" }, `Cost as worked out when this evidence was taken (${s.captured_at_local}): `,
+        // #408: a withheld finding's evidence shows no cost: said so, never the figure
+        s.withheld ? h("p", { class: "snap-cost" }, "Cost worked out when this evidence was taken: withheld, as its unit is now marked as serving clinical rooms.")
+        : h("p", { class: "snap-cost" }, `Cost as worked out when this evidence was taken (${s.captured_at_local}): `,
           c.costed ? (c.text || `${UI.priced(c.per_day, c.currency)} a day${c.window ? ` over ${c.window[0]} to ${c.window[1]}` : ""}`) : `not costed (${c.why || "no cost basis"})`,
           c.formula ? `; ${c.formula}` : "", `; tariff: ${c.tariff || "no tariff"}`),
         h("details", {}, h("summary", {}, "Assumptions"), h("ul", {}, (s.assumptions || []).map((a) => h("li", {}, `${a.what}: ${a.value} (source: ${a.source})`)))),

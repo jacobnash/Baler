@@ -643,6 +643,8 @@ def _page(title: str, body: str) -> str:
 
 
 NO_ADVICE = "This finding no longer carries advice: do not act on it. Ask whoever sent you this link."
+NOT_WATCHED = ("Baler no longer checks this unit for this problem, so it won't confirm the repair from the data: "
+               "whoever sent you this link confirms it.")
 NOT_SENT = ("This finding isn't sent: its unit is now marked as serving clinical rooms, so its rule gives it no advice "
             "to hand on")
 
@@ -702,11 +704,12 @@ def page(app, link: dict, f: dict, token: str, done: str | None = None) -> str:
         said = "".join(f"<br><b>{escape(label)}:</b> {escape(str(text))}" for label, text in fx.repair_says(c))  # #483
         parts.append(f"<div class=\"card\">Reported fixed on "
                      f"{escape(fx.local(c.get('at'), tz) or '')}.{said}<br>" + (
+                         escape(NOT_WATCHED) if f.get("withheld") else  # #408: its rule no longer checks it
                          escape(_persists(j) + ".") if j.get("persists") else
                          "Baler is watching the data to confirm it stays fixed." if j["ok"] else
                          escape(_not_judged(j)[:1].upper() + _not_judged(j)[1:] + ": " + j["clock"]) + (  # #632: "EST"
                              "" if j["restarts"] else " until its data comes back, then it restarts") + ".") + "</div>")
-        parts.append(_after_repair(app, f, j))
+        parts.append("" if f.get("withheld") else _after_repair(app, f, j))
     else:
         parts.append(f"<div class=\"card\">{escape(fx.WORDS[f['state']])}.</div>")
     parts.append(_notes_part(app, link, f, token, tz))
@@ -908,7 +911,9 @@ def register(app) -> None:
             fx.act(app, f["id"], "fixed", {**req, "by": link["name"]}, holder(link))
             with app.pool.connection() as conn:
                 used(conn, link, time.time())
-            done = "Thank you: recorded as fixed. Baler will watch the data to confirm it stays fixed."
+            # #408: a withheld finding's rule no longer checks its unit: Baler watches nothing for it
+            done = f"Thank you: recorded as fixed. {NOT_WATCHED}" if fx.withheld_gate(app)(f) else \
+                "Thank you: recorded as fixed. Baler will watch the data to confirm it stays fixed."
             status = 200
         except fx.FindingError as exc:
             done, status = f"Not recorded: {exc}", exc.status if exc.status in (400, 409) else 400

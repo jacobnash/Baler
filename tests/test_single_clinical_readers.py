@@ -167,6 +167,139 @@ def test_the_shutdown_check_names_no_clinical_unit_and_says_how_many_it_left_out
     assert shutdown.left_out(app, _ref("office")[1:]) is None
 
 
+def test_a_withheld_findings_frozen_evidence_shows_no_cost_and_no_setback_words(app, served):  # noqa: F811
+    """Its evidence was frozen with a cost (30 h at 1.00 an hour) and its rule's description (no unoccupied setback):
+    shown withheld, with neither, on its page, the spreadsheet and PDF's rows and the link's page; the stored
+    snapshot is kept as it was taken."""
+    from baler.single import findings_export
+
+    base, h = served
+    now = time.time()
+    with app.pool.connection() as conn:
+        conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, inputs_valid) VALUES "
+                     "('r-fan', ?, 'm', 'warning', ?, 1)", (_uri("point", "hosp.ahu2.sfs"), now - 30 * H))
+    fx.sync(app, now)
+    with app.pool.connection() as conn:
+        (fid,) = conn.execute("SELECT id FROM findings WHERE subject = ?", (_uri("equip", "hosp.ahu2"),)).fetchone()
+    token, _ = fh.issue(app, fid, "Tom Tech", None, "admin")
+    (stored,) = fx.snapshots(app, fid, withheld=None)  # as taken, before the mark: costed, with its description
+    assert stored["cost"]["costed"] and stored["cost"]["cost"] == 30, stored["cost"]
+    assert "setback" in rule_packs.RULES["ahu_fan_24h"]["description"]  # what the export's limits said of it
+    assert _mark(base, h["admin"], "hosp.ahu2", "operating theatre").status_code == 200
+    one = requests.get(f"{base}/findings/{fid}", headers=h["admin"], timeout=60).json()
+    (snap,) = one["snapshots"]
+    assert snap["withheld"] and snap["cost"] == {"costed": False, "withheld": True, "why": fx.COST_WITHHELD}, snap["cost"]
+    assert not [a for a in snap["assumptions"] if a["what"] in fx.COST_ASSUMPTIONS], snap["assumptions"]
+    assert not snap["rule"].get("description") and snap["checksum"] == stored["checksum"], snap["rule"]
+    assert "30.00" not in str(one) and "setback" not in str(one), one
+    js = (SRC / "static" / "findings.js").read_text()
+    assert "s.withheld ?" in js and "withheld, as its unit is now marked" in js  # the page says withheld, no figure
+    m = findings_export.model(app, {"role": "admin", "sub": "admin@example.com", "email": "admin@example.com"}, None)
+    (row,) = [x for x in m["rows"] if x["full"]["id"] == fid]
+    col = {n: row["cells"][i] for i, (n, _w) in enumerate(findings_export.COLUMNS)}
+    assert col["Thresholds and delays"].startswith("withheld"), col["Thresholds and delays"]
+    for bad in ("30.00", "setback", "cost per hour", "hours priced", "cost so far"):
+        assert bad not in str(row["cells"]), (bad, col)
+    page = requests.get(f"{base}/f/{token}", timeout=60).text
+    assert "30.00" not in page and "setback" not in page
+    (again,) = fx.snapshots(app, fid, withheld=None)  # never rewritten
+    assert again["cost"] == stored["cost"] and again["checksum"] == stored["checksum"] and again["intact"]
+
+
+def test_the_findings_spreadsheet_uses_one_gate_not_one_per_row(app, served, monkeypatch):  # noqa: F811 - fixtures
+    from baler.single import findings_export
+
+    base, h = served
+    kept = ("ahu_filter", "ahu_fan_mismatch", "ahu_mat_bounds", "ahu_dat_sp", "ahu_humidity", "ahu_humidity_low",
+            "ahu_valve_hunting", "ahu_static_hunting", "ahu_fan_hunting", "ahu_dat_hunting")
+    now = time.time()
+    with app.pool.connection() as conn:
+        for i, k in enumerate(kept):
+            r = rule_packs.RULES[k]
+            conn.execute("INSERT INTO rules (id, name, filter, code, severity, enabled, created_at, form, lookback_min, "
+                         "pack_rule) VALUES (?,?,?,?,'warning',1,0,'frame',60,?)", (f"r-k{i}", r["name"], r["filter"],
+                                                                                    r["code"], k))
+            conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, inputs_valid) VALUES "
+                         "(?, ?, 'm', 'warning', ?, 1)", (f"r-k{i}", _uri("point", "hosp.ahu2.sfs"), now - 30 * H))
+    fx.sync(app, now)
+    assert _mark(base, h["admin"], "hosp.ahu2", "isolation room").status_code == 200
+    calls = {"rules": 0, "gates": 0}
+    real_rules, real_gate = faults.rules_and_calcs, clinical.withheld_gate
+    monkeypatch.setattr(faults, "rules_and_calcs",
+                        lambda *a, **kw: (calls.__setitem__("rules", calls["rules"] + 1), real_rules(*a, **kw))[1])
+    monkeypatch.setattr(clinical, "withheld_gate",
+                        lambda *a, **kw: (calls.__setitem__("gates", calls["gates"] + 1), real_gate(*a, **kw))[1])
+    m = findings_export.model(app, {"role": "admin", "sub": "admin@example.com", "email": "admin@example.com"}, None)
+    n = len([r for r in m["rows"] if r["full"]["subject"] == _uri("equip", "hosp.ahu2")])
+    assert n == len(kept)
+    # a gate for the log (and one for each list it reads), never one per row; each gate reads every rule once. The
+    # one other read per row is the evidence link's rule name (findings._evidence_link), marked or not
+    assert calls["gates"] <= 4 and calls["rules"] <= n + calls["gates"], (n, calls)
+
+
+def test_the_committee_leaves_out_only_what_a_count_would_hold(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    now = time.time()
+    with app.pool.connection() as conn:
+        conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, inputs_valid) VALUES "
+                     "('r-fan', ?, 'm', 'warning', ?, 1)", (_uri("point", "hosp.ahu2.sfs"), now - 30 * H))
+    fx.sync(app, now)
+    with app.pool.connection() as conn:
+        (fid,) = conn.execute("SELECT id FROM findings WHERE subject = ?", (_uri("equip", "hosp.ahu2"),)).fetchone()
+    r = requests.post(f"{base}/findings/{fid}/wontfix", headers=h["admin"], json={"reason": "accepted by owner"},
+                      timeout=60)
+    assert r.status_code == 200, r.text
+    counts = re.compile(r"Fixed in the period: [^.]*\. Still open: [^.]*\.")
+    before = requests.get(f"{base}/reports/committee", headers=h["admin"], timeout=60).text
+    assert _mark(base, h["admin"], "hosp.ahu2", "operating theatre").status_code == 200
+    after = requests.get(f"{base}/reports/committee", headers=h["admin"], timeout=60).text
+    assert counts.search(before).group(0) == counts.search(after).group(0)
+    assert "Left out" not in after, "a closed finding, in no count before the mark either, said left out"
+
+
+def test_a_repair_reported_on_a_withheld_finding_says_no_data_will_confirm_it(app, served):  # noqa: F811
+    base, h = served
+    now = time.time()
+    with app.pool.connection() as conn:
+        conn.execute("INSERT INTO alarms (rule_id, point_uri, message, severity, opened_at, inputs_valid) VALUES "
+                     "('r-fan', ?, 'm', 'warning', ?, 1)", (_uri("point", "hosp.ahu2.sfs"), now - 30 * H))
+    fx.sync(app, now)
+    with app.pool.connection() as conn:
+        (fid,) = conn.execute("SELECT id FROM findings WHERE subject = ?", (_uri("equip", "hosp.ahu2"),)).fetchone()
+    token, _ = fh.issue(app, fid, "Tom Tech", None, "admin")
+    assert _mark(base, h["admin"], "hosp.ahu2", "operating theatre").status_code == 200
+    r = requests.post(f"{base}/f/{token}/fixed", data={"done": "reset the override"}, timeout=60)
+    assert r.status_code == 200, r.text
+    text = r.text.replace("&#x27;", "'")
+    assert fh.NOT_WATCHED in text and "watch the data" not in text and "watching the data" not in text, text
+    assert 'id="after-repair"' not in text  # no "the check can answer from ..."
+    again = requests.get(f"{base}/f/{token}", timeout=60).text.replace("&#x27;", "'")
+    assert fh.NOT_WATCHED in again and "watching the data" not in again
+
+
+def test_todays_sentence_says_one_unit_gets(app, served):  # noqa: F811 - fixtures
+    base, h = served
+    assert _mark(base, h["admin"], "hosp.ahu2", "operating theatre").status_code == 200
+    got = clinical.for_today(app, _uri("equip", "hosp"))
+    assert got and got["serving"] == 1 and "1 gets no energy or setback advice" in got["says"], got
+
+
+def test_a_clinical_mark_in_other_case_is_refused_by_the_importer(app):  # noqa: F811 - fixtures
+    from baler import haystack_import
+
+    rows = [{"id": oh.Ref("s1"), "site": oh.MARKER, "dis": "Hospital"},
+            {"id": oh.Ref("a1"), "equip": oh.MARKER, "ahu": oh.MARKER, "siteRef": oh.Ref("s1"), "Clinical": oh.MARKER}]
+    why = clinical.check_records(rows)
+    assert why and why.startswith("record a1: Clinical: the tag is clinical"), why
+    before = len(app.backend.read_filter("equip", None))
+    with pytest.raises(ValueError, match="not imported: record a1: Clinical"):
+        haystack_import.import_records(app.store, rows, "src")
+    assert len(app.backend.read_filter("equip", None)) == before  # nothing written
+    ok = [{**rows[1], "clinical": oh.MARKER}]
+    del ok[0]["Clinical"]
+    assert clinical.check_records([rows[0], *ok]) is None  # lower case, and a marker with no room type, pass
+
+
 # ------------------------------------------------------------------ one gate per list or request
 
 def test_one_gate_per_list_not_one_per_row(app, served, monkeypatch):  # noqa: F811 - fixtures
@@ -212,7 +345,8 @@ def _variants(a) -> list[str]:
 
 # words that mean an advice text touches the air a room gets, the hours a unit runs, its setpoints or its control
 TOUCHES = re.compile(r"outside air|minimum|schedul|run time|off time|stagger|tuning|retun|\bgain\b|integral|and reset|"
-                     r"dead band|lockout (setting|temp)|override|setback|occupan|too high|\blower\b|reduc|\bless\b|fewer|shorter", re.IGNORECASE)
+                     r"dead band|lockout (setting|temp)|override|setback|occupan|too high|\blower\b|reduc|\bless\b|fewer|shorter|"
+                     r"calibration factor|k.factor", re.IGNORECASE)
 # words that would suggest less of any of them: never in a clinical wording
 CUTS = re.compile(r"reduc|\blower\b|\bless\b|fewer|shorter|minimum|schedul|setback|stagger|turn (it )?off|\bshut|relax|"
                   r"\bcut\b|too high|lockout|dead band|\breset\b", re.IGNORECASE)
@@ -233,7 +367,8 @@ def test_every_rule_shown_on_a_clinical_unit_has_advice_that_never_cuts_air_hour
     for k, t in clinical.CLINICAL_ACTIONS.items():
         assert k in rule_packs.RULES and k in shown, f"{k}: a clinical wording for a rule that isn't shown there"
         assert not CUTS.search(t), f"{k}'s clinical wording suggests less: {CUTS.search(t).group(0)!r}"
-    for k in ("ahu_humidity_low", "vav_zone_cold", "ahu_static_hunting", "chw_supply_sp", "meter_demand_spike"):
+    for k in ("ahu_humidity_low", "vav_zone_cold", "ahu_static_hunting", "chw_supply_sp", "meter_demand_spike",
+              "vav_flow_sp"):  # vav_flow_sp: its airflow calibration factor sets the air a room gets
         assert any(TOUCHES.search(t) for t in _variants(fx.ACTIONS[k])), k  # the words find the advice the review did
 
 
@@ -268,13 +403,19 @@ def test_a_kept_rule_on_a_clinical_unit_shows_the_clinical_wording_everywhere(ap
 
 # ------------------------------------------------------------------ discovery: every reader goes through the gate
 
-_TABLE = re.compile(r"\bfindings\b", re.IGNORECASE)
+_TABLE = re.compile(r"\bfindings\b|\bfinding_snapshots\b", re.IGNORECASE)  # the findings and their frozen evidence
 _ADVICE_NAMES = {"ACTIONS", "action_for", "BRING", "_bring", "CLINICAL_ACTIONS"}
-_ADVICE_KEYS = {"action", "measure", "annual_cost", "cost_as_captured", "payback_years", "tune"}
+# advice, and the cost figures: the finding's own and its frozen evidence's (a snapshot's cost and assumptions)
+_ADVICE_KEYS = {"action", "measure", "annual_cost", "cost_as_captured", "payback_years", "tune", "assumptions",
+                "snapshots"}
+# "cost" is a finding's cost and its frozen evidence's, but also a meter's, a budget's and a fault period's: a key
+# read in a module that reads findings (any of its functions does, by the other signs) counts; elsewhere it is energy
+_COST_KEY = "cost"
 # a call that goes through the one decision (findings.withheld_gate), or a reader that is itself gated and tested
-# here by behaviour: withhold stamps rows, public and listing call it, unit_past and by_rule call it
-GATES = {("findings", g) for g in ("withhold", "withheld_gate", "public", "listing", "unit_past", "by_rule")} | {
-    ("clinical", "withheld_gate")}
+# here by behaviour: withhold stamps rows, public and listing call it, unit_past and by_rule call it, snapshots
+# (a finding's frozen evidence) calls it unless given its finding's decision
+GATES = {("findings", g) for g in ("withhold", "withheld_gate", "public", "listing", "unit_past", "by_rule",
+                                   "snapshots")} | {("clinical", "withheld_gate")}
 
 
 def _readers(root: Path = SRC, extra: dict | None = None) -> dict[tuple[str, str], tuple[set, bool]]:
@@ -312,14 +453,24 @@ def _readers(root: Path = SRC, extra: dict | None = None) -> dict[tuple[str, str
                         gated[0] = True
                     if owner == "findings" and nm in ("load", "_row"):
                         why.add("reads a stored row")
+                    if owner == "findings" and nm == "snapshots":
+                        why.add("reads frozen evidence")
                     if nm == "get" and c.args and isinstance(c.args[0], ast.Constant) and c.args[0].value in _ADVICE_KEYS:
                         why.add("reads advice or cost")
+                    if nm == "get" and c.args and isinstance(c.args[0], ast.Constant) and c.args[0].value == _COST_KEY:
+                        why.add("reads a cost")
                 if isinstance(c, (ast.Name, ast.Attribute)) and getattr(c, "id", getattr(c, "attr", None)) in _ADVICE_NAMES:
                     why.add("reads advice")
                 if isinstance(c, ast.Subscript) and isinstance(c.slice, ast.Constant) and c.slice.value in _ADVICE_KEYS:
                     why.add("reads advice or cost")
+                if isinstance(c, ast.Subscript) and isinstance(c.slice, ast.Constant) and c.slice.value == _COST_KEY:
+                    why.add("reads a cost")
                 visit(c, fn)
         visit(tree, "<module>")
+    readers = {m for (m, _f), (why, _g) in out.items() if why - {"reads a cost"}}
+    for (m, _f), (why, _g) in out.items():
+        if m not in readers:
+            why.discard("reads a cost")
     return {k: (why, g[0]) for k, (why, g) in out.items() if why}
 
 
@@ -330,6 +481,11 @@ _STATE = "a finding's state or its people's decisions only: no advice, no cost"
 _HISTORY = "what people did on findings (history may stay): titles and steps, no advice, no cost"
 _ROUTE_LOAD = "loads the row to check it exists and may be seen; what it answers goes through public()"
 _LISTED = "reads rows a gated reader produced (listing() or public()): already withheld"
+_BUDGET = "an energy budget's cost: no finding"
+_FAULTS = ("fault history's cost (alarms, not stored findings): the engine gives a clinical unit no run of the rule, "
+           "and fault history leaves its earlier periods out")
+_PRICED = "works out a cost for costs(), which gives a withheld finding none before it gets here"
+_POINTS = "a snapshot's points and their names only: no cost, no advice"
 
 # every reader found above that does not call the gate itself, with why it doesn't need to. A new one fails here
 # until it calls the gate or is listed, with a reason.
@@ -371,7 +527,6 @@ REVIEWED = {
     ("findings", "bulk"): _WRITER + ": its answer is ids and refs only",
     ("findings", "register.post_bulk"): _EVENT + " (bulk()'s step)", ("findings", "register.found"): _ROUTE_LOAD,
     ("findings", "load"): "THE raw row, for writers; every reader shows it through public() or withhold()",
-    ("findings", "_public_rest"): "public()'s second half: its finding is already through withhold()",
     ("findings", "with_costs"): "public() rows only (cost_as_captured is public()'s cost, None when withheld)",
     ("findings", "_dup_seen"): _EVENT, ("findings", "_repair_held"): _EVENT, ("findings", "_since_sent"): _EVENT,
     ("findings", "_duplicated"): "the finding a won't-fix duplicates: its ref only",
@@ -382,17 +537,28 @@ REVIEWED = {
     ("findings", "decided_by_fault"): _STATE, ("findings", "mark_held"): _STATE + " (fault history's link words)",
     ("findings", "states"): _STATE, ("findings", "connection_title"): _WORDS, ("findings", "judgeable"): _WORDS,
     ("findings", "needs_on"): _WORDS, ("findings", "settings"): _WORDS, ("findings", "site_short"): _WORDS,
-    ("findings_handoff", "_bring"): "what to bring: page() shows it only when not withheld",
     ("findings_handoff", "_notes_part"): _EVENT, ("findings_handoff", "_sent"): _EVENT,
     ("findings_handoff", "add_note"): _STATE, ("findings_handoff", "claim"): _STATE,
     ("findings_handoff", "by_token"): "the link's finding, for page(), which shows it through public()",
     ("findings_handoff", "decide"): _WRITER + " (answered through public())",
     ("findings_handoff", "register.found"): _ROUTE_LOAD, ("findings_handoff", "register.holder_ok"): _WORDS,
     ("findings_handoff", "register.post_ack"): _ROUTE_LOAD + " (page())",
-    ("findings_handoff", "register.post_fixed"): _ROUTE_LOAD + " (page())",
     ("findings_handoff", "revoke"): _STATE + " (a link withdrawn)", ("findings_handoff", "revoke_all"): _STATE,
     ("findings_handoff", "tell_sender"): "tells the sender it was confirmed fixed or came back: title and location "
     "only, no advice",
+    # a cost that is no finding's, or one worked out for costs(), which decides withheld before it
+    ("committee", "_budget"): _BUDGET, ("dashboards", "_cost_cell"): _FAULTS, ("dashboards", "_energy_only"): _FAULTS,
+    ("dashboards", "_fault_cost"): _FAULTS, ("dashboards", "_money"): _FAULTS, ("dashboards", "render_html"): _FAULTS,
+    ("dashboards", "render_text"): _FAULTS, ("faults", "_count_streams_once"): _FAULTS, ("faults", "_off_fields"): _FAULTS,
+    ("faults", "_price"): _FAULTS, ("faults", "_real_starts"): _FAULTS, ("faults", "_season_fields"): _FAULTS,
+    ("faults", "summarize"): _FAULTS, ("faults", "summarize.money"): _FAULTS, ("faults", "summarize.roll"): _FAULTS,
+    ("findings", "_cost_of"): _PRICED, ("findings", "_week_of"): _PRICED,
+    ("findings_morning", "rank"): _LISTED + " (Today's rows come from listing(): a withheld one's cost is none)",
+    # frozen evidence read for what is no cost and no advice: its points and their names, how many, its storage
+    ("findings", "_point_names"): _POINTS, ("findings", "_prefetch"): _POINTS, ("findings", "_snap_points"): _POINTS,
+    ("findings", "_store"): _WRITER + " (frozen evidence stored whole; shown through snapshots())",
+    ("findings", "withhold_snapshot"): "the gate applied to frozen evidence as shown (snapshots())",
+    ("frozen", "<module>"): "the evidence table's name: its storage; read through findings.snapshots",
 }
 
 
@@ -406,7 +572,9 @@ def test_every_reader_of_stored_findings_goes_through_the_one_gate():
     for k in (("committee", "data"), ("shutdown", "_faults_through"), ("exports", "write_all"),
               ("findings_export", "model"), ("findings_handoff", "send"), ("findings_handoff", "text"),
               ("findings_handoff", "message"), ("findings_handoff", "page"), ("findings", "costs"),
-              ("findings_morning", "morning"), ("unit_health", "estate")):
+              ("findings_morning", "morning"), ("unit_health", "estate"), ("findings", "snapshots"),
+              ("findings", "chart_for"), ("findings", "after_repair"), ("findings", "_public_rest"),
+              ("findings_handoff", "_problem"), ("findings_handoff", "_bring")):
         assert found.get(k, (None, False))[1], f"{k} no longer goes through the gate"
 
 
@@ -415,8 +583,17 @@ def test_the_reader_discovery_finds_a_reader_however_it_reads():
                 "def f(app, fid):\n    return fx.load(app, fid)['title']\n",
                 "def f(row):\n    return row.get('action')\n",
                 "def f(k):\n    from baler.single.findings import ACTIONS\n    return ACTIONS[k]\n",
-                "def f(o):\n    return o['measure']\n"):
+                "def f(o):\n    return o['measure']\n",
+                "def f(c):\n    return c.execute('SELECT evidence FROM finding_snapshots')\n",
+                "def f(full):\n    return full['snapshots'][0]\n",
+                "def f(s):\n    return s.get('assumptions')\n"):
         got = _readers(extra={"zz_new": src})
         assert ("zz_new", "f") in got and not got[("zz_new", "f")][1], src
     gated = _readers(extra={"zz_new": "def f(app, fid):\n    return fx.withhold(app, [fx.load(app, fid)])[0]\n"})
     assert gated[("zz_new", "f")][1]
+    # a cost read in a module that reads findings is a reader; in one that reads none, an energy figure
+    got = _readers(extra={"zz_new": "def f(app, fid):\n    return fx.load(app, fid)\ndef g(s):\n    return s['cost']\n",
+                          "zz_energy": "def g(s):\n    return s['cost']\n"})
+    assert ("zz_new", "g") in got and not got[("zz_new", "g")][1] and ("zz_energy", "g") not in got
+    snap = _readers(extra={"zz_new": "def f(app, fid):\n    return fx.snapshots(app, fid)[0]['cost']\n"})
+    assert snap[("zz_new", "f")][1]  # snapshots() decides withheld itself

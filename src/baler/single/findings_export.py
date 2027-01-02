@@ -181,6 +181,8 @@ def _thresholds(rule: dict) -> str:
     code as run, where the reader may see code: its description may no longer be its limits."""
     from baler.single import rule_packs
 
+    if rule.get("withheld"):  # #408: a withheld finding's evidence (findings.withhold_snapshot): not its rule's limits
+        return "withheld: its unit is now marked as serving clinical rooms, so this rule no longer judges it"
     if rule.get("thresholds") and not rule.get("code") and not rule.get("definition"):
         return rule["thresholds"]  # built in: Not reporting's limit, with its setting
     pack = rule.get("pack") or {}
@@ -326,8 +328,10 @@ def model(app, claims: dict, site: str | None, state: str = "all", now: float | 
     hidden = energy.hide_rates(claims)
     rows, currencies, tariffs = [], set(), set()
     n_charted, budget = 0, MAX_EVIDENCE_ROWS
+    gate = fx.withheld_gate(app)  # #408: one decision for the whole log, not one (and every rule read) per row
     for f in listed:
-        full = fx.public(app, fx.load(app, f["id"]), claims, now, full=True, with_duration=False, tune=False)
+        full = fx.public(app, fx.withhold(app, [fx.load(app, f["id"])], gate)[0], claims, now, full=True,
+                         with_duration=False, tune=False)
         if multi:
             full["ref"] = full["site_ref"]
         snaps = full["snapshots"]

@@ -714,7 +714,7 @@ def costs(app, fs: list[dict], now: float, period: tuple | None = None, pricer=N
         if "withheld" not in f:  # #408: one not through public() or withhold(): the gate, once for the list
             gate = gate or withheld_gate(app)
         if f["withheld"] if "withheld" in f else gate(f):  # #408: no cost on it
-            out.append({"costed": False, "why": "withheld: its unit is marked as serving clinical rooms"})
+            out.append({"costed": False, "why": COST_WITHHELD})
             continue
         if f.get("kind") == "manual" or not f.get("rule_id"):
             out.append({**base, "costed": False, "why": "raised by hand: no rule, so no cost model to cost it"})
@@ -2681,13 +2681,25 @@ def _links(conn, fid: int, rows: list[dict]) -> dict[int, str | None]:
     return why
 
 
-def snapshots(app, fid: int, with_series: bool = True, unlinked: bool = False) -> list[dict]:
+_ASK = object()  # snapshots(): whether its finding is withheld, not given: decided there (withheld_gate)
+# #408: what a snapshot's assumptions say about money (costs(), evidence()): left out when it is shown withheld
+COST_ASSUMPTIONS = ("cost per hour", "hours priced", "a year", "site calendar", "tariff")
+COST_WITHHELD = "withheld: its unit is marked as serving clinical rooms"
+
+
+def snapshots(app, fid: int, with_series: bool = True, unlinked: bool = False, withheld=_ASK) -> list[dict]:
     """A finding's frozen snapshots, oldest first; each says whether it still matches its checksum (intact). Only
     the snapshots an event of this finding produced (_links) are its evidence; unlinked=True gives the others
-    instead, each with why (UNLINKED: shown as such, never as the finding's chart)."""
+    instead, each with why (UNLINKED: shown as such, never as the finding's chart). #408: `withheld`, its finding's
+    words from withheld_gate (None: not withheld), else decided here; a withheld one's snapshots are shown through
+    withhold_snapshot (no cost, no money assumptions, no rule description), the stored ones never rewritten."""
     with app.pool.connection() as conn:
         rows = frozen.list_by_owner(conn, "finding_snapshots", fid)
         why = _links(conn, fid, rows)
+        if withheld is _ASK:
+            got = conn.execute("SELECT kind, rule_id, subject, site FROM findings WHERE id = ?", (fid,)).fetchone()
+    if withheld is _ASK:
+        withheld = withheld_gate(app)(dict(zip(("kind", "rule_id", "subject", "site"), got))) if got else None
     out = []
     for r in rows:
         if (why[r["id"]] is not None) != unlinked:
@@ -2696,9 +2708,21 @@ def snapshots(app, fid: int, with_series: bool = True, unlinked: bool = False) -
         if not with_series:
             e["series"] = [{k: v for k, v in s.items() if k not in ("t", "v")} for s in e.get("series") or []]
         extra = {"unlinked": f"{UNLINKED}: {why[r['id']]}"} if unlinked else {}
-        out.append({**e, "id": r["id"], "kind": r["kind"], "at": r["at"], "who": r["who"], "checksum": r["checksum"],
-                    "intact": r["intact"], **extra})  # the record's own fields last: a body can't speak for them
+        s = {**e, "id": r["id"], "kind": r["kind"], "at": r["at"], "who": r["who"], "checksum": r["checksum"],
+             "intact": r["intact"], **extra}  # the record's own fields last: a body can't speak for them
+        out.append(withhold_snapshot(s, withheld) if withheld else s)
     return out
+
+
+def withhold_snapshot(s: dict, words: str) -> dict:
+    """#408: a snapshot of a withheld finding as shown (its stored body is never rewritten): no cost (the one worked
+    out when it was taken), no assumption about money, and not its rule's description, which is the advice of a rule
+    that no longer judges the unit (a setback, fewer hours); "withheld" says so. Its window, readings, data and
+    checksum stay: they are what was recorded."""
+    return {**s, "withheld": words, "cost": {"costed": False, "withheld": True, "why": COST_WITHHELD},
+            "assumptions": [a for a in s.get("assumptions") or [] if a.get("what") not in COST_ASSUMPTIONS],
+            "rule": {**{k: v for k, v in (s.get("rule") or {}).items() if k not in ("description", "thresholds")},
+                     "withheld": words}}
 
 
 FOUND, DONE = "What was found", "What was done"  # #483: a repair's two texts, as every surface labels them
@@ -3685,7 +3709,7 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
     if m.get("annual_cost") and m.get("implementation_cost") is not None:
         out["payback_years"] = round(m["implementation_cost"] / m["annual_cost"], 2) if m["annual_cost"] else None
     if full:
-        snaps = snapshots(app, f["id"])
+        snaps = snapshots(app, f["id"], withheld=f.get("withheld"))
         if (claims or {}).get("role") == "viewer":  # QA A4: a viewer sees what a rule looks for, not its code
             for s in snaps:
                 s["rule"] = {k: v for k, v in (s.get("rule") or {}).items() if k not in ("code", "definition")}
@@ -3698,7 +3722,8 @@ def _public_rest(app, f: dict, claims: dict | None, now: float, full: bool, with
         out["live_chart"] = live_chart(app, f, tl["latest"], now) if tl["latest"] and not any(
             s["covers_latest"] for s in ev) else None
         out["unlinked_evidence"] = [{k: x[k] for k in ("id", "kind", "at", "who", "checksum", "unlinked", "intact")}
-                                    for x in snapshots(app, f["id"], with_series=False, unlinked=True)]
+                                    for x in snapshots(app, f["id"], with_series=False, unlinked=True,
+                                                      withheld=f.get("withheld"))]
         out["history"] = [_dup_seen(app, {**e, "at_local": local(e["at"], tz)}, claims) for e in history(app, f["id"])]
         sent = [e for e in out["history"] if e["action"] == "sent"]
         # #479: what the last hand-off's email did, in one line with its person ("emailed to ..." only if accepted)
@@ -3742,7 +3767,7 @@ def chart_for(app, f: dict, now: float) -> tuple[dict | None, bool]:
     said so). (None, True): nothing to draw."""
     from baler.single import fault_dates
 
-    snaps = snapshots(app, f["id"])
+    snaps = snapshots(app, f["id"], withheld=f.get("withheld", _ASK))
     snap = next((s for s in reversed(snaps) if s["kind"] in ("creation", "recurrence")), snaps[0] if snaps else None)
     latest = latest_period(app, f, now)
     if latest is None or (snap and fault_dates.covers(snap.get("window"), latest, now)):

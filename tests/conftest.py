@@ -168,7 +168,7 @@ def _no_leaked_site_prefixes(request):
 # SECONDS_PER_TEST per test. Re-measure when a shard gets slow.
 SLOW_FILES = {
     "tests/test_single_finding_says.py": 12.0,
-    "tests/test_single_clinical_readers.py": 35.0,  # measured locally (#408): each reader over a served app, exports  # measured locally: a browser check, the repair link's clear check
+    "tests/test_single_clinical_readers.py": 55.0,  # measured locally (#408): each reader over a served app, exports  # measured locally: a browser check, the repair link's clear check
     "tests/test_gateway_auth.py": 50.0,  # waits out the gateway's 30 s revocation poll
     "tests/test_restore_drill.py": 40.0,
     "tests/test_single_rule_authoring.py": 55.0,  # measured locally (45 s, before the Recalculate browser check): each place's runtime walked, browser checks

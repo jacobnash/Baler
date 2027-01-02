@@ -412,6 +412,7 @@ NAMES_FINDINGS = {
     ("findings", "load"): "reads", ("findings", "raise_finding"): "reads; creates through _create",
     ("findings", "settings"): "settings", ("findings", "sync"): "occurring and last_seen only",
     ("findings", "register.get_list"): "a route", ("findings", "register.get_one"): "a route",
+    ("findings", "snapshots"): "reads kind, rule, subject and site only: whether its finding is withheld (#408)",
     ("findings", "by_rule"): "reads: how each rule's findings ended, counted (#534)",
     ("findings", "register.get_by_rule"): "a route: by_rule()",
     ("findings", "unit_past"): "reads: a unit's findings, those the caller may see (visible), state words by states() (#533)",

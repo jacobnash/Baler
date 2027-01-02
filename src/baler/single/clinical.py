@@ -97,6 +97,20 @@ def check_value(tags: dict | None) -> str | None:
     return None
 
 
+def check_records(rows) -> str | None:
+    """Why records read from a file or a source can't be imported (#408): a mark the engine reads spelled in other
+    case ("Clinical", "Lab"), which would protect nothing (check_tag, by the tag's name: an imported `clinical`
+    marker with no room type still counts), naming the record; None when they can. Every record is checked before
+    any is written (haystack_import.import_records)."""
+    for r in rows or ():
+        for t in r if isinstance(r, dict) else ():
+            bad = check_tag(t)
+            if bad:
+                rid = getattr(r.get("id"), "id", r.get("id"))
+                return f"record {rid}: {bad}"
+    return None
+
+
 def looks_like_hospital(site: dict | None) -> str | None:
     """What makes a site look like a hospital: "its name" or "its building type"; None when nothing does."""
     def has(v):
@@ -166,6 +180,9 @@ CLINICAL_ACTIONS = {
                             + _AGREED,
     "vav_zone_oscillation": _LOOP, "ahu_valve_hunting": _LOOP, "ahu_static_hunting": _LOOP, "ahu_fan_hunting": _LOOP,
     "ahu_dat_hunting": _LOOP, "vav_damper_hunting": _LOOP,
+    "vav_flow_sp": "Check the box damper actuator moves and the flow sensor tubing. Do not change the box's "
+                   "airflow calibration without the agreement of whoever is responsible for the clinical rooms it "
+                   "serves.",
     "chw_supply_sp": "Check the chillers are running and loaded. " + _AGREED,
     "hw_supply_low": "Check the boilers fire. " + _AGREED,
     "pump_cycling": "Check what enables the pump and what stops it. " + _AGREED,
@@ -303,8 +320,9 @@ def site(app, sc, rec: dict) -> dict:
     elif marked:
         says = (f"{len(marked)} of {len(units)} unit{'s' if len(units) != 1 else ''} here "
                 f"{'is' if len(marked) == 1 else 'are'} marked as serving clinical rooms (or a lab or collection "
-                f"space). With the units that supply them air, {len(reached)} get no energy or setback advice; the "
-                "others get it like any unit, so mark each one that serves a clinical room.")
+                f"space). With the units that supply them air, {len(reached)} "
+                f"{'gets' if len(reached) == 1 else 'get'} no energy or setback advice; the others get it like any "
+                "unit, so mark each one that serves a clinical room.")
     elif looks:
         says = (f"This site looks like a hospital ({looks}), but no unit here is marked as serving a clinical room. "
                 "That does not mean there are none: until the units that serve clinical rooms are marked, they get "
