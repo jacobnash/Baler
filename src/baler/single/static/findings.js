@@ -501,6 +501,14 @@
         h("p", {}, `Window: ${s.window.start_local} to ${s.window.end_local}`),
         h("p", {}, `Rule: ${r.name || ""}, version ${r.version || ""}`, r.description ? ` — ${r.description}` : ""),
         h("p", {}, `Data: ${(s.sufficiency || {}).outcome || ""}`),
+        // #456: every input the rule reads, as checked when this evidence was taken ("inputs": null when nothing was
+        // checked: not a pack rule's finding on a unit). Evidence kept before that has no "inputs" at all: what has
+        // "not_checked" checked only the points read beside the target and says so (it is never rewritten); older
+        // evidence still says nothing here
+        Array.isArray((s.sufficiency || {}).inputs) ? (s.sufficiency.inputs.length ? h("details", { id: "finding-inputs" }, h("summary", {}, "Inputs the rule reads"),
+          h("ul", {}, s.sufficiency.inputs.map((i) => h("li", {}, `${i.input}: ${i.status}${i.reason ? ` (${i.reason})` : ""}`))))
+            : h("p", { class: "muted small", id: "finding-inputs" }, "The rule reads no input beside the flagged point."))
+          : r.pack_rule && !("inputs" in (s.sufficiency || {})) && "not_checked" in (s.sufficiency || {}) ? h("p", { class: "muted small", id: "finding-inputs" }, "When this evidence was taken, only the points the rule reads directly beside the flagged point were checked, not its other inputs (such as fan status or occupancy). Add fresh evidence to check them all.") : null,
         // #478: the cost kept with this evidence, as worked out when it was taken (never rewritten); the cost now is above
         // #408: a withheld finding's evidence shows no cost: said so, never the figure
         s.withheld ? h("p", { class: "snap-cost" }, "Cost worked out when this evidence was taken: withheld, as its unit is now marked as serving clinical rooms.")
